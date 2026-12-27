@@ -62,7 +62,7 @@ func (h *Handler) handleCreateCategory(w http.ResponseWriter, r *http.Request) {
 		writeText(w, st, msg)
 		return
 	}
-	var opts option.CategoryOptionLayer
+	var opts option.CategoryOptions
 	if sp := strings.TrimSpace(r.PostFormValue("savePath")); sp != "" {
 		opts.Dir = algebraic.Some(sp)
 	}
@@ -79,11 +79,11 @@ func (h *Handler) handleEditCategory(w http.ResponseWriter, r *http.Request) {
 		writeText(w, st, msg)
 		return
 	}
-	var patch engine.CategoryOptionPatch
+	var patch option.CategoryOptionsPatch
 	if sp := strings.TrimSpace(r.PostFormValue("savePath")); sp != "" {
-		patch.Layer.Dir = algebraic.Some(sp)
+		patch.Dir = algebraic.SetPatch(sp)
 	} else {
-		patch.ClearKeys = []string{option.KeyDir}
+		patch.Dir = algebraic.ClearPatch[string]()
 	}
 	if _, err := h.backend.PatchCategory(r.Context(), catName, patch); err != nil {
 		if errors.Is(err, engine.ErrNotFound) {
@@ -136,13 +136,13 @@ func (h *Handler) handleSetCategory(w http.ResponseWriter, r *http.Request) {
 		}
 		catOpt = algebraic.Some(catName)
 	}
-	tasks, err := compat.ResolveBTTasksByHashes(r.Context(), h.backend, []string{r.PostFormValue("hashes")})
+	tasks, err := compat.ResolveBTTasksByHashes(r.Context(), h.backend, r.PostFormValue("hashes"))
 	if err != nil {
 		writeEngineError(w, err)
 		return
 	}
 	for _, t := range tasks {
-		if _, err := h.backend.SetTaskCategory(r.Context(), t.GID, catOpt); err != nil && !errors.Is(err, engine.ErrNotFound) {
+		if _, err := h.backend.SetTaskCategory(r.Context(), t.ID, catOpt); err != nil && !errors.Is(err, engine.ErrNotFound) {
 			writeEngineError(w, err)
 			return
 		}
@@ -222,7 +222,7 @@ func (h *Handler) mutateTaskTags(w http.ResponseWriter, r *http.Request, remove 
 		writeEngineError(w, err)
 		return
 	}
-	tasks, err := compat.ResolveBTTasksByHashes(r.Context(), h.backend, []string{r.PostFormValue("hashes")})
+	tasks, err := compat.ResolveBTTasksByHashes(r.Context(), h.backend, r.PostFormValue("hashes"))
 	if err != nil {
 		writeEngineError(w, err)
 		return
@@ -231,11 +231,11 @@ func (h *Handler) mutateTaskTags(w http.ResponseWriter, r *http.Request, remove 
 		var mErr error
 		switch {
 		case !remove && len(tags) > 0:
-			_, mErr = h.backend.AddTaskTags(r.Context(), t.GID, tags)
+			_, mErr = h.backend.AddTaskTags(r.Context(), t.ID, tags)
 		case remove && len(tags) == 0:
-			_, mErr = h.backend.SetTaskTags(r.Context(), t.GID, nil)
+			_, mErr = h.backend.SetTaskTags(r.Context(), t.ID, nil)
 		case remove:
-			_, mErr = h.backend.RemoveTaskTags(r.Context(), t.GID, tags)
+			_, mErr = h.backend.RemoveTaskTags(r.Context(), t.ID, tags)
 		}
 		if mErr != nil && !errors.Is(mErr, engine.ErrNotFound) {
 			writeEngineError(w, mErr)

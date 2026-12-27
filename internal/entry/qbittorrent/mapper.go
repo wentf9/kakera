@@ -129,12 +129,12 @@ func mapTaskState(t *task.Task) string {
 	case task.StateFinalizing:
 		return "moving"
 	case task.StateSeeding:
-		if t.Progress.UploadSpeed > 0 {
+		if t.Metrics.UploadSpeed > 0 {
 			return "uploading"
 		}
 		return "stalledUP"
 	case task.StateActive:
-		if t.Progress.DownloadSpeed > 0 {
+		if t.Metrics.DownloadSpeed > 0 {
 			return "downloading"
 		}
 		return "stalledDL"
@@ -171,7 +171,7 @@ func isDownloadComplete(t *task.Task) bool {
 	return t.CompletedAt.IsSome() && t.State != task.StateFinalizing && t.State != task.StateVerifying && t.State != task.StateError
 }
 
-func mapTorrentInfo(t *task.Task, snap engine.GlobalOptionsSnapshot, now time.Time) torrentInfoDTO {
+func mapTorrentInfo(t *task.Task, snap engine.GlobalRuntimeSnapshot, now time.Time) torrentInfoDTO {
 	total := max(t.Progress.TotalLength, 0)
 	completed := max(t.Progress.CompletedLength, 0)
 	uploaded := max(t.Progress.UploadedLength, 0)
@@ -184,7 +184,7 @@ func mapTorrentInfo(t *task.Task, snap engine.GlobalOptionsSnapshot, now time.Ti
 		amountLeft = 0
 	}
 	progress := computeProgress(t.State, done, total, completed)
-	eta := computeETA(amountLeft, t.Progress.DownloadSpeed)
+	eta := computeETA(amountLeft, t.Metrics.DownloadSpeed)
 	ratio := computeRatio(total, completed, uploaded)
 	contentPath, rootPath := compat.ComputeContentAndRootPath(t)
 	ihV1, ihV2 := extractInfoHashes(t)
@@ -195,21 +195,21 @@ func mapTorrentInfo(t *task.Task, snap engine.GlobalOptionsSnapshot, now time.Ti
 	}
 	addedOn, completionOn, timeActive, seedingTime := computeTimestamps(t, now)
 	return torrentInfoDTO{
-		AddedOn: addedOn, AmountLeft: amountLeft, AutoTMM: true, Availability: progress,
+		AddedOn: addedOn, AmountLeft: amountLeft, AutoTMM: false, Availability: progress,
 		Category: catStr, Completed: completed, CompletionOn: completionOn, ContentPath: contentPath,
 		DLLimit: t.Options.MaxDownloadLimit.OrElse(option.UnlimitedByteRate()).BytesPerSec(),
-		DLSpeed: t.Progress.DownloadSpeed, Downloaded: completed, DownloadedSession: completed,
+		DLSpeed: t.Metrics.DownloadSpeed, Downloaded: completed, DownloadedSession: completed,
 		ETA: eta, Hash: compat.TaskHash(t), InfoHashV1: ihV1, InfoHashV2: ihV2,
 		MagnetURI: compat.RedactedMagnetURI(t), MaxRatio: maxRatio, MaxSeedingTime: maxSeedTime,
-		Name: t.Name, NumComplete: t.Progress.NumSeeders, NumSeeds: t.Progress.NumSeeders,
-		NumLeechs: max(t.Progress.Connections-t.Progress.NumSeeders, 0),
+		Name: t.Name, NumComplete: t.Metrics.NumSeeders, NumSeeds: t.Metrics.NumSeeders,
+		NumLeechs: max(t.Metrics.Connections-t.Metrics.NumSeeders, 0),
 		Priority:  t.QueueOrder, Progress: progress, Ratio: ratio, RatioLimit: ratioLim,
 		RootPath: rootPath, SavePath: t.TargetDir.Raw(), SeedingTime: seedingTime,
 		SeedingTimeLimit: seedTimeLim, SeqDL: t.Options.SequentialDownload.OrElse(false),
 		Size: total, State: mapTaskState(t), Tags: joinTaskTags(t.Tags),
 		TimeActive: timeActive, TotalSize: total, Tracker: firstRedactedTracker(t.MetaBlob),
 		UPLimit:  t.Options.MaxUploadLimit.OrElse(option.UnlimitedByteRate()).BytesPerSec(),
-		Uploaded: uploaded, UploadedSession: uploaded, UPSpeed: t.Progress.UploadSpeed,
+		Uploaded: uploaded, UploadedSession: uploaded, UPSpeed: t.Metrics.UploadSpeed,
 	}
 }
 
@@ -260,7 +260,7 @@ func computeTimestamps(t *task.Task, now time.Time) (addedOn, completionOn, time
 	return addedOn, completionOn, timeActive, seedingTime
 }
 
-func projectSeedLimits(t *task.Task, snap engine.GlobalOptionsSnapshot) (ratioLim, maxRatio float64, seedTimeLim, maxSeedTime int64) {
+func projectSeedLimits(t *task.Task, snap engine.GlobalRuntimeSnapshot) (ratioLim, maxRatio float64, seedTimeLim, maxSeedTime int64) {
 	ratioLim, maxRatio = -2.0, -1.0
 	if r, ok := t.Options.SeedRatio.Get(); ok {
 		if r <= 0 {
@@ -268,15 +268,19 @@ func projectSeedLimits(t *task.Task, snap engine.GlobalOptionsSnapshot) (ratioLi
 		} else {
 			ratioLim, maxRatio = r, r
 		}
-	} else if snap.Defaults.SeedRatio > 0 {
-		maxRatio = snap.Defaults.SeedRatio
+	} else if snap.Options.SeedRatio > 0 {
+		maxRatio = snap.Options.SeedRatio
 	}
 	seedTimeLim, maxSeedTime = -2, -1
 	if st, ok := t.Options.SeedTime.Get(); ok {
-		mins := durationToSeedMinutes(st.Std())
-		seedTimeLim, maxSeedTime = mins, mins
-	} else if gst, ok := snap.Defaults.SeedTime.Get(); ok {
-		maxSeedTime = durationToSeedMinutes(gst.Std())
+		if st.IsUnlimited() {
+			seedTimeLim, maxSeedTime = -1, -1
+		} else if dur, hasDur := st.Duration(); hasDur {
+			mins := durationToSeedMinutes(dur.Std())
+			seedTimeLim, maxSeedTime = mins, mins
+		}
+	} else if dur, hasDur := snap.Options.SeedTime.Duration(); hasDur {
+		maxSeedTime = durationToSeedMinutes(dur.Std())
 	}
 	return ratioLim, maxRatio, seedTimeLim, maxSeedTime
 }
@@ -345,12 +349,12 @@ func mapTorrentProperties(t *task.Task, now time.Time) torrentPropertiesDTO {
 		TotalDownloadedSession: completed,
 		UPLimit:                t.Options.MaxUploadLimit.OrElse(option.UnlimitedByteRate()).BytesPerSec(),
 		DLLimit:                t.Options.MaxDownloadLimit.OrElse(option.UnlimitedByteRate()).BytesPerSec(),
-		TimeElapsed:            timeActive, SeedingTime: seedingTime, NbConnections: t.Progress.Connections,
+		TimeElapsed:            timeActive, SeedingTime: seedingTime, NbConnections: t.Metrics.Connections,
 		ShareRatio: computeRatio(total, completed, uploaded), AdditionDate: addedOn,
-		CompletionDate: completionOn, DLSpeed: t.Progress.DownloadSpeed,
-		ETA: computeETA(amountLeft, t.Progress.DownloadSpeed), Peers: max(t.Progress.Connections-t.Progress.NumSeeders, 0),
+		CompletionDate: completionOn, DLSpeed: t.Metrics.DownloadSpeed,
+		ETA: computeETA(amountLeft, t.Metrics.DownloadSpeed), Peers: max(t.Metrics.Connections-t.Metrics.NumSeeders, 0),
 		PiecesHave: countPiecesHave(t), PiecesNum: t.Progress.NumPieces,
-		Seeds: t.Progress.NumSeeders, TotalSize: total, UPSpeed: t.Progress.UploadSpeed, IsPrivate: meta.isPrivate,
+		Seeds: t.Metrics.NumSeeders, TotalSize: total, UPSpeed: t.Metrics.UploadSpeed, IsPrivate: meta.isPrivate,
 	}
 }
 

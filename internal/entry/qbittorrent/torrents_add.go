@@ -27,7 +27,7 @@ func (a categoryCreatorAdapter) Create(ctx context.Context, req engine.CreateCat
 }
 
 type addTorrentParams struct {
-	opts     option.TaskOptionLayer
+	opts     option.TaskOptions
 	category algebraic.Option[task.CategoryName]
 	tags     []task.TagName
 	position algebraic.Option[int]
@@ -80,7 +80,7 @@ func (h *Handler) handleTorrentsAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if params.rename != "" && len(added) == 1 {
-		if _, rErr := h.backend.RenameTask(r.Context(), added[0].GID, params.rename); rErr != nil {
+		if _, rErr := h.backend.RenameTask(r.Context(), added[0].ID, params.rename); rErr != nil {
 			writeEngineError(w, rErr)
 			return
 		}
@@ -121,7 +121,7 @@ func (h *Handler) parseAddParams(ctx context.Context, r *http.Request) (addTorre
 	return p, nil
 }
 
-func parseAddNumericOpts(r *http.Request, opts *option.TaskOptionLayer) error {
+func parseAddNumericOpts(r *http.Request, opts *option.TaskOptions) error {
 	if raw := strings.TrimSpace(r.PostFormValue("dlLimit")); raw != "" {
 		v, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil {
@@ -154,7 +154,7 @@ func parseAddNumericOpts(r *http.Request, opts *option.TaskOptionLayer) error {
 	return nil
 }
 
-func parseAddShareLimits(ratioRaw, seedTimeRaw string, opts *option.TaskOptionLayer) error {
+func parseAddShareLimits(ratioRaw, seedTimeRaw string, opts *option.TaskOptions) error {
 	if raw := strings.TrimSpace(ratioRaw); raw != "" {
 		v, err := strconv.ParseFloat(raw, 64)
 		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
@@ -173,16 +173,26 @@ func parseAddShareLimits(ratioRaw, seedTimeRaw string, opts *option.TaskOptionLa
 	}
 	if raw := strings.TrimSpace(seedTimeRaw); raw != "" {
 		v, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil || v > math.MaxInt64/int64(time.Minute) {
+		if err != nil || v < -2 || v > math.MaxInt64/int64(time.Minute) {
 			return fmt.Errorf("%w: invalid seedingTimeLimit", ErrBadRequest)
 		}
 		switch {
-		case v < 0:
-			// Per #77 SeedTime contract: leave None (never write Some(0) for unlimited/inherit).
+		case v == -2:
+			// inherit global
+		case v == -1:
+			opts.SeedTime = algebraic.Some(option.SeedTimeUnlimited())
 		case v == 0:
-			opts.SeedTime = algebraic.Some(algebraic.ZeroDuration())
+			st, sErr := option.SeedTimeDuration(algebraic.ZeroDuration())
+			if sErr != nil {
+				return fmt.Errorf("%w: %w", ErrBadRequest, sErr)
+			}
+			opts.SeedTime = algebraic.Some(st)
 		default:
-			opts.SeedTime = algebraic.Some(algebraic.FromStdDuration(time.Duration(v) * time.Minute))
+			st, sErr := option.SeedTimeDuration(algebraic.FromStdDuration(time.Duration(v) * time.Minute))
+			if sErr != nil {
+				return fmt.Errorf("%w: %w", ErrBadRequest, sErr)
+			}
+			opts.SeedTime = algebraic.Some(st)
 		}
 	}
 	return nil

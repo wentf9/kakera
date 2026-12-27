@@ -62,7 +62,7 @@ func (h *Handler) writeSyncMaindata(w http.ResponseWriter, r *http.Request) erro
 	if err != nil {
 		return err
 	}
-	snap, err := h.backend.GetEffectiveGlobalOptions(ctx)
+	snap, err := h.backend.GlobalOptions(ctx)
 	if err != nil {
 		return err
 	}
@@ -90,7 +90,7 @@ func (h *Handler) writeSyncMaindata(w http.ResponseWriter, r *http.Request) erro
 		upData += max(t.Progress.UploadedLength, 0)
 	}
 	var freeSpace int64
-	if dir := snap.Defaults.Dir.OrElse(""); h.diskSpaceFunc != nil && dir != "" {
+	if dir := snap.DefaultTargetDir.Raw(); h.diskSpaceFunc != nil && dir != "" {
 		if rawBytes, dErr := h.diskSpaceFunc(ctx, dir); dErr == nil {
 			freeSpace = int64(min(rawBytes, math.MaxInt64))
 		}
@@ -99,9 +99,6 @@ func (h *Handler) writeSyncMaindata(w http.ResponseWriter, r *http.Request) erro
 	if dlData > 0 {
 		globalRatio = fmt.Sprintf("%.2f", float64(upData)/float64(dlData))
 	}
-	h.mu.RLock()
-	altSpeed := h.altSpeedMode
-	h.mu.RUnlock()
 	writeJSON(w, http.StatusOK, syncMaindataDTO{
 		RID: h.syncRID.Add(1), FullUpdate: true, Torrents: torrents,
 		Categories: categoriesMap(cats), Tags: tagNamesSlice(tags),
@@ -112,15 +109,15 @@ func (h *Handler) writeSyncMaindata(w http.ResponseWriter, r *http.Request) erro
 			"dht_nodes":            0,
 			"dl_info_data":         dlData,
 			"dl_info_speed":        stat.DownloadSpeed,
-			"dl_rate_limit":        snap.Global.MaxOverallDownloadLimit.BytesPerSec(),
+			"dl_rate_limit":        stat.EffectiveDownloadLimit,
 			"free_space_on_disk":   freeSpace,
 			"global_ratio":         globalRatio,
 			"queueing":             true,
 			"refresh_interval":     1500,
 			"up_info_data":         upData,
 			"up_info_speed":        stat.UploadSpeed,
-			"up_rate_limit":        snap.Global.MaxOverallUploadLimit.BytesPerSec(),
-			"use_alt_speed_limits": altSpeed,
+			"up_rate_limit":        stat.EffectiveUploadLimit,
+			"use_alt_speed_limits": false,
 		},
 	})
 	return nil
@@ -132,7 +129,7 @@ func (h *Handler) handleSyncTorrentPeers(w http.ResponseWriter, r *http.Request)
 		writeEngineError(w, err)
 		return
 	}
-	rawPeers, err := h.backend.Peers(r.Context(), t.GID)
+	rawPeers, err := h.backend.Peers(r.Context(), t.ID)
 	if err != nil {
 		writeEngineError(w, err)
 		return

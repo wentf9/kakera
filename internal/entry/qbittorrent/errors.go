@@ -8,6 +8,7 @@ import (
 
 	"github.com/wentf9/kakera/core/domain/redact"
 	"github.com/wentf9/kakera/core/engine"
+	"github.com/wentf9/kakera/internal/entry/compat"
 )
 
 // MapEngineError maps all 20 exported engine.Err* sentinels and local/context errors to HTTP status and redacted text.
@@ -28,7 +29,7 @@ func MapEngineError(err error) (int, string) {
 	}{
 		{engine.ErrEngineClosed, http.StatusServiceUnavailable, "engine closed"},
 		{engine.ErrInvalidChecksum, http.StatusBadRequest, "invalid checksum"},
-		{engine.ErrInvalidGID, http.StatusBadRequest, "invalid gid"},
+		{engine.ErrInvalidTaskID, http.StatusBadRequest, "invalid task id"},
 		{engine.ErrNotInterruptible, http.StatusConflict, "operation not interruptible"},
 		{engine.ErrInsufficientSpace, http.StatusInsufficientStorage, "insufficient disk space"},
 		{engine.ErrChecksumMismatch, http.StatusUnprocessableEntity, "checksum mismatch"},
@@ -46,6 +47,12 @@ func MapEngineError(err error) (int, string) {
 		{engine.ErrIllegalState, http.StatusConflict, "illegal state"},
 		{engine.ErrInvalidConfig, http.StatusBadRequest, "invalid config"},
 		{engine.ErrInvalidOption, http.StatusBadRequest, "invalid option"},
+		{compat.ErrConfigBridgeClosed, http.StatusServiceUnavailable, "config bridge closed"},
+		{compat.ErrConfigForbidden, http.StatusForbidden, "forbidden"},
+		{compat.ErrConfigReadOnly, http.StatusForbidden, "config field is read-only"},
+		{compat.ErrConfigLocked, http.StatusConflict, "config locked"},
+		{compat.ErrConfigInvalid, http.StatusBadRequest, "invalid config"},
+		{compat.ErrConfigInvalidPath, http.StatusBadRequest, "invalid path"},
 		{ErrBadRequest, http.StatusBadRequest, "bad request"},
 		{ErrHandlerClosed, http.StatusServiceUnavailable, "service unavailable"},
 		{ErrHandlerInvalid, http.StatusServiceUnavailable, "service unavailable"},

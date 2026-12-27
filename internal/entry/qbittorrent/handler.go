@@ -16,11 +16,13 @@ import (
 	"github.com/wentf9/kakera/core/domain/task"
 	"github.com/wentf9/kakera/core/engine"
 	"github.com/wentf9/kakera/internal/entry/compat"
+	"github.com/wentf9/kakera/internal/routeprefix"
 )
 
 type (
 	Config struct {
 		Engine            *engine.Engine
+		GlobalConfig      compat.GlobalConfigBridge
 		Credentials       compat.Credentials
 		PathPrefix        string
 		CORSAllowOrigin   string
@@ -38,37 +40,36 @@ type (
 		CORSAllowOrigin string
 	}
 	qbBackend interface {
-		compat.TaskSearcher
+		compat.TaskLookup
 		AddURI(ctx context.Context, req engine.AddURIRequest) (*task.Task, error)
 		AddTorrent(ctx context.Context, req engine.AddTorrentRequest) (*task.Task, error)
-		RenameTask(ctx context.Context, gid task.GID, name string) (*task.Task, error)
-		Pause(ctx context.Context, gid task.GID) error
-		Unpause(ctx context.Context, gid task.GID) error
-		RemoveWithOptions(ctx context.Context, gid task.GID, opts engine.RemoveOptions) (engine.RemoveResult, error)
-		Recheck(ctx context.Context, gid task.GID) error
-		Reannounce(ctx context.Context, gid task.GID) error
-		ChangeTaskOption(ctx context.Context, gid task.GID, layer option.TaskOptionLayer) error
-		SetFilePriorities(ctx context.Context, gid task.GID, priorities map[int]int) error
-		ChangePosition(ctx context.Context, gid task.GID, pos int, how engine.PositionHow) (int, error)
-		MoveLocation(ctx context.Context, gid task.GID, req engine.MoveLocationRequest) (*task.Task, error)
-		RenamePath(ctx context.Context, gid task.GID, req engine.RenamePathRequest) (*task.Task, error)
-		GetEffectiveGlobalOptions(ctx context.Context) (engine.GlobalOptionsSnapshot, error)
-		ChangeGlobalOption(ctx context.Context, layer option.GlobalOptionLayer) error
+		RenameTask(ctx context.Context, id task.TaskID, name string) (*task.Task, error)
+		Pause(ctx context.Context, id task.TaskID, opts engine.PauseOptions) error
+		Resume(ctx context.Context, id task.TaskID) error
+		Remove(ctx context.Context, id task.TaskID, opts engine.RemoveOptions) (engine.RemoveResult, error)
+		Recheck(ctx context.Context, id task.TaskID) error
+		Reannounce(ctx context.Context, id task.TaskID) error
+		PatchOptions(ctx context.Context, id task.TaskID, patch option.TaskOptionsPatch) error
+		SetFilePriorities(ctx context.Context, id task.TaskID, priorities map[int]int) error
+		MovePosition(ctx context.Context, id task.TaskID, pos int, origin engine.QueueMoveOrigin) (int, error)
+		MoveLocation(ctx context.Context, id task.TaskID, req engine.MoveLocationRequest) (*task.Task, error)
+		RenamePath(ctx context.Context, id task.TaskID, req engine.RenamePathRequest) (*task.Task, error)
+		GlobalOptions(ctx context.Context) (engine.GlobalRuntimeSnapshot, error)
 		GlobalStat(ctx context.Context) (engine.GlobalStat, error)
-		Trackers(ctx context.Context, gid task.GID) ([]engine.TrackerInfo, error)
-		Peers(ctx context.Context, gid task.GID) ([]engine.PeerInfo, error)
+		Trackers(ctx context.Context, id task.TaskID) ([]engine.TrackerInfo, error)
+		Peers(ctx context.Context, id task.TaskID) ([]engine.PeerInfo, error)
 		ListCategories(ctx context.Context) ([]engine.CategorySummary, error)
 		GetCategory(ctx context.Context, name task.CategoryName) (engine.CategorySummary, error)
 		CreateCategory(ctx context.Context, req engine.CreateCategoryRequest) (engine.CategorySummary, error)
-		PatchCategory(ctx context.Context, name task.CategoryName, patch engine.CategoryOptionPatch) (engine.CategorySummary, error)
+		PatchCategory(ctx context.Context, name task.CategoryName, patch option.CategoryOptionsPatch) (engine.CategorySummary, error)
 		DeleteCategory(ctx context.Context, name task.CategoryName) (int64, error)
-		SetTaskCategory(ctx context.Context, gid task.GID, category algebraic.Option[task.CategoryName]) (*task.Task, error)
+		SetTaskCategory(ctx context.Context, id task.TaskID, category algebraic.Option[task.CategoryName]) (*task.Task, error)
 		ListTags(ctx context.Context) ([]task.TagSummary, error)
 		CreateTags(ctx context.Context, names []task.TagName) ([]task.TagSummary, error)
 		DeleteTag(ctx context.Context, name task.TagName) (int64, error)
-		SetTaskTags(ctx context.Context, gid task.GID, tags []task.TagName) (*task.Task, error)
-		AddTaskTags(ctx context.Context, gid task.GID, tags []task.TagName) (*task.Task, error)
-		RemoveTaskTags(ctx context.Context, gid task.GID, tags []task.TagName) (*task.Task, error)
+		SetTaskTags(ctx context.Context, id task.TaskID, tags []task.TagName) (*task.Task, error)
+		AddTaskTags(ctx context.Context, id task.TaskID, tags []task.TagName) (*task.Task, error)
+		RemoveTaskTags(ctx context.Context, id task.TaskID, tags []task.TagName) (*task.Task, error)
 	}
 	engineBackend struct{ eng *engine.Engine }
 )
@@ -81,59 +82,62 @@ var (
 func (b engineBackend) Search(ctx context.Context, filter engine.TaskFilter) (engine.SearchResult, error) {
 	return b.eng.Tasks().Search(ctx, filter)
 }
+func (b engineBackend) Get(ctx context.Context, id task.TaskID) (*task.Task, error) {
+	return b.eng.Tasks().Get(ctx, id)
+}
+func (b engineBackend) FindByInfoHash(ctx context.Context, ih task.InfoHash) ([]*task.Task, error) {
+	return b.eng.Tasks().FindByInfoHash(ctx, ih)
+}
 func (b engineBackend) AddURI(ctx context.Context, req engine.AddURIRequest) (*task.Task, error) {
 	return b.eng.Tasks().AddURI(ctx, req)
 }
 func (b engineBackend) AddTorrent(ctx context.Context, req engine.AddTorrentRequest) (*task.Task, error) {
 	return b.eng.Tasks().AddTorrent(ctx, req)
 }
-func (b engineBackend) RenameTask(ctx context.Context, gid task.GID, name string) (*task.Task, error) {
-	return b.eng.Tasks().Rename(ctx, gid, name)
+func (b engineBackend) RenameTask(ctx context.Context, id task.TaskID, name string) (*task.Task, error) {
+	return b.eng.Tasks().Rename(ctx, id, name)
 }
-func (b engineBackend) Pause(ctx context.Context, gid task.GID) error {
-	return b.eng.Tasks().Pause(ctx, gid)
+func (b engineBackend) Pause(ctx context.Context, id task.TaskID, opts engine.PauseOptions) error {
+	return b.eng.Tasks().Pause(ctx, id, opts)
 }
-func (b engineBackend) Unpause(ctx context.Context, gid task.GID) error {
-	return b.eng.Tasks().Unpause(ctx, gid)
+func (b engineBackend) Resume(ctx context.Context, id task.TaskID) error {
+	return b.eng.Tasks().Resume(ctx, id)
 }
-func (b engineBackend) RemoveWithOptions(ctx context.Context, gid task.GID, opts engine.RemoveOptions) (engine.RemoveResult, error) {
-	return b.eng.Tasks().RemoveWithOptions(ctx, gid, opts)
+func (b engineBackend) Remove(ctx context.Context, id task.TaskID, opts engine.RemoveOptions) (engine.RemoveResult, error) {
+	return b.eng.Tasks().Remove(ctx, id, opts)
 }
-func (b engineBackend) Recheck(ctx context.Context, gid task.GID) error {
-	return b.eng.Tasks().Recheck(ctx, gid)
+func (b engineBackend) Recheck(ctx context.Context, id task.TaskID) error {
+	return b.eng.Tasks().Recheck(ctx, id)
 }
-func (b engineBackend) Reannounce(ctx context.Context, gid task.GID) error {
-	return b.eng.Tasks().Reannounce(ctx, gid)
+func (b engineBackend) Reannounce(ctx context.Context, id task.TaskID) error {
+	return b.eng.Tasks().Reannounce(ctx, id)
 }
-func (b engineBackend) ChangeTaskOption(ctx context.Context, gid task.GID, layer option.TaskOptionLayer) error {
-	return b.eng.Options().ChangeTaskOption(ctx, gid, layer)
+func (b engineBackend) PatchOptions(ctx context.Context, id task.TaskID, patch option.TaskOptionsPatch) error {
+	return b.eng.Tasks().PatchOptions(ctx, id, patch)
 }
-func (b engineBackend) SetFilePriorities(ctx context.Context, gid task.GID, priorities map[int]int) error {
-	return b.eng.Tasks().SetFilePriorities(ctx, gid, priorities)
+func (b engineBackend) SetFilePriorities(ctx context.Context, id task.TaskID, priorities map[int]int) error {
+	return b.eng.Tasks().SetFilePriorities(ctx, id, priorities)
 }
-func (b engineBackend) ChangePosition(ctx context.Context, gid task.GID, pos int, how engine.PositionHow) (int, error) {
-	return b.eng.Queue().ChangePosition(ctx, gid, pos, how)
+func (b engineBackend) MovePosition(ctx context.Context, id task.TaskID, pos int, origin engine.QueueMoveOrigin) (int, error) {
+	return b.eng.Queue().MovePosition(ctx, id, pos, origin)
 }
-func (b engineBackend) MoveLocation(ctx context.Context, gid task.GID, req engine.MoveLocationRequest) (*task.Task, error) {
-	return b.eng.Tasks().MoveLocation(ctx, gid, req)
+func (b engineBackend) MoveLocation(ctx context.Context, id task.TaskID, req engine.MoveLocationRequest) (*task.Task, error) {
+	return b.eng.Tasks().MoveLocation(ctx, id, req)
 }
-func (b engineBackend) RenamePath(ctx context.Context, gid task.GID, req engine.RenamePathRequest) (*task.Task, error) {
-	return b.eng.Tasks().RenamePath(ctx, gid, req)
+func (b engineBackend) RenamePath(ctx context.Context, id task.TaskID, req engine.RenamePathRequest) (*task.Task, error) {
+	return b.eng.Tasks().RenamePath(ctx, id, req)
 }
-func (b engineBackend) GetEffectiveGlobalOptions(ctx context.Context) (engine.GlobalOptionsSnapshot, error) {
-	return b.eng.Options().GetEffectiveGlobalOptions(ctx)
-}
-func (b engineBackend) ChangeGlobalOption(ctx context.Context, layer option.GlobalOptionLayer) error {
-	return b.eng.Options().ChangeGlobalOption(ctx, layer)
+func (b engineBackend) GlobalOptions(ctx context.Context) (engine.GlobalRuntimeSnapshot, error) {
+	return b.eng.RuntimeConfig().GlobalOptions(ctx)
 }
 func (b engineBackend) GlobalStat(ctx context.Context) (engine.GlobalStat, error) {
 	return b.eng.Stats().GlobalStat(ctx)
 }
-func (b engineBackend) Trackers(ctx context.Context, gid task.GID) ([]engine.TrackerInfo, error) {
-	return b.eng.Tasks().Trackers(ctx, gid)
+func (b engineBackend) Trackers(ctx context.Context, id task.TaskID) ([]engine.TrackerInfo, error) {
+	return b.eng.Tasks().Trackers(ctx, id)
 }
-func (b engineBackend) Peers(ctx context.Context, gid task.GID) ([]engine.PeerInfo, error) {
-	return b.eng.Tasks().Peers(ctx, gid)
+func (b engineBackend) Peers(ctx context.Context, id task.TaskID) ([]engine.PeerInfo, error) {
+	return b.eng.Tasks().Peers(ctx, id)
 }
 func (b engineBackend) ListCategories(ctx context.Context) ([]engine.CategorySummary, error) {
 	return b.eng.Categories().List(ctx)
@@ -144,14 +148,14 @@ func (b engineBackend) GetCategory(ctx context.Context, name task.CategoryName) 
 func (b engineBackend) CreateCategory(ctx context.Context, req engine.CreateCategoryRequest) (engine.CategorySummary, error) {
 	return b.eng.Categories().Create(ctx, req)
 }
-func (b engineBackend) PatchCategory(ctx context.Context, name task.CategoryName, patch engine.CategoryOptionPatch) (engine.CategorySummary, error) {
+func (b engineBackend) PatchCategory(ctx context.Context, name task.CategoryName, patch option.CategoryOptionsPatch) (engine.CategorySummary, error) {
 	return b.eng.Categories().Patch(ctx, name, patch)
 }
 func (b engineBackend) DeleteCategory(ctx context.Context, name task.CategoryName) (int64, error) {
 	return b.eng.Categories().Delete(ctx, name)
 }
-func (b engineBackend) SetTaskCategory(ctx context.Context, gid task.GID, category algebraic.Option[task.CategoryName]) (*task.Task, error) {
-	return b.eng.Tasks().SetCategory(ctx, gid, category)
+func (b engineBackend) SetTaskCategory(ctx context.Context, id task.TaskID, category algebraic.Option[task.CategoryName]) (*task.Task, error) {
+	return b.eng.Tasks().SetCategory(ctx, id, category)
 }
 func (b engineBackend) ListTags(ctx context.Context) ([]task.TagSummary, error) {
 	return b.eng.Tags().List(ctx)
@@ -162,14 +166,14 @@ func (b engineBackend) CreateTags(ctx context.Context, names []task.TagName) ([]
 func (b engineBackend) DeleteTag(ctx context.Context, name task.TagName) (int64, error) {
 	return b.eng.Tags().Delete(ctx, name)
 }
-func (b engineBackend) SetTaskTags(ctx context.Context, gid task.GID, tags []task.TagName) (*task.Task, error) {
-	return b.eng.Tasks().SetTags(ctx, gid, tags)
+func (b engineBackend) SetTaskTags(ctx context.Context, id task.TaskID, tags []task.TagName) (*task.Task, error) {
+	return b.eng.Tasks().SetTags(ctx, id, tags)
 }
-func (b engineBackend) AddTaskTags(ctx context.Context, gid task.GID, tags []task.TagName) (*task.Task, error) {
-	return b.eng.Tasks().AddTags(ctx, gid, tags)
+func (b engineBackend) AddTaskTags(ctx context.Context, id task.TaskID, tags []task.TagName) (*task.Task, error) {
+	return b.eng.Tasks().AddTags(ctx, id, tags)
 }
-func (b engineBackend) RemoveTaskTags(ctx context.Context, gid task.GID, tags []task.TagName) (*task.Task, error) {
-	return b.eng.Tasks().RemoveTags(ctx, gid, tags)
+func (b engineBackend) RemoveTaskTags(ctx context.Context, id task.TaskID, tags []task.TagName) (*task.Task, error) {
+	return b.eng.Tasks().RemoveTags(ctx, id, tags)
 }
 
 // Handler lock order: mu -> credMu (sessions and bans are leaf locks).
@@ -178,6 +182,7 @@ func (b engineBackend) RemoveTaskTags(ctx context.Context, gid task.GID, tags []
 //kakera:failclosed
 type Handler struct {
 	backend           qbBackend
+	globalConfig      compat.GlobalConfigBridge
 	torrentFetcher    compat.TorrentURLFetcher
 	diskSpaceFunc     compat.DiskSpaceFunc
 	btRuntimeInfoFunc compat.BTRuntimeInfoFunc
@@ -191,11 +196,10 @@ type Handler struct {
 	syncRID           atomic.Int64
 	initialized       bool
 
-	mu           sync.RWMutex
-	closed       bool
-	corsOrigin   string
-	cookiePath   string
-	altSpeedMode bool
+	mu         sync.RWMutex
+	closed     bool
+	corsOrigin string
+	cookiePath string
 
 	credMu       sync.RWMutex
 	creds        compat.Credentials
@@ -232,7 +236,7 @@ func newHandlerWithBackend(cfg Config, backend qbBackend) (*Handler, error) {
 		logger = slog.New(slog.DiscardHandler)
 	}
 	h := &Handler{
-		backend: backend, torrentFetcher: cfg.TorrentFetcher, diskSpaceFunc: cfg.DiskSpaceFunc, btRuntimeInfoFunc: cfg.BTRuntimeInfoFunc,
+		backend: backend, globalConfig: cfg.GlobalConfig, torrentFetcher: cfg.TorrentFetcher, diskSpaceFunc: cfg.DiskSpaceFunc, btRuntimeInfoFunc: cfg.BTRuntimeInfoFunc,
 		buildVersion: buildVer, clock: clock, logger: logger, maxBodyBytes: maxBody,
 		sessions:   newSessionStore(defaultSessionTTL, defaultMaxSessions, clock),
 		bans:       compat.NewIPBanTracker(0, 0, 0, clock),
@@ -248,18 +252,11 @@ func validateRuntimeParams(corsRaw, prefixRaw string) (string, string, error) {
 	if err != nil {
 		return "", "", fmt.Errorf("%w: %w", ErrInvalidConfig, err)
 	}
-	if prefixRaw == "" || prefixRaw == "/" {
-		return corsOrigin, "/", nil
+	cookiePath, err := routeprefix.CookiePath(prefixRaw)
+	if err != nil {
+		return "", "", fmt.Errorf("%w: %w", ErrInvalidConfig, err)
 	}
-	if strings.IndexFunc(prefixRaw, func(r rune) bool { return r <= 0x20 || r == 0x7f || strings.ContainsRune(";?#\\", r) }) >= 0 {
-		return "", "", fmt.Errorf("%w: PathPrefix contains forbidden characters", ErrInvalidConfig)
-	}
-	for seg := range strings.SplitSeq(strings.Trim(prefixRaw, "/"), "/") {
-		if seg == "" || seg == "." || seg == ".." {
-			return "", "", fmt.Errorf("%w: PathPrefix contains invalid path segment", ErrInvalidConfig)
-		}
-	}
-	return corsOrigin, compat.CookiePath(prefixRaw), nil
+	return corsOrigin, cookiePath, nil
 }
 
 func (h *Handler) IsValid() bool {
@@ -326,8 +323,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	compat.SetCORSHeaders(w, origin, "", "", "")
-	if r.URL.Path != "/api/v2/auth/login" && r.URL.Path != "/api/v2/auth/logout" && h.isAuthRequired() {
-		if c, err := r.Cookie("SID"); err != nil || !h.sessions.Validate(c.Value) {
+	if r.URL.Path != "/api/v2/auth/login" && r.URL.Path != "/api/v2/auth/logout" {
+		if _, err := h.resolveCallerAuth(r); err != nil {
 			writeText(w, http.StatusForbidden, "Forbidden")
 			return
 		}
@@ -358,13 +355,17 @@ func (h *Handler) buildMux() *http.ServeMux {
 	mux.HandleFunc("GET /api/v2/torrents/files", h.handleTorrentFiles)
 	mux.HandleFunc("GET /api/v2/torrents/pieceStates", h.handleTorrentPieceStates)
 	mux.HandleFunc("POST /api/v2/torrents/add", h.handleTorrentsAdd)
-	mux.HandleFunc("POST /api/v2/torrents/pause", h.batchActionHandler(true, func(ctx context.Context, t *task.Task) error { return h.backend.Pause(ctx, t.GID) }))
-	mux.HandleFunc("POST /api/v2/torrents/stop", h.batchActionHandler(true, func(ctx context.Context, t *task.Task) error { return h.backend.Pause(ctx, t.GID) }))
-	mux.HandleFunc("POST /api/v2/torrents/resume", h.batchActionHandler(true, func(ctx context.Context, t *task.Task) error { return h.backend.Unpause(ctx, t.GID) }))
-	mux.HandleFunc("POST /api/v2/torrents/start", h.batchActionHandler(true, func(ctx context.Context, t *task.Task) error { return h.backend.Unpause(ctx, t.GID) }))
+	mux.HandleFunc("POST /api/v2/torrents/pause", h.batchActionHandler(true, func(ctx context.Context, t *task.Task) error {
+		return h.backend.Pause(ctx, t.ID, engine.PauseOptions{})
+	}))
+	mux.HandleFunc("POST /api/v2/torrents/stop", h.batchActionHandler(true, func(ctx context.Context, t *task.Task) error {
+		return h.backend.Pause(ctx, t.ID, engine.PauseOptions{})
+	}))
+	mux.HandleFunc("POST /api/v2/torrents/resume", h.batchActionHandler(true, func(ctx context.Context, t *task.Task) error { return h.backend.Resume(ctx, t.ID) }))
+	mux.HandleFunc("POST /api/v2/torrents/start", h.batchActionHandler(true, func(ctx context.Context, t *task.Task) error { return h.backend.Resume(ctx, t.ID) }))
 	mux.HandleFunc("POST /api/v2/torrents/delete", h.handleTorrentsDelete)
-	mux.HandleFunc("POST /api/v2/torrents/recheck", h.batchActionHandler(false, func(ctx context.Context, t *task.Task) error { return h.backend.Recheck(ctx, t.GID) }))
-	mux.HandleFunc("POST /api/v2/torrents/reannounce", h.batchActionHandler(true, func(ctx context.Context, t *task.Task) error { return h.backend.Reannounce(ctx, t.GID) }))
+	mux.HandleFunc("POST /api/v2/torrents/recheck", h.batchActionHandler(false, func(ctx context.Context, t *task.Task) error { return h.backend.Recheck(ctx, t.ID) }))
+	mux.HandleFunc("POST /api/v2/torrents/reannounce", h.batchActionHandler(true, func(ctx context.Context, t *task.Task) error { return h.backend.Reannounce(ctx, t.ID) }))
 	mux.HandleFunc("POST /api/v2/torrents/filePrio", h.handleTorrentFilePrio)
 	mux.HandleFunc("POST /api/v2/torrents/setDownloadLimit", h.speedLimitHandler(false))
 	mux.HandleFunc("POST /api/v2/torrents/setUploadLimit", h.speedLimitHandler(true))
@@ -372,10 +373,10 @@ func (h *Handler) buildMux() *http.ServeMux {
 	mux.HandleFunc("POST /api/v2/torrents/toggleSequentialDownload", h.handleToggleSequentialDownload)
 	mux.HandleFunc("POST /api/v2/torrents/setForceStart", h.handleSetForceStart)
 	mux.HandleFunc("POST /api/v2/torrents/setAutoManagement", h.handleSetAutoManagement)
-	mux.HandleFunc("POST /api/v2/torrents/topPrio", h.queuePriorityHandler(0, engine.PositionSet, true))
-	mux.HandleFunc("POST /api/v2/torrents/bottomPrio", h.queuePriorityHandler(0, engine.PositionEnd, false))
-	mux.HandleFunc("POST /api/v2/torrents/increasePrio", h.queuePriorityHandler(-1, engine.PositionCur, false))
-	mux.HandleFunc("POST /api/v2/torrents/decreasePrio", h.queuePriorityHandler(1, engine.PositionCur, true))
+	mux.HandleFunc("POST /api/v2/torrents/topPrio", h.queuePriorityHandler(0, engine.QueueStart, true))
+	mux.HandleFunc("POST /api/v2/torrents/bottomPrio", h.queuePriorityHandler(0, engine.QueueEnd, false))
+	mux.HandleFunc("POST /api/v2/torrents/increasePrio", h.queuePriorityHandler(-1, engine.QueueCurrent, false))
+	mux.HandleFunc("POST /api/v2/torrents/decreasePrio", h.queuePriorityHandler(1, engine.QueueCurrent, true))
 	mux.HandleFunc("POST /api/v2/torrents/setLocation", h.handleSetLocation)
 	mux.HandleFunc("POST /api/v2/torrents/rename", h.handleRenameTorrent)
 	mux.HandleFunc("POST /api/v2/torrents/renameFile", h.handleRenamePath)
@@ -396,11 +397,21 @@ func (h *Handler) buildMux() *http.ServeMux {
 	return mux
 }
 
-func (h *Handler) isAuthRequired() bool {
+func (h *Handler) resolveCallerAuth(r *http.Request) (bool, error) {
 	h.credMu.RLock()
-	req := h.authRequired
+	authReq, creds := h.authRequired, h.creds
 	h.credMu.RUnlock()
-	return req
+	if !authReq {
+		return false, nil
+	}
+	if !creds.AuthRequired() {
+		return false, ErrForbidden
+	}
+	c, err := r.Cookie("SID")
+	if err != nil || !h.sessions.Validate(c.Value) {
+		return false, ErrForbidden
+	}
+	return true, nil
 }
 
 func (h *Handler) parseForm(w http.ResponseWriter, r *http.Request) error {

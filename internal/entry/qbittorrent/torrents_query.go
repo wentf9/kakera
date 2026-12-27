@@ -20,7 +20,7 @@ func (h *Handler) handleTorrentsInfo(w http.ResponseWriter, r *http.Request) {
 	var tasks []*task.Task
 	var err error
 	if rawHashes := strings.TrimSpace(q.Get("hashes")); rawHashes != "" {
-		tasks, err = compat.ResolveBTTasksByHashes(r.Context(), h.backend, []string{rawHashes})
+		tasks, err = compat.ResolveBTTasksByHashes(r.Context(), h.backend, rawHashes)
 	} else {
 		tasks, err = compat.ListBTTasks(r.Context(), h.backend)
 	}
@@ -28,7 +28,7 @@ func (h *Handler) handleTorrentsInfo(w http.ResponseWriter, r *http.Request) {
 		writeEngineError(w, err)
 		return
 	}
-	snap, err := h.backend.GetEffectiveGlobalOptions(r.Context())
+	snap, err := h.backend.GlobalOptions(r.Context())
 	if err != nil {
 		writeEngineError(w, err)
 		return
@@ -181,7 +181,7 @@ func (h *Handler) handleTorrentTrackers(w http.ResponseWriter, r *http.Request) 
 		writeEngineError(w, err)
 		return
 	}
-	live, err := h.backend.Trackers(r.Context(), t.GID)
+	live, err := h.backend.Trackers(r.Context(), t.ID)
 	if err != nil {
 		writeEngineError(w, err)
 		return
@@ -235,7 +235,7 @@ func (h *Handler) handleTorrentFiles(w http.ResponseWriter, r *http.Request) {
 		size := max(f.Length, 0)
 		pr := filePieceRange(offset, size, pieceLen, numPieces)
 		offset += size
-		idx := f.Index - 1
+		idx := f.Index
 		if idx < 0 {
 			idx = i
 		}
@@ -244,7 +244,11 @@ func (h *Handler) handleTorrentFiles(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 		}
-		prog := fileProgress(f, isSeed)
+		completed := f.CompletedLength
+		if i < len(t.Metrics.FileCompletedLengths) {
+			completed = max(completed, t.Metrics.FileCompletedLengths[i])
+		}
+		prog := fileProgress(f, completed, isSeed)
 		out = append(out, torrentFileDTO{
 			Index: idx, Name: f.RelPath.SlashPath(), Size: size, Progress: prog,
 			Priority: mapTaskFilePriority(f), IsSeed: isSeed, PieceRange: pr, Availability: prog,
@@ -279,7 +283,7 @@ func (h *Handler) resolveSingleTaskByHash(ctx context.Context, rawHash string) (
 	if hash == "" || strings.EqualFold(hash, "all") || strings.ContainsRune(hash, '|') {
 		return nil, fmt.Errorf("%w: valid hash parameter is required", ErrBadRequest)
 	}
-	matched, err := compat.ResolveBTTasksByHashes(ctx, h.backend, []string{hash})
+	matched, err := compat.ResolveBTTasksByHashes(ctx, h.backend, hash)
 	if err != nil {
 		return nil, err
 	}
@@ -305,14 +309,14 @@ func parseIndexesParam(raw string) (map[int]struct{}, error) {
 	return out, nil
 }
 
-func fileProgress(f task.TaskFile, isSeed bool) float64 {
+func fileProgress(f task.TaskFile, completed int64, isSeed bool) float64 {
 	if isSeed && f.Selected {
 		return 1.0
 	}
 	if f.Length <= 0 {
 		return 0.0
 	}
-	return min(max(float64(f.CompletedLength)/float64(f.Length), 0.0), 1.0)
+	return min(max(float64(completed)/float64(f.Length), 0.0), 1.0)
 }
 
 func filePieceRange(offset, size, pieceLen int64, numPieces int) [2]int {

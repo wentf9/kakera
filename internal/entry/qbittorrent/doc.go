@@ -6,6 +6,7 @@ import "errors"
 const (
 	QBVersion           = "v4.6.7"
 	WebAPIVersion       = "2.9.3"
+	DefaultPathPrefix   = "/compat/qbittorrent"
 	DefaultBuildVersion = "v0.1.0"
 	DefaultMaxBodyBytes = int64(36 << 20)
 )
