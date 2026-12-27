@@ -48,13 +48,13 @@ type rpcPayloadResult struct {
 	isSingleError bool
 }
 
-func (s *Server) handlePayload(ctx context.Context, payload []byte) []byte {
-	res := s.handlePayloadWithHooks(ctx, payload, nil)
-	s.firePostWriteHooks(res.hooks)
+func (h *Handler) handlePayload(ctx context.Context, payload []byte) []byte {
+	res := h.handlePayloadWithHooks(ctx, payload, nil)
+	h.firePostWriteHooks(res.hooks)
 	return res.body
 }
 
-func (s *Server) handlePayloadWithHooks(ctx context.Context, payload []byte, onAuthSuccess func()) rpcPayloadResult {
+func (h *Handler) handlePayloadWithHooks(ctx context.Context, payload []byte, onAuthSuccess func()) rpcPayloadResult {
 	hooks := &postWriteHooks{}
 	call := rpcCallContext{
 		hooks:         hooks,
@@ -74,9 +74,9 @@ func (s *Server) handlePayloadWithHooks(ctx context.Context, payload []byte, onA
 	}
 	switch trimmed[0] {
 	case '[':
-		return s.handleBatchPayload(ctx, trimmed, call)
+		return h.handleBatchPayload(ctx, trimmed, call)
 	case '{':
-		return s.handleSinglePayload(ctx, trimmed, call)
+		return h.handleSinglePayload(ctx, trimmed, call)
 	default:
 		code, msg := CodeParseError, "Parse error"
 		if jsontext.Value(trimmed).IsValid() {
@@ -94,7 +94,7 @@ func (s *Server) handlePayloadWithHooks(ctx context.Context, payload []byte, onA
 	}
 }
 
-func (s *Server) handleBatchPayload(ctx context.Context, trimmed []byte, call rpcCallContext) rpcPayloadResult {
+func (h *Handler) handleBatchPayload(ctx context.Context, trimmed []byte, call rpcCallContext) rpcPayloadResult {
 	var rawItems []jsontext.Value
 	if err := jsonv2.Unmarshal(trimmed, &rawItems); err != nil {
 		return rpcPayloadResult{
@@ -131,7 +131,7 @@ func (s *Server) handleBatchPayload(ctx context.Context, trimmed []byte, call rp
 	}
 	responses := make([]any, 0, len(rawItems))
 	for _, rawItem := range rawItems {
-		if respObj := s.executeSingleRaw(ctx, rawItem, call); respObj != nil {
+		if respObj := h.executeSingleRaw(ctx, rawItem, call); respObj != nil {
 			responses = append(responses, respObj)
 		}
 	}
@@ -144,7 +144,7 @@ func (s *Server) handleBatchPayload(ctx context.Context, trimmed []byte, call rp
 	}
 }
 
-func (s *Server) handleSinglePayload(ctx context.Context, trimmed []byte, call rpcCallContext) rpcPayloadResult {
+func (h *Handler) handleSinglePayload(ctx context.Context, trimmed []byte, call rpcCallContext) rpcPayloadResult {
 	if !jsontext.Value(trimmed).IsValid() {
 		return rpcPayloadResult{
 			body: marshalRPCPayload(rpcErrorResponse{
@@ -156,7 +156,7 @@ func (s *Server) handleSinglePayload(ctx context.Context, trimmed []byte, call r
 			isSingleError: true,
 		}
 	}
-	respObj := s.executeSingleRaw(ctx, jsontext.Value(trimmed), call)
+	respObj := h.executeSingleRaw(ctx, jsontext.Value(trimmed), call)
 	if respObj == nil {
 		return rpcPayloadResult{hooks: call.hooks}
 	}
@@ -168,7 +168,7 @@ func (s *Server) handleSinglePayload(ctx context.Context, trimmed []byte, call r
 	}
 }
 
-func (s *Server) executeSingleRaw(ctx context.Context, raw jsontext.Value, call rpcCallContext) any {
+func (h *Handler) executeSingleRaw(ctx context.Context, raw jsontext.Value, call rpcCallContext) any {
 	if raw.Kind() != '{' {
 		return rpcErrorResponse{
 			JSONRPC: jsonRPCVersion,
@@ -210,7 +210,7 @@ func (s *Server) executeSingleRaw(ctx context.Context, raw jsontext.Value, call 
 			Error:   *paramErr,
 		}
 	}
-	result, rpcErr := s.dispatchMethod(ctx, env.Method, params, call)
+	result, rpcErr := h.dispatchMethod(ctx, env.Method, params, call)
 	if isNotification {
 		return nil
 	}

@@ -173,7 +173,7 @@ func (c *wsClient) runWriter(ctx context.Context) {
 	}
 }
 
-func (s *Server) serveWSConn(ctx context.Context, client *wsClient) {
+func (h *Handler) serveWSConn(ctx context.Context, client *wsClient) {
 	defer func() {
 		client.stop()
 		if client.conn != nil {
@@ -188,13 +188,13 @@ func (s *Server) serveWSConn(ctx context.Context, client *wsClient) {
 		}); err != nil {
 			return err
 		}
-		s.runWSReader(cCtx, client)
+		h.runWSReader(cCtx, client)
 		client.stop()
 		return nil
 	})
 }
 
-func (s *Server) runWSReader(ctx context.Context, client *wsClient) {
+func (h *Handler) runWSReader(ctx context.Context, client *wsClient) {
 	for {
 		msgType, payload, err := client.conn.Read(ctx)
 		if err != nil {
@@ -203,67 +203,67 @@ func (s *Server) runWSReader(ctx context.Context, client *wsClient) {
 		if msgType != websocket.MessageText && msgType != websocket.MessageBinary {
 			continue
 		}
-		res := s.handlePayloadWithHooks(ctx, payload, client.markAuthed)
+		res := h.handlePayloadWithHooks(ctx, payload, client.markAuthed)
 		if len(res.body) > 0 {
 			if err := client.sendResponse(ctx, res.body); err != nil {
 				return
 			}
 		}
-		s.firePostWriteHooks(res.hooks)
+		h.firePostWriteHooks(res.hooks)
 	}
 }
 
-func (s *Server) ensureEventBroadcaster() {
-	s.eventSubMu.Lock()
-	defer s.eventSubMu.Unlock()
+func (h *Handler) ensureEventBroadcaster() {
+	h.eventSubMu.Lock()
+	defer h.eventSubMu.Unlock()
 
-	s.mu.Lock()
-	closed := s.closed
-	already := s.broadcasterStarted
-	s.mu.Unlock()
+	h.mu.Lock()
+	closed := h.closed
+	already := h.broadcasterStarted
+	h.mu.Unlock()
 	if closed || already {
 		return
 	}
 
-	sub, err := s.backend.SubscribeEvents(s.wsNursery.Context())
+	sub, err := h.backend.SubscribeEvents(h.wsNursery.Context())
 	if err != nil {
 		if !errors.Is(err, engine.ErrEngineClosed) && !errors.Is(err, context.Canceled) {
-			s.logger.Warn("aria2rpc event bus subscribe failed", slog.String("error", redact.Error(err)))
+			h.logger.Warn("aria2rpc event bus subscribe failed", slog.String("error", redact.Error(err)))
 		}
 		return
 	}
 	if sub == nil {
-		s.mu.Lock()
-		s.broadcasterStarted = true
-		s.mu.Unlock()
+		h.mu.Lock()
+		h.broadcasterStarted = true
+		h.mu.Unlock()
 		return
 	}
 
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
 		sub.Close()
 		return
 	}
-	s.eventSub = sub
-	s.broadcasterStarted = true
-	s.mu.Unlock()
+	h.eventSub = sub
+	h.broadcasterStarted = true
+	h.mu.Unlock()
 
-	if err := s.wsNursery.Go(func(ctx context.Context) error {
-		s.runEventBroadcaster(ctx, sub)
+	if err := h.wsNursery.Go(func(ctx context.Context) error {
+		h.runEventBroadcaster(ctx, sub)
 		return nil
 	}); err != nil {
-		s.mu.Lock()
-		if s.eventSub == sub {
-			s.eventSub = nil
-			s.broadcasterStarted = false
+		h.mu.Lock()
+		if h.eventSub == sub {
+			h.eventSub = nil
+			h.broadcasterStarted = false
 		}
-		s.mu.Unlock()
+		h.mu.Unlock()
 		sub.Close()
 	}
 }
 
-func (s *Server) runEventBroadcaster(ctx context.Context, sub *events.SystemSubscription) {
+func (h *Handler) runEventBroadcaster(ctx context.Context, sub *events.SystemSubscription) {
 	defer sub.Close()
 	for {
 		ev, ok, err := sub.Next(ctx)
@@ -271,7 +271,7 @@ func (s *Server) runEventBroadcaster(ctx context.Context, sub *events.SystemSubs
 			return
 		}
 		if dropped := sub.DrainDroppedDelta(); dropped > 0 {
-			s.logger.Debug("aria2rpc event bus dropped notifications", slog.Uint64("dropped", dropped))
+			h.logger.Debug("aria2rpc event bus dropped notifications", slog.Uint64("dropped", dropped))
 		}
 		methods, gidStr, matched := mapEventToNotifications(ev)
 		if !matched {
@@ -286,28 +286,28 @@ func (s *Server) runEventBroadcaster(ctx context.Context, sub *events.SystemSubs
 			if marshalErr != nil {
 				continue
 			}
-			s.broadcastNotification(payload)
+			h.broadcastNotification(payload)
 		}
 	}
 }
 
-func (s *Server) broadcastNotification(payload []byte) {
-	s.mu.Lock()
-	if s.closed || len(s.activeWS) == 0 {
-		s.mu.Unlock()
+func (h *Handler) broadcastNotification(payload []byte) {
+	h.mu.Lock()
+	if h.closed || len(h.activeWS) == 0 {
+		h.mu.Unlock()
 		return
 	}
-	clients := make([]*wsClient, 0, len(s.activeWS))
-	for c := range s.activeWS {
+	clients := make([]*wsClient, 0, len(h.activeWS))
+	for c := range h.activeWS {
 		if c.authed.Load() {
 			clients = append(clients, c)
 		}
 	}
-	s.mu.Unlock()
+	h.mu.Unlock()
 
 	for _, c := range clients {
 		if !c.tryEnqueueNotification(payload) {
-			s.logger.Debug("aria2rpc websocket notification dropped for slow client")
+			h.logger.Debug("aria2rpc websocket notification dropped for slow client")
 		}
 	}
 }
@@ -318,20 +318,20 @@ func mapEventToNotifications(ev events.Event) (methods []string, gid string, ok 
 	}
 	switch e := ev.(type) {
 	case *events.TaskStateChanged:
-		if !e.GID().IsValid() {
+		if !e.TaskID().IsValid() {
 			return nil, "", false
 		}
 		methods = mapStateTransitionToNotification(e)
 		if len(methods) == 0 {
 			return nil, "", false
 		}
-		return methods, e.GID().String(), true
+		return methods, e.TaskID().String(), true
 	case *events.TaskAdded,
 		*events.TaskProgressUpdated,
 		*events.TaskCompleted,
 		*events.TaskErrored,
 		*events.TaskRemoved,
-		*events.GlobalOptionsChanged,
+		*events.GlobalConfigChanged,
 		*events.GlobalStatUpdated:
 		return nil, "", false
 	default:
@@ -379,8 +379,8 @@ func mapStateTransitionToNotification(ev *events.TaskStateChanged) []string {
 	}
 }
 
-func (s *Server) wsAcceptOptionsForRequest(r *http.Request) (*websocket.AcceptOptions, error) {
-	origin := s.corsOrigin()
+func (h *Handler) wsAcceptOptionsForRequest(r *http.Request) (*websocket.AcceptOptions, error) {
+	origin := h.corsOrigin()
 	if origin == "" {
 		return nil, nil
 	}

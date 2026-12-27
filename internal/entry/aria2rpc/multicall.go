@@ -18,11 +18,11 @@ type multicallOuter struct {
 	outerAuthed bool
 }
 
-func (s *Server) handleSystemMulticall(ctx context.Context, params []jsontext.Value, call rpcCallContext) (any, *rpcError) {
+func (h *Handler) handleSystemMulticall(ctx context.Context, params []jsontext.Value, call rpcCallContext) (any, *rpcError) {
 	if call.inMulticall {
 		return nil, newRPCErr(CodeInvalidRequest, "nested system.multicall is not allowed")
 	}
-	outer, rpcErr := s.parseMulticallOuterParams(params, call.onAuthSuccess)
+	outer, rpcErr := h.parseMulticallOuterParams(params, call.onAuthSuccess)
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
@@ -44,12 +44,12 @@ func (s *Server) handleSystemMulticall(ctx context.Context, params []jsontext.Va
 	}
 	results := make([]any, len(rawCalls))
 	for i, rawCall := range rawCalls {
-		results[i] = s.executeMulticallEntry(ctx, rawCall, innerCall)
+		results[i] = h.executeMulticallEntry(ctx, rawCall, innerCall)
 	}
 	return results, nil
 }
 
-func (s *Server) parseMulticallOuterParams(params []jsontext.Value, onAuthSuccess func()) (multicallOuter, *rpcError) {
+func (h *Handler) parseMulticallOuterParams(params []jsontext.Value, onAuthSuccess func()) (multicallOuter, *rpcError) {
 	switch len(params) {
 	case 1:
 		return multicallOuter{callsRaw: params[0]}, nil
@@ -61,7 +61,7 @@ func (s *Server) parseMulticallOuterParams(params []jsontext.Value, onAuthSucces
 		if !isToken {
 			return multicallOuter{}, newRPCErr(CodeInvalidParams, "expected leading token parameter")
 		}
-		if hasSecret, matched := s.verifySecretWithHook(cand, onAuthSuccess); hasSecret {
+		if authReq, matched := h.verifySecretWithHook(cand, onAuthSuccess); authReq {
 			if !matched {
 				return multicallOuter{}, unauthorizedRPCErr()
 			}
@@ -73,7 +73,7 @@ func (s *Server) parseMulticallOuterParams(params []jsontext.Value, onAuthSucces
 	}
 }
 
-func (s *Server) executeMulticallEntry(ctx context.Context, rawCall jsontext.Value, call rpcCallContext) any {
+func (h *Handler) executeMulticallEntry(ctx context.Context, rawCall jsontext.Value, call rpcCallContext) any {
 	if rawCall.Kind() != '{' {
 		return rpcError{Code: CodeInvalidRequest, Message: "Invalid Request"}
 	}
@@ -85,14 +85,14 @@ func (s *Server) executeMulticallEntry(ctx context.Context, rawCall jsontext.Val
 	if paramErr != nil {
 		return *paramErr
 	}
-	res, callErr := s.dispatchMethod(ctx, entry.MethodName, entryParams, call)
+	res, callErr := h.dispatchMethod(ctx, entry.MethodName, entryParams, call)
 	if callErr != nil {
 		return *callErr
 	}
 	return []any{res}
 }
 
-func (s *Server) handleSystemListMethods(params []jsontext.Value) (any, *rpcError) {
+func (h *Handler) handleSystemListMethods(params []jsontext.Value) (any, *rpcError) {
 	if len(params) != 0 {
 		return nil, newRPCErr(CodeInvalidParams, "system.listMethods takes no parameters")
 	}
@@ -134,7 +134,7 @@ func (s *Server) handleSystemListMethods(params []jsontext.Value) (any, *rpcErro
 	}, nil
 }
 
-func (s *Server) handleSystemListNotifications(params []jsontext.Value) (any, *rpcError) {
+func (h *Handler) handleSystemListNotifications(params []jsontext.Value) (any, *rpcError) {
 	if len(params) != 0 {
 		return nil, newRPCErr(CodeInvalidParams, "system.listNotifications takes no parameters")
 	}

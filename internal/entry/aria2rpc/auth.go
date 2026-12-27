@@ -8,9 +8,12 @@ import (
 
 const tokenParamPrefix = "token:"
 
-func (s *Server) verifySecretCandidate(candidate string) error {
-	_, box := s.currentSecret()
-	if !box.EqualString(candidate) {
+func (h *Handler) verifySecretCandidate(candidate string) error {
+	authReq, creds := h.currentCreds()
+	if !authReq {
+		return nil
+	}
+	if !creds.AuthRequired() || !creds.VerifySecret(candidate) {
 		return ErrUnauthorized
 	}
 	return nil
@@ -31,33 +34,37 @@ func extractTokenParam(raw jsontext.Value) (candidate string, isToken bool, err 
 	return after, true, nil
 }
 
-func (s *Server) authorizeAria2Call(params []jsontext.Value, call rpcCallContext) ([]jsontext.Value, *rpcError) {
+func (h *Handler) authorizeAria2Call(params []jsontext.Value, call rpcCallContext) ([]jsontext.Value, bool, *rpcError) {
 	if len(params) > 0 {
 		cand, isToken, err := extractTokenParam(params[0])
 		if err != nil {
-			if hasSecret, _ := s.currentSecret(); !hasSecret {
-				return params, nil
+			if authReq, _ := h.currentCreds(); !authReq {
+				return params, false, nil
 			}
-			return nil, unauthorizedRPCErr()
+			return nil, false, unauthorizedRPCErr()
 		}
 		if isToken {
-			hasSecret, matched := s.verifySecretWithHook(cand, call.onAuthSuccess)
-			if !hasSecret {
-				return params, nil
+			authReq, matched := h.verifySecretWithHook(cand, call.onAuthSuccess)
+			if !authReq {
+				return params[1:], false, nil
 			}
 			if !matched {
-				return nil, unauthorizedRPCErr()
+				return nil, false, unauthorizedRPCErr()
 			}
-			return params[1:], nil
+			return params[1:], true, nil
 		}
 	}
-	if hasSecret, _ := s.currentSecret(); !hasSecret {
-		return params, nil
+	authReq, creds := h.currentCreds()
+	if !authReq {
+		return params, false, nil
+	}
+	if !creds.AuthRequired() {
+		return nil, false, unauthorizedRPCErr()
 	}
 	if call.outerAuthed {
-		return params, nil
+		return params, true, nil
 	}
-	return nil, unauthorizedRPCErr()
+	return nil, false, unauthorizedRPCErr()
 }
 
 func unauthorizedRPCErr() *rpcError {
