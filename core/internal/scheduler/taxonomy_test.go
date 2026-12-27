@@ -37,17 +37,12 @@ func makeSeededTask(
 	state task.TaskStateKind,
 	target pathalg.LocalDir,
 	cat algebraic.Option[task.CategoryName],
-	opts option.TaskOptionLayer,
+	opts option.TaskOptions,
 	now time.Time,
 ) *task.Task {
 	t.Helper()
-	gid, err := task.GIDFromTaskID(id)
-	if err != nil {
-		t.Fatalf("GIDFromTaskID(%d): %v", id, err)
-	}
 	return &task.Task{
 		ID:         id,
-		GID:        gid,
 		Protocol:   task.ProtocolHTTP,
 		State:      state,
 		QueueOrder: int64(id),
@@ -90,7 +85,7 @@ func TestScheduler_CategoryCRUDAndPathValidation(t *testing.T) {
 
 		movies := mustSchedCat(t, "movies/4k")
 		anime := mustSchedCat(t, "anime")
-		opts := option.CategoryOptionLayer{
+		opts := option.CategoryOptions{
 			Dir:              algebraic.Some("movies/4k"),
 			TempDir:          algebraic.Some("/ssd/tmp"),
 			MaxDownloadLimit: algebraic.Some(mustRate(t, 5<<20)),
@@ -104,7 +99,7 @@ func TestScheduler_CategoryCRUDAndPathValidation(t *testing.T) {
 		if _, err := sched.CreateCategory(ctx, movies, opts); !errors.Is(err, scheduler.ErrCategoryExists) {
 			t.Fatalf("duplicate CreateCategory = %v, want ErrCategoryExists", err)
 		}
-		if _, err := sched.CreateCategory(ctx, anime, option.CategoryOptionLayer{}); err != nil {
+		if _, err := sched.CreateCategory(ctx, anime, option.CategoryOptions{}); err != nil {
 			t.Fatalf("CreateCategory(anime): %v", err)
 		}
 
@@ -124,7 +119,7 @@ func assertCategoryReadUpdateDelete(t *testing.T, ctx context.Context, sched *sc
 		t.Fatalf("ListCategories = (%+v, %v)", listed, err)
 	}
 
-	updated, err := sched.UpdateCategory(ctx, movies, option.CategoryOptionLayer{Dir: algebraic.Some("/abs/movies")})
+	updated, err := sched.UpdateCategory(ctx, movies, option.CategoryOptions{Dir: algebraic.Some("/abs/movies")})
 	if err != nil || updated.Category.Options.Dir.OrElse("") != "/abs/movies" || updated.Category.Options.MaxDownloadLimit.IsSome() {
 		t.Fatalf("UpdateCategory(movies) = (%+v, %v)", updated, err)
 	}
@@ -143,27 +138,24 @@ func assertCategoryReadUpdateDelete(t *testing.T, ctx context.Context, sched *sc
 func assertCategoryValidationErrors(t *testing.T, ctx context.Context, sched *scheduler.Scheduler, existing task.CategoryName) {
 	t.Helper()
 	badName := mustSchedCat(t, "bad-cat")
-	if _, err := sched.CreateCategory(ctx, algebraic.Zero[task.CategoryName](), option.CategoryOptionLayer{}); !errors.Is(err, scheduler.ErrInvalidOption) {
+	if _, err := sched.CreateCategory(ctx, algebraic.Zero[task.CategoryName](), option.CategoryOptions{}); !errors.Is(err, scheduler.ErrInvalidOption) {
 		t.Fatalf("CreateCategory(zero name) = %v, want ErrInvalidOption", err)
 	}
-	if _, err := sched.CreateCategory(ctx, badName, option.CategoryOptionLayer{Out: algebraic.Some("x.bin")}); !errors.Is(err, scheduler.ErrInvalidOption) {
-		t.Fatalf("CreateCategory(task-only Out) = %v, want ErrInvalidOption", err)
-	}
-	if _, err := sched.CreateCategory(ctx, badName, option.CategoryOptionLayer{MaxConcurrentDownloads: algebraic.Some(2)}); !errors.Is(err, scheduler.ErrInvalidOption) {
-		t.Fatalf("CreateCategory(global-only) = %v, want ErrInvalidOption", err)
+	if _, err := sched.CreateCategory(ctx, badName, option.CategoryOptions{Split: algebraic.Some(0)}); !errors.Is(err, scheduler.ErrInvalidOption) {
+		t.Fatalf("CreateCategory(invalid Split) = %v, want ErrInvalidOption", err)
 	}
 	for _, badPath := range []string{"../escape", "movies/../etc", "/abs/../etc", "movies//4k", "movies/"} {
-		if _, err := sched.CreateCategory(ctx, badName, option.CategoryOptionLayer{Dir: algebraic.Some(badPath)}); !errors.Is(err, scheduler.ErrInvalidPath) {
+		if _, err := sched.CreateCategory(ctx, badName, option.CategoryOptions{Dir: algebraic.Some(badPath)}); !errors.Is(err, scheduler.ErrInvalidPath) {
 			t.Fatalf("CreateCategory(Dir=%q) = %v, want ErrInvalidPath", badPath, err)
 		}
-		if _, err := sched.UpdateCategory(ctx, existing, option.CategoryOptionLayer{TempDir: algebraic.Some(badPath)}); !errors.Is(err, scheduler.ErrInvalidPath) {
+		if _, err := sched.UpdateCategory(ctx, existing, option.CategoryOptions{TempDir: algebraic.Some(badPath)}); !errors.Is(err, scheduler.ErrInvalidPath) {
 			t.Fatalf("UpdateCategory(TempDir=%q) = %v, want ErrInvalidPath", badPath, err)
 		}
 	}
 	if _, err := sched.GetCategory(ctx, algebraic.Zero[task.CategoryName]()); !errors.Is(err, scheduler.ErrInvalidOption) {
 		t.Fatalf("GetCategory(zero) = %v, want ErrInvalidOption", err)
 	}
-	if _, err := sched.UpdateCategory(ctx, mustSchedCat(t, "missing"), option.CategoryOptionLayer{}); !errors.Is(err, scheduler.ErrNotFound) {
+	if _, err := sched.UpdateCategory(ctx, mustSchedCat(t, "missing"), option.CategoryOptions{}); !errors.Is(err, scheduler.ErrNotFound) {
 		t.Fatalf("UpdateCategory(missing) = %v, want ErrNotFound", err)
 	}
 }
@@ -179,12 +171,12 @@ func TestScheduler_BootstrapLoadsCategoriesAndOptionPrecedence(t *testing.T) {
 		repo := sim.NewSimTaskRepo()
 		defer func() { _ = repo.Close() }()
 		eng := newControlledEngine(task.ProtocolHTTP, fs, clk)
-		baseDir := mustDir(t, "/downloads", pathalg.LocalPathFlavorPOSIX)
+		baseDir := mustDir(t, "/env-base", pathalg.LocalPathFlavorPOSIX)
 
 		movies := mustSchedCat(t, "movies/4k")
 		if err := repo.CreateCategory(ctx, &task.Category{
 			Name: movies,
-			Options: option.CategoryOptionLayer{
+			Options: option.CategoryOptions{
 				Dir:              algebraic.Some("movies/4k"),
 				TempDir:          algebraic.Some("tmp/movies"),
 				MaxDownloadLimit: algebraic.Some(option.UnlimitedByteRate()),
@@ -196,8 +188,8 @@ func TestScheduler_BootstrapLoadsCategoriesAndOptionPrecedence(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		tk1 := makeSeededTask(t, 1, task.StatePaused, baseDir, algebraic.Some(movies), option.TaskOptionLayer{}, t0)
-		tk2 := makeSeededTask(t, 2, task.StatePaused, baseDir, algebraic.Some(movies), option.TaskOptionLayer{
+		tk1 := makeSeededTask(t, 1, task.StatePaused, baseDir, algebraic.Some(movies), option.TaskOptions{}, t0)
+		tk2 := makeSeededTask(t, 2, task.StatePaused, baseDir, algebraic.Some(movies), option.TaskOptions{
 			Dir: algebraic.Some("/explicit/task"),
 		}, t0)
 		if err := repo.CreateTask(ctx, tk1); err != nil {
@@ -207,6 +199,10 @@ func TestScheduler_BootstrapLoadsCategoriesAndOptionPrecedence(t *testing.T) {
 			t.Fatal(err)
 		}
 
+		globalOpts := option.DefaultGlobalOptions()
+		globalOpts.MaxDownloadLimit = mustRate(t, 2<<20)
+		globalOpts.SeedRatio = 2.0
+
 		sched := mustNewScheduler(t, scheduler.Config{
 			Repo:             repo,
 			FS:               fs,
@@ -214,18 +210,12 @@ func TestScheduler_BootstrapLoadsCategoriesAndOptionPrecedence(t *testing.T) {
 			Entropy:          sim.NewSeededRand(32),
 			Engines:          []ports.ProtocolEngine{eng},
 			DefaultTargetDir: baseDir,
-			StaticLayers: scheduler.StaticLayers{
-				EnvCLI: option.GlobalOptionLayer{
-					Dir:              algebraic.Some("/env-base"),
-					MaxDownloadLimit: algebraic.Some(mustRate(t, 2<<20)),
-					SeedRatio:        algebraic.Some(2.0),
-				},
-				DomainResolver: func([]string) option.TaskOptionLayer {
-					return option.TaskOptionLayer{
-						MaxDownloadLimit: algebraic.Some(mustRate(t, 4<<20)),
-						UserAgent:        algebraic.Some("domain-ua"),
-					}
-				},
+			GlobalOptions:    algebraic.Some(globalOpts),
+			DomainResolver: func([]string) option.DomainOptions {
+				return option.DomainOptions{
+					MaxDownloadLimit: algebraic.Some(mustRate(t, 4<<20)),
+					UserAgent:        algebraic.Some("domain-ua"),
+				}
 			},
 		})
 		defer func() { _ = sched.Shutdown(ctx) }()
@@ -239,7 +229,7 @@ func TestScheduler_BootstrapLoadsCategoriesAndOptionPrecedence(t *testing.T) {
 			t.Fatalf("GetCategory after Bootstrap = (%+v, %v), want TaskCount=2", sum, err)
 		}
 
-		eff1, err := sched.GetEffectiveOptions(ctx, tk1.GID)
+		eff1, err := sched.GetEffectiveOptions(ctx, tk1.ID)
 		if err != nil {
 			t.Fatalf("GetEffectiveOptions(tk1): %v", err)
 		}
@@ -251,7 +241,7 @@ func TestScheduler_BootstrapLoadsCategoriesAndOptionPrecedence(t *testing.T) {
 			t.Fatalf("tk1 effective options mismatch: %+v", eff1)
 		}
 
-		eff2, err := sched.GetEffectiveOptions(ctx, tk2.GID)
+		eff2, err := sched.GetEffectiveOptions(ctx, tk2.ID)
 		if err != nil {
 			t.Fatalf("GetEffectiveOptions(tk2): %v", err)
 		}
@@ -281,7 +271,7 @@ func TestScheduler_CategoryUpdateAndDeleteLivePropagation(t *testing.T) {
 		movies := mustSchedCat(t, "movies")
 		if err := repo.CreateCategory(ctx, &task.Category{
 			Name: movies,
-			Options: option.CategoryOptionLayer{
+			Options: option.CategoryOptions{
 				Dir:              algebraic.Some("movies"),
 				MaxDownloadLimit: algebraic.Some(mustRate(t, 2<<20)),
 			},
@@ -291,13 +281,13 @@ func TestScheduler_CategoryUpdateAndDeleteLivePropagation(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		tActive := makeSeededTask(t, 1, task.StatePending, origCatDir, algebraic.Some(movies), option.TaskOptionLayer{}, t0)
-		tIdleClean := makeSeededTask(t, 2, task.StatePaused, origCatDir, algebraic.Some(movies), option.TaskOptionLayer{}, t0)
-		tIdlePartial := makeSeededTask(t, 3, task.StatePaused, origCatDir, algebraic.Some(movies), option.TaskOptionLayer{}, t0)
+		tActive := makeSeededTask(t, 1, task.StatePending, origCatDir, algebraic.Some(movies), option.TaskOptions{}, t0)
+		tIdleClean := makeSeededTask(t, 2, task.StatePaused, origCatDir, algebraic.Some(movies), option.TaskOptions{}, t0)
+		tIdlePartial := makeSeededTask(t, 3, task.StatePaused, origCatDir, algebraic.Some(movies), option.TaskOptions{}, t0)
 		segs, _ := interval.New(interval.Range{Start: 0, End: 512})
 		tIdlePartial.Progress.CompletedLength = 512
 		tIdlePartial.Progress.Segments = segs
-		tIdleExplicit := makeSeededTask(t, 4, task.StatePaused, explicitDir, algebraic.Some(movies), option.TaskOptionLayer{
+		tIdleExplicit := makeSeededTask(t, 4, task.StatePaused, explicitDir, algebraic.Some(movies), option.TaskOptions{
 			Dir: algebraic.Some("/custom/task"),
 		}, t0)
 
@@ -307,6 +297,8 @@ func TestScheduler_CategoryUpdateAndDeleteLivePropagation(t *testing.T) {
 			}
 		}
 
+		globalOpts := option.DefaultGlobalOptions()
+		globalOpts.MaxDownloadLimit = mustRate(t, 1<<20)
 		sched := mustNewScheduler(t, scheduler.Config{
 			Repo:             repo,
 			FS:               fs,
@@ -314,9 +306,7 @@ func TestScheduler_CategoryUpdateAndDeleteLivePropagation(t *testing.T) {
 			Entropy:          sim.NewSeededRand(33),
 			Engines:          []ports.ProtocolEngine{eng},
 			DefaultTargetDir: baseDir,
-			StaticLayers: scheduler.StaticLayers{
-				YAML: option.GlobalOptionLayer{MaxDownloadLimit: algebraic.Some(mustRate(t, 1<<20))},
-			},
+			GlobalOptions:    algebraic.Some(globalOpts),
 		})
 		defer func() { _ = sched.Shutdown(ctx) }()
 
@@ -325,19 +315,19 @@ func TestScheduler_CategoryUpdateAndDeleteLivePropagation(t *testing.T) {
 		}
 		synctest.Wait()
 
-		sess := eng.sessionFor(tActive.GID)
+		sess := eng.sessionFor(tActive.ID)
 		if sess == nil {
 			t.Fatal("expected active session to start on Bootstrap")
 		}
 
-		if _, err := sched.UpdateCategory(ctx, movies, option.CategoryOptionLayer{
+		if _, err := sched.UpdateCategory(ctx, movies, option.CategoryOptions{
 			Dir:              algebraic.Some("cinema/uhd"),
 			MaxDownloadLimit: algebraic.Some(mustRate(t, 8<<20)),
 		}); err != nil {
 			t.Fatalf("UpdateCategory: %v", err)
 		}
-		assertPostUpdatePropagation(t, ctx, sched, sess, tActive.GID, tIdleClean.GID, tIdlePartial.GID, tIdleExplicit.GID)
-		assertFaultAndDeletePropagation(t, ctx, repo, sched, sess, movies, tIdleClean.GID, tIdlePartial.GID)
+		assertPostUpdatePropagation(t, ctx, sched, sess, tActive.ID, tIdleClean.ID, tIdlePartial.ID, tIdleExplicit.ID)
+		assertFaultAndDeletePropagation(t, ctx, repo, sched, sess, movies, tIdleClean.ID, tIdlePartial.ID)
 	})
 }
 
@@ -348,7 +338,7 @@ func assertFaultAndDeletePropagation(
 	sched *scheduler.Scheduler,
 	sess *controlledSession,
 	movies task.CategoryName,
-	cleanGID, partialGID task.GID,
+	cleanID, partialID task.TaskID,
 ) {
 	t.Helper()
 	repo.SetFaultHook(func(op sim.RepoOp) error {
@@ -357,14 +347,14 @@ func assertFaultAndDeletePropagation(
 		}
 		return nil
 	})
-	if _, err := sched.UpdateCategory(ctx, movies, option.CategoryOptionLayer{
+	if _, err := sched.UpdateCategory(ctx, movies, option.CategoryOptions{
 		Dir:              algebraic.Some("cinema/fail"),
 		MaxDownloadLimit: algebraic.Some(mustRate(t, 9<<20)),
 	}); err != nil {
 		t.Fatalf("UpdateCategory with UpdateTask fault: %v", err)
 	}
 	repo.SetFaultHook(nil)
-	cleanAfterFault, _ := sched.GetTask(ctx, cleanGID)
+	cleanAfterFault, _ := sched.GetTask(ctx, cleanID)
 	if cleanAfterFault.TargetDir.Raw() != "/downloads/cinema/uhd" {
 		t.Fatalf("idle clean TargetDir drifted on DB failure: got %q, want /downloads/cinema/uhd", cleanAfterFault.TargetDir.Raw())
 	}
@@ -377,13 +367,13 @@ func assertFaultAndDeletePropagation(
 	lastDL := sess.opts.MaxDownloadLimit.BytesPerSec()
 	sess.mu.Unlock()
 	if lastDL != 1<<20 {
-		t.Fatalf("active session limit after DeleteCategory = %d, want 1M YAML fallback", lastDL)
+		t.Fatalf("active session limit after DeleteCategory = %d, want 1M global fallback", lastDL)
 	}
-	cleanAfterDel, _ := sched.GetTask(ctx, cleanGID)
+	cleanAfterDel, _ := sched.GetTask(ctx, cleanID)
 	if cleanAfterDel.Category.IsSome() || cleanAfterDel.TargetDir.Raw() != "/downloads" {
 		t.Fatalf("idle clean after DeleteCategory = (cat=%v dir=%q), want (None, /downloads)", cleanAfterDel.Category, cleanAfterDel.TargetDir.Raw())
 	}
-	partialAfterDel, _ := sched.GetTask(ctx, partialGID)
+	partialAfterDel, _ := sched.GetTask(ctx, partialID)
 	if partialAfterDel.Category.IsSome() || partialAfterDel.TargetDir.Raw() != "/downloads/movies" {
 		t.Fatalf("idle partial after DeleteCategory = (cat=%v dir=%q), want (None, /downloads/movies)", partialAfterDel.Category, partialAfterDel.TargetDir.Raw())
 	}
@@ -394,7 +384,7 @@ func assertPostUpdatePropagation(
 	ctx context.Context,
 	sched *scheduler.Scheduler,
 	sess *controlledSession,
-	activeGID, cleanGID, partialGID, explicitGID task.GID,
+	activeID, cleanID, partialID, explicitID task.TaskID,
 ) {
 	t.Helper()
 	sess.mu.Lock()
@@ -405,19 +395,19 @@ func assertPostUpdatePropagation(
 		t.Fatalf("active session live update mismatch: updates=%d dl=%d, want >=1 and 8M", updateCount, gotDL)
 	}
 
-	gotActive, _ := sched.GetTask(ctx, activeGID)
+	gotActive, _ := sched.GetTask(ctx, activeID)
 	if gotActive.TargetDir.Raw() != "/downloads/movies" {
 		t.Fatalf("active task TargetDir must not move: got %q", gotActive.TargetDir.Raw())
 	}
-	gotClean, _ := sched.GetTask(ctx, cleanGID)
+	gotClean, _ := sched.GetTask(ctx, cleanID)
 	if gotClean.TargetDir.Raw() != "/downloads/cinema/uhd" {
 		t.Fatalf("idle clean task TargetDir = %q, want /downloads/cinema/uhd", gotClean.TargetDir.Raw())
 	}
-	gotPartial, _ := sched.GetTask(ctx, partialGID)
+	gotPartial, _ := sched.GetTask(ctx, partialID)
 	if gotPartial.TargetDir.Raw() != "/downloads/movies" {
 		t.Fatalf("idle partial task TargetDir must not move: got %q", gotPartial.TargetDir.Raw())
 	}
-	gotExplicit, _ := sched.GetTask(ctx, explicitGID)
+	gotExplicit, _ := sched.GetTask(ctx, explicitID)
 	if gotExplicit.TargetDir.Raw() != "/custom/task" {
 		t.Fatalf("idle explicit-dir task TargetDir must not move: got %q", gotExplicit.TargetDir.Raw())
 	}
@@ -426,7 +416,7 @@ func assertPostUpdatePropagation(
 type blockingPauseEngine struct {
 	*controlledEngine
 	mu       sync.Mutex
-	sessions map[task.GID]*blockingPauseSession
+	sessions map[task.TaskID]*blockingPauseSession
 }
 
 func (e *blockingPauseEngine) Start(ctx context.Context, t *task.Task, opts option.EffectiveTaskOptions, cb ports.SessionCallbacks) (ports.ProtocolSession, error) {
@@ -440,7 +430,7 @@ func (e *blockingPauseEngine) Start(ctx context.Context, t *task.Task, opts opti
 		pauseRelease:    make(chan struct{}),
 	}
 	e.mu.Lock()
-	e.sessions[t.GID] = wrapped
+	e.sessions[t.ID] = wrapped
 	e.mu.Unlock()
 	return wrapped, nil
 }
@@ -473,7 +463,7 @@ func TestScheduler_CategoryGuardsCompletedMultifileDrainingAndUpdateURIs(t *test
 		baseEng.holdStart = true
 		eng := &blockingPauseEngine{
 			controlledEngine: baseEng,
-			sessions:         make(map[task.GID]*blockingPauseSession),
+			sessions:         make(map[task.TaskID]*blockingPauseSession),
 		}
 		baseDir := mustDir(t, "/downloads", pathalg.LocalPathFlavorPOSIX)
 		origDir := mustDir(t, "/downloads/movies", pathalg.LocalPathFlavorPOSIX)
@@ -481,7 +471,7 @@ func TestScheduler_CategoryGuardsCompletedMultifileDrainingAndUpdateURIs(t *test
 		movies := mustSchedCat(t, "movies")
 		if err := repo.CreateCategory(ctx, &task.Category{
 			Name: movies,
-			Options: option.CategoryOptionLayer{
+			Options: option.CategoryOptions{
 				Dir:              algebraic.Some("movies"),
 				MaxDownloadLimit: algebraic.Some(mustRate(t, 6<<20)),
 			},
@@ -491,16 +481,16 @@ func TestScheduler_CategoryGuardsCompletedMultifileDrainingAndUpdateURIs(t *test
 			t.Fatal(err)
 		}
 
-		tActive := makeSeededTask(t, 1, task.StatePending, origDir, algebraic.Some(movies), option.TaskOptionLayer{}, t0)
-		tZeroDone := makeSeededTask(t, 2, task.StatePaused, origDir, algebraic.Some(movies), option.TaskOptionLayer{}, t0)
+		tActive := makeSeededTask(t, 1, task.StatePending, origDir, algebraic.Some(movies), option.TaskOptions{}, t0)
+		tZeroDone := makeSeededTask(t, 2, task.StatePaused, origDir, algebraic.Some(movies), option.TaskOptions{}, t0)
 		tZeroDone.Progress.TotalLength = 0
 		tZeroDone.CompletedAt = algebraic.Some(t0)
-		tMultiFile := makeSeededTask(t, 3, task.StatePaused, origDir, algebraic.Some(movies), option.TaskOptionLayer{}, t0)
+		tMultiFile := makeSeededTask(t, 3, task.StatePaused, origDir, algebraic.Some(movies), option.TaskOptions{}, t0)
 		tMultiFile.Files = []task.TaskFile{
-			{Index: 1, RelPath: mustDest(t, "a.bin", pathalg.LocalPathFlavorPOSIX), Length: 1024, CompletedLength: 0, Selected: false},
-			{Index: 2, RelPath: mustDest(t, "b.bin", pathalg.LocalPathFlavorPOSIX), Length: 1024, CompletedLength: 256, Selected: true},
+			{Index: 0, RelPath: mustDest(t, "a.bin", pathalg.LocalPathFlavorPOSIX), Length: 1024, CompletedLength: 0, Selected: false},
+			{Index: 1, RelPath: mustDest(t, "b.bin", pathalg.LocalPathFlavorPOSIX), Length: 1024, CompletedLength: 256, Selected: true},
 		}
-		tBitfield := makeSeededTask(t, 4, task.StatePaused, origDir, algebraic.Some(movies), option.TaskOptionLayer{}, t0)
+		tBitfield := makeSeededTask(t, 4, task.StatePaused, origDir, algebraic.Some(movies), option.TaskOptions{}, t0)
 		tBitfield.Progress.PieceLength = 1024
 		tBitfield.Progress.NumPieces = 4
 		tBitfield.Progress.Bitfield = []byte{0x40}
@@ -511,6 +501,8 @@ func TestScheduler_CategoryGuardsCompletedMultifileDrainingAndUpdateURIs(t *test
 			}
 		}
 
+		globalOpts := option.DefaultGlobalOptions()
+		globalOpts.MaxDownloadLimit = mustRate(t, 1<<20)
 		sched := mustNewScheduler(t, scheduler.Config{
 			Repo:             repo,
 			FS:               fs,
@@ -518,9 +510,7 @@ func TestScheduler_CategoryGuardsCompletedMultifileDrainingAndUpdateURIs(t *test
 			Entropy:          sim.NewSeededRand(34),
 			Engines:          []ports.ProtocolEngine{eng},
 			DefaultTargetDir: baseDir,
-			StaticLayers: scheduler.StaticLayers{
-				YAML: option.GlobalOptionLayer{MaxDownloadLimit: algebraic.Some(mustRate(t, 1<<20))},
-			},
+			GlobalOptions:    algebraic.Some(globalOpts),
 		})
 		defer func() { _ = sched.Shutdown(ctx) }()
 
@@ -529,10 +519,10 @@ func TestScheduler_CategoryGuardsCompletedMultifileDrainingAndUpdateURIs(t *test
 		}
 		synctest.Wait()
 
-		if err := sched.UpdateURIs(ctx, tActive.GID, []string{"https://mirror.example.com/sample.bin"}); err != nil {
+		if err := sched.UpdateURIs(ctx, tActive.ID, []string{"https://mirror.example.com/sample.bin"}); err != nil {
 			t.Fatalf("UpdateURIs: %v", err)
 		}
-		ctrlSess := baseEng.sessionFor(tActive.GID)
+		ctrlSess := baseEng.sessionFor(tActive.ID)
 		ctrlSess.mu.Lock()
 		gotAfterURI := ctrlSess.opts.MaxDownloadLimit.BytesPerSec()
 		ctrlSess.mu.Unlock()
@@ -540,7 +530,7 @@ func TestScheduler_CategoryGuardsCompletedMultifileDrainingAndUpdateURIs(t *test
 			t.Fatalf("UpdateURIs clobbered category limit: got %d, want 6M", gotAfterURI)
 		}
 
-		assertDrainingAndEdgeGuardsOnCategoryUpdate(t, ctx, sched, eng, movies, tActive.GID, tZeroDone.GID, tMultiFile.GID, tBitfield.GID)
+		assertDrainingAndEdgeGuardsOnCategoryUpdate(t, ctx, sched, eng, movies, tActive.ID, tZeroDone.ID, tMultiFile.ID, tBitfield.ID)
 	})
 }
 
@@ -550,11 +540,11 @@ func assertDrainingAndEdgeGuardsOnCategoryUpdate(
 	sched *scheduler.Scheduler,
 	eng *blockingPauseEngine,
 	movies task.CategoryName,
-	activeGID, zeroDoneGID, multiFileGID, bitfieldGID task.GID,
+	activeID, zeroDoneID, multiFileID, bitfieldID task.TaskID,
 ) {
 	t.Helper()
 	eng.mu.Lock()
-	wrapSess := eng.sessions[activeGID]
+	wrapSess := eng.sessions[activeID]
 	eng.mu.Unlock()
 
 	nursery, err := conc.NewNursery(ctx)
@@ -562,14 +552,14 @@ func assertDrainingAndEdgeGuardsOnCategoryUpdate(
 		t.Fatal(err)
 	}
 	if err := nursery.Go(func(pCtx context.Context) error {
-		return sched.Pause(pCtx, activeGID, false)
+		return sched.Pause(pCtx, activeID, false)
 	}); err != nil {
 		t.Fatal(err)
 	}
 	<-wrapSess.pauseEntered
 	synctest.Wait()
 
-	if _, err := sched.UpdateCategory(ctx, movies, option.CategoryOptionLayer{
+	if _, err := sched.UpdateCategory(ctx, movies, option.CategoryOptions{
 		Dir:              algebraic.Some("relocated"),
 		MaxDownloadLimit: algebraic.Some(mustRate(t, 7<<20)),
 	}); err != nil {
@@ -577,14 +567,14 @@ func assertDrainingAndEdgeGuardsOnCategoryUpdate(
 	}
 	for _, tc := range []struct {
 		label string
-		gid   task.GID
+		id    task.TaskID
 	}{
-		{"draining_paused", activeGID},
-		{"zero_byte_completed_at", zeroDoneGID},
-		{"multifile_file1_progress", multiFileGID},
-		{"bitfield_progress", bitfieldGID},
+		{"draining_paused", activeID},
+		{"zero_byte_completed_at", zeroDoneID},
+		{"multifile_file1_progress", multiFileID},
+		{"bitfield_progress", bitfieldID},
 	} {
-		got, err := sched.GetTask(ctx, tc.gid)
+		got, err := sched.GetTask(ctx, tc.id)
 		if err != nil {
 			t.Fatalf("GetTask(%s): %v", tc.label, err)
 		}
@@ -608,22 +598,31 @@ func mustSchedTag(t *testing.T, raw string) task.TagName {
 	return name
 }
 
-func fullCategoryOptionLayer(t *testing.T) option.CategoryOptionLayer {
+func mustProxyOverride(t *testing.T, raw string) option.ProxyOverride {
 	t.Helper()
-	return option.CategoryOptionLayer{
+	po, err := option.ParseProxyOverride(raw)
+	if err != nil {
+		t.Fatalf("ParseProxyOverride(%q): %v", raw, err)
+	}
+	return po
+}
+
+func fullCategoryOptions(t *testing.T) option.CategoryOptions {
+	t.Helper()
+	return option.CategoryOptions{
 		Dir:                    algebraic.Some("movies/4k"),
 		TempDir:                algebraic.Some("/ssd/tmp"),
+		ProxyOverride:          algebraic.Some(mustProxyOverride(t, "socks5://127.0.0.1:1080")),
 		MaxConnectionPerServer: algebraic.Some(8),
 		Split:                  algebraic.Some(8),
 		MinSplitSize:           algebraic.Some(mustByteSize(t, 4<<20)),
 		MaxDownloadLimit:       algebraic.Some(mustRate(t, 5<<20)),
 		MaxUploadLimit:         algebraic.Some(mustRate(t, 2<<20)),
 		Header:                 algebraic.Some([]string{"X-Cat: 1"}),
-		AllProxy:               algebraic.Some("socks5://127.0.0.1:1080"),
 		UserAgent:              algebraic.Some("cat-agent"),
 		Referer:                algebraic.Some("https://cat.example/"),
 		SeedRatio:              algebraic.Some(1.5),
-		SeedTime:               algebraic.Some(algebraic.FromStdDuration(time.Hour)),
+		SeedTime:               algebraic.Some(mustSeedTimeDur(t, time.Hour)),
 		MaxTries:               algebraic.Some(3),
 		RetryWait:              algebraic.Some(algebraic.FromStdDuration(2 * time.Second)),
 		Timeout:                algebraic.Some(algebraic.FromStdDuration(30 * time.Second)),
@@ -634,7 +633,6 @@ func fullCategoryOptionLayer(t *testing.T) option.CategoryOptionLayer {
 		Continue:               algebraic.Some(false),
 		CheckCertificate:       algebraic.Some(false),
 		SequentialDownload:     algebraic.Some(true),
-		LegacyPassthrough:      map[string]string{"enable-mmap": "true", "disk-cache": "16M"},
 	}
 }
 
@@ -653,11 +651,11 @@ func TestScheduler_PatchCategoryAll23KeysValidationAndPropagation(t *testing.T) 
 		moviesDir := mustDir(t, "/downloads/movies/4k", pathalg.LocalPathFlavorPOSIX)
 
 		movies := mustSchedCat(t, "movies")
-		fullOpts := fullCategoryOptionLayer(t)
+		fullOpts := fullCategoryOptions(t)
 		if err := repo.CreateCategory(ctx, &task.Category{Name: movies, Options: fullOpts, CreatedAt: t0, UpdatedAt: t0}); err != nil {
 			t.Fatal(err)
 		}
-		idleTask := makeSeededTask(t, 10, task.StatePaused, moviesDir, algebraic.Some(movies), option.TaskOptionLayer{}, t0)
+		idleTask := makeSeededTask(t, 10, task.StatePaused, moviesDir, algebraic.Some(movies), option.TaskOptions{}, t0)
 		if err := repo.CreateTask(ctx, idleTask); err != nil {
 			t.Fatal(err)
 		}
@@ -677,39 +675,56 @@ func TestScheduler_PatchCategoryAll23KeysValidationAndPropagation(t *testing.T) 
 
 		assertPatchCategoryValidationErrors(t, ctx, sched, movies)
 
-		patched, err := sched.PatchCategory(ctx, movies, scheduler.CategoryOptionPatch{
-			Layer: option.CategoryOptionLayer{
-				Dir:               algebraic.Some("cinema"),
-				LegacyPassthrough: map[string]string{"file-allocation": "none"},
-			},
-			ClearKeys: []string{option.KeyTempDir, "enable-mmap"},
+		patched, err := sched.PatchCategory(ctx, movies, option.CategoryOptionsPatch{
+			Dir:     algebraic.SetPatch("cinema"),
+			TempDir: algebraic.ClearPatch[string](),
 		})
 		if err != nil {
 			t.Fatalf("PatchCategory(partial): %v", err)
 		}
 		if patched.Category.Options.Dir.OrElse("") != "cinema" ||
 			patched.Category.Options.TempDir.IsSome() ||
-			patched.Category.Options.UserAgent.OrElse("") != "cat-agent" ||
-			patched.Category.Options.LegacyPassthrough["enable-mmap"] != "" ||
-			patched.Category.Options.LegacyPassthrough["disk-cache"] != "16M" ||
-			patched.Category.Options.LegacyPassthrough["file-allocation"] != "none" {
+			patched.Category.Options.UserAgent.OrElse("") != "cat-agent" {
 			t.Fatalf("PatchCategory(partial) result mismatch: %+v", patched.Category.Options)
 		}
-		gotIdle, _ := sched.GetTask(ctx, idleTask.GID)
+		gotIdle, _ := sched.GetTask(ctx, idleTask.ID)
 		if gotIdle.TargetDir.Raw() != "/downloads/cinema" || gotIdle.TempDir.IsSome() {
 			t.Fatalf("idle task after PatchCategory = (dir=%q tmp=%v), want (/downloads/cinema, None)", gotIdle.TargetDir.Raw(), gotIdle.TempDir)
 		}
 
-		clearAll := append(option.CategoryScopeKeys(), "disk-cache", "file-allocation")
-		emptied, err := sched.PatchCategory(ctx, movies, scheduler.CategoryOptionPatch{ClearKeys: clearAll})
+		clearAll := option.CategoryOptionsPatch{
+			Dir:                    algebraic.ClearPatch[string](),
+			TempDir:                algebraic.ClearPatch[string](),
+			ProxyOverride:          algebraic.ClearPatch[option.ProxyOverride](),
+			MaxConnectionPerServer: algebraic.ClearPatch[int](),
+			Split:                  algebraic.ClearPatch[int](),
+			MinSplitSize:           algebraic.ClearPatch[option.ByteSize](),
+			MaxDownloadLimit:       algebraic.ClearPatch[option.ByteRate](),
+			MaxUploadLimit:         algebraic.ClearPatch[option.ByteRate](),
+			Header:                 algebraic.ClearPatch[[]string](),
+			UserAgent:              algebraic.ClearPatch[string](),
+			Referer:                algebraic.ClearPatch[string](),
+			SeedRatio:              algebraic.ClearPatch[float64](),
+			SeedTime:               algebraic.ClearPatch[option.SeedTime](),
+			MaxTries:               algebraic.ClearPatch[int](),
+			RetryWait:              algebraic.ClearPatch[algebraic.Duration](),
+			Timeout:                algebraic.ClearPatch[algebraic.Duration](),
+			ConnectTimeout:         algebraic.ClearPatch[algebraic.Duration](),
+			LowestSpeedLimit:       algebraic.ClearPatch[option.ByteRate](),
+			AutoFileRenaming:       algebraic.ClearPatch[bool](),
+			AllowOverwrite:         algebraic.ClearPatch[bool](),
+			Continue:               algebraic.ClearPatch[bool](),
+			CheckCertificate:       algebraic.ClearPatch[bool](),
+			SequentialDownload:     algebraic.ClearPatch[bool](),
+		}
+		emptied, err := sched.PatchCategory(ctx, movies, clearAll)
 		if err != nil {
 			t.Fatalf("PatchCategory(clear all 23): %v", err)
 		}
 		if !emptied.Category.Options.IsEmpty() {
-			t.Fatalf("expected empty layer after clearing all keys, remaining SetKeys=%v pass=%v",
-				emptied.Category.Options.SetKeys(), emptied.Category.Options.LegacyPassthrough)
+			t.Fatalf("expected empty layer after clearing all 23 keys, remaining=%+v", emptied.Category.Options)
 		}
-		reverted, _ := sched.GetTask(ctx, idleTask.GID)
+		reverted, _ := sched.GetTask(ctx, idleTask.ID)
 		if reverted.TargetDir.Raw() != "/downloads" {
 			t.Fatalf("idle task after clearing Dir = %q, want /downloads", reverted.TargetDir.Raw())
 		}
@@ -720,41 +735,27 @@ func assertPatchCategoryValidationErrors(t *testing.T, ctx context.Context, sche
 	t.Helper()
 	badPatches := []struct {
 		name  string
-		patch scheduler.CategoryOptionPatch
+		patch option.CategoryOptionsPatch
 	}{
-		{"empty_clear_key", scheduler.CategoryOptionPatch{ClearKeys: []string{""}}},
-		{"task_only_clear_out", scheduler.CategoryOptionPatch{ClearKeys: []string{option.KeyOut}}},
-		{"task_only_clear_checksum", scheduler.CategoryOptionPatch{ClearKeys: []string{option.KeyChecksum}}},
-		{"task_only_clear_select", scheduler.CategoryOptionPatch{ClearKeys: []string{option.KeySelectFile}}},
-		{"global_only_clear_dl", scheduler.CategoryOptionPatch{ClearKeys: []string{option.KeyMaxOverallDownloadLimit}}},
-		{"global_only_clear_ul", scheduler.CategoryOptionPatch{ClearKeys: []string{option.KeyMaxOverallUploadLimit}}},
-		{"global_only_clear_conc", scheduler.CategoryOptionPatch{ClearKeys: []string{option.KeyMaxConcurrentDownloads}}},
-		{"readonly_runtime_clear", scheduler.CategoryOptionPatch{ClearKeys: []string{"listen-port"}}},
-		{"forbidden_secret_clear", scheduler.CategoryOptionPatch{ClearKeys: []string{"rpc-secret"}}},
-		{"malformed_passthrough_clear", scheduler.CategoryOptionPatch{ClearKeys: []string{"Bad_Key"}}},
-		{"contradictory_first_class", scheduler.CategoryOptionPatch{
-			Layer:     option.CategoryOptionLayer{Dir: algebraic.Some("x")},
-			ClearKeys: []string{option.KeyDir},
-		}},
-		{"contradictory_passthrough", scheduler.CategoryOptionPatch{
-			Layer:     option.CategoryOptionLayer{LegacyPassthrough: map[string]string{"enable-mmap": "false"}},
-			ClearKeys: []string{"enable-mmap"},
-		}},
+		{"invalid_split", option.CategoryOptionsPatch{Split: algebraic.SetPatch(0)}},
+		{"negative_max_tries", option.CategoryOptionsPatch{MaxTries: algebraic.SetPatch(-1)}},
+		{"invalid_seed_time", option.CategoryOptionsPatch{SeedTime: algebraic.SetPatch(algebraic.Zero[option.SeedTime]())}},
+		{"invalid_proxy_override", option.CategoryOptionsPatch{ProxyOverride: algebraic.SetPatch(algebraic.Zero[option.ProxyOverride]())}},
 	}
 	for _, tc := range badPatches {
 		if _, err := sched.PatchCategory(ctx, movies, tc.patch); !errors.Is(err, scheduler.ErrInvalidOption) {
 			t.Fatalf("PatchCategory(%s) = %v, want ErrInvalidOption", tc.name, err)
 		}
 	}
-	if _, err := sched.PatchCategory(ctx, movies, scheduler.CategoryOptionPatch{
-		Layer: option.CategoryOptionLayer{Dir: algebraic.Some("../escape")},
+	if _, err := sched.PatchCategory(ctx, movies, option.CategoryOptionsPatch{
+		Dir: algebraic.SetPatch("../escape"),
 	}); !errors.Is(err, scheduler.ErrInvalidPath) {
 		t.Fatalf("PatchCategory(traversal Dir) = %v, want ErrInvalidPath", err)
 	}
-	if _, err := sched.PatchCategory(ctx, mustSchedCat(t, "missing"), scheduler.CategoryOptionPatch{}); !errors.Is(err, scheduler.ErrNotFound) {
+	if _, err := sched.PatchCategory(ctx, mustSchedCat(t, "missing"), option.CategoryOptionsPatch{}); !errors.Is(err, scheduler.ErrNotFound) {
 		t.Fatalf("PatchCategory(missing) = %v, want ErrNotFound", err)
 	}
-	if _, err := sched.PatchCategory(ctx, algebraic.Zero[task.CategoryName](), scheduler.CategoryOptionPatch{}); !errors.Is(err, scheduler.ErrInvalidOption) {
+	if _, err := sched.PatchCategory(ctx, algebraic.Zero[task.CategoryName](), option.CategoryOptionsPatch{}); !errors.Is(err, scheduler.ErrInvalidOption) {
 		t.Fatalf("PatchCategory(zero name) = %v, want ErrInvalidOption", err)
 	}
 }
@@ -776,9 +777,9 @@ func TestScheduler_GlobalTagsCreateListDeleteAndClosedErrors(t *testing.T) {
 		tagPT := mustSchedTag(t, "pt")
 		tagHDR := mustSchedTag(t, "hdr")
 
-		tk1 := makeSeededTask(t, 21, task.StatePaused, baseDir, algebraic.None[task.CategoryName](), option.TaskOptionLayer{}, t0)
+		tk1 := makeSeededTask(t, 21, task.StatePaused, baseDir, algebraic.None[task.CategoryName](), option.TaskOptions{}, t0)
 		tk1.Tags = []task.TagName{tag4k, tagPT}
-		tk2 := makeSeededTask(t, 22, task.StatePaused, baseDir, algebraic.None[task.CategoryName](), option.TaskOptionLayer{}, t0)
+		tk2 := makeSeededTask(t, 22, task.StatePaused, baseDir, algebraic.None[task.CategoryName](), option.TaskOptions{}, t0)
 		tk2.Tags = []task.TagName{tag4k}
 		for _, tk := range []*task.Task{tk1, tk2} {
 			if err := repo.CreateTask(ctx, tk); err != nil {
@@ -817,7 +818,7 @@ func TestScheduler_GlobalTagsCreateListDeleteAndClosedErrors(t *testing.T) {
 			t.Fatalf("ListTags = (%+v, %v)", all, err)
 		}
 
-		assertDeleteTagAndClosedScheduler(t, ctx, sched, tk1.GID, tk2.GID, tag4k, tagPT, tagHDR)
+		assertDeleteTagAndClosedScheduler(t, ctx, sched, tk1.ID, tk2.ID, tag4k, tagPT, tagHDR)
 	})
 }
 
@@ -825,7 +826,7 @@ func assertDeleteTagAndClosedScheduler(
 	t *testing.T,
 	ctx context.Context,
 	sched *scheduler.Scheduler,
-	gid1, gid2 task.GID,
+	id1, id2 task.TaskID,
 	tag4k, tagPT, tagHDR task.TagName,
 ) {
 	t.Helper()
@@ -833,8 +834,8 @@ func assertDeleteTagAndClosedScheduler(
 	if err != nil || affected != 2 {
 		t.Fatalf("DeleteTag(4k) = (%d, %v), want (2, nil)", affected, err)
 	}
-	got1, _ := sched.GetTask(ctx, gid1)
-	got2, _ := sched.GetTask(ctx, gid2)
+	got1, _ := sched.GetTask(ctx, id1)
+	got2, _ := sched.GetTask(ctx, id2)
 	if !slices.Equal(got1.Tags, []task.TagName{tagPT}) || len(got2.Tags) != 0 {
 		t.Fatalf("in-memory tags after DeleteTag(4k): tk1=%v tk2=%v", got1.Tags, got2.Tags)
 	}
@@ -848,7 +849,7 @@ func assertDeleteTagAndClosedScheduler(
 	if err := sched.Shutdown(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sched.PatchCategory(ctx, mustSchedCat(t, "movies"), scheduler.CategoryOptionPatch{}); !errors.Is(err, scheduler.ErrSchedulerClosed) {
+	if _, err := sched.PatchCategory(ctx, mustSchedCat(t, "movies"), option.CategoryOptionsPatch{}); !errors.Is(err, scheduler.ErrSchedulerClosed) {
 		t.Fatalf("PatchCategory(closed) = %v", err)
 	}
 	if _, err := sched.CreateTags(ctx, []task.TagName{tagHDR}); !errors.Is(err, scheduler.ErrSchedulerClosed) {

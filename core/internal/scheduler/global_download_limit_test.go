@@ -52,13 +52,14 @@ func TestScheduler_AttachesSharedGlobalDownloadLimiterToExtraEngines(t *testing.
 	eng := &downloadLimiterAwareTestEngine{
 		controlledEngine: newControlledEngine(task.ProtocolBitTorrent, fs, clk),
 	}
+	targetDir := mustDir(t, "/dl", pathalg.LocalPathFlavorPOSIX)
 	sched, err := scheduler.New(scheduler.Config{
 		Repo:             repo,
 		FS:               fs,
 		Clock:            clk,
 		Entropy:          sim.NewSeededRand(42),
 		Engines:          []ports.ProtocolEngine{eng},
-		DefaultTargetDir: mustDir(t, "/dl", pathalg.LocalPathFlavorPOSIX),
+		DefaultTargetDir: targetDir,
 	})
 	if err != nil {
 		t.Fatalf("scheduler.New: %v", err)
@@ -74,13 +75,23 @@ func TestScheduler_AttachesSharedGlobalDownloadLimiterToExtraEngines(t *testing.
 		t.Fatal("attached engine limiter must be the exact same shared Scheduler.GlobalLimiter instance")
 	}
 
-	if err := sched.ChangeGlobalOption(ctx, option.GlobalOptionLayer{
-		MaxOverallDownloadLimit: algebraic.Some(mustRate(t, 64<<10)),
+	nextGlobal := option.DefaultGlobalOptions()
+	nextGlobal.MaxOverallDownloadLimit = mustRate(t, 64<<10)
+	if err := sched.ApplyGlobalOptions(ctx, scheduler.GlobalRuntimeSnapshot{
+		Options:          nextGlobal,
+		DefaultTargetDir: targetDir,
+		DuplicatePolicy:  scheduler.DuplicateReject,
 	}); err != nil {
-		t.Fatalf("ChangeGlobalOption: %v", err)
+		t.Fatalf("ApplyGlobalOptions: %v", err)
 	}
 	if got := sched.GlobalLimiter().Limit(); got != 64<<10 {
 		t.Fatalf("GlobalLimiter().Limit() = %d, want %d", got, 64<<10)
+	}
+	if err := sched.SetDynamicDownloadLimit(ctx, algebraic.Some(mustRate(t, 32<<10))); err != nil {
+		t.Fatalf("SetDynamicDownloadLimit: %v", err)
+	}
+	if got := sched.GlobalLimiter().Limit(); got != 32<<10 {
+		t.Fatalf("GlobalLimiter().Limit() after dynamic override = %d, want %d", got, 32<<10)
 	}
 	if err := lim.WaitN(ctx, 1024); err != nil {
 		t.Fatalf("attached limiter WaitN(1024): %v", err)
@@ -140,7 +151,7 @@ func TestScheduler_SeedingStateClampsDownloadSpeedToZero(t *testing.T) {
 
 	added, err := sched.AddTorrent(ctx, scheduler.AddTorrentRequest{
 		MetaBlob: metaBlob,
-		Options:  option.TaskOptionLayer{SeedRatio: algebraic.Some(0.0)},
+		Options:  option.TaskOptions{SeedRatio: algebraic.Some(0.0)},
 	})
 	if err != nil {
 		t.Fatalf("AddTorrent: %v", err)
@@ -159,12 +170,10 @@ func TestScheduler_SeedingStateClampsDownloadSpeedToZero(t *testing.T) {
 		t.Fatalf("WithSuffix: %v", err)
 	}
 	writeDurableFile(t, fs, added.TargetDir, partDest, make([]byte, 16<<10))
-	sess.cb.OnProgress(task.TaskProgress{
-		TotalLength:     16 << 10,
-		CompletedLength: 16 << 10,
-		DownloadSpeed:   5_000_000,
-		UploadSpeed:     200_000,
-	})
+	sess.cb.OnProgress(
+		task.TaskProgress{TotalLength: 16 << 10, CompletedLength: 16 << 10},
+		task.TaskLiveMetrics{DownloadSpeed: 5_000_000, UploadSpeed: 200_000},
+	)
 	sess.cb.OnCompleted()
 
 	select {
@@ -173,19 +182,17 @@ func TestScheduler_SeedingStateClampsDownloadSpeedToZero(t *testing.T) {
 		t.Fatal("timed out waiting for BT session finalized into StateSeeding")
 	}
 
-	sess.cb.OnProgress(task.TaskProgress{
-		TotalLength:     16 << 10,
-		CompletedLength: 16 << 10,
-		DownloadSpeed:   123_456,
-		UploadSpeed:     654_321,
-	})
+	sess.cb.OnProgress(
+		task.TaskProgress{TotalLength: 16 << 10, CompletedLength: 16 << 10},
+		task.TaskLiveMetrics{DownloadSpeed: 123_456, UploadSpeed: 654_321},
+	)
 
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		got, gErr := sched.GetTask(ctx, added.GID)
-		if gErr == nil && got.State == task.StateSeeding && got.Progress.UploadSpeed == 654_321 {
-			if got.Progress.DownloadSpeed != 0 {
-				t.Fatalf("seeding task DownloadSpeed = %d, want 0", got.Progress.DownloadSpeed)
+		got, gErr := sched.GetTask(ctx, added.ID)
+		if gErr == nil && got.State == task.StateSeeding && got.Metrics.UploadSpeed == 654_321 {
+			if got.Metrics.DownloadSpeed != 0 {
+				t.Fatalf("seeding task DownloadSpeed = %d, want 0", got.Metrics.DownloadSpeed)
 			}
 			stat, sErr := sched.GlobalStat(ctx)
 			if sErr != nil {

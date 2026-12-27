@@ -22,13 +22,13 @@ const (
 type (
 	ctrlSetTaskCategory struct {
 		ctx      context.Context
-		gid      task.GID
+		id       task.TaskID
 		category algebraic.Option[task.CategoryName]
 		reply    chan taskResult
 	}
 	ctrlUpdateTaskTags struct {
 		ctx   context.Context
-		gid   task.GID
+		id    task.TaskID
 		mode  taskTagMutMode
 		tags  []task.TagName
 		reply chan taskResult
@@ -38,40 +38,40 @@ type (
 func (ctrlSetTaskCategory) isSchedCtrl() {}
 func (ctrlUpdateTaskTags) isSchedCtrl()  {}
 
-func (s *Scheduler) SetTaskCategory(ctx context.Context, gid task.GID, category algebraic.Option[task.CategoryName]) (*task.Task, error) {
-	if !gid.IsValid() {
+func (s *Scheduler) SetTaskCategory(ctx context.Context, id task.TaskID, category algebraic.Option[task.CategoryName]) (*task.Task, error) {
+	if !id.IsValid() {
 		if err := s.checkOpen(ctx); err != nil {
 			return nil, err
 		}
-		return nil, fmt.Errorf("%w: invalid gid", ErrNotFound)
+		return nil, fmt.Errorf("%w: invalid task id", ErrNotFound)
 	}
 	res, err := sendCtrlVal(ctx, s, func(reply chan taskResult) schedCtrl {
-		return ctrlSetTaskCategory{ctx: ctx, gid: gid, category: category, reply: reply}
+		return ctrlSetTaskCategory{ctx: ctx, id: id, category: category, reply: reply}
 	})
 	return res.task, firstErr(err, res.err)
 }
 
-func (s *Scheduler) SetTaskTags(ctx context.Context, gid task.GID, tags []task.TagName) (*task.Task, error) {
-	return s.sendTaskTagsCtrl(ctx, gid, taskTagSet, tags)
+func (s *Scheduler) SetTaskTags(ctx context.Context, id task.TaskID, tags []task.TagName) (*task.Task, error) {
+	return s.sendTaskTagsCtrl(ctx, id, taskTagSet, tags)
 }
 
-func (s *Scheduler) AddTaskTags(ctx context.Context, gid task.GID, tags []task.TagName) (*task.Task, error) {
-	return s.sendTaskTagsCtrl(ctx, gid, taskTagAdd, tags)
+func (s *Scheduler) AddTaskTags(ctx context.Context, id task.TaskID, tags []task.TagName) (*task.Task, error) {
+	return s.sendTaskTagsCtrl(ctx, id, taskTagAdd, tags)
 }
 
-func (s *Scheduler) RemoveTaskTags(ctx context.Context, gid task.GID, tags []task.TagName) (*task.Task, error) {
-	return s.sendTaskTagsCtrl(ctx, gid, taskTagRemove, tags)
+func (s *Scheduler) RemoveTaskTags(ctx context.Context, id task.TaskID, tags []task.TagName) (*task.Task, error) {
+	return s.sendTaskTagsCtrl(ctx, id, taskTagRemove, tags)
 }
 
-func (s *Scheduler) sendTaskTagsCtrl(ctx context.Context, gid task.GID, mode taskTagMutMode, tags []task.TagName) (*task.Task, error) {
-	if !gid.IsValid() {
+func (s *Scheduler) sendTaskTagsCtrl(ctx context.Context, id task.TaskID, mode taskTagMutMode, tags []task.TagName) (*task.Task, error) {
+	if !id.IsValid() {
 		if err := s.checkOpen(ctx); err != nil {
 			return nil, err
 		}
-		return nil, fmt.Errorf("%w: invalid gid", ErrNotFound)
+		return nil, fmt.Errorf("%w: invalid task id", ErrNotFound)
 	}
 	res, err := sendCtrlVal(ctx, s, func(reply chan taskResult) schedCtrl {
-		return ctrlUpdateTaskTags{ctx: ctx, gid: gid, mode: mode, tags: slices.Clone(tags), reply: reply}
+		return ctrlUpdateTaskTags{ctx: ctx, id: id, mode: mode, tags: slices.Clone(tags), reply: reply}
 	})
 	return res.task, firstErr(err, res.err)
 }
@@ -100,9 +100,9 @@ func (s *Scheduler) validateTaskTaxonomyMutationState(entry *taskEntry) error {
 		return fmt.Errorf("%w: cannot modify task taxonomy while finalizing", ErrNotInterruptible)
 	}
 	if _, deleting := s.pendingFileDeletes[entry.task.ID]; deleting {
-		return fmt.Errorf("%w: task %s is pending file deletion", ErrIllegalState, entry.task.GID)
+		return fmt.Errorf("%w: task %s is pending file deletion", ErrIllegalState, entry.task.ID)
 	}
-	if err := s.rejectIfPendingFileMove(entry.task.ID, entry.task.GID); err != nil {
+	if err := s.rejectIfPendingFileMove(entry.task.ID); err != nil {
 		return err
 	}
 	return nil
@@ -110,7 +110,7 @@ func (s *Scheduler) validateTaskTaxonomyMutationState(entry *taskEntry) error {
 
 func (s *Scheduler) handleSetTaskCategory(
 	ctx context.Context,
-	gid task.GID,
+	id task.TaskID,
 	category algebraic.Option[task.CategoryName],
 ) (*task.Task, error) {
 	if s.shuttingDown {
@@ -124,7 +124,7 @@ func (s *Scheduler) handleSetTaskCategory(
 			return nil, fmt.Errorf("%w: category %s", ErrNotFound, cat)
 		}
 	}
-	entry, err := s.lookupOrLoadEntry(ctx, gid)
+	entry, err := s.lookupOrLoadEntry(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -200,7 +200,7 @@ func (s *Scheduler) commitTaskCategoryUpdate(
 
 func (s *Scheduler) handleUpdateTaskTags(
 	ctx context.Context,
-	gid task.GID,
+	id task.TaskID,
 	mode taskTagMutMode,
 	tags []task.TagName,
 ) (*task.Task, error) {
@@ -210,7 +210,7 @@ func (s *Scheduler) handleUpdateTaskTags(
 	if err := validateTaskTagInputs(mode, tags); err != nil {
 		return nil, err
 	}
-	entry, err := s.lookupOrLoadEntry(ctx, gid)
+	entry, err := s.lookupOrLoadEntry(ctx, id)
 	if err != nil {
 		return nil, err
 	}

@@ -40,7 +40,7 @@ type (
 	ctrlCategoryWrite struct {
 		ctx    context.Context
 		name   task.CategoryName
-		opts   option.CategoryOptionLayer
+		opts   option.CategoryOptions
 		update bool
 		reply  chan categorySummaryResult
 	}
@@ -95,7 +95,7 @@ func sendReqVal[R any](ctx context.Context, s *Scheduler, build func(chan R) sch
 	return sendActorReply(ctx, s, func(reply chan R) error { return s.sendAcquire(ctx, build(reply)) })
 }
 
-func (s *Scheduler) CreateCategory(ctx context.Context, name task.CategoryName, opts option.CategoryOptionLayer) (CategorySummary, error) {
+func (s *Scheduler) CreateCategory(ctx context.Context, name task.CategoryName, opts option.CategoryOptions) (CategorySummary, error) {
 	res, err := sendCtrlVal(ctx, s, func(reply chan categorySummaryResult) schedCtrl {
 		return ctrlCategoryWrite{ctx: ctx, name: name, opts: opts.Clone(), reply: reply}
 	})
@@ -116,7 +116,7 @@ func (s *Scheduler) ListCategories(ctx context.Context) ([]CategorySummary, erro
 	return res.items, firstErr(err, res.err)
 }
 
-func (s *Scheduler) UpdateCategory(ctx context.Context, name task.CategoryName, opts option.CategoryOptionLayer) (CategorySummary, error) {
+func (s *Scheduler) UpdateCategory(ctx context.Context, name task.CategoryName, opts option.CategoryOptions) (CategorySummary, error) {
 	res, err := sendCtrlVal(ctx, s, func(reply chan categorySummaryResult) schedCtrl {
 		return ctrlCategoryWrite{ctx: ctx, name: name, opts: opts.Clone(), update: true, reply: reply}
 	})
@@ -148,10 +148,10 @@ func (s *Scheduler) onTaxonomyControl(ctrl schedCtrl) {
 		n, err := s.handleDeleteTag(c.ctx, c.name)
 		c.reply <- int64Result{val: n, err: err}
 	case ctrlSetTaskCategory:
-		tk, err := s.handleSetTaskCategory(c.ctx, c.gid, c.category)
+		tk, err := s.handleSetTaskCategory(c.ctx, c.id, c.category)
 		c.reply <- taskResult{task: tk, err: err}
 	case ctrlUpdateTaskTags:
-		tk, err := s.handleUpdateTaskTags(c.ctx, c.gid, c.mode, c.tags)
+		tk, err := s.handleUpdateTaskTags(c.ctx, c.id, c.mode, c.tags)
 		c.reply <- taskResult{task: tk, err: err}
 	}
 }
@@ -203,14 +203,14 @@ func (s *Scheduler) handleBootstrapWithTaxonomy(ctx context.Context) error {
 	return s.handleBootstrap(ctx)
 }
 
-func (s *Scheduler) handleCategoryWrite(ctx context.Context, name task.CategoryName, opts option.CategoryOptionLayer, update bool) (CategorySummary, error) {
+func (s *Scheduler) handleCategoryWrite(ctx context.Context, name task.CategoryName, opts option.CategoryOptions, update bool) (CategorySummary, error) {
 	if s.shuttingDown {
 		return CategorySummary{}, ErrSchedulerClosed
 	}
 	if !name.IsValid() {
 		return CategorySummary{}, fmt.Errorf("%w: invalid category name", ErrInvalidOption)
 	}
-	if err := opts.ValidateCategoryScope(); err != nil {
+	if err := opts.Validate(); err != nil {
 		return CategorySummary{}, mapOptionErr(err)
 	}
 	if _, err := s.expandCategoryOptionLayer(opts); err != nil {
@@ -261,7 +261,7 @@ func (s *Scheduler) handleListCategories(ctx context.Context) ([]CategorySummary
 	return out, nil
 }
 
-func (s *Scheduler) commitCategoryUpdate(ctx context.Context, name task.CategoryName, opts option.CategoryOptionLayer) (CategorySummary, error) {
+func (s *Scheduler) commitCategoryUpdate(ctx context.Context, name task.CategoryName, opts option.CategoryOptions) (CategorySummary, error) {
 	prev, ok := s.categories[name]
 	if !ok {
 		return CategorySummary{}, fmt.Errorf("%w: category %s", ErrNotFound, name)
@@ -300,15 +300,6 @@ func (s *Scheduler) handleDeleteCategory(ctx context.Context, name task.Category
 
 func (s *Scheduler) effectiveBaseTargetDir() (pathalg.LocalDir, error) {
 	var zeroDir pathalg.LocalDir
-	for _, layer := range []option.GlobalOptionLayer{s.cfg.staticLayers.EnvCLI, s.globalDyn, s.cfg.staticLayers.YAML} {
-		if raw, ok := layer.Dir.Get(); ok {
-			d, err := pathalg.ParseLocalDirFor(raw, s.cfg.flavor)
-			if err != nil {
-				return zeroDir, mapPathErr(err)
-			}
-			return d, nil
-		}
-	}
 	if s.cfg.defaultTargetDir.IsValid() {
 		return s.cfg.defaultTargetDir, nil
 	}
@@ -316,13 +307,6 @@ func (s *Scheduler) effectiveBaseTargetDir() (pathalg.LocalDir, error) {
 }
 
 func (s *Scheduler) effectiveBaseTempDir() algebraic.Option[pathalg.LocalDir] {
-	for _, layer := range []option.GlobalOptionLayer{s.cfg.staticLayers.EnvCLI, s.globalDyn, s.cfg.staticLayers.YAML} {
-		if raw, ok := layer.TempDir.Get(); ok {
-			if d, err := pathalg.ParseLocalDirFor(raw, s.cfg.flavor); err == nil {
-				return algebraic.Some(d)
-			}
-		}
-	}
 	return s.cfg.defaultTempDir
 }
 
@@ -349,7 +333,7 @@ func (s *Scheduler) resolveCategoryDir(raw string, base pathalg.LocalDir) (patha
 	return joined, nil
 }
 
-func (s *Scheduler) expandCategoryOptionLayer(opts option.CategoryOptionLayer) (option.CategoryOptionLayer, error) {
+func (s *Scheduler) expandCategoryOptionLayer(opts option.CategoryOptions) (option.CategoryOptions, error) {
 	if opts.Dir.IsNone() && opts.TempDir.IsNone() {
 		return opts, nil
 	}
@@ -358,7 +342,7 @@ func (s *Scheduler) expandCategoryOptionLayer(opts option.CategoryOptionLayer) (
 		base, _ := s.effectiveBaseTargetDir()
 		resolved, err := s.resolveCategoryDir(rawDir, base)
 		if err != nil {
-			return option.CategoryOptionLayer{}, err
+			return option.CategoryOptions{}, err
 		}
 		out.Dir = algebraic.Some(resolved.Raw())
 	}
@@ -369,35 +353,44 @@ func (s *Scheduler) expandCategoryOptionLayer(opts option.CategoryOptionLayer) (
 		}
 		resolved, err := s.resolveCategoryDir(rawTmp, base)
 		if err != nil {
-			return option.CategoryOptionLayer{}, err
+			return option.CategoryOptions{}, err
 		}
 		out.TempDir = algebraic.Some(resolved.Raw())
 	}
 	return out, nil
 }
 
-func (s *Scheduler) resolveOptionsForTaskLayers(
-	taskLayer option.TaskOptionLayer,
+func (s *Scheduler) resolveCategoryAndDomainOptions(
 	catOpt algebraic.Option[task.CategoryName],
 	uris []string,
-) (option.EffectiveTaskOptions, error) {
-	var catLayer option.CategoryOptionLayer
+) (option.CategoryOptions, option.DomainOptions, error) {
+	var catOpts option.CategoryOptions
 	if catName, ok := catOpt.Get(); ok {
 		if cat, found := s.categories[catName]; found {
 			expanded, err := s.expandCategoryOptionLayer(cat.Options)
 			if err != nil {
-				return option.EffectiveTaskOptions{}, err
+				return option.CategoryOptions{}, option.DomainOptions{}, err
 			}
-			catLayer = expanded
+			catOpts = expanded
 		}
 	}
-	var domainLayer option.TaskOptionLayer
-	if s.cfg.staticLayers.DomainResolver != nil {
-		domainLayer = s.cfg.staticLayers.DomainResolver(slices.Clone(uris))
+	var domOpts option.DomainOptions
+	if s.cfg.domainResolver != nil {
+		domOpts = s.cfg.domainResolver(slices.Clone(uris))
 	}
-	eff, err := option.ResolveEffectiveOptionsWithCategory(
-		taskLayer, catLayer, domainLayer, s.globalDyn, s.cfg.staticLayers.EnvCLI, s.cfg.staticLayers.YAML,
-	)
+	return catOpts, domOpts, nil
+}
+
+func (s *Scheduler) resolveOptionsForTaskLayers(
+	taskOpts option.TaskOptions,
+	catOpt algebraic.Option[task.CategoryName],
+	uris []string,
+) (option.EffectiveTaskOptions, error) {
+	catOpts, domOpts, err := s.resolveCategoryAndDomainOptions(catOpt, uris)
+	if err != nil {
+		return option.EffectiveTaskOptions{}, err
+	}
+	eff, err := option.Resolve(taskOpts, catOpts, domOpts, s.globalOpts)
 	if err != nil {
 		return option.EffectiveTaskOptions{}, mapOptionErr(err)
 	}

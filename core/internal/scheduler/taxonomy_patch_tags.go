@@ -6,15 +6,9 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/wentf9/kakera/core/domain/algebraic"
 	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/domain/task"
 )
-
-type CategoryOptionPatch struct {
-	Layer     option.CategoryOptionLayer
-	ClearKeys []string
-}
 
 type (
 	tagSummaryListResult struct {
@@ -28,7 +22,7 @@ type (
 	ctrlPatchCategory struct {
 		ctx   context.Context
 		name  task.CategoryName
-		patch CategoryOptionPatch
+		patch option.CategoryOptionsPatch
 		reply chan categorySummaryResult
 	}
 	ctrlCreateTags struct {
@@ -48,8 +42,8 @@ func (ctrlPatchCategory) isSchedCtrl() {}
 func (ctrlCreateTags) isSchedCtrl()    {}
 func (ctrlDeleteTag) isSchedCtrl()     {}
 
-func (s *Scheduler) PatchCategory(ctx context.Context, name task.CategoryName, patch CategoryOptionPatch) (CategorySummary, error) {
-	cloned := CategoryOptionPatch{Layer: patch.Layer.Clone(), ClearKeys: slices.Clone(patch.ClearKeys)}
+func (s *Scheduler) PatchCategory(ctx context.Context, name task.CategoryName, patch option.CategoryOptionsPatch) (CategorySummary, error) {
+	cloned := patch.Clone()
 	res, err := sendCtrlVal(ctx, s, func(reply chan categorySummaryResult) schedCtrl {
 		return ctrlPatchCategory{ctx: ctx, name: name, patch: cloned, reply: reply}
 	})
@@ -77,31 +71,22 @@ func (s *Scheduler) DeleteTag(ctx context.Context, name task.TagName) (int64, er
 	return res.val, firstErr(err, res.err)
 }
 
-func (s *Scheduler) handlePatchCategory(ctx context.Context, name task.CategoryName, patch CategoryOptionPatch) (CategorySummary, error) {
+func (s *Scheduler) handlePatchCategory(ctx context.Context, name task.CategoryName, patch option.CategoryOptionsPatch) (CategorySummary, error) {
 	if s.shuttingDown {
 		return CategorySummary{}, ErrSchedulerClosed
 	}
 	if !name.IsValid() {
 		return CategorySummary{}, fmt.Errorf("%w: invalid category name", ErrInvalidOption)
 	}
-	if err := patch.Layer.ValidateCategoryScope(); err != nil {
+	if err := patch.Validate(); err != nil {
 		return CategorySummary{}, mapOptionErr(err)
-	}
-	if err := validateCategoryClearKeys(patch); err != nil {
-		return CategorySummary{}, err
 	}
 	prev, ok := s.categories[name]
 	if !ok {
 		return CategorySummary{}, fmt.Errorf("%w: category %s", ErrNotFound, name)
 	}
-	nextOpts := mergeOptionLayer(prev.Options, patch.Layer)
-	for _, k := range patch.ClearKeys {
-		clearCategoryOptionKey(&nextOpts, k)
-	}
-	if len(nextOpts.LegacyPassthrough) == 0 {
-		nextOpts.LegacyPassthrough = nil
-	}
-	if err := nextOpts.ValidateCategoryScope(); err != nil {
+	nextOpts := prev.Options.ApplyPatch(patch)
+	if err := nextOpts.Validate(); err != nil {
 		return CategorySummary{}, mapOptionErr(err)
 	}
 	if _, err := s.expandCategoryOptionLayer(nextOpts); err != nil {
@@ -178,83 +163,4 @@ func (s *Scheduler) handleDeleteTag(ctx context.Context, name task.TagName) (int
 		}
 	}
 	return affected, nil
-}
-
-func validateCategoryClearKeys(patch CategoryOptionPatch) error {
-	setFirst := patch.Layer.SetKeys()
-	for _, k := range patch.ClearKeys {
-		if k == "" {
-			return fmt.Errorf("%w: clear key must not be empty", ErrInvalidOption)
-		}
-		if option.IsFirstClassKey(k) {
-			if !option.IsCategoryScopeKey(k) {
-				return fmt.Errorf("%w: %s is not permitted in a category layer", ErrInvalidOption, k)
-			}
-			if slices.Contains(setFirst, k) {
-				return fmt.Errorf("%w: key %q cannot be both set and cleared", ErrInvalidOption, k)
-			}
-			continue
-		}
-		probe := option.OptionLayer{LegacyPassthrough: map[string]string{k: ""}}
-		if err := probe.Validate(); err != nil {
-			return mapOptionErr(err)
-		}
-		if _, both := patch.Layer.LegacyPassthrough[k]; both {
-			return fmt.Errorf("%w: key %q cannot be both set and cleared", ErrInvalidOption, k)
-		}
-	}
-	return nil
-}
-
-func clearCategoryOptionKey(l *option.CategoryOptionLayer, key string) {
-	switch key {
-	case option.KeyDir:
-		l.Dir = algebraic.None[string]()
-	case option.KeyTempDir:
-		l.TempDir = algebraic.None[string]()
-	case option.KeyMaxConnectionPerServer:
-		l.MaxConnectionPerServer = algebraic.None[int]()
-	case option.KeySplit:
-		l.Split = algebraic.None[int]()
-	case option.KeyMinSplitSize:
-		l.MinSplitSize = algebraic.None[option.ByteSize]()
-	case option.KeyMaxDownloadLimit:
-		l.MaxDownloadLimit = algebraic.None[option.ByteRate]()
-	case option.KeyMaxUploadLimit:
-		l.MaxUploadLimit = algebraic.None[option.ByteRate]()
-	case option.KeyHeader:
-		l.Header = algebraic.None[[]string]()
-	case option.KeyAllProxy:
-		l.AllProxy = algebraic.None[string]()
-	case option.KeyUserAgent:
-		l.UserAgent = algebraic.None[string]()
-	case option.KeyReferer:
-		l.Referer = algebraic.None[string]()
-	case option.KeySeedRatio:
-		l.SeedRatio = algebraic.None[float64]()
-	case option.KeySeedTime:
-		l.SeedTime = algebraic.None[algebraic.Duration]()
-	case option.KeyMaxTries:
-		l.MaxTries = algebraic.None[int]()
-	case option.KeyRetryWait:
-		l.RetryWait = algebraic.None[algebraic.Duration]()
-	case option.KeyTimeout:
-		l.Timeout = algebraic.None[algebraic.Duration]()
-	case option.KeyConnectTimeout:
-		l.ConnectTimeout = algebraic.None[algebraic.Duration]()
-	case option.KeyLowestSpeedLimit:
-		l.LowestSpeedLimit = algebraic.None[option.ByteRate]()
-	case option.KeyAutoFileRenaming:
-		l.AutoFileRenaming = algebraic.None[bool]()
-	case option.KeyAllowOverwrite:
-		l.AllowOverwrite = algebraic.None[bool]()
-	case option.KeyContinue:
-		l.Continue = algebraic.None[bool]()
-	case option.KeyCheckCertificate:
-		l.CheckCertificate = algebraic.None[bool]()
-	case option.KeySequentialDownload:
-		l.SequentialDownload = algebraic.None[bool]()
-	default:
-		delete(l.LegacyPassthrough, key)
-	}
 }
