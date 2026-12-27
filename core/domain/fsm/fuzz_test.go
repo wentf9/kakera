@@ -1,6 +1,7 @@
 package fsm
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -9,27 +10,42 @@ import (
 )
 
 func FuzzTransitionTask(f *testing.F) {
-	f.Add([]byte{0, 0, 1, 3, 4, 6}, 7, "plain failure")
-	f.Add([]byte{0, 0, 1, 9, 11, 0}, 0, "")
-	f.Add([]byte{3, 15, 11, 0, 13}, -4, "https://bob:hunter2@example.com/x?token=hunter2")
-	f.Add([]byte{4, 16, 18, 9, 14}, 32, "token:hunter2")
-	f.Add([]byte("00"), -4, ":// :hunter2@")
-	f.Add([]byte{9, 11, 0, 1, 2, 7, 8}, 1, "x")
-	f.Add([]byte{255, 254, 253}, 1<<30, "y")
+	f.Add([]byte{0, 0, 1, 3, 4, 6}, uint8(task.ErrorNetwork), "plain failure")
+	f.Add([]byte{0, 0, 1, 9, 11, 0}, uint8(task.ErrorNone), "")
+	f.Add([]byte{3, 15, 11, 0, 13}, uint8(task.ErrorAuthFailed), "https://bob:hunter2@example.com/x?token=hunter2")
+	f.Add([]byte{4, 16, 18, 9, 14}, uint8(task.ErrorChecksumMismatch), "token:hunter2")
+	f.Add([]byte("00"), uint8(255), ":// :hunter2@")
+	f.Add([]byte{9, 11, 0, 1, 2, 7, 8}, uint8(task.ErrorUnknown), "x")
+	f.Add([]byte{255, 254, 253}, uint8(15), "y")
 
 	kinds := task.AllTaskStateKinds()
-	f.Fuzz(func(t *testing.T, data []byte, code int, message string) {
+	f.Fuzz(func(t *testing.T, data []byte, kindByte uint8, message string) {
 		if len(data) == 0 {
 			return
 		}
-		state, err := RestoreState(kinds[int(data[0])%len(kinds)], code, message)
-		if err != nil {
-			t.Fatalf("RestoreState: %v", err)
+		startKind := kinds[int(data[0])%len(kinds)]
+		errKind := task.ErrorKind(kindByte)
+		state, err := RestoreState(startKind, errKind, message)
+		wantRestoreErr := !errKind.IsValid() || (startKind == task.StateError && !errKind.IsError())
+		if wantRestoreErr {
+			if !errors.Is(err, ErrInvalidState) || state != nil {
+				t.Fatalf("RestoreState(%v, %d) = (%v, %v), want ErrInvalidState", startKind, kindByte, state, err)
+			}
+			fallbackKind := task.ErrorNone
+			if startKind == task.StateError {
+				fallbackKind = task.ErrorUnknown
+			}
+			state, err = RestoreState(startKind, fallbackKind, message)
+			if err != nil {
+				t.Fatalf("fallback RestoreState(%v): %v", startKind, err)
+			}
+		} else if err != nil {
+			t.Fatalf("RestoreState(%v, %d): %v", startKind, kindByte, err)
 		}
 		assertNoSecretLeak(t, state, message)
-		assertRealCredsRedacted(t, code, message)
+		assertRealCredsRedacted(t, errKind, message)
 		for _, b := range data[1:] {
-			in := fuzzInput(b, code, message)
+			in := fuzzInput(b, errKind, message)
 			next, effects, events, stepErr := TransitionTask(state, in)
 			assertStepInvariants(t, state, in, next, effects, events, stepErr)
 			assertNoSecretLeak(t, next, message)
@@ -38,14 +54,14 @@ func FuzzTransitionTask(f *testing.F) {
 	})
 }
 
-func fuzzInput(b byte, code int, message string) TaskInput {
+func fuzzInput(b byte, errKind task.ErrorKind, message string) TaskInput {
 	inputs := allInputs()
 	in := inputs[int(b)%len(inputs)]
 	switch v := in.(type) {
 	case *InputFatalError:
-		return &InputFatalError{Code: code, Message: message}
+		return &InputFatalError{Kind: errKind, Message: message}
 	case *InputVerifyFailed:
-		return &InputVerifyFailed{Code: code, Message: message}
+		return &InputVerifyFailed{Kind: errKind, Message: message}
 	case *InputSchedule, *InputMetadataResolved, *InputDownloadFinished, *InputVerifySucceeded,
 		*InputRecheck, *InputFinalizeSucceeded, *InputSeedingFinished, *InputPause, *InputUnpause, *InputRequeue,
 		*InputRemove, *InputRecover:
@@ -61,8 +77,8 @@ func assertNoSecretLeak(t *testing.T, s TaskState, message string) {
 	if !isErr {
 		return
 	}
-	if es.Code() <= 0 {
-		t.Fatalf("error state with non-positive code %d", es.Code())
+	if !es.ErrorKind().IsError() {
+		t.Fatalf("error state with non-error kind %v", es.ErrorKind())
 	}
 	want := redact.Text(message)
 	if got := es.Message(); got != want {
@@ -70,15 +86,25 @@ func assertNoSecretLeak(t *testing.T, s TaskState, message string) {
 	}
 }
 
-func assertRealCredsRedacted(t *testing.T, code int, prefix string) {
+func assertRealCredsRedacted(t *testing.T, errKind task.ErrorKind, prefix string) {
 	t.Helper()
 	const probe = "https://user:hunter2@example.com/file token:hunter2"
 	msg := prefix + "\n" + probe
-	next, _, events, err := TransitionTask(&ActiveState{}, &InputFatalError{Code: code, Message: msg})
+	active := &ActiveState{}
+	next, effects, events, err := TransitionTask(active, &InputFatalError{Kind: errKind, Message: msg})
+	if !errKind.IsError() {
+		if !errors.Is(err, ErrInvalidInput) || next != active || effects != nil || events != nil {
+			t.Fatalf("Active + FatalError(%v) = (%v, %v, %v, %v), want ErrInvalidInput", errKind, next, effects, events, err)
+		}
+		return
+	}
 	if err != nil {
-		t.Fatalf("Active + FatalError failed: %v", err)
+		t.Fatalf("Active + FatalError(%v) failed: %v", errKind, err)
 	}
 	es := next.(*ErrorState)
+	if es.ErrorKind() != errKind {
+		t.Fatalf("ErrorState.ErrorKind() = %v, want %v", es.ErrorKind(), errKind)
+	}
 	if es.Message() != redact.Text(msg) {
 		t.Fatalf("probe error message mismatch: got %q", es.Message())
 	}
@@ -91,7 +117,7 @@ func assertRealCredsRedacted(t *testing.T, code int, prefix string) {
 		t.Fatalf("real credentials leaked in error state probe line %q", lastLine)
 	}
 	ev := events[1].(*EventErrored)
-	if ev.Message != es.Message() {
-		t.Fatalf("EventErrored message %q != ErrorState message %q", ev.Message, es.Message())
+	if ev.Kind != errKind || ev.Message != es.Message() {
+		t.Fatalf("EventErrored = (%v, %q), want (%v, %q)", ev.Kind, ev.Message, errKind, es.Message())
 	}
 }

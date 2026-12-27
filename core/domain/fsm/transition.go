@@ -70,7 +70,7 @@ func commit(from, to TaskState, p persistPlan) (TaskState, []TaskEffect, []TaskE
 		events = append(events, &EventCompleted{})
 	}
 	if es, ok := to.(*ErrorState); ok {
-		events = append(events, &EventErrored{Code: es.Code(), Message: es.Message()})
+		events = append(events, &EventErrored{Kind: es.ErrorKind(), Message: es.Message()})
 	}
 	if tk == task.StateRemoved {
 		events = append(events, &EventRemoved{})
@@ -145,7 +145,14 @@ func onVerifyFailed(state TaskState, in *InputVerifyFailed) (TaskState, []TaskEf
 	if state.Kind() != task.StateVerifying {
 		return illegal(state, in)
 	}
-	return commit(state, newErrorState(in.Code, in.Message), persistPlan{
+	if !in.Kind.IsError() {
+		return state, nil, nil, fmt.Errorf("%w: verify-failed requires valid error kind, got %v", ErrInvalidInput, in.Kind)
+	}
+	es, err := newErrorState(in.Kind, in.Message)
+	if err != nil {
+		return state, nil, nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
+	}
+	return commit(state, es, persistPlan{
 		afterPersist: []TaskEffect{&EffectCancelSession{Force: true}},
 		postHook:     HookError,
 	})
@@ -228,12 +235,26 @@ func onRemove(state TaskState, in *InputRemove) (TaskState, []TaskEffect, []Task
 func onFatalError(state TaskState, in *InputFatalError) (TaskState, []TaskEffect, []TaskEvent, error) {
 	switch state.Kind() {
 	case task.StateResolving, task.StateActive, task.StateVerifying, task.StateSeeding:
-		return commit(state, newErrorState(in.Code, in.Message), persistPlan{
+		if !in.Kind.IsError() {
+			return state, nil, nil, fmt.Errorf("%w: fatal-error requires valid error kind, got %v", ErrInvalidInput, in.Kind)
+		}
+		es, err := newErrorState(in.Kind, in.Message)
+		if err != nil {
+			return state, nil, nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
+		}
+		return commit(state, es, persistPlan{
 			afterPersist: []TaskEffect{&EffectCancelSession{Force: true}},
 			postHook:     HookError,
 		})
 	case task.StateFinalizing:
-		return commit(state, newErrorState(in.Code, in.Message), persistPlan{postHook: HookError})
+		if !in.Kind.IsError() {
+			return state, nil, nil, fmt.Errorf("%w: fatal-error requires valid error kind, got %v", ErrInvalidInput, in.Kind)
+		}
+		es, err := newErrorState(in.Kind, in.Message)
+		if err != nil {
+			return state, nil, nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
+		}
+		return commit(state, es, persistPlan{postHook: HookError})
 	default:
 		return illegal(state, in)
 	}

@@ -1,5 +1,7 @@
 package fsm
 
+import "github.com/wentf9/kakera/core/domain/task"
+
 //kakera:failclosed
 type TaskInput interface {
 	sealedTaskInput()
@@ -32,7 +34,7 @@ type InputVerifySucceeded struct {
 type InputRecheck struct{}
 
 type InputVerifyFailed struct {
-	Code    int
+	Kind    task.ErrorKind
 	Message string
 }
 
@@ -55,7 +57,7 @@ type InputRemove struct {
 }
 
 type InputFatalError struct {
-	Code    int
+	Kind    task.ErrorKind
 	Message string
 }
 

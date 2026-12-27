@@ -41,7 +41,7 @@ type CompletedState struct{}
 
 //kakera:opaque
 type ErrorState struct {
-	code    int
+	errKind task.ErrorKind
 	message string
 }
 
@@ -95,7 +95,7 @@ func (s *PausedState) IsValid() bool { return s != nil }
 
 func (s *CompletedState) IsValid() bool { return s != nil }
 
-func (s *ErrorState) IsValid() bool { return s != nil && s.code > 0 }
+func (s *ErrorState) IsValid() bool { return s != nil && s.errKind.IsError() }
 
 func (s *RemovedState) IsValid() bool { return s != nil }
 
@@ -119,11 +119,11 @@ func (s *ErrorState) IsTerminal() bool { return s.IsValid() }
 
 func (s *RemovedState) IsTerminal() bool { return s.IsValid() }
 
-func (s *ErrorState) Code() int {
+func (s *ErrorState) ErrorKind() task.ErrorKind {
 	if s == nil {
-		return 0
+		return task.ErrorNone
 	}
-	return s.code
+	return s.errKind
 }
 
 func (s *ErrorState) Message() string {
@@ -152,14 +152,17 @@ func NewPausedState() TaskState {
 	return &PausedState{}
 }
 
-func newErrorState(code int, message string) *ErrorState {
-	if code <= 0 {
-		code = ErrorCodeUnknown
+func newErrorState(kind task.ErrorKind, message string) (*ErrorState, error) {
+	if !kind.IsError() {
+		return nil, fmt.Errorf("%w: error state requires concrete error kind", ErrInvalidState)
 	}
-	return &ErrorState{code: code, message: redact.Text(message)}
+	return &ErrorState{errKind: kind, message: redact.Text(message)}, nil
 }
 
-func RestoreState(kind task.TaskStateKind, errorCode int, errorMessage string) (TaskState, error) {
+func RestoreState(kind task.TaskStateKind, errKind task.ErrorKind, errMessage string) (TaskState, error) {
+	if !errKind.IsValid() {
+		return nil, fmt.Errorf("%w: invalid error kind %d", ErrInvalidState, uint8(errKind))
+	}
 	switch kind {
 	case task.StatePending:
 		return &PendingState{}, nil
@@ -178,7 +181,11 @@ func RestoreState(kind task.TaskStateKind, errorCode int, errorMessage string) (
 	case task.StateCompleted:
 		return &CompletedState{}, nil
 	case task.StateError:
-		return newErrorState(errorCode, errorMessage), nil
+		es, err := newErrorState(errKind, errMessage)
+		if err != nil {
+			return nil, err
+		}
+		return es, nil
 	case task.StateRemoved:
 		return &RemovedState{}, nil
 	default:

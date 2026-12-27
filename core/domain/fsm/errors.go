@@ -2,8 +2,6 @@ package fsm
 
 import "errors"
 
-const ErrorCodeUnknown = 1
-
 var (
 	ErrInvalidState = errors.New("fsm: invalid task state")
 

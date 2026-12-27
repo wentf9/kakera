@@ -129,8 +129,8 @@ func assertEventsWellFormed(t testing.TB, before, next TaskState, events []TaskE
 			completed++
 		case *EventErrored:
 			errored++
-			if v.Code <= 0 {
-				t.Fatalf("errored event with non-positive code %d", v.Code)
+			if !v.Kind.IsError() {
+				t.Fatalf("errored event with non-error kind %v", v.Kind)
 			}
 		case *EventRemoved:
 			removed++

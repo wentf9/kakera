@@ -40,7 +40,7 @@ func describeEvent(ev fsm.TaskEvent) (string, error) {
 	case *fsm.EventCompleted:
 		return "completed", nil
 	case *fsm.EventErrored:
-		return "errored", nil
+		return "errored:" + v.Kind.String(), nil
 	case *fsm.EventRemoved:
 		return "removed", nil
 	default:

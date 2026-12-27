@@ -12,7 +12,11 @@ import (
 
 func mustState(t testing.TB, kind task.TaskStateKind) TaskState {
 	t.Helper()
-	s, err := RestoreState(kind, 7, "boom")
+	errKind := task.ErrorNone
+	if kind == task.StateError {
+		errKind = task.ErrorUnknown
+	}
+	s, err := RestoreState(kind, errKind, "boom")
 	if err != nil {
 		t.Fatalf("RestoreState(%v): %v", kind, err)
 	}
@@ -30,7 +34,7 @@ func allInputs() []TaskInput {
 		&InputVerifySucceeded{Outcome: VerifySuccessCompleted},
 		&InputVerifySucceeded{Outcome: VerifySuccessPaused},
 		&InputRecheck{},
-		&InputVerifyFailed{Code: 32, Message: "checksum mismatch"},
+		&InputVerifyFailed{Kind: task.ErrorChecksumMismatch, Message: "checksum mismatch"},
 		&InputFinalizeSucceeded{Seed: false},
 		&InputFinalizeSucceeded{Seed: true},
 		&InputSeedingFinished{},
@@ -40,7 +44,7 @@ func allInputs() []TaskInput {
 		&InputRequeue{},
 		&InputRemove{Force: false},
 		&InputRemove{Force: true},
-		&InputFatalError{Code: 3, Message: "resource not found"},
+		&InputFatalError{Kind: task.ErrorNotFound, Message: "resource not found"},
 		&InputRecover{Resume: true, PartMissing: false},
 		&InputRecover{Resume: false, PartMissing: false},
 		&InputRecover{Resume: true, PartMissing: true},
@@ -221,7 +225,13 @@ func TestGoldenEffectSequences(t *testing.T) {
 		{task.StatePaused, &InputRecheck{}, []string{"persist-state", "verify-checksum"}, []string{"state-changed"}, HookInvalid},
 		{task.StateError, &InputRecheck{}, []string{"persist-state", "verify-checksum"}, []string{"state-changed"}, HookInvalid},
 		{task.StateVerifying, &InputRecover{RestoreComplete: true}, []string{"persist-state", "schedule-next"}, []string{"state-changed", "completed"}, HookInvalid},
-		{task.StateVerifying, &InputVerifyFailed{Code: 32}, []string{"persist-state", "cancel-session", "dispatch-hook", "schedule-next"}, []string{"state-changed", "errored"}, HookError},
+		{
+			task.StateVerifying,
+			&InputVerifyFailed{Kind: task.ErrorChecksumMismatch},
+			[]string{"persist-state", "cancel-session", "dispatch-hook", "schedule-next"},
+			[]string{"state-changed", "errored"},
+			HookError,
+		},
 		{task.StateFinalizing, &InputFinalizeSucceeded{}, []string{"persist-state", "dispatch-hook", "schedule-next"}, []string{"state-changed", "completed"}, HookComplete},
 		{task.StateFinalizing, &InputFinalizeSucceeded{Seed: true}, []string{"persist-state", "dispatch-hook", "schedule-next"}, []string{"state-changed"}, HookBtComplete},
 		{task.StateSeeding, &InputSeedingFinished{}, []string{"persist-state", "cancel-session", "dispatch-hook"}, []string{"state-changed", "completed"}, HookComplete},
@@ -234,8 +244,14 @@ func TestGoldenEffectSequences(t *testing.T) {
 		{task.StatePaused, &InputRemove{}, []string{"persist-state", "dispatch-hook"}, []string{"state-changed", "removed"}, HookStop},
 		{task.StateActive, &InputRemove{Force: true}, []string{"persist-state", "cancel-session", "dispatch-hook", "schedule-next"}, []string{"state-changed", "removed"}, HookStop},
 		{task.StateCompleted, &InputRemove{}, []string{"persist-state"}, []string{"state-changed", "removed"}, HookInvalid},
-		{task.StateFinalizing, &InputFatalError{Code: 9}, []string{"persist-state", "dispatch-hook", "schedule-next"}, []string{"state-changed", "errored"}, HookError},
-		{task.StateResolving, &InputFatalError{Code: 3}, []string{"persist-state", "cancel-session", "dispatch-hook", "schedule-next"}, []string{"state-changed", "errored"}, HookError},
+		{task.StateFinalizing, &InputFatalError{Kind: task.ErrorInsufficientSpace}, []string{"persist-state", "dispatch-hook", "schedule-next"}, []string{"state-changed", "errored"}, HookError},
+		{
+			task.StateResolving,
+			&InputFatalError{Kind: task.ErrorNotFound},
+			[]string{"persist-state", "cancel-session", "dispatch-hook", "schedule-next"},
+			[]string{"state-changed", "errored"},
+			HookError,
+		},
 		{task.StateActive, &InputRecover{Resume: true, PartMissing: true}, []string{"reset-progress", "persist-state", "schedule-next"}, []string{"state-changed"}, HookInvalid},
 		{task.StateSeeding, &InputRecover{Resume: false}, []string{"persist-state"}, []string{"state-changed"}, HookInvalid},
 		{task.StateFinalizing, &InputRecover{Resume: true}, []string{"finalize-files"}, []string{}, HookInvalid},
@@ -291,7 +307,7 @@ func TestSessionEffectForceFlags(t *testing.T) {
 	if c, isCancel := effects[1].(*EffectCancelSession); !isCancel || c.Force {
 		t.Fatalf("graceful remove effect = %#v", effects[1])
 	}
-	_, effects, _, err = TransitionTask(mustState(t, task.StateActive), &InputFatalError{Code: 1})
+	_, effects, _, err = TransitionTask(mustState(t, task.StateActive), &InputFatalError{Kind: task.ErrorUnknown})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,12 +358,50 @@ func TestInvalidStateAndInputRejected(t *testing.T) {
 	if next, effects, events, err := TransitionTask(verifying, badOutcome); !errors.Is(err, ErrInvalidInput) || next != verifying || effects != nil || events != nil {
 		t.Fatalf("TransitionTask(verifying, Outcome=99) = (%v, %v, %v, %v)", next, effects, events, err)
 	}
+	assertInvalidErrorKindRejected(t)
+}
+
+func assertInvalidErrorKindRejected(t *testing.T) {
+	t.Helper()
+	badKinds := []task.ErrorKind{task.ErrorNone, task.ErrorKind(255)}
+	verifying := &VerifyingState{}
+	for _, bk := range badKinds {
+		if next, effects, events, err := TransitionTask(verifying, &InputVerifyFailed{Kind: bk, Message: "bad"}); !errors.Is(err, ErrInvalidInput) ||
+			next != verifying || effects != nil || events != nil {
+			t.Fatalf("InputVerifyFailed(%v) in Verifying = (%v, %v, %v, %v), want ErrInvalidInput", bk, next, effects, events, err)
+		}
+	}
+	fatalEligible := []task.TaskStateKind{
+		task.StateResolving, task.StateActive, task.StateVerifying, task.StateSeeding, task.StateFinalizing,
+	}
+	for _, stKind := range fatalEligible {
+		st := mustState(t, stKind)
+		for _, bk := range badKinds {
+			if next, effects, events, err := TransitionTask(st, &InputFatalError{Kind: bk, Message: "bad"}); !errors.Is(err, ErrInvalidInput) ||
+				next != st || effects != nil || events != nil {
+				t.Fatalf("InputFatalError(%v) in %s = (%v, %v, %v, %v), want ErrInvalidInput", bk, stKind, next, effects, events, err)
+			}
+		}
+	}
+	removed := &RemovedState{}
+	for _, bk := range badKinds {
+		for _, in := range []TaskInput{&InputVerifyFailed{Kind: bk}, &InputFatalError{Kind: bk}} {
+			if next, effects, events, err := TransitionTask(removed, in); !errors.Is(err, ErrTerminalState) ||
+				!errors.Is(err, ErrIllegalTransition) || next != removed || effects != nil || events != nil {
+				t.Fatalf("%s(%v) in Removed = (%v, %v, %v, %v), want ErrTerminalState", in.Name(), bk, next, effects, events, err)
+			}
+		}
+	}
 }
 
 func TestNilReceiverAccessorsAreFailClosed(t *testing.T) {
 	var es *ErrorState
-	if es.Code() != 0 || es.Message() != "" || es.IsTerminal() || es.Kind() != task.StateInvalid {
+	if es.ErrorKind() != task.ErrorNone || es.Message() != "" || es.IsValid() || es.IsTerminal() || es.Kind() != task.StateInvalid {
 		t.Fatal("nil ErrorState accessors must be fail-closed")
+	}
+	zeroES := &ErrorState{}
+	if zeroES.ErrorKind() != task.ErrorNone || zeroES.IsValid() || zeroES.IsTerminal() || zeroES.Kind() != task.StateError {
+		t.Fatal("zero ErrorState must fail IsValid/IsTerminal and report ErrorNone")
 	}
 	var cs *CompletedState
 	var rs *RemovedState
@@ -358,23 +412,32 @@ func TestNilReceiverAccessorsAreFailClosed(t *testing.T) {
 
 func TestRestoreStateRoundTrip(t *testing.T) {
 	for _, kind := range task.AllTaskStateKinds() {
-		s, err := RestoreState(kind, 0, "")
+		errKind := task.ErrorNone
+		if kind == task.StateError {
+			errKind = task.ErrorNetwork
+		}
+		s, err := RestoreState(kind, errKind, "")
 		if err != nil || !IsValidState(s) || s.Kind() != kind || s.IsTerminal() != kind.IsTerminal() {
 			t.Fatalf("RestoreState(%v) = (%v, %v)", kind, s, err)
 		}
 	}
-	if s, err := RestoreState(task.StateInvalid, 0, ""); !errors.Is(err, ErrInvalidState) || s != nil {
-		t.Fatalf("RestoreState(invalid) = (%v, %v)", s, err)
+	if s, err := RestoreState(task.StateRemoved, task.ErrorNotFound, "hist"); err != nil || !IsValidState(s) || s.Kind() != task.StateRemoved {
+		t.Fatalf("RestoreState(StateRemoved, historical error) = (%v, %v)", s, err)
 	}
-	if s, err := RestoreState(task.TaskStateKind(200), 0, ""); !errors.Is(err, ErrInvalidState) || s != nil {
-		t.Fatalf("RestoreState(200) = (%v, %v)", s, err)
-	}
-	es, err := RestoreState(task.StateError, -5, "x")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := es.(*ErrorState).Code(); got != ErrorCodeUnknown {
-		t.Fatalf("normalized code = %d, want %d", got, ErrorCodeUnknown)
+	for _, tc := range []struct {
+		name    string
+		kind    task.TaskStateKind
+		errKind task.ErrorKind
+	}{
+		{"invalid state", task.StateInvalid, task.ErrorNone},
+		{"unknown state 200", task.TaskStateKind(200), task.ErrorNone},
+		{"error state with ErrorNone", task.StateError, task.ErrorNone},
+		{"error state with invalid kind 255", task.StateError, task.ErrorKind(255)},
+		{"active state with invalid kind 255", task.StateActive, task.ErrorKind(255)},
+	} {
+		if s, err := RestoreState(tc.kind, tc.errKind, "x"); !errors.Is(err, ErrInvalidState) || s != nil {
+			t.Fatalf("RestoreState(%s) = (%v, %v), want ErrInvalidState", tc.name, s, err)
+		}
 	}
 }
 
@@ -397,27 +460,30 @@ func TestNeedsRecovery(t *testing.T) {
 func TestErrorMessagesAreRedacted(t *testing.T) {
 	const secret = "s3cr3tPassw0rd"
 	msg := "GET https://alice:" + secret + "@tracker.example/announce?passkey=" + secret + " failed"
-	inputs := []TaskInput{
-		&InputFatalError{Code: 0, Message: msg},
-		&InputVerifyFailed{Code: -1, Message: msg},
+	cases := []struct {
+		in   TaskInput
+		want task.ErrorKind
+	}{
+		{&InputFatalError{Kind: task.ErrorNetwork, Message: msg}, task.ErrorNetwork},
+		{&InputVerifyFailed{Kind: task.ErrorChecksumMismatch, Message: msg}, task.ErrorChecksumMismatch},
 	}
-	for _, in := range inputs {
-		next, _, events, err := TransitionTask(mustState(t, task.StateVerifying), in)
+	for _, tc := range cases {
+		next, _, events, err := TransitionTask(mustState(t, task.StateVerifying), tc.in)
 		if err != nil {
 			t.Fatal(err)
 		}
 		es := next.(*ErrorState)
-		if strings.Contains(es.Message(), secret) || es.Code() != ErrorCodeUnknown {
-			t.Fatalf("error state leaked secret or kept bad code: %q (%d)", es.Message(), es.Code())
+		if strings.Contains(es.Message(), secret) || es.ErrorKind() != tc.want {
+			t.Fatalf("error state leaked secret or wrong kind: %q (%v)", es.Message(), es.ErrorKind())
 		}
 		ev := events[1].(*EventErrored)
-		if strings.Contains(ev.Message, secret) || ev.Code != ErrorCodeUnknown {
-			t.Fatalf("errored event leaked secret: %q", ev.Message)
+		if strings.Contains(ev.Message, secret) || ev.Kind != tc.want {
+			t.Fatalf("errored event leaked secret or wrong kind: %q (%v)", ev.Message, ev.Kind)
 		}
 	}
-	restored, err := RestoreState(task.StateError, 2, msg)
-	if err != nil || strings.Contains(restored.(*ErrorState).Message(), secret) {
-		t.Fatalf("RestoreState leaked secret: %v", err)
+	restored, err := RestoreState(task.StateError, task.ErrorTimeout, msg)
+	if err != nil || strings.Contains(restored.(*ErrorState).Message(), secret) || restored.(*ErrorState).ErrorKind() != task.ErrorTimeout {
+		t.Fatalf("RestoreState leaked secret or wrong kind: (%v, %v)", restored, err)
 	}
 }
 
@@ -454,8 +520,12 @@ func TestHappyPathsEndToEnd(t *testing.T) {
 			&InputSchedule{ResumeSeeding: true}, &InputSeedingFinished{},
 		}, task.StateCompleted},
 		{"pause-resume", []TaskInput{&InputSchedule{}, &InputMetadataResolved{}, &InputPause{}, &InputUnpause{}, &InputSchedule{}}, task.StateResolving},
-		{"error-retry", []TaskInput{&InputSchedule{}, &InputFatalError{Code: 2}, &InputUnpause{}, &InputSchedule{}}, task.StateResolving},
-		{"verify-fail-remove", []TaskInput{&InputSchedule{}, &InputMetadataResolved{}, &InputDownloadFinished{VerifyChecksum: true}, &InputVerifyFailed{Code: 32}, &InputRemove{}}, task.StateRemoved},
+		{"error-retry", []TaskInput{&InputSchedule{}, &InputFatalError{Kind: task.ErrorTimeout}, &InputUnpause{}, &InputSchedule{}}, task.StateResolving},
+		{"verify-fail-remove", []TaskInput{
+			&InputSchedule{}, &InputMetadataResolved{},
+			&InputDownloadFinished{VerifyChecksum: true},
+			&InputVerifyFailed{Kind: task.ErrorChecksumMismatch}, &InputRemove{},
+		}, task.StateRemoved},
 	}
 	for _, p := range paths {
 		t.Run(p.name, func(t *testing.T) {

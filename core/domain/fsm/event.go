@@ -16,7 +16,7 @@ type EventStateChanged struct {
 type EventCompleted struct{}
 
 type EventErrored struct {
-	Code    int
+	Kind    task.ErrorKind
 	Message string
 }
 
