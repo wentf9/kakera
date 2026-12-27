@@ -37,6 +37,10 @@ func ResolveRedactedPatch(current *Config, patch SparseLayer) (SparseLayer, erro
 				err = resolveRedactedProxyRules(current, raw, &out)
 			case "hooks.webhooks":
 				err = resolveRedactedWebhooks(current.Hooks.Webhooks, raw, &out)
+			case "download.header":
+				err = resolveRedactedDownloadHeader(current.Download.Header, raw, &out)
+			case "download.referer":
+				err = resolveRedactedDownloadReferer(current.Download.Referer, raw, &out)
 			}
 		}
 		if err != nil {
@@ -63,8 +67,10 @@ func resolveRedactedScalarSecret(current *Config, key string, raw jsontext.Value
 
 func currentScalarSecret(current *Config, key string) secret.Box {
 	switch key {
-	case "server.rpc_secret":
-		return current.Server.RPCSecret
+	case "server.secret":
+		return current.Server.Secret
+	case "compat.aria2.secret":
+		return current.Compat.Aria2.Secret
 	case "compat.qbittorrent.password":
 		return current.Compat.QBittorrent.Password
 	case "compat.transmission.password":
@@ -254,4 +260,77 @@ func restoreWebhookHeaders(curHeaders map[string]string, idx int, patchHeaders m
 		patchHeaders[key] = matchedVal
 	}
 	return nil
+}
+
+func resolveRedactedDownloadHeader(current []string, raw jsontext.Value, out *SparseLayer) error {
+	var headers []string
+	if err := decodeSparseJSON(raw, "download.header", true, &headers); err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(headers, func(h string) bool {
+		return strings.Contains(h, redact.Placeholder)
+	}) {
+		return nil
+	}
+	if len(current) > 0 && slices.Equal(headers, redact.HeaderSlice(current)) {
+		out.Delete("download.header")
+		return nil
+	}
+	placeholderCounts := make(map[string]int, len(headers))
+	for _, h := range headers {
+		if strings.Contains(h, redact.Placeholder) {
+			placeholderCounts[h]++
+		}
+	}
+	for i, h := range headers {
+		if !strings.Contains(h, redact.Placeholder) {
+			continue
+		}
+		if placeholderCounts[h] > 1 {
+			return fmt.Errorf("%w: download.header[%d] appears multiple times with redacted placeholder; re-enter header", ErrInvalidConfig, i)
+		}
+		restored, err := restoreSingleRedactedHeader(current, i, h)
+		if err != nil {
+			return err
+		}
+		headers[i] = restored
+	}
+	return setSparseJSON(out, "download.header", headers)
+}
+
+func restoreSingleRedactedHeader(current []string, idx int, redactedLine string) (string, error) {
+	var matched string
+	count := 0
+	for _, cur := range current {
+		redacted := redact.HeaderLine(cur)
+		if redacted != cur && redacted == redactedLine {
+			matched = cur
+			count++
+		}
+	}
+	if count == 0 {
+		return "", fmt.Errorf("%w: download.header[%d] contains redacted placeholder with no matching active header", ErrInvalidConfig, idx)
+	}
+	if count > 1 {
+		return "", fmt.Errorf("%w: download.header[%d] matches multiple active headers; re-enter header", ErrInvalidConfig, idx)
+	}
+	return matched, nil
+}
+
+func resolveRedactedDownloadReferer(current string, raw jsontext.Value, out *SparseLayer) error {
+	var val string
+	if err := decodeSparseJSON(raw, "download.referer", true, &val); err != nil {
+		return err
+	}
+	if !strings.Contains(val, redact.Placeholder) {
+		return nil
+	}
+	if current != "" {
+		redacted := redact.URL(current)
+		if redacted != current && val == redacted {
+			out.Delete("download.referer")
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: download.referer contains redacted placeholder that does not match current referer", ErrInvalidConfig)
 }
