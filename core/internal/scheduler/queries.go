@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"time"
@@ -15,17 +16,15 @@ import (
 	"github.com/wentf9/kakera/core/ports"
 )
 
-func (s *Scheduler) lookupOrLoadEntry(ctx context.Context, gid task.GID) (*taskEntry, error) {
-	if id, ok := s.byGID[gid]; ok {
-		if entry, exists := s.tasks[id]; exists {
-			return entry, nil
-		}
+func (s *Scheduler) lookupOrLoadEntry(ctx context.Context, id task.TaskID) (*taskEntry, error) {
+	if entry, exists := s.tasks[id]; exists {
+		return entry, nil
 	}
-	t, err := s.cfg.repo.GetTaskByGID(ctx, gid)
+	t, err := s.cfg.repo.GetTask(ctx, id)
 	if err != nil {
 		return nil, mapRepoErr(err)
 	}
-	st, err := fsm.RestoreState(t.State, t.ErrorCode, t.ErrorMessage)
+	st, err := fsm.RestoreState(t.State, t.ErrorKind, t.ErrorMessage)
 	if err != nil {
 		return nil, mapFSMErr(err)
 	}
@@ -40,34 +39,48 @@ func (s *Scheduler) lookupOrLoadEntry(ctx context.Context, gid task.GID) (*taskE
 	return entry, nil
 }
 
-func (s *Scheduler) handleGetTask(ctx context.Context, gid task.GID) (*task.Task, error) {
-	if id, ok := s.byGID[gid]; ok {
-		if entry, exists := s.tasks[id]; exists {
-			cp := entry.task.Clone()
-			return &cp, nil
-		}
+func (s *Scheduler) handleGetTask(ctx context.Context, id task.TaskID) (*task.Task, error) {
+	if entry, exists := s.tasks[id]; exists {
+		cp := entry.task.Clone()
+		return &cp, nil
 	}
-	t, err := s.cfg.repo.GetTaskByGID(ctx, gid)
+	t, err := s.cfg.repo.GetTask(ctx, id)
 	if err != nil {
 		return nil, mapRepoErr(err)
 	}
 	return t, nil
 }
 
-func (s *Scheduler) handleTellActive() []*task.Task {
-	var active []*taskEntry
-	for _, e := range s.tasks {
-		if isActiveReportState(e.task.State) {
-			active = append(active, e)
+func (s *Scheduler) handleFindByInfoHash(ctx context.Context, ih task.InfoHash) ([]*task.Task, error) {
+	if !ih.IsValid() {
+		return nil, fmt.Errorf("%w: invalid info hash", ErrInvalidOption)
+	}
+	persisted, err := s.cfg.repo.FindByInfoHash(ctx, ih)
+	if err != nil {
+		return nil, mapRepoErr(err)
+	}
+	byID := make(map[task.TaskID]*task.Task, len(persisted))
+	for _, t := range persisted {
+		if t == nil {
+			continue
+		}
+		cp := t.Clone()
+		byID[cp.ID] = &cp
+	}
+	for id, entry := range s.tasks {
+		if entryIH, ok := entry.task.InfoHash.Get(); ok && entryIH.Equal(ih) {
+			cp := entry.task.Clone()
+			byID[id] = &cp
+		} else if _, existed := byID[id]; existed {
+			delete(byID, id)
 		}
 	}
-	slices.SortFunc(active, compareEntryQueueAsc)
-	out := make([]*task.Task, len(active))
-	for i, e := range active {
-		cp := e.task.Clone()
-		out[i] = &cp
+	out := make([]*task.Task, 0, len(byID))
+	for _, t := range byID {
+		out = append(out, t)
 	}
-	return out
+	slices.SortFunc(out, compareTaskQueueAsc)
+	return out, nil
 }
 
 func (s *Scheduler) sortedWaitingEntries() []*taskEntry {
@@ -81,85 +94,36 @@ func (s *Scheduler) sortedWaitingEntries() []*taskEntry {
 	return waiting
 }
 
-func (s *Scheduler) handleTellWaiting(offset, num int) []*task.Task {
-	waiting := s.sortedWaitingEntries()
-	paged := PaginateAria2(waiting, offset, num)
-	out := make([]*task.Task, len(paged))
-	for i, e := range paged {
-		cp := e.task.Clone()
-		out[i] = &cp
-	}
-	return out
-}
-
-func (s *Scheduler) handleTellStopped(ctx context.Context, offset, num int) ([]*task.Task, error) {
-	if num <= 0 {
-		return []*task.Task{}, nil
-	}
-	stopped, err := s.cfg.repo.ListTasks(ctx, ports.TaskQuery{
-		States: []task.TaskStateKind{task.StateCompleted, task.StateError, task.StateRemoved},
-		Order:  ports.TaskOrderCompletedDesc,
-	})
-	if err != nil {
-		return nil, mapRepoErr(err)
-	}
-	// Reverse TaskOrderCompletedDesc to oldest-first: Aria2 tellStopped uses negative offsets (e.g. -1) to walk newest-first.
-	slices.Reverse(stopped)
-	return PaginateAria2(stopped, offset, num), nil
-}
-
 func (s *Scheduler) computeGlobalStat() events.GlobalStat {
 	var stat events.GlobalStat
 	for _, e := range s.tasks {
 		switch {
 		case isActiveReportState(e.task.State):
 			stat.NumActive++
-			stat.DownloadSpeed += e.task.Progress.DownloadSpeed
-			stat.UploadSpeed += e.task.Progress.UploadSpeed
+			stat.DownloadSpeed += e.task.Metrics.DownloadSpeed
+			stat.UploadSpeed += e.task.Metrics.UploadSpeed
 		case isWaitingReportState(e.task.State):
 			stat.NumWaiting++
 		}
 	}
 	stat.NumStopped = s.stoppedCount
 	stat.NumStoppedTotal = max(s.stoppedTotal, s.stoppedCount)
+	stat.EffectiveDownloadLimit = s.effectiveGlobalDownloadLimit().BytesPerSec()
+	stat.EffectiveUploadLimit = s.globalOpts.MaxOverallUploadLimit.BytesPerSec()
 	return stat
 }
 
-func (s *Scheduler) handleGetEffectiveGlobalOptions() (GlobalOptionsSnapshot, error) {
-	global, err := option.ResolveEffectiveGlobalOptions(
-		s.globalDyn,
-		s.cfg.staticLayers.EnvCLI,
-		s.cfg.staticLayers.YAML,
-	)
-	if err != nil {
-		return GlobalOptionsSnapshot{}, mapOptionErr(err)
+func (s *Scheduler) handleGetGlobalRuntimeSnapshot() GlobalRuntimeSnapshot {
+	return GlobalRuntimeSnapshot{
+		Options:          s.globalOpts.Clone(),
+		DefaultTargetDir: s.cfg.defaultTargetDir,
+		DefaultTempDir:   s.cfg.defaultTempDir,
+		DuplicatePolicy:  s.cfg.duplicatePolicy,
 	}
-	defaults, err := option.ResolveEffectiveOptions(
-		option.TaskOptionLayer{},
-		option.TaskOptionLayer{},
-		s.globalDyn,
-		s.cfg.staticLayers.EnvCLI,
-		s.cfg.staticLayers.YAML,
-	)
-	if err != nil {
-		return GlobalOptionsSnapshot{}, mapOptionErr(err)
-	}
-	if defaults.Dir.IsNone() && s.cfg.defaultTargetDir.IsValid() {
-		defaults.Dir = algebraic.Some(s.cfg.defaultTargetDir.Raw())
-	}
-	if defaults.TempDir.IsNone() {
-		if d, ok := s.cfg.defaultTempDir.Get(); ok && d.IsValid() {
-			defaults.TempDir = algebraic.Some(d.Raw())
-		}
-	}
-	return GlobalOptionsSnapshot{
-		Global:   global,
-		Defaults: defaults,
-	}, nil
 }
 
-func (s *Scheduler) handleGetEffectiveOptions(ctx context.Context, gid task.GID) (option.EffectiveTaskOptions, error) {
-	t, err := s.handleGetTask(ctx, gid)
+func (s *Scheduler) handleGetEffectiveOptions(ctx context.Context, id task.TaskID) (option.EffectiveTaskOptions, error) {
+	t, err := s.handleGetTask(ctx, id)
 	if err != nil {
 		return option.EffectiveTaskOptions{}, err
 	}
@@ -186,15 +150,14 @@ func (s *Scheduler) handleGetEffectiveOptions(ctx context.Context, gid task.GID)
 	return eff, nil
 }
 
-func (s *Scheduler) handleGetPeers(gid task.GID) ([]ports.PeerInfo, error) {
-	id, ok := s.byGID[gid]
+func (s *Scheduler) handleGetPeers(id task.TaskID) ([]ports.PeerInfo, error) {
+	entry, ok := s.tasks[id]
 	if !ok {
-		if _, err := s.cfg.repo.GetTaskByGID(s.persistCtx(), gid); err != nil {
+		if _, err := s.cfg.repo.GetTask(s.persistCtx(), id); err != nil {
 			return nil, mapRepoErr(err)
 		}
 		return nil, nil
 	}
-	entry := s.tasks[id]
 	if entry == nil || entry.session == nil {
 		return nil, nil
 	}
@@ -234,7 +197,7 @@ type orderedStreamPump struct {
 	count         int
 	headPos       uint64
 	coalPos       map[string]uint64
-	coalKeyByGID  map[task.GID]string
+	coalKeyByTask map[task.TaskID]string
 	emittingState bool
 	emitted       uint64
 	finishing     bool
@@ -355,25 +318,25 @@ func (p *orderedStreamPump) indexPushedEventLocked(ev events.Event, pos uint64) 
 			p.coalPos = make(map[string]uint64)
 		}
 		p.coalPos[key] = pos
-		if gid := ev.GID(); gid.IsValid() {
-			if p.coalKeyByGID == nil {
-				p.coalKeyByGID = make(map[task.GID]string)
+		if id := ev.TaskID(); id.IsValid() {
+			if p.coalKeyByTask == nil {
+				p.coalKeyByTask = make(map[task.TaskID]string)
 			}
-			p.coalKeyByGID[gid] = key
+			p.coalKeyByTask[id] = key
 		}
 		return
 	}
-	if gid := ev.GID(); gid.IsValid() {
-		p.sealGIDCoalesceLocked(gid)
+	if id := ev.TaskID(); id.IsValid() {
+		p.sealTaskCoalesceLocked(id)
 	}
 }
 
-func (p *orderedStreamPump) sealGIDCoalesceLocked(gid task.GID) {
-	key, ok := p.coalKeyByGID[gid]
+func (p *orderedStreamPump) sealTaskCoalesceLocked(id task.TaskID) {
+	key, ok := p.coalKeyByTask[id]
 	if !ok {
 		return
 	}
-	delete(p.coalKeyByGID, gid)
+	delete(p.coalKeyByTask, id)
 	delete(p.coalPos, key)
 }
 
@@ -388,15 +351,15 @@ func (p *orderedStreamPump) popLocked() events.Event {
 		p.ring = nil
 		p.head = 0
 		p.coalPos = nil
-		p.coalKeyByGID = nil
+		p.coalKeyByTask = nil
 		return ev
 	}
 	if ev.Backpressure() == events.BackpressureCoalesceLatest {
 		key := ev.CoalesceKey()
 		if curPos, ok := p.coalPos[key]; ok && curPos == pos {
 			delete(p.coalPos, key)
-			if gid := ev.GID(); gid.IsValid() && p.coalKeyByGID[gid] == key {
-				delete(p.coalKeyByGID, gid)
+			if id := ev.TaskID(); id.IsValid() && p.coalKeyByTask[id] == key {
+				delete(p.coalKeyByTask, id)
 			}
 		}
 	}
@@ -412,7 +375,7 @@ func (p *orderedStreamPump) clearQueueLocked() {
 	p.headPos += uint64(p.count)
 	p.count = 0
 	p.coalPos = nil
-	p.coalKeyByGID = nil
+	p.coalKeyByTask = nil
 }
 
 func (p *orderedStreamPump) isFullWithNoConsumerLocked() bool {

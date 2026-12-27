@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -74,7 +73,7 @@ func TestScheduler_ConfigValidationAndFailClosed(t *testing.T) {
 	if err := zeroSched.Shutdown(ctx); !errors.Is(err, scheduler.ErrSchedulerClosed) {
 		t.Fatalf("zero Shutdown = %v, want ErrSchedulerClosed", err)
 	}
-	if scheduler.DuplicatePolicyInvalid.IsValid() || scheduler.PositionHowInvalid.IsValid() {
+	if scheduler.DuplicatePolicyInvalid.IsValid() || scheduler.QueueMoveOriginInvalid.IsValid() {
 		t.Fatal("enum zero values must be fail-closed")
 	}
 }
@@ -167,12 +166,12 @@ func verifyGoodChecksumDownload(
 	t.Helper()
 	t1, err := sched.AddURI(ctx, scheduler.AddURIRequest{
 		URIs:    []string{"https://cdn.example.com/ok.bin"},
-		Options: option.TaskOptionLayer{Checksum: algebraic.Some(goodCS)},
+		Options: option.TaskOptions{Checksum: algebraic.Some(goodCS)},
 	})
 	if err != nil {
 		t.Fatalf("AddURI(ok): %v", err)
 	}
-	done1 := waitTaskState(t, sched, clk, t1.GID, task.StateCompleted)
+	done1 := waitTaskState(t, sched, clk, t1.ID, task.StateCompleted)
 	if done1.CompletedAt.IsNone() {
 		t.Fatal("CompletedAt must be set on completed task")
 	}
@@ -195,22 +194,22 @@ func verifyBadChecksumThenRetry(
 	badCS := mustChecksum(t, "sha-256=ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")
 	t2, err := sched.AddURI(ctx, scheduler.AddURIRequest{
 		URIs:    []string{"https://cdn.example.com/bad-cs.bin"},
-		Options: option.TaskOptionLayer{Checksum: algebraic.Some(badCS)},
+		Options: option.TaskOptions{Checksum: algebraic.Some(badCS)},
 	})
 	if err != nil {
 		t.Fatalf("AddURI(bad-cs): %v", err)
 	}
-	errTask := waitTaskState(t, sched, clk, t2.GID, task.StateError)
-	if errTask.ErrorCode != 32 {
-		t.Fatalf("checksum error code = %d, want 32", errTask.ErrorCode)
+	errTask := waitTaskState(t, sched, clk, t2.ID, task.StateError)
+	if errTask.ErrorKind != task.ErrorChecksumMismatch {
+		t.Fatalf("checksum error kind = %s, want %s", errTask.ErrorKind, task.ErrorChecksumMismatch)
 	}
-	if err := sched.ChangeOption(ctx, t2.GID, option.TaskOptionLayer{Checksum: algebraic.Some(goodCS)}); err != nil {
-		t.Fatalf("ChangeOption(fix checksum): %v", err)
+	if err := sched.PatchOptions(ctx, t2.ID, option.TaskOptionsPatch{Checksum: algebraic.SetPatch(goodCS)}); err != nil {
+		t.Fatalf("PatchOptions(fix checksum): %v", err)
 	}
-	if err := sched.Unpause(ctx, t2.GID); err != nil {
-		t.Fatalf("Unpause(retry after error): %v", err)
+	if err := sched.Resume(ctx, t2.ID); err != nil {
+		t.Fatalf("Resume(retry after error): %v", err)
 	}
-	waitTaskState(t, sched, clk, t2.GID, task.StateCompleted)
+	waitTaskState(t, sched, clk, t2.ID, task.StateCompleted)
 }
 
 func assertLifecycleHooksAndStreams(
@@ -252,45 +251,52 @@ func TestScheduler_MaxConcurrentDownloadsAndChangePosition(t *testing.T) {
 		eng := newControlledEngine(task.ProtocolHTTP, fs, clk)
 		eng.holdStart = true
 
+		targetDir := mustDir(t, "/downloads", pathalg.LocalPathFlavorPOSIX)
+		globalOpts := option.DefaultGlobalOptions()
+		globalOpts.MaxConcurrentDownloads = 2
 		sched := mustNewScheduler(t, scheduler.Config{
 			Repo:             repo,
 			FS:               fs,
 			Clock:            clk,
 			Entropy:          sim.NewSeededRand(12),
 			Engines:          []ports.ProtocolEngine{eng},
-			DefaultTargetDir: mustDir(t, "/downloads", pathalg.LocalPathFlavorPOSIX),
-			StaticLayers: scheduler.StaticLayers{
-				YAML: option.GlobalOptionLayer{MaxConcurrentDownloads: algebraic.Some(2)},
-			},
+			DefaultTargetDir: targetDir,
+			GlobalOptions:    algebraic.Some(globalOpts),
 		})
 		defer func() { _ = sched.Shutdown(ctx) }()
 
-		gids := addQueuedBatch(t, ctx, sched, 5)
-		waitTaskState(t, sched, clk, gids[0], task.StateActive)
-		waitTaskState(t, sched, clk, gids[1], task.StateActive)
+		ids := addQueuedBatch(t, ctx, sched, 5)
+		waitTaskState(t, sched, clk, ids[0], task.StateActive)
+		waitTaskState(t, sched, clk, ids[1], task.StateActive)
 
-		exerciseChangePosition(t, ctx, sched, gids)
+		exerciseChangePosition(t, ctx, sched, ids)
 
-		eng.sessionFor(gids[0]).release()
-		waitTaskState(t, sched, clk, gids[0], task.StateCompleted)
-		waitTaskState(t, sched, clk, gids[4], task.StateActive)
+		eng.sessionFor(ids[0]).release()
+		waitTaskState(t, sched, clk, ids[0], task.StateCompleted)
+		waitTaskState(t, sched, clk, ids[4], task.StateActive)
 
-		if err := sched.ChangeGlobalOption(ctx, option.GlobalOptionLayer{MaxConcurrentDownloads: algebraic.Some(4)}); err != nil {
-			t.Fatalf("ChangeGlobalOption: %v", err)
+		nextGlobal := globalOpts.Clone()
+		nextGlobal.MaxConcurrentDownloads = 4
+		if err := sched.ApplyGlobalOptions(ctx, scheduler.GlobalRuntimeSnapshot{
+			Options:          nextGlobal,
+			DefaultTargetDir: targetDir,
+			DuplicatePolicy:  scheduler.DuplicateReject,
+		}); err != nil {
+			t.Fatalf("ApplyGlobalOptions: %v", err)
 		}
-		waitTaskState(t, sched, clk, gids[3], task.StateActive)
-		waitTaskState(t, sched, clk, gids[2], task.StateActive)
+		waitTaskState(t, sched, clk, ids[3], task.StateActive)
+		waitTaskState(t, sched, clk, ids[2], task.StateActive)
 
-		for _, g := range []task.GID{gids[1], gids[4], gids[3], gids[2]} {
-			eng.sessionFor(g).release()
-			waitTaskState(t, sched, clk, g, task.StateCompleted)
+		for _, id := range []task.TaskID{ids[1], ids[4], ids[3], ids[2]} {
+			eng.sessionFor(id).release()
+			waitTaskState(t, sched, clk, id, task.StateCompleted)
 		}
 	})
 }
 
-func addQueuedBatch(t *testing.T, ctx context.Context, sched *scheduler.Scheduler, n int) []task.GID {
+func addQueuedBatch(t *testing.T, ctx context.Context, sched *scheduler.Scheduler, n int) []task.TaskID {
 	t.Helper()
-	gids := make([]task.GID, 0, n)
+	ids := make([]task.TaskID, 0, n)
 	for i := range n {
 		tk, err := sched.AddURI(ctx, scheduler.AddURIRequest{
 			URIs: []string{"https://example.com/file-" + string(rune('a'+i)) + ".bin"},
@@ -298,34 +304,43 @@ func addQueuedBatch(t *testing.T, ctx context.Context, sched *scheduler.Schedule
 		if err != nil {
 			t.Fatalf("AddURI[%d]: %v", i, err)
 		}
-		gids = append(gids, tk.GID)
+		ids = append(ids, tk.ID)
 	}
-	return gids
+	return ids
 }
 
-func exerciseChangePosition(t *testing.T, ctx context.Context, sched *scheduler.Scheduler, gids []task.GID) {
+func exerciseChangePosition(t *testing.T, ctx context.Context, sched *scheduler.Scheduler, ids []task.TaskID) {
 	t.Helper()
-	if active, err := sched.TellActive(ctx); err != nil || len(active) != 2 {
-		t.Fatalf("TellActive = (%d, %v), want 2", len(active), err)
+	if active, err := sched.SearchTasks(ctx, scheduler.TaskFilter{
+		States: []task.TaskStateKind{task.StateActive},
+	}); err != nil || len(active.Items) != 2 {
+		t.Fatalf("SearchTasks(active) = (%d, %v), want 2", len(active.Items), err)
 	}
-	if waiting, err := sched.TellWaiting(ctx, 0, 10); err != nil || len(waiting) != 3 {
-		t.Fatalf("TellWaiting = (%d, %v), want 3", len(waiting), err)
+	if waiting, err := sched.SearchTasks(ctx, scheduler.TaskFilter{
+		States: []task.TaskStateKind{task.StatePending, task.StatePaused},
+	}); err != nil || len(waiting.Items) != 3 {
+		t.Fatalf("SearchTasks(waiting) = (%d, %v), want 3", len(waiting.Items), err)
 	}
-	if pos, err := sched.ChangePosition(ctx, gids[4], 0, scheduler.PositionSet); err != nil || pos != 0 {
-		t.Fatalf("ChangePosition(SET 0) = (%d, %v)", pos, err)
+	if pos, err := sched.MovePosition(ctx, ids[4], 0, scheduler.QueueStart); err != nil || pos != 0 {
+		t.Fatalf("MovePosition(Start 0) = (%d, %v)", pos, err)
 	}
-	if pos, err := sched.ChangePosition(ctx, gids[4], 1, scheduler.PositionCur); err != nil || pos != 1 {
-		t.Fatalf("ChangePosition(CUR +1) = (%d, %v)", pos, err)
+	if pos, err := sched.MovePosition(ctx, ids[4], 1, scheduler.QueueCurrent); err != nil || pos != 1 {
+		t.Fatalf("MovePosition(Current +1) = (%d, %v)", pos, err)
 	}
-	if pos, err := sched.ChangePosition(ctx, gids[2], 0, scheduler.PositionEnd); err != nil || pos != 2 {
-		t.Fatalf("ChangePosition(END 0) = (%d, %v)", pos, err)
+	if pos, err := sched.MovePosition(ctx, ids[2], 0, scheduler.QueueEnd); err != nil || pos != 2 {
+		t.Fatalf("MovePosition(End 0) = (%d, %v)", pos, err)
 	}
-	if _, err := sched.ChangePosition(ctx, gids[0], 0, scheduler.PositionSet); !errors.Is(err, scheduler.ErrIllegalState) {
-		t.Fatalf("ChangePosition(active) = %v, want ErrIllegalState", err)
+	if _, err := sched.MovePosition(ctx, ids[0], 0, scheduler.QueueStart); !errors.Is(err, scheduler.ErrIllegalState) {
+		t.Fatalf("MovePosition(active) = %v, want ErrIllegalState", err)
 	}
-	waitingAfter, _ := sched.TellWaiting(ctx, 0, 10)
-	if !waitingAfter[0].GID.Equal(gids[4]) || !waitingAfter[1].GID.Equal(gids[3]) || !waitingAfter[2].GID.Equal(gids[2]) {
-		t.Fatalf("unexpected waiting order: %v, %v, %v", waitingAfter[0].GID, waitingAfter[1].GID, waitingAfter[2].GID)
+	waitingAfter, err := sched.SearchTasks(ctx, scheduler.TaskFilter{
+		States: []task.TaskStateKind{task.StatePending, task.StatePaused},
+	})
+	if err != nil || len(waitingAfter.Items) != 3 {
+		t.Fatalf("SearchTasks(waitingAfter) = (%+v, %v)", waitingAfter, err)
+	}
+	if waitingAfter.Items[0].ID != ids[4] || waitingAfter.Items[1].ID != ids[3] || waitingAfter.Items[2].ID != ids[2] {
+		t.Fatalf("unexpected waiting order: %v, %v, %v", waitingAfter.Items[0].ID, waitingAfter.Items[1].ID, waitingAfter.Items[2].ID)
 	}
 }
 
@@ -371,7 +386,7 @@ func runDuplicatePolicyCase(t *testing.T, policy scheduler.DuplicatePolicy) {
 		if err != nil {
 			t.Fatalf("first AddURI: %v", err)
 		}
-		waitTaskState(t, sched, clk, t1.GID, task.StateActive)
+		waitTaskState(t, sched, clk, t1.ID, task.StateActive)
 
 		t2, err := sched.AddURI(ctx, req)
 		assertDuplicateOutcome(t, policy, t1, t2, err)
@@ -386,11 +401,11 @@ func assertDuplicateOutcome(t *testing.T, policy scheduler.DuplicatePolicy, t1, 
 			t.Fatalf("DuplicateReject: err = %v, want ErrDuplicateTask", err)
 		}
 	case scheduler.DuplicateSkip:
-		if err != nil || !t2.GID.Equal(t1.GID) {
-			t.Fatalf("DuplicateSkip: got (%v, %v), want existing GID %s", t2, err, t1.GID)
+		if err != nil || t2.ID != t1.ID {
+			t.Fatalf("DuplicateSkip: got (%v, %v), want existing ID %s", t2, err, t1.ID)
 		}
 	case scheduler.DuplicateAllow:
-		if err != nil || t2.GID.Equal(t1.GID) {
+		if err != nil || t2.ID == t1.ID {
 			t.Fatalf("DuplicateAllow: expected distinct new task, got (%v, %v)", t2, err)
 		}
 	default:
@@ -414,6 +429,11 @@ func TestScheduler_LiveOptionsLimiterAndHotSwapURL(t *testing.T) {
 		eng := newControlledEngine(task.ProtocolHTTP, fs, clk)
 		eng.holdStart = true
 
+		targetDir := mustDir(t, "/dl", pathalg.LocalPathFlavorPOSIX)
+		globalOpts := option.DefaultGlobalOptions()
+		globalOpts.UserAgent = "env-ua"
+		globalOpts.MaxTries = 3
+
 		sched := mustNewScheduler(t, scheduler.Config{
 			Repo:             repo,
 			FS:               fs,
@@ -421,31 +441,28 @@ func TestScheduler_LiveOptionsLimiterAndHotSwapURL(t *testing.T) {
 			Entropy:          sim.NewSeededRand(14),
 			Engines:          []ports.ProtocolEngine{eng},
 			Bus:              bus,
-			DefaultTargetDir: mustDir(t, "/dl", pathalg.LocalPathFlavorPOSIX),
-			StaticLayers: scheduler.StaticLayers{
-				YAML:   option.GlobalOptionLayer{UserAgent: algebraic.Some("yaml-ua"), MaxTries: algebraic.Some(3)},
-				EnvCLI: option.GlobalOptionLayer{UserAgent: algebraic.Some("env-ua")},
-				DomainResolver: func(uris []string) option.TaskOptionLayer {
-					if len(uris) > 0 && uris[0] == "https://fast.example.com/a.bin" {
-						return option.TaskOptionLayer{Split: algebraic.Some(32)}
-					}
-					return option.TaskOptionLayer{}
-				},
+			DefaultTargetDir: targetDir,
+			GlobalOptions:    algebraic.Some(globalOpts),
+			DomainResolver: func(uris []string) option.DomainOptions {
+				if len(uris) > 0 && uris[0] == "https://fast.example.com/a.bin" {
+					return option.DomainOptions{Split: algebraic.Some(32)}
+				}
+				return option.DomainOptions{}
 			},
 		})
 		defer func() { _ = sched.Shutdown(ctx) }()
 
 		tk, err := sched.AddURI(ctx, scheduler.AddURIRequest{
 			URIs:    []string{"https://fast.example.com/a.bin"},
-			Options: option.TaskOptionLayer{MaxDownloadLimit: algebraic.Some(mustRate(t, 500<<10))},
+			Options: option.TaskOptions{MaxDownloadLimit: algebraic.Some(mustRate(t, 500<<10))},
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		waitTaskState(t, sched, clk, tk.GID, task.StateActive)
+		waitTaskState(t, sched, clk, tk.ID, task.StateActive)
 
-		assertLayeredAndLiveOptionUpdates(t, ctx, sched, eng, tk.GID)
-		assertErrorThenHotSwapRetry(t, ctx, sched, eng, clk, tk.GID)
+		assertLayeredAndLiveOptionUpdates(t, ctx, sched, eng, targetDir, globalOpts, tk.ID)
+		assertErrorThenHotSwapRetry(t, ctx, sched, eng, clk, tk.ID)
 	})
 }
 
@@ -454,44 +471,56 @@ func assertLayeredAndLiveOptionUpdates(
 	ctx context.Context,
 	sched *scheduler.Scheduler,
 	eng *controlledEngine,
-	gid task.GID,
+	targetDir pathalg.LocalDir,
+	baseGlobal option.GlobalOptions,
+	id task.TaskID,
 ) {
 	t.Helper()
-	eff, err := sched.GetEffectiveOptions(ctx, gid)
+	eff, err := sched.GetEffectiveOptions(ctx, id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if eff.UserAgent != "env-ua" || eff.MaxTries != 3 || eff.Split != 32 || eff.MaxDownloadLimit.BytesPerSec() != 500<<10 {
-		t.Fatalf("unexpected 5-layer effective options: %+v", eff)
+		t.Fatalf("unexpected 4-layer effective options: %+v", eff)
 	}
-	if err := sched.ChangeGlobalOption(ctx, option.GlobalOptionLayer{
-		MaxOverallDownloadLimit: algebraic.Some(mustRate(t, 4<<20)),
-		UserAgent:               algebraic.Some("dyn-ua"),
-		MaxTries:                algebraic.Some(9),
+	nextGlobal := baseGlobal.Clone()
+	nextGlobal.MaxOverallDownloadLimit = mustRate(t, 4<<20)
+	nextGlobal.UserAgent = "dyn-ua"
+	nextGlobal.MaxTries = 9
+	if err := sched.ApplyGlobalOptions(ctx, scheduler.GlobalRuntimeSnapshot{
+		Options:          nextGlobal,
+		DefaultTargetDir: targetDir,
+		DuplicatePolicy:  scheduler.DuplicateReject,
 	}); err != nil {
-		t.Fatalf("ChangeGlobalOption: %v", err)
+		t.Fatalf("ApplyGlobalOptions: %v", err)
 	}
 	if got := sched.GlobalLimiter().Limit(); got != 4<<20 {
 		t.Fatalf("GlobalLimiter.Limit() = %d, want %d", got, 4<<20)
 	}
-	if err := sched.ChangeOption(ctx, gid, option.TaskOptionLayer{
-		MaxDownloadLimit: algebraic.Some(option.UnlimitedByteRate()),
+	if stat, err := sched.GlobalStat(ctx); err != nil || stat.EffectiveDownloadLimit != 4<<20 {
+		t.Fatalf("GlobalStat = (%+v, %v), want EffectiveDownloadLimit=%d", stat, err, 4<<20)
+	}
+	if err := sched.PatchOptions(ctx, id, option.TaskOptionsPatch{
+		MaxDownloadLimit: algebraic.SetPatch(option.UnlimitedByteRate()),
 	}); err != nil {
-		t.Fatalf("ChangeOption: %v", err)
+		t.Fatalf("PatchOptions: %v", err)
 	}
-	if eff2, _ := sched.GetEffectiveOptions(ctx, gid); !eff2.MaxDownloadLimit.IsUnlimited() ||
-		eff2.Split != 32 || eff2.UserAgent != "env-ua" || eff2.MaxTries != 9 {
-		t.Fatalf("ChangeOption/precedence merge mismatch (EnvCLI > globalDyn > YAML): %+v", eff2)
+	if eff2, _ := sched.GetEffectiveOptions(ctx, id); !eff2.MaxDownloadLimit.IsUnlimited() ||
+		eff2.Split != 32 || eff2.UserAgent != "dyn-ua" || eff2.MaxTries != 9 {
+		t.Fatalf("PatchOptions/precedence merge mismatch: %+v", eff2)
 	}
-	if err := sched.ChangeOption(ctx, gid, option.TaskOptionLayer{Out: algebraic.Some("other.bin")}); !errors.Is(err, scheduler.ErrIllegalState) {
-		t.Fatalf("ChangeOption(out on active) = %v, want ErrIllegalState", err)
+	if err := sched.PatchOptions(ctx, id, option.TaskOptionsPatch{Out: algebraic.SetPatch("other.bin")}); !errors.Is(err, scheduler.ErrIllegalState) {
+		t.Fatalf("PatchOptions(set out on active) = %v, want ErrIllegalState", err)
+	}
+	if err := sched.PatchOptions(ctx, id, option.TaskOptionsPatch{Out: algebraic.ClearPatch[string]()}); !errors.Is(err, scheduler.ErrIllegalState) {
+		t.Fatalf("PatchOptions(clear out on active) = %v, want ErrIllegalState", err)
 	}
 
 	newURIs := []string{"https://mirror2.example.com/a.bin"}
-	if err := sched.UpdateURIs(ctx, gid, newURIs); err != nil {
+	if err := sched.UpdateURIs(ctx, id, newURIs); err != nil {
 		t.Fatalf("UpdateURIs: %v", err)
 	}
-	upd, ok := eng.sessionFor(gid).lastUpdate()
+	upd, ok := eng.sessionFor(id).lastUpdate()
 	gotURIs, hasURIs := upd.URIs.Get()
 	if !ok || !hasURIs || !slices.Equal(gotURIs, newURIs) {
 		t.Fatalf("Hot-Swap URIs = (%v, %v, %v), want %v", ok, gotURIs, hasURIs, newURIs)
@@ -504,22 +533,22 @@ func assertErrorThenHotSwapRetry(
 	sched *scheduler.Scheduler,
 	eng *controlledEngine,
 	clk *sim.SynctestClock,
-	gid task.GID,
+	id task.TaskID,
 ) {
 	t.Helper()
-	eng.sessionFor(gid).triggerError(22, ports.ErrLinkExpired)
-	waitTaskState(t, sched, clk, gid, task.StateError)
+	eng.sessionFor(id).triggerError(task.ErrorLinkExpired, ports.ErrLinkExpired)
+	waitTaskState(t, sched, clk, id, task.StateError)
 
 	eng.mu.Lock()
 	eng.holdStart = false
 	eng.mu.Unlock()
-	if err := sched.UpdateURIs(ctx, gid, []string{"https://fresh-token.example.com/a.bin"}); err != nil {
+	if err := sched.UpdateURIs(ctx, id, []string{"https://fresh-token.example.com/a.bin"}); err != nil {
 		t.Fatalf("UpdateURIs on Error task: %v", err)
 	}
-	if err := sched.Unpause(ctx, gid); err != nil {
-		t.Fatalf("Unpause after Hot-Swap: %v", err)
+	if err := sched.Resume(ctx, id); err != nil {
+		t.Fatalf("Resume after Hot-Swap: %v", err)
 	}
-	waitTaskState(t, sched, clk, gid, task.StateCompleted)
+	waitTaskState(t, sched, clk, id, task.StateCompleted)
 }
 
 func TestScheduler_NonInterruptibleFinalizingDeferredControl(t *testing.T) {
@@ -561,8 +590,8 @@ func TestScheduler_NonInterruptibleFinalizingDeferredControl(t *testing.T) {
 		<-entered
 		synctest.Wait()
 
-		assertFinalizingRejectsMutations(t, ctx, sched, tk.GID)
-		runDeferredRemoveAndVerifyCommit(t, ctx, sched, fs, tempDir, targetDir, tk.GID, release, payload)
+		assertFinalizingRejectsMutations(t, ctx, sched, tk.ID)
+		runDeferredRemoveAndVerifyCommit(t, ctx, sched, fs, tempDir, targetDir, tk.ID, release, payload)
 	})
 }
 
@@ -580,15 +609,15 @@ func installOpenWriteGate(fs *sim.SimScopedFS) (entered <-chan struct{}, release
 	return enteredCh, releaseCh
 }
 
-func assertFinalizingRejectsMutations(t *testing.T, ctx context.Context, sched *scheduler.Scheduler, gid task.GID) {
+func assertFinalizingRejectsMutations(t *testing.T, ctx context.Context, sched *scheduler.Scheduler, id task.TaskID) {
 	t.Helper()
-	if cur, err := sched.GetTask(ctx, gid); err != nil || cur.State != task.StateFinalizing {
+	if cur, err := sched.GetTask(ctx, id); err != nil || cur.State != task.StateFinalizing {
 		t.Fatalf("expected StateFinalizing while gated, got (%v, %v)", cur, err)
 	}
-	if err := sched.ChangeOption(ctx, gid, option.TaskOptionLayer{MaxTries: algebraic.Some(2)}); !errors.Is(err, scheduler.ErrNotInterruptible) {
-		t.Fatalf("ChangeOption during Finalizing = %v, want ErrNotInterruptible", err)
+	if err := sched.PatchOptions(ctx, id, option.TaskOptionsPatch{MaxTries: algebraic.SetPatch(2)}); !errors.Is(err, scheduler.ErrNotInterruptible) {
+		t.Fatalf("PatchOptions during Finalizing = %v, want ErrNotInterruptible", err)
 	}
-	if err := sched.UpdateURIs(ctx, gid, []string{"https://example.com/other.bin"}); !errors.Is(err, scheduler.ErrNotInterruptible) {
+	if err := sched.UpdateURIs(ctx, id, []string{"https://example.com/other.bin"}); !errors.Is(err, scheduler.ErrNotInterruptible) {
 		t.Fatalf("UpdateURIs during Finalizing = %v, want ErrNotInterruptible", err)
 	}
 }
@@ -599,7 +628,7 @@ func runDeferredRemoveAndVerifyCommit(
 	sched *scheduler.Scheduler,
 	fs *sim.SimScopedFS,
 	tempDir, targetDir pathalg.LocalDir,
-	gid task.GID,
+	id task.TaskID,
 	release chan struct{},
 	payload []byte,
 ) {
@@ -610,7 +639,8 @@ func runDeferredRemoveAndVerifyCommit(
 		t.Fatal(err)
 	}
 	if err := n.Go(func(c context.Context) error {
-		removeDone <- sched.Remove(c, gid, true)
+		_, rErr := sched.Remove(c, id, scheduler.RemoveOptions{Force: true})
+		removeDone <- rErr
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -631,7 +661,7 @@ func runDeferredRemoveAndVerifyCommit(
 		t.Fatal(err)
 	}
 
-	if finalTask, err := sched.GetTask(ctx, gid); err != nil || finalTask.State != task.StateRemoved {
+	if finalTask, err := sched.GetTask(ctx, id); err != nil || finalTask.State != task.StateRemoved {
 		t.Fatalf("expected StateRemoved after deferred Remove, got (%v, %v)", finalTask, err)
 	}
 	dest := mustDest(t, "atomic.bin", pathalg.LocalPathFlavorPOSIX)
@@ -672,20 +702,20 @@ func TestScheduler_PeriodicProgressFlush1s(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		waitTaskState(t, sched, clk, tk.GID, task.StateActive)
+		waitTaskState(t, sched, clk, tk.ID, task.StateActive)
 		synctest.Wait()
 
-		if live, _ := sched.GetTask(ctx, tk.GID); live.Progress.CompletedLength != 4096 {
+		if live, _ := sched.GetTask(ctx, tk.ID); live.Progress.CompletedLength != 4096 {
 			t.Fatalf("live CompletedLength = %d, want 4096", live.Progress.CompletedLength)
 		}
-		if beforeFlush, _ := repo.GetTaskByGID(ctx, tk.GID); beforeFlush.Progress.CompletedLength != 0 {
+		if beforeFlush, _ := repo.GetTask(ctx, tk.ID); beforeFlush.Progress.CompletedLength != 0 {
 			t.Fatalf("expected repo CompletedLength = 0 before 1s tick, got %d", beforeFlush.Progress.CompletedLength)
 		}
 
 		_ = clk.Sleep(ctx, 1100*time.Millisecond)
 		synctest.Wait()
 
-		afterFlush, _ := repo.GetTaskByGID(ctx, tk.GID)
+		afterFlush, _ := repo.GetTask(ctx, tk.ID)
 		if afterFlush.Progress.CompletedLength != 4096 || afterFlush.Progress.Segments.TotalCovered() != 4096 {
 			t.Fatalf("expected flushed repo progress 4096 after 1s tick, got %+v", afterFlush.Progress)
 		}
@@ -706,6 +736,8 @@ func TestScheduler_BTPostFinalizeResumeAndSlotIsolation(t *testing.T) {
 		httpEng.holdStart = true
 		btEng := newControlledEngine(task.ProtocolBitTorrent, fs, clk)
 
+		globalOpts := option.DefaultGlobalOptions()
+		globalOpts.MaxConcurrentDownloads = 1
 		sched := mustNewScheduler(t, scheduler.Config{
 			Repo:             repo,
 			FS:               fs,
@@ -713,9 +745,7 @@ func TestScheduler_BTPostFinalizeResumeAndSlotIsolation(t *testing.T) {
 			Entropy:          sim.NewSeededRand(17),
 			Engines:          []ports.ProtocolEngine{httpEng, btEng},
 			DefaultTargetDir: mustDir(t, "/dl", pathalg.LocalPathFlavorPOSIX),
-			StaticLayers: scheduler.StaticLayers{
-				YAML: option.GlobalOptionLayer{MaxConcurrentDownloads: algebraic.Some(1)},
-			},
+			GlobalOptions:    algebraic.Some(globalOpts),
 		})
 		defer func() { _ = sched.Shutdown(ctx) }()
 
@@ -725,7 +755,7 @@ func TestScheduler_BTPostFinalizeResumeAndSlotIsolation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		seeding := waitTaskState(t, sched, clk, btTask.GID, task.StateSeeding)
+		seeding := waitTaskState(t, sched, clk, btTask.ID, task.StateSeeding)
 		origCompletedAt, ok := seeding.CompletedAt.Get()
 		if !ok {
 			t.Fatal("CompletedAt must be set upon entering Seeding")
@@ -735,32 +765,32 @@ func TestScheduler_BTPostFinalizeResumeAndSlotIsolation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		waitTaskState(t, sched, clk, httpTask.GID, task.StateActive)
+		waitTaskState(t, sched, clk, httpTask.ID, task.StateActive)
 
 		btEng.mu.Lock()
 		btEng.holdStart = true
 		btEng.mu.Unlock()
 
-		if err := sched.Pause(ctx, btTask.GID, false); err != nil {
+		if err := sched.Pause(ctx, btTask.ID, false); err != nil {
 			t.Fatalf("Pause(seeding): %v", err)
 		}
-		if paused, _ := sched.GetTask(ctx, btTask.GID); paused.State != task.StatePaused || paused.CompletedAt.IsNone() {
+		if paused, _ := sched.GetTask(ctx, btTask.ID); paused.State != task.StatePaused || paused.CompletedAt.IsNone() {
 			t.Fatalf("Paused seeding task state=%s completedAt=%v", paused.State, paused.CompletedAt)
 		}
-		if err := sched.Unpause(ctx, btTask.GID); err != nil {
-			t.Fatalf("Unpause(seeding): %v", err)
+		if err := sched.Resume(ctx, btTask.ID); err != nil {
+			t.Fatalf("Resume(seeding): %v", err)
 		}
-		resumed := waitTaskState(t, sched, clk, btTask.GID, task.StateSeeding)
+		resumed := waitTaskState(t, sched, clk, btTask.ID, task.StateSeeding)
 		if cAt, ok := resumed.CompletedAt.Get(); !ok || !cAt.Equal(origCompletedAt) {
 			t.Fatalf("resumed seeding task lost CompletedAt: got %v, want %v", resumed.CompletedAt, origCompletedAt)
 		}
 		synctest.Wait()
-		if peers, err := sched.GetPeers(ctx, btTask.GID); err != nil || len(peers) != 1 {
+		if peers, err := sched.GetPeers(ctx, btTask.ID); err != nil || len(peers) != 1 {
 			t.Fatalf("GetPeers(seeding BT) = (%v, %v), want 1 peer", peers, err)
 		}
 
-		btEng.sessionFor(btTask.GID).release()
-		waitTaskState(t, sched, clk, btTask.GID, task.StateCompleted)
+		btEng.sessionFor(btTask.ID).release()
+		waitTaskState(t, sched, clk, btTask.ID, task.StateCompleted)
 	})
 }
 
@@ -789,8 +819,8 @@ func TestScheduler_Aria2PaginationPurgeAndGracefulShutdown(t *testing.T) {
 		})
 		defer func() { _ = sched.Shutdown(ctx) }()
 
-		doneGIDs := completeSequentialTasks(t, ctx, sched, clk, 4)
-		assertAria2StoppedPaginationAndPurge(t, ctx, sched, doneGIDs)
+		doneIDs := completeSequentialTasks(t, ctx, sched, clk, 4)
+		assertStoppedPaginationAndPurge(t, ctx, sched, doneIDs)
 
 		eng.mu.Lock()
 		eng.holdStart = true
@@ -799,7 +829,7 @@ func TestScheduler_Aria2PaginationPurgeAndGracefulShutdown(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		waitTaskState(t, sched, clk, activeTk.GID, task.StateActive)
+		waitTaskState(t, sched, clk, activeTk.ID, task.StateActive)
 
 		shutCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
@@ -815,9 +845,9 @@ func TestScheduler_Aria2PaginationPurgeAndGracefulShutdown(t *testing.T) {
 	})
 }
 
-func completeSequentialTasks(t *testing.T, ctx context.Context, sched *scheduler.Scheduler, clk *sim.SynctestClock, n int) []task.GID {
+func completeSequentialTasks(t *testing.T, ctx context.Context, sched *scheduler.Scheduler, clk *sim.SynctestClock, n int) []task.TaskID {
 	t.Helper()
-	var gids []task.GID
+	var ids []task.TaskID
 	for i := range n {
 		tk, err := sched.AddURI(ctx, scheduler.AddURIRequest{
 			URIs: []string{"https://example.com/item-" + string(rune('0'+i)) + ".bin"},
@@ -825,33 +855,32 @@ func completeSequentialTasks(t *testing.T, ctx context.Context, sched *scheduler
 		if err != nil {
 			t.Fatal(err)
 		}
-		waitTaskState(t, sched, clk, tk.GID, task.StateCompleted)
-		gids = append(gids, tk.GID)
+		waitTaskState(t, sched, clk, tk.ID, task.StateCompleted)
+		ids = append(ids, tk.ID)
 		_ = clk.Sleep(ctx, time.Second)
 	}
-	return gids
+	return ids
 }
 
-func assertAria2StoppedPaginationAndPurge(t *testing.T, ctx context.Context, sched *scheduler.Scheduler, doneGIDs []task.GID) {
+func assertStoppedPaginationAndPurge(t *testing.T, ctx context.Context, sched *scheduler.Scheduler, doneIDs []task.TaskID) {
 	t.Helper()
-	if all, err := sched.TellStopped(ctx, 0, 4); err != nil || len(all) != 4 ||
-		!all[0].GID.Equal(doneGIDs[0]) || !all[3].GID.Equal(doneGIDs[3]) {
-		t.Fatalf("TellStopped(0, 4) mismatch: %v %v", all, err)
+	stoppedStates := []task.TaskStateKind{task.StateCompleted, task.StateError, task.StateRemoved}
+	if all, err := sched.SearchTasks(ctx, scheduler.TaskFilter{States: stoppedStates, Offset: 0, Limit: 4}); err != nil ||
+		all.Total != 4 || len(all.Items) != 4 || all.Items[0].ID != doneIDs[0] || all.Items[3].ID != doneIDs[3] {
+		t.Fatalf("SearchTasks(0, 4) mismatch: %+v %v", all, err)
 	}
-	if fwd, err := sched.TellStopped(ctx, 1, 2); err != nil || len(fwd) != 2 || !fwd[0].GID.Equal(doneGIDs[1]) || !fwd[1].GID.Equal(doneGIDs[2]) {
-		t.Fatalf("TellStopped(1, 2) mismatch: %v %v", fwd, err)
+	if fwd, err := sched.SearchTasks(ctx, scheduler.TaskFilter{States: stoppedStates, Offset: 1, Limit: 2}); err != nil ||
+		len(fwd.Items) != 2 || fwd.Items[0].ID != doneIDs[1] || fwd.Items[1].ID != doneIDs[2] {
+		t.Fatalf("SearchTasks(1, 2) mismatch: %+v %v", fwd, err)
 	}
-	if rev, err := sched.TellStopped(ctx, -1, 2); err != nil || len(rev) != 2 || !rev[0].GID.Equal(doneGIDs[3]) || !rev[1].GID.Equal(doneGIDs[2]) {
-		t.Fatalf("TellStopped(-1, 2) mismatch: %v %v", rev, err)
+	if oob, err := sched.SearchTasks(ctx, scheduler.TaskFilter{States: stoppedStates, Offset: 99, Limit: 5}); err != nil || len(oob.Items) != 0 {
+		t.Fatalf("SearchTasks(99, 5) = (%d, %v), want empty", len(oob.Items), err)
 	}
-	if oob, err := sched.TellStopped(ctx, -99, 5); err != nil || len(oob) != 0 {
-		t.Fatalf("TellStopped(-99, 5) = (%d, %v), want empty", len(oob), err)
+	if _, err := sched.Remove(ctx, doneIDs[0], scheduler.RemoveOptions{OnlyIfStopped: true, Purge: true}); err != nil {
+		t.Fatalf("Remove(OnlyIfStopped, Purge): %v", err)
 	}
-	if err := sched.RemoveDownloadResult(ctx, doneGIDs[0]); err != nil {
-		t.Fatalf("RemoveDownloadResult: %v", err)
-	}
-	if purged, err := sched.PurgeDownloadResult(ctx); err != nil || purged != 3 {
-		t.Fatalf("PurgeDownloadResult = (%d, %v), want (3, nil)", purged, err)
+	if purged, err := sched.PurgeStopped(ctx); err != nil || purged != 3 {
+		t.Fatalf("PurgeStopped = (%d, %v), want (3, nil)", purged, err)
 	}
 	if stat, err := sched.GlobalStat(ctx); err != nil || stat.NumStopped != 0 || stat.NumStoppedTotal < 4 {
 		t.Fatalf("GlobalStat after purge = (%+v, %v)", stat, err)
@@ -885,7 +914,7 @@ func TestScheduler_PanicIsolation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		waitTaskState(t, sched, clk, t1.GID, task.StateError)
+		waitTaskState(t, sched, clk, t1.ID, task.StateError)
 
 		eng.mu.Lock()
 		eng.panicOnStart = false
@@ -895,7 +924,7 @@ func TestScheduler_PanicIsolation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		waitTaskState(t, sched, clk, t2.GID, task.StateCompleted)
+		waitTaskState(t, sched, clk, t2.ID, task.StateCompleted)
 	})
 }
 
@@ -944,7 +973,8 @@ func TestScheduler_DeferredPauseBTAndCallerCtxCancel(t *testing.T) {
 		}
 		cancelRemoveErr := make(chan error, 1)
 		if err := n.Go(func(_ context.Context) error {
-			cancelRemoveErr <- sched.Remove(cancelCtx, tk.GID, false)
+			_, rErr := sched.Remove(cancelCtx, tk.ID, scheduler.RemoveOptions{})
+			cancelRemoveErr <- rErr
 			return nil
 		}); err != nil {
 			t.Fatal(err)
@@ -957,7 +987,7 @@ func TestScheduler_DeferredPauseBTAndCallerCtxCancel(t *testing.T) {
 
 		pauseErr := make(chan error, 1)
 		if err := n.Go(func(c context.Context) error {
-			pauseErr <- sched.Pause(c, tk.GID, false)
+			pauseErr <- sched.Pause(c, tk.ID, false)
 			return nil
 		}); err != nil {
 			t.Fatal(err)
@@ -971,7 +1001,7 @@ func TestScheduler_DeferredPauseBTAndCallerCtxCancel(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if got, err := sched.GetTask(ctx, tk.GID); err != nil || got.State != task.StatePaused || got.CompletedAt.IsNone() {
+		if got, err := sched.GetTask(ctx, tk.ID); err != nil || got.State != task.StatePaused || got.CompletedAt.IsNone() {
 			t.Fatalf("expected Paused with CompletedAt set, got (%v, %v)", got, err)
 		}
 	})
@@ -1006,24 +1036,24 @@ func TestScheduler_CancelRemoveAndValidationErrors(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		waitTaskState(t, sched, clk, t1.GID, task.StateActive)
-		if err := sched.RemoveDownloadResult(ctx, t1.GID); !errors.Is(err, scheduler.ErrIllegalState) {
-			t.Fatalf("RemoveDownloadResult(active) = %v, want ErrIllegalState", err)
+		waitTaskState(t, sched, clk, t1.ID, task.StateActive)
+		if _, err := sched.Remove(ctx, t1.ID, scheduler.RemoveOptions{OnlyIfStopped: true, Purge: true}); !errors.Is(err, scheduler.ErrIllegalState) {
+			t.Fatalf("Remove(OnlyIfStopped on active) = %v, want ErrIllegalState", err)
 		}
-		if err := sched.Cancel(ctx, t1.GID); err != nil {
-			t.Fatalf("Cancel(active): %v", err)
+		if _, err := sched.Remove(ctx, t1.ID, scheduler.RemoveOptions{}); err != nil {
+			t.Fatalf("Remove(active): %v", err)
 		}
-		if got, err := sched.GetTask(ctx, t1.GID); err != nil || got.State != task.StateRemoved {
-			t.Fatalf("after Cancel: got (%v, %v), want StateRemoved", got, err)
+		if got, err := sched.GetTask(ctx, t1.ID); err != nil || got.State != task.StateRemoved {
+			t.Fatalf("after Remove: got (%v, %v), want StateRemoved", got, err)
 		}
-		if err := sched.Cancel(ctx, t1.GID); !errors.Is(err, scheduler.ErrIllegalState) {
-			t.Fatalf("second Cancel = %v, want ErrIllegalState", err)
+		if _, err := sched.Remove(ctx, t1.ID, scheduler.RemoveOptions{}); !errors.Is(err, scheduler.ErrIllegalState) {
+			t.Fatalf("second Remove(non-purge) = %v, want ErrIllegalState", err)
 		}
-		if err := sched.RemoveDownloadResult(ctx, t1.GID); err != nil {
-			t.Fatalf("RemoveDownloadResult(removed): %v", err)
+		if _, err := sched.Remove(ctx, t1.ID, scheduler.RemoveOptions{OnlyIfStopped: true, Purge: true}); err != nil {
+			t.Fatalf("Remove(OnlyIfStopped, Purge on removed): %v", err)
 		}
-		if _, err := sched.GetTask(ctx, t1.GID); !errors.Is(err, scheduler.ErrNotFound) {
-			t.Fatalf("GetTask after RemoveDownloadResult = %v, want ErrNotFound", err)
+		if _, err := sched.GetTask(ctx, t1.ID); !errors.Is(err, scheduler.ErrNotFound) {
+			t.Fatalf("GetTask after Remove(Purge) = %v, want ErrNotFound", err)
 		}
 	})
 }
@@ -1038,50 +1068,15 @@ func assertAddURIRejections(t *testing.T, ctx context.Context, sched *scheduler.
 	}
 	if _, err := sched.AddURI(ctx, scheduler.AddURIRequest{
 		URIs:    []string{"https://example.com/a"},
-		Options: option.TaskOptionLayer{Out: algebraic.Some("../escape.bin")},
+		Options: option.TaskOptions{Out: algebraic.Some("../escape.bin")},
 	}); !errors.Is(err, scheduler.ErrInvalidPath) {
 		t.Fatalf("path traversal Out = %v, want ErrInvalidPath", err)
 	}
 	if _, err := sched.AddURI(ctx, scheduler.AddURIRequest{
 		URIs:    []string{"https://example.com/a"},
-		Options: option.TaskOptionLayer{MaxConcurrentDownloads: algebraic.Some(2)},
+		Options: option.TaskOptions{MaxTries: algebraic.Some(-1)},
 	}); !errors.Is(err, scheduler.ErrInvalidOption) {
-		t.Fatalf("global option in task layer = %v, want ErrInvalidOption", err)
-	}
-}
-
-func TestPaginateAria2OverflowAndBoundaries(t *testing.T) {
-	defer goleak.VerifyNone(t)
-
-	items := []int{10, 20, 30, 40}
-	cases := []struct {
-		name   string
-		items  []int
-		offset int
-		num    int
-		want   []int
-	}{
-		{name: "positive offset with MaxInt num", items: items, offset: 1, num: math.MaxInt, want: []int{20, 30, 40}},
-		{name: "last index with MaxInt num", items: items, offset: 3, num: math.MaxInt, want: []int{40}},
-		{name: "zero offset with MaxInt num", items: items, offset: 0, num: math.MaxInt, want: []int{10, 20, 30, 40}},
-		{name: "negative offset -1 with MaxInt num", items: items, offset: -1, num: math.MaxInt, want: []int{40, 30, 20, 10}},
-		{name: "negative offset -2 with MaxInt num", items: items, offset: -2, num: math.MaxInt, want: []int{30, 20, 10}},
-		{name: "MinInt offset returns empty", items: items, offset: math.MinInt, num: 10, want: []int{}},
-		{name: "MaxInt offset returns empty", items: items, offset: math.MaxInt, num: math.MaxInt, want: []int{}},
-		{name: "negative num returns empty", items: items, offset: 0, num: -5, want: []int{}},
-		{name: "MinInt num returns empty", items: items, offset: 0, num: math.MinInt, want: []int{}},
-		{name: "empty slice with MaxInt num", items: nil, offset: 1, num: math.MaxInt, want: []int{}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got := scheduler.PaginateAria2(tc.items, tc.offset, tc.num)
-			if got == nil {
-				t.Fatalf("PaginateAria2(%v, %d, %d) returned nil, want non-nil slice", tc.items, tc.offset, tc.num)
-			}
-			if !slices.Equal(got, tc.want) {
-				t.Fatalf("PaginateAria2(%v, %d, %d) = %v, want %v", tc.items, tc.offset, tc.num, got, tc.want)
-			}
-		})
+		t.Fatalf("negative MaxTries in task options = %v, want ErrInvalidOption", err)
 	}
 }
 
@@ -1188,6 +1183,9 @@ func assertTorrentAndMagnetDeduplication(t *testing.T, ctx context.Context, sche
 	if !slices.Equal(added.URIs, []string{"https://seed.example/linux.iso"}) {
 		t.Fatalf("torrent WebSeeds = %v", added.URIs)
 	}
+	if matches, err := sched.FindByInfoHash(ctx, meta.InfoHash); err != nil || len(matches) != 1 || matches[0].ID != added.ID {
+		t.Fatalf("FindByInfoHash = (%+v, %v), want [%s]", matches, err, added.ID)
+	}
 	if _, err := sched.AddTorrent(ctx, scheduler.AddTorrentRequest{MetaBlob: validBlob}); !errors.Is(err, scheduler.ErrDuplicateTask) {
 		t.Fatalf("duplicate torrent = %v, want ErrDuplicateTask", err)
 	}
@@ -1254,10 +1252,14 @@ func runHookBTCompleteCase(t *testing.T, seedZero bool) {
 		})
 		defer func() { _ = sched.Shutdown(ctx) }()
 
-		var opts option.TaskOptionLayer
+		var opts option.TaskOptions
 		wantState := task.StateSeeding
 		if seedZero {
-			opts.SeedTime = algebraic.Some(algebraic.FromStdDuration(0))
+			zeroST, stErr := option.SeedTimeDuration(algebraic.ZeroDuration())
+			if stErr != nil {
+				t.Fatalf("SeedTimeDuration(0): %v", stErr)
+			}
+			opts.SeedTime = algebraic.Some(zeroST)
 			wantState = task.StateCompleted
 		}
 		tk, err := sched.AddTorrent(ctx, scheduler.AddTorrentRequest{
@@ -1267,8 +1269,8 @@ func runHookBTCompleteCase(t *testing.T, seedZero bool) {
 		if err != nil {
 			t.Fatalf("AddTorrent: %v", err)
 		}
-		waitTaskState(t, sched, clk, tk.GID, wantState)
-		assertHookBTCompleteAndStateEvent(t, ctx, hooks, sub, tk.GID, wantState, seedZero)
+		waitTaskState(t, sched, clk, tk.ID, wantState)
+		assertHookBTCompleteAndStateEvent(t, ctx, hooks, sub, tk.ID, wantState, seedZero)
 	})
 }
 
@@ -1277,7 +1279,7 @@ func assertHookBTCompleteAndStateEvent(
 	ctx context.Context,
 	hooks *sim.SimHookDispatcher,
 	sub *events.SystemSubscription,
-	gid task.GID,
+	id task.TaskID,
 	wantState task.TaskStateKind,
 	wantCompleteHook bool,
 ) {
@@ -1287,7 +1289,7 @@ func assertHookBTCompleteAndStateEvent(
 	}
 	var gotHooks []fsm.HookKind
 	for _, ev := range hooks.DeliveredEvents() {
-		if ev.GID.Equal(gid) {
+		if ev.TaskID == id {
 			gotHooks = append(gotHooks, ev.Hook)
 		}
 	}
@@ -1302,7 +1304,7 @@ func assertHookBTCompleteAndStateEvent(
 		if evErr != nil {
 			t.Fatalf("sub.All: %v", evErr)
 		}
-		if sc, isSC := ev.(*events.TaskStateChanged); isSC && sc.GID().Equal(gid) &&
+		if sc, isSC := ev.(*events.TaskStateChanged); isSC && sc.TaskID() == id &&
 			sc.From() == task.StateFinalizing && sc.To() == wantState {
 			return
 		}
@@ -1310,7 +1312,7 @@ func assertHookBTCompleteAndStateEvent(
 	t.Fatalf("missing TaskStateChanged(Finalizing -> %s) on SystemBus", wantState)
 }
 
-func TestScheduler_PauseAllUnpauseAllChangeURIAndServers(t *testing.T) {
+func TestScheduler_PauseAllResumeAllUpdateURIsAndServers(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	synctest.Test(t, func(t *testing.T) {
@@ -1323,6 +1325,8 @@ func TestScheduler_PauseAllUnpauseAllChangeURIAndServers(t *testing.T) {
 		eng := newControlledEngine(task.ProtocolHTTP, fs, clk)
 		eng.holdStart = true
 
+		globalOpts := option.DefaultGlobalOptions()
+		globalOpts.MaxConcurrentDownloads = 1
 		sched := mustNewScheduler(t, scheduler.Config{
 			Repo:             repo,
 			FS:               fs,
@@ -1330,9 +1334,7 @@ func TestScheduler_PauseAllUnpauseAllChangeURIAndServers(t *testing.T) {
 			Entropy:          sim.NewSeededRand(34),
 			Engines:          []ports.ProtocolEngine{eng},
 			DefaultTargetDir: mustDir(t, "/dl", pathalg.LocalPathFlavorPOSIX),
-			StaticLayers: scheduler.StaticLayers{
-				YAML: option.GlobalOptionLayer{MaxConcurrentDownloads: algebraic.Some(1)},
-			},
+			GlobalOptions:    algebraic.Some(globalOpts),
 		})
 		defer func() { _ = sched.Shutdown(ctx) }()
 
@@ -1340,13 +1342,13 @@ func TestScheduler_PauseAllUnpauseAllChangeURIAndServers(t *testing.T) {
 		t2 := mustAddTestURI(t, ctx, sched, "https://m1.example/b.bin")
 		t3 := mustAddTestURI(t, ctx, sched, "https://m1.example/c.bin")
 
-		waitTaskState(t, sched, clk, t1.GID, task.StateActive)
-		if err := sched.Pause(ctx, t3.GID, false); err != nil {
+		waitTaskState(t, sched, clk, t1.ID, task.StateActive)
+		if err := sched.Pause(ctx, t3.ID, false); err != nil {
 			t.Fatalf("Pause(t3): %v", err)
 		}
 
-		assertChangeURIAndFallbackServers(t, ctx, sched, eng, t1.GID)
-		assertPauseAllAndUnpauseAllOrdering(t, ctx, sched, clk, t1.GID, t2.GID, t3.GID)
+		assertUpdateURIsAndFallbackServers(t, ctx, sched, eng, t1.ID)
+		assertPauseAllAndResumeAllOrdering(t, ctx, sched, clk, t1.ID, t2.ID, t3.ID)
 	})
 }
 
@@ -1359,75 +1361,64 @@ func mustAddTestURI(t *testing.T, ctx context.Context, sched *scheduler.Schedule
 	return tk
 }
 
-func assertChangeURIAndFallbackServers(
+func assertUpdateURIsAndFallbackServers(
 	t *testing.T,
 	ctx context.Context,
 	sched *scheduler.Scheduler,
 	eng *controlledEngine,
-	gid task.GID,
+	id task.TaskID,
 ) {
 	t.Helper()
-	delCnt, addCnt, err := sched.ChangeURI(ctx, gid, 1,
-		[]string{"https://m1.example/a.bin", "https://absent.example/x"},
-		[]string{"https://m3.example/a.bin"},
-		algebraic.Some(0),
-	)
-	if err != nil || delCnt != 1 || addCnt != 1 {
-		t.Fatalf("ChangeURI = (%d, %d, %v), want (1, 1, nil)", delCnt, addCnt, err)
-	}
 	wantURIs := []string{"https://m3.example/a.bin", "https://m2.example/a.bin"}
-	if got, gErr := sched.GetTask(ctx, gid); gErr != nil || !slices.Equal(got.URIs, wantURIs) {
-		t.Fatalf("after ChangeURI URIs = (%v, %v), want %v", got, gErr, wantURIs)
+	if err := sched.UpdateURIs(ctx, id, wantURIs); err != nil {
+		t.Fatalf("UpdateURIs: %v", err)
 	}
-	if upd, ok := eng.sessionFor(gid).lastUpdate(); !ok {
-		t.Fatal("ChangeURI did not live-forward SessionUpdate to active session")
+	if got, gErr := sched.GetTask(ctx, id); gErr != nil || !slices.Equal(got.URIs, wantURIs) {
+		t.Fatalf("after UpdateURIs URIs = (%v, %v), want %v", got, gErr, wantURIs)
+	}
+	if upd, ok := eng.sessionFor(id).lastUpdate(); !ok {
+		t.Fatal("UpdateURIs did not live-forward SessionUpdate to active session")
 	} else if u, hasU := upd.URIs.Get(); !hasU || !slices.Equal(u, wantURIs) {
 		t.Fatalf("live SessionUpdate.URIs = (%v, %v), want %v", u, hasU, wantURIs)
 	}
-	if _, _, err := sched.ChangeURI(ctx, gid, 0, nil, nil, algebraic.None[int]()); !errors.Is(err, scheduler.ErrInvalidOption) {
-		t.Fatalf("ChangeURI(fileIndex=0) = %v, want ErrInvalidOption", err)
+	if err := sched.UpdateURIs(ctx, id, nil); !errors.Is(err, scheduler.ErrInvalidURI) {
+		t.Fatalf("UpdateURIs removing all HTTP URIs = %v, want ErrInvalidURI", err)
 	}
-	if _, _, err := sched.ChangeURI(ctx, gid, 2, nil, nil, algebraic.None[int]()); !errors.Is(err, scheduler.ErrInvalidOption) {
-		t.Fatalf("ChangeURI(fileIndex=2) = %v, want ErrInvalidOption", err)
+	srvs, err := sched.GetServers(ctx, id)
+	if err != nil || len(srvs) != 2 {
+		t.Fatalf("GetServers = (%+v, %v), want 2 servers", srvs, err)
 	}
-	if _, _, err := sched.ChangeURI(ctx, gid, 1, wantURIs, nil, algebraic.None[int]()); !errors.Is(err, scheduler.ErrInvalidURI) {
-		t.Fatalf("ChangeURI removing all HTTP URIs = %v, want ErrInvalidURI", err)
-	}
-	srvs, err := sched.GetServers(ctx, gid)
-	if err != nil || len(srvs) != 1 || len(srvs[0].Servers) != 2 || srvs[0].Index != 1 {
-		t.Fatalf("GetServers = (%+v, %v)", srvs, err)
-	}
-	if srvs[0].Servers[0].URI != "https://m3.example/a.bin" || srvs[0].Servers[0].DownloadSpeed != 0 {
-		t.Fatalf("unexpected fallback ServerInfo: %+v", srvs[0].Servers[0])
+	if srvs[0].URI != "https://m3.example/a.bin" || srvs[0].DownloadSpeed != 0 {
+		t.Fatalf("unexpected fallback ServerInfo: %+v", srvs[0])
 	}
 }
 
-func assertPauseAllAndUnpauseAllOrdering(
+func assertPauseAllAndResumeAllOrdering(
 	t *testing.T,
 	ctx context.Context,
 	sched *scheduler.Scheduler,
 	clk *sim.SynctestClock,
-	g1, g2, g3 task.GID,
+	id1, id2, id3 task.TaskID,
 ) {
 	t.Helper()
 	if err := sched.PauseAll(ctx, false); err != nil {
 		t.Fatalf("PauseAll: %v", err)
 	}
-	for _, gid := range []task.GID{g1, g2, g3} {
-		if got, err := sched.GetTask(ctx, gid); err != nil || got.State != task.StatePaused {
-			t.Fatalf("after PauseAll %s state = (%v, %v), want Paused", gid, got, err)
+	for _, id := range []task.TaskID{id1, id2, id3} {
+		if got, err := sched.GetTask(ctx, id); err != nil || got.State != task.StatePaused {
+			t.Fatalf("after PauseAll %s state = (%v, %v), want Paused", id, got, err)
 		}
 	}
-	if err := sched.UnpauseAll(ctx); err != nil {
-		t.Fatalf("UnpauseAll: %v", err)
+	if err := sched.ResumeAll(ctx); err != nil {
+		t.Fatalf("ResumeAll: %v", err)
 	}
-	waitTaskState(t, sched, clk, g1, task.StateActive)
-	if g2Task, err := sched.GetTask(ctx, g2); err != nil || g2Task.State != task.StatePending {
-		t.Fatalf("after UnpauseAll t2 = (%v, %v), want Pending", g2Task, err)
+	waitTaskState(t, sched, clk, id1, task.StateActive)
+	if t2Task, err := sched.GetTask(ctx, id2); err != nil || t2Task.State != task.StatePending {
+		t.Fatalf("after ResumeAll t2 = (%v, %v), want Pending", t2Task, err)
 	}
 }
 
-func TestScheduler_AddPausedAndUnpause(t *testing.T) {
+func TestScheduler_AddPausedAndResume(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	synctest.Test(t, func(t *testing.T) {
@@ -1468,9 +1459,13 @@ func TestScheduler_AddPausedAndUnpause(t *testing.T) {
 		if err != nil {
 			t.Fatalf("AddURI(Paused): %v", err)
 		}
+		zeroST, stErr := option.SeedTimeDuration(algebraic.ZeroDuration())
+		if stErr != nil {
+			t.Fatalf("SeedTimeDuration(0): %v", stErr)
+		}
 		btTask, err := sched.AddTorrent(ctx, scheduler.AddTorrentRequest{
 			MetaBlob: buildMinimalTestTorrent("later.iso", 4096),
-			Options:  option.TaskOptionLayer{SeedTime: algebraic.Some(algebraic.ZeroDuration())},
+			Options:  option.TaskOptions{SeedTime: algebraic.Some(zeroST)},
 			Position: algebraic.Some(0),
 			Paused:   true,
 		})
@@ -1480,15 +1475,15 @@ func TestScheduler_AddPausedAndUnpause(t *testing.T) {
 
 		assertPausedAddStateAndNoStart(t, ctx, sched, repo, sub, httpEng, btEng, httpTask, btTask)
 
-		if err := sched.Unpause(ctx, httpTask.GID); err != nil {
-			t.Fatalf("Unpause(http): %v", err)
+		if err := sched.Resume(ctx, httpTask.ID); err != nil {
+			t.Fatalf("Resume(http): %v", err)
 		}
-		waitTaskState(t, sched, clk, httpTask.GID, task.StateCompleted)
+		waitTaskState(t, sched, clk, httpTask.ID, task.StateCompleted)
 
-		if err := sched.Unpause(ctx, btTask.GID); err != nil {
-			t.Fatalf("Unpause(bt): %v", err)
+		if err := sched.Resume(ctx, btTask.ID); err != nil {
+			t.Fatalf("Resume(bt): %v", err)
 		}
-		waitTaskState(t, sched, clk, btTask.GID, task.StateCompleted)
+		waitTaskState(t, sched, clk, btTask.ID, task.StateCompleted)
 	})
 }
 
@@ -1505,18 +1500,20 @@ func assertPausedAddStateAndNoStart(
 	if httpTask.State != task.StatePaused || btTask.State != task.StatePaused {
 		t.Fatalf("initial states = (%s, %s), want (Paused, Paused)", httpTask.State, btTask.State)
 	}
-	if httpEng.sessionFor(httpTask.GID) != nil || btEng.sessionFor(btTask.GID) != nil {
+	if httpEng.sessionFor(httpTask.ID) != nil || btEng.sessionFor(btTask.ID) != nil {
 		t.Fatal("paused add must not launch protocol sessions")
 	}
-	for _, gid := range []task.GID{httpTask.GID, btTask.GID} {
-		persisted, err := repo.GetTaskByGID(ctx, gid)
+	for _, id := range []task.TaskID{httpTask.ID, btTask.ID} {
+		persisted, err := repo.GetTask(ctx, id)
 		if err != nil || persisted.State != task.StatePaused {
-			t.Fatalf("repo task %s = (%v, %v), want Paused", gid, persisted, err)
+			t.Fatalf("repo task %s = (%v, %v), want Paused", id, persisted, err)
 		}
 	}
-	waiting, err := sched.TellWaiting(ctx, 0, 10)
-	if err != nil || len(waiting) != 2 || !waiting[0].GID.Equal(btTask.GID) || !waiting[1].GID.Equal(httpTask.GID) {
-		t.Fatalf("TellWaiting = (%+v, %v), want [btTask, httpTask]", waiting, err)
+	waiting, err := sched.SearchTasks(ctx, scheduler.TaskFilter{
+		States: []task.TaskStateKind{task.StatePending, task.StatePaused},
+	})
+	if err != nil || len(waiting.Items) != 2 || waiting.Items[0].ID != btTask.ID || waiting.Items[1].ID != httpTask.ID {
+		t.Fatalf("SearchTasks(waiting) = (%+v, %v), want [btTask, httpTask]", waiting, err)
 	}
 	drainAssertOnlyTaskAddedEvents(t, ctx, sub, 2)
 }
