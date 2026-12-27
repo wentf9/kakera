@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/wentf9/kakera/core/domain/algebraic"
 	"github.com/wentf9/kakera/core/domain/interval"
@@ -17,9 +16,11 @@ import (
 	"github.com/wentf9/kakera/core/domain/pathalg"
 	"github.com/wentf9/kakera/core/domain/task"
 	"github.com/wentf9/kakera/core/engine"
+	"github.com/wentf9/kakera/internal/entry/compat"
+	"go.uber.org/goleak"
 )
 
-func TestMapEngineError_All19SentinelsAndPrecedence(t *testing.T) {
+func TestMapEngineError_All20SentinelsCompatAndPrecedence(t *testing.T) {
 	sentinels := []struct {
 		name     string
 		err      error
@@ -32,7 +33,7 @@ func TestMapEngineError_All19SentinelsAndPrecedence(t *testing.T) {
 		{"ErrInvalidURI", engine.ErrInvalidURI, CodeAria2InvalidURI},
 		{"ErrInvalidPath", engine.ErrInvalidPath, CodeAria2InvalidPath},
 		{"ErrInvalidOption", engine.ErrInvalidOption, CodeAria2InvalidOption},
-		{"ErrInvalidGID", engine.ErrInvalidGID, CodeAria2InvalidOption},
+		{"ErrInvalidTaskID", engine.ErrInvalidTaskID, CodeAria2InvalidOption},
 		{"ErrInvalidChecksum", engine.ErrInvalidChecksum, CodeAria2InvalidOption},
 		{"ErrInvalidConfig", engine.ErrInvalidConfig, CodeAria2InvalidOption},
 		{"ErrIllegalState", engine.ErrIllegalState, CodeAria2IllegalState},
@@ -47,7 +48,7 @@ func TestMapEngineError_All19SentinelsAndPrecedence(t *testing.T) {
 		{"ErrUnsupportedProtocol", engine.ErrUnsupportedProtocol, CodeAria2InvalidURI},
 	}
 	if len(sentinels) != 20 {
-		t.Fatalf("expected 20 sentinels, got %d", len(sentinels))
+		t.Fatalf("expected 20 engine sentinels, got %d", len(sentinels))
 	}
 
 	fallbackCode, fallbackMsg := MapEngineError(errTestUnmapped())
@@ -65,6 +66,29 @@ func TestMapEngineError_All19SentinelsAndPrecedence(t *testing.T) {
 		}
 		if msg == "" || strings.Contains(strings.ToLower(msg), "unknown error") {
 			t.Errorf("%s: unexpected message %q", tc.name, msg)
+		}
+	}
+
+	assertCompatAndPrecedenceErrorMappings(t)
+}
+
+func assertCompatAndPrecedenceErrorMappings(t *testing.T) {
+	t.Helper()
+	for _, tc := range []struct {
+		name     string
+		err      error
+		wantCode int
+	}{
+		{"ErrConfigBridgeClosed", compat.ErrConfigBridgeClosed, CodeAria2EngineClosed},
+		{"ErrConfigForbidden", compat.ErrConfigForbidden, CodeAria2Unauthorized},
+		{"ErrConfigLocked", compat.ErrConfigLocked, CodeAria2IllegalState},
+		{"ErrConfigReadOnly", compat.ErrConfigReadOnly, CodeAria2InvalidOption},
+		{"ErrConfigInvalid", compat.ErrConfigInvalid, CodeAria2InvalidOption},
+		{"ErrConfigInvalidPath", compat.ErrConfigInvalidPath, CodeAria2InvalidPath},
+	} {
+		code, msg := MapEngineError(tc.err)
+		if code != tc.wantCode || msg == "" {
+			t.Errorf("%s: got (%d, %q), want code %d", tc.name, code, msg, tc.wantCode)
 		}
 	}
 
@@ -97,233 +121,205 @@ func TestMapEngineError_All19SentinelsAndPrecedence(t *testing.T) {
 	}
 }
 
-func TestOptionMapper_All29KeysRoundTripAndNoneVsZero(t *testing.T) {
-	minSplit, err := option.NewByteSize(4 << 20)
-	if err != nil {
-		t.Fatalf("NewByteSize: %v", err)
-	}
-	taskLimit, err := option.NewByteRate(512 * 1024)
-	if err != nil {
-		t.Fatalf("NewByteRate: %v", err)
-	}
-	uploadLimit, err := option.NewByteRate(256 * 1024)
-	if err != nil {
-		t.Fatalf("NewByteRate(upload): %v", err)
-	}
-	overallUploadLimit, err := option.NewByteRate(1 << 20)
-	if err != nil {
-		t.Fatalf("NewByteRate(overall upload): %v", err)
-	}
-	globalLimit := option.UnlimitedByteRate()
-	lowSpeed := option.UnlimitedByteRate()
-	cs, err := option.ParseChecksum("sha-256=" + strings.Repeat("ab", 32))
-	if err != nil {
-		t.Fatalf("ParseChecksum: %v", err)
-	}
-	sel, err := option.ParseFileSelection("1-3,7")
-	if err != nil {
-		t.Fatalf("ParseFileSelection: %v", err)
+func TestAria2CodeForErrorKind_ExhaustiveAll15Variants(t *testing.T) {
+	want := map[task.ErrorKind]int{
+		task.ErrorNone:              0,
+		task.ErrorUnknown:           CodeAria2Unknown,
+		task.ErrorTimeout:           CodeAria2Timeout,
+		task.ErrorNotFound:          CodeAria2NotFound,
+		task.ErrorNetwork:           CodeAria2NetworkProblem,
+		task.ErrorSourceChanged:     CodeAria2SourceChanged,
+		task.ErrorInsufficientSpace: CodeAria2InsufficientSpace,
+		task.ErrorFileConflict:      CodeAria2FileConflict,
+		task.ErrorDiskIO:            CodeAria2InvalidPath,
+		task.ErrorRemoteFatal:       CodeAria2RemoteFatal,
+		task.ErrorAuthFailed:        CodeAria2LinkExpired,
+		task.ErrorProtocol:          CodeAria2InvalidURI,
+		task.ErrorInvalidInput:      CodeAria2InvalidOption,
+		task.ErrorChecksumMismatch:  CodeAria2ChecksumMismatch,
+		task.ErrorCanceled:          CodeAria2Unknown,
 	}
 
-	full := option.OptionLayer{
-		Dir:                     algebraic.Some("/downloads"),
-		Out:                     algebraic.Some("archive.tar.gz"),
-		TempDir:                 algebraic.Some("/tmp/kakera"),
-		MaxConnectionPerServer:  algebraic.Some(32),
-		Split:                   algebraic.Some(24),
-		MinSplitSize:            algebraic.Some(minSplit),
-		MaxDownloadLimit:        algebraic.Some(taskLimit),
-		MaxOverallDownloadLimit: algebraic.Some(globalLimit),
-		MaxUploadLimit:          algebraic.Some(uploadLimit),
-		MaxOverallUploadLimit:   algebraic.Some(overallUploadLimit),
-		MaxConcurrentDownloads:  algebraic.Some(8),
-		Header:                  algebraic.Some([]string{"X-Test: alpha", "X-Other: beta"}),
-		AllProxy:                algebraic.Some("http://proxy.local:8080"),
-		UserAgent:               algebraic.Some("Kakera-test/1.0"),
-		Referer:                 algebraic.Some("https://example.com/page"),
-		Checksum:                algebraic.Some(cs),
-		SelectFile:              algebraic.Some(sel),
-		SeedRatio:               algebraic.Some(1.5),
-		SeedTime:                algebraic.Some(algebraic.FromStdDuration(90 * time.Minute)),
-		MaxTries:                algebraic.Some(0),
-		RetryWait:               algebraic.Some(algebraic.ZeroDuration()),
-		Timeout:                 algebraic.Some(algebraic.FromStdDuration(45 * time.Second)),
-		ConnectTimeout:          algebraic.Some(algebraic.FromStdDuration(15 * time.Second)),
-		LowestSpeedLimit:        algebraic.Some(lowSpeed),
-		AutoFileRenaming:        algebraic.Some(false),
-		AllowOverwrite:          algebraic.Some(true),
-		Continue:                algebraic.Some(false),
-		CheckCertificate:        algebraic.Some(false),
-		SequentialDownload:      algebraic.Some(true),
-		LegacyPassthrough:       map[string]string{"file-allocation": "none", "enable-mmap": "false"},
+	allErrKinds := task.AllErrorKinds()
+	if len(allErrKinds) != 14 {
+		t.Fatalf("task.AllErrorKinds() len = %d, want 14", len(allErrKinds))
 	}
-
-	encoded := MapOptionLayerToAria2(full)
-	for _, key := range option.FirstClassKeys() {
-		if _, ok := encoded[key]; !ok {
-			t.Fatalf("MapOptionLayerToAria2 missing first-class key %q", key)
+	if got := aria2CodeForErrorKind(task.ErrorNone); got != want[task.ErrorNone] {
+		t.Fatalf("aria2CodeForErrorKind(ErrorNone) = %d, want 0", got)
+	}
+	for _, k := range allErrKinds {
+		wantCode, ok := want[k]
+		if !ok {
+			t.Fatalf("untested ErrorKind variant %v (%d)", k, uint8(k))
+		}
+		if got := aria2CodeForErrorKind(k); got != wantCode {
+			t.Errorf("aria2CodeForErrorKind(%v) = %d, want %d", k, got, wantCode)
 		}
 	}
-	if encoded[option.KeySeedTime] != "90" {
-		t.Fatalf("seed-time = %q, want \"90\" minutes", encoded[option.KeySeedTime])
+	if got := aria2CodeForErrorKind(task.ErrorKind(255)); got != CodeAria2Unknown {
+		t.Fatalf("aria2CodeForErrorKind(invalid) = %d, want %d", got, CodeAria2Unknown)
 	}
-	if encoded[option.KeyTimeout] != "45" || encoded[option.KeyConnectTimeout] != "15" || encoded[option.KeyRetryWait] != "0" {
-		t.Fatalf("duration seconds mismatch: timeout=%q connect=%q retry=%q",
-			encoded[option.KeyTimeout], encoded[option.KeyConnectTimeout], encoded[option.KeyRetryWait])
-	}
-	if encoded[option.KeyMaxOverallDownloadLimit] != "0" || encoded[option.KeyMaxTries] != "0" || encoded[option.KeyLowestSpeedLimit] != "0" {
-		t.Fatalf("explicit Some(0) values must serialize as \"0\": %+v", encoded)
-	}
-	if encoded[option.KeyMaxUploadLimit] != "262144" || encoded[option.KeyMaxOverallUploadLimit] != "1048576" {
-		t.Fatalf("upload limits mismatch: %+v", encoded)
-	}
-	if encoded[option.KeyCheckCertificate] != "false" {
-		t.Fatalf("check-certificate = %q, want \"false\"", encoded[option.KeyCheckCertificate])
-	}
-	if encoded[option.KeySequentialDownload] != "true" {
-		t.Fatalf("bt-sequential = %q, want \"true\"", encoded[option.KeySequentialDownload])
-	}
-
-	rawAny := make(map[string]any, len(encoded))
-	for k, v := range encoded {
-		rawAny[k] = v
-	}
-	decoded, err := MapAria2ToOptionLayer(rawAny)
-	if err != nil {
-		t.Fatalf("MapAria2ToOptionLayer round-trip failed: %v", err)
-	}
-	assertOptionLayersEqual(t, decoded, full)
-
-	zeroDecoded := assertZeroLayerRoundTrip(t)
-
-	assertCheckCertificateEffectiveRoundTrip(t, zeroDecoded)
-	assertSequentialDownloadTriStateRoundTrip(t, zeroDecoded)
 }
 
-func assertZeroLayerRoundTrip(t *testing.T) option.TaskOptionLayer {
-	t.Helper()
-	emptyEncoded := MapOptionLayerToAria2(option.OptionLayer{})
-	if len(emptyEncoded) != 0 {
-		t.Fatalf("empty OptionLayer must omit all keys, got %v", emptyEncoded)
+func TestOptionMapper_TaskOptionsAndEffectiveRoundTrip(t *testing.T) {
+	rawFull := map[string]any{
+		optDir:                    "/downloads",
+		optOut:                    "archive.tar.gz",
+		optTempDir:                "/tmp/kakera",
+		optMaxConnectionPerServer: "32",
+		optSplit:                  "24",
+		optMinSplitSize:           "4M",
+		optMaxDownloadLimit:       "512K",
+		optMaxUploadLimit:         "256K",
+		optHeader:                 "X-Test: alpha\nAuthorization: Bearer secret-hdr",
+		optAllProxy:               "http://alice:proxypass@proxy.local:8080",
+		optUserAgent:              "Kakera-test/1.0",
+		optReferer:                "https://u:refpw@example.com/page",
+		optChecksum:               "sha-256=" + strings.Repeat("ab", 32),
+		optSelectFile:             "1-3,7",
+		optSeedRatio:              "1.5",
+		optSeedTime:               "90",
+		optMaxTries:               "0",
+		optRetryWait:              "0",
+		optTimeout:                "45",
+		optConnectTimeout:         "15",
+		optLowestSpeedLimit:       "0",
+		optAutoFileRenaming:       "false",
+		optAllowOverwrite:         "true",
+		optContinue:               "false",
+		optCheckCertificate:       "false",
+		optBTSequential:           "true",
 	}
-	zeroLayer := option.OptionLayer{
-		MaxDownloadLimit:   algebraic.Some(option.UnlimitedByteRate()),
-		MaxUploadLimit:     algebraic.Some(option.UnlimitedByteRate()),
-		MaxTries:           algebraic.Some(0),
-		RetryWait:          algebraic.Some(algebraic.ZeroDuration()),
-		SeedTime:           algebraic.Some(algebraic.ZeroDuration()),
-		SeedRatio:          algebraic.Some(0.0),
-		AllProxy:           algebraic.Some(""),
-		Header:             algebraic.Some([]string{}),
-		AutoFileRenaming:   algebraic.Some(false),
-		CheckCertificate:   algebraic.Some(false),
-		SequentialDownload: algebraic.Some(false),
-	}
-	zeroEncoded := MapOptionLayerToAria2(zeroLayer)
-	zeroRaw := make(map[string]any, len(zeroEncoded))
-	for k, v := range zeroEncoded {
-		zeroRaw[k] = v
-	}
-	zeroDecoded, err := MapAria2ToTaskOptionLayer(zeroRaw)
+
+	opts, err := MapAria2ToTaskOptions(rawFull)
 	if err != nil {
-		t.Fatalf("MapAria2ToTaskOptionLayer(zeroLayer): %v", err)
+		t.Fatalf("MapAria2ToTaskOptions(full): %v", err)
 	}
-	if !zeroDecoded.MaxDownloadLimit.IsSome() || !zeroDecoded.MaxUploadLimit.IsSome() || !zeroDecoded.MaxTries.IsSome() ||
-		!zeroDecoded.RetryWait.IsSome() || !zeroDecoded.SeedTime.IsSome() ||
-		!zeroDecoded.SeedRatio.IsSome() || !zeroDecoded.AllProxy.IsSome() ||
-		!zeroDecoded.Header.IsSome() || !zeroDecoded.AutoFileRenaming.IsSome() ||
-		!zeroDecoded.CheckCertificate.IsSome() || !zeroDecoded.SequentialDownload.IsSome() {
-		t.Fatalf("explicit zero values collapsed to None: %+v", zeroDecoded)
+	sel, hasSel := opts.SelectFile.Get()
+	if !hasSel || !sel.Contains(0) || !sel.Contains(2) || sel.Contains(3) || !sel.Contains(6) {
+		t.Fatalf("1-based select-file \"1-3,7\" did not translate to 0-based [0..2,6]: %v", sel)
 	}
-	if zeroDecoded.Timeout.IsSome() || zeroDecoded.Split.IsSome() {
-		t.Fatalf("unset fields unexpectedly became Some: %+v", zeroDecoded)
+	eff, err := option.Resolve(opts, option.CategoryOptions{}, option.DomainOptions{}, option.DefaultGlobalOptions())
+	if err != nil {
+		t.Fatalf("option.Resolve: %v", err)
 	}
-	return zeroDecoded
+	encoded := MapEffectiveTaskOptionsToAria2(eff)
+	if len(encoded) != 26 {
+		t.Fatalf("MapEffectiveTaskOptionsToAria2 key count = %d, want 26: %v", len(encoded), encoded)
+	}
+	if encoded[optSelectFile] != "1-3,7" || encoded[optSeedTime] != "90" ||
+		encoded[optTimeout] != "45" || encoded[optConnectTimeout] != "15" || encoded[optRetryWait] != "0" ||
+		encoded[optMaxDownloadLimit] != "524288" || encoded[optMaxUploadLimit] != "262144" ||
+		encoded[optCheckCertificate] != "false" || encoded[optBTSequential] != "true" {
+		t.Fatalf("encoded effective task options mismatch: %+v", encoded)
+	}
+	for _, secretVal := range []string{"secret-hdr", "proxypass", "refpw"} {
+		for k, v := range encoded {
+			if strings.Contains(v, secretVal) {
+				t.Fatalf("effective option %q leaked secret %q: %q", k, secretVal, v)
+			}
+		}
+	}
+
+	directOpts, err := MapAria2ToTaskOptions(map[string]any{optAllProxy: ""})
+	if err != nil {
+		t.Fatalf("all-proxy=\"\": %v", err)
+	}
+	po, ok := directOpts.ProxyOverride.Get()
+	if !ok || !po.IsDirect() {
+		t.Fatalf("all-proxy=\"\" did not produce DirectProxyOverride: (%v, %v)", po, ok)
+	}
+	directEff, err := option.Resolve(directOpts, option.CategoryOptions{}, option.DomainOptions{}, option.DefaultGlobalOptions())
+	if err != nil {
+		t.Fatalf("Resolve(direct): %v", err)
+	}
+	directEncoded := MapEffectiveTaskOptionsToAria2(directEff)
+	if v, has := directEncoded[optAllProxy]; !has || v != "" {
+		t.Fatalf("direct ProxyOverride must encode as all-proxy=\"\", got (%q, %v)", v, has)
+	}
+	if _, hasSeedTime := directEncoded[optSeedTime]; hasSeedTime {
+		t.Fatalf("default SeedTimeUnlimited must omit seed-time, got %q", directEncoded[optSeedTime])
+	}
+
+	assertTaskOptionTriStateAndPatchSemantics(t)
 }
 
-func assertSequentialDownloadTriStateRoundTrip(t *testing.T, falseTaskLayer option.TaskOptionLayer) {
+func assertTaskOptionTriStateAndPatchSemantics(t *testing.T) {
 	t.Helper()
-	if v, ok := falseTaskLayer.SequentialDownload.Get(); !ok || v {
-		t.Fatalf("bt-sequential=false decoded as (%v, %v)", v, ok)
-	}
-	trueGlobal, err := MapAria2ToGlobalOptionLayer(map[string]any{option.KeySequentialDownload: "true"})
-	if err != nil {
-		t.Fatalf("MapAria2ToGlobalOptionLayer(bt-sequential=true): %v", err)
-	}
-	if v, ok := trueGlobal.SequentialDownload.Get(); !ok || !v {
-		t.Fatalf("bt-sequential=true decoded as (%v, %v)", v, ok)
-	}
-	effFalse, err := option.ResolveEffectiveOptions(falseTaskLayer, option.OptionLayer{}, trueGlobal, option.OptionLayer{}, option.OptionLayer{})
-	if err != nil {
-		t.Fatalf("ResolveEffectiveOptions(bt-sequential false > true): %v", err)
-	}
-	if mapped := MapEffectiveTaskOptionsToAria2(effFalse); mapped[option.KeySequentialDownload] != "false" {
-		t.Fatalf("MapEffectiveTaskOptionsToAria2 bt-sequential = %q, want \"false\"", mapped[option.KeySequentialDownload])
-	}
-	effTrue, err := option.ResolveEffectiveOptions(option.OptionLayer{}, option.OptionLayer{}, trueGlobal, option.OptionLayer{}, option.OptionLayer{})
-	if err != nil {
-		t.Fatalf("ResolveEffectiveOptions(bt-sequential none > true): %v", err)
-	}
-	if mapped := MapEffectiveTaskOptionsToAria2(effTrue); mapped[option.KeySequentialDownload] != "true" {
-		t.Fatalf("MapEffectiveTaskOptionsToAria2 inherited bt-sequential = %q, want \"true\"", mapped[option.KeySequentialDownload])
-	}
-	effDefault, err := option.ResolveEffectiveOptions(option.OptionLayer{}, option.OptionLayer{}, option.OptionLayer{}, option.OptionLayer{}, option.OptionLayer{})
-	if err != nil {
-		t.Fatalf("ResolveEffectiveOptions(bt-sequential default): %v", err)
-	}
-	if mapped := MapEffectiveTaskOptionsToAria2(effDefault); mapped[option.KeySequentialDownload] != "false" {
-		t.Fatalf("MapEffectiveTaskOptionsToAria2 default bt-sequential = %q, want \"false\"", mapped[option.KeySequentialDownload])
-	}
-	globalEff, err := option.ResolveEffectiveGlobalOptions(option.OptionLayer{}, option.OptionLayer{}, option.OptionLayer{})
-	if err != nil {
-		t.Fatalf("ResolveEffectiveGlobalOptions: %v", err)
-	}
-	globalSnap := MapGlobalOptionsSnapshotToAria2(engine.GlobalOptionsSnapshot{
-		Global:   globalEff,
-		Defaults: effTrue,
+	patch, err := MapAria2ToTaskOptionsPatch(map[string]any{
+		optCheckCertificate: "false",
+		optBTSequential:     "false",
+		optSeedTime:         "1.5",
 	})
-	if globalSnap[option.KeySequentialDownload] != "true" {
-		t.Fatalf("MapGlobalOptionsSnapshotToAria2 bt-sequential = %q, want \"true\"", globalSnap[option.KeySequentialDownload])
+	if err != nil {
+		t.Fatalf("MapAria2ToTaskOptionsPatch: %v", err)
+	}
+	if !patch.CheckCertificate.IsSet() || !patch.SequentialDownload.IsSet() || patch.Split.IsSet() {
+		t.Fatalf("patch set/unset mismatch: %+v", patch)
+	}
+	var base option.TaskOptions
+	applied := base.ApplyPatch(patch)
+	g := option.DefaultGlobalOptions()
+	g.CheckCertificate = true
+	g.SequentialDownload = true
+	eff, err := option.Resolve(applied, option.CategoryOptions{}, option.DomainOptions{}, g)
+	if err != nil {
+		t.Fatalf("Resolve(tri-state): %v", err)
+	}
+	mapped := MapEffectiveTaskOptionsToAria2(eff)
+	if mapped[optCheckCertificate] != "false" || mapped[optBTSequential] != "false" || mapped[optSeedTime] != "1.5" {
+		t.Fatalf("tri-state effective mismatch: %+v", mapped)
 	}
 }
 
-func assertCheckCertificateEffectiveRoundTrip(t *testing.T, falseTaskLayer option.TaskOptionLayer) {
-	t.Helper()
-	trueLayer, err := MapAria2ToGlobalOptionLayer(map[string]any{"check-certificate": "true"})
-	if err != nil {
-		t.Fatalf("MapAria2ToGlobalOptionLayer(check-certificate=true): %v", err)
+func TestOptionMapper_OneBasedSelectFileBoundaries(t *testing.T) {
+	validCases := []struct {
+		in      string
+		wantFmt string
+		check0  int
+	}{
+		{"1", "1", 0},
+		{"1,3-5", "1,3-5", 2},
+		{"5,1-3,2", "1-3,5", 4},
+		{fmt.Sprintf("%d", option.MaxSelectableFileCount), fmt.Sprintf("%d", option.MaxSelectableFileCount), option.MaxSelectableFileCount - 1},
 	}
-	if v, ok := trueLayer.CheckCertificate.Get(); !ok || !v {
-		t.Fatalf("check-certificate=true decoded as (%v, %v)", v, ok)
+	for _, tc := range validCases {
+		sel, err := parseAria2FileSelection(tc.in)
+		if err != nil {
+			t.Fatalf("parseAria2FileSelection(%q): %v", tc.in, err)
+		}
+		if !sel.Contains(tc.check0) {
+			t.Fatalf("parseAria2FileSelection(%q) missing 0-based index %d", tc.in, tc.check0)
+		}
+		if got := formatAria2FileSelection(sel); got != tc.wantFmt {
+			t.Fatalf("formatAria2FileSelection(%q) = %q, want %q", tc.in, got, tc.wantFmt)
+		}
 	}
-	effFalse, err := option.ResolveEffectiveOptions(falseTaskLayer, option.OptionLayer{}, trueLayer, option.OptionLayer{}, option.OptionLayer{})
-	if err != nil {
-		t.Fatalf("ResolveEffectiveOptions(check-certificate): %v", err)
+
+	invalidCases := []string{
+		"",
+		"0",
+		"-1",
+		"0-3",
+		fmt.Sprintf("%d", option.MaxSelectableFileCount+1),
+		"5-2",
+		"1-2-3",
+		"1,,2",
+		"1,",
+		",1",
+		"a",
+		"1-a",
+		" 1 ",
+		strings.Repeat("1,", maxAria2SelectFileLen),
 	}
-	if mapped := MapEffectiveTaskOptionsToAria2(effFalse); mapped[option.KeyCheckCertificate] != "false" {
-		t.Fatalf("MapEffectiveTaskOptionsToAria2 check-certificate = %q, want \"false\"", mapped[option.KeyCheckCertificate])
-	}
-	effDefault, err := option.ResolveEffectiveOptions(option.OptionLayer{}, option.OptionLayer{}, option.OptionLayer{}, option.OptionLayer{}, option.OptionLayer{})
-	if err != nil {
-		t.Fatalf("ResolveEffectiveOptions(default): %v", err)
-	}
-	if mapped := MapEffectiveTaskOptionsToAria2(effDefault); mapped[option.KeyCheckCertificate] != "true" {
-		t.Fatalf("MapEffectiveTaskOptionsToAria2 default check-certificate = %q, want \"true\"", mapped[option.KeyCheckCertificate])
-	}
-	globalEff, err := option.ResolveEffectiveGlobalOptions(option.OptionLayer{}, option.OptionLayer{}, option.OptionLayer{})
-	if err != nil {
-		t.Fatalf("ResolveEffectiveGlobalOptions: %v", err)
-	}
-	globalSnap := MapGlobalOptionsSnapshotToAria2(engine.GlobalOptionsSnapshot{
-		Global:   globalEff,
-		Defaults: effFalse,
-	})
-	if globalSnap[option.KeyCheckCertificate] != "false" {
-		t.Fatalf("MapGlobalOptionsSnapshotToAria2 check-certificate = %q, want \"false\"", globalSnap[option.KeyCheckCertificate])
+	for _, raw := range invalidCases {
+		if _, err := parseAria2FileSelection(raw); !errors.Is(err, engine.ErrInvalidOption) {
+			t.Errorf("parseAria2FileSelection(%q) err = %v, want engine.ErrInvalidOption", raw, err)
+		}
 	}
 }
 
-func TestOptionMapper_HeadersUnitsScopesAndCredentialGuard(t *testing.T) {
+func TestOptionMapper_HeadersUnitsNumericAndInvalidInputs(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		in   any
@@ -335,126 +331,71 @@ func TestOptionMapper_HeadersUnitsScopesAndCredentialGuard(t *testing.T) {
 		{"any_slice", []any{"X-C: c", "X-D: d"}, []string{"X-C: c", "X-D: d"}},
 		{"empty_string", "", []string{}},
 	} {
-		layer, err := MapAria2ToTaskOptionLayer(map[string]any{"header": tc.in})
+		opts, err := MapAria2ToTaskOptions(map[string]any{"header": tc.in})
 		if err != nil {
 			t.Fatalf("%s: unexpected error: %v", tc.name, err)
 		}
-		got, ok := layer.Header.Get()
+		got, ok := opts.Header.Get()
 		if !ok || !slices.Equal(got, tc.want) {
 			t.Fatalf("%s: got (%v, %v), want (%v, true)", tc.name, got, ok, tc.want)
 		}
 	}
 
-	layer, err := MapAria2ToTaskOptionLayer(map[string]any{
-		"max-download-limit": "10M",
+	opts, err := MapAria2ToTaskOptions(map[string]any{
+		"max-download-limit": float64(4096),
 		"max-upload-limit":   "256K",
-		"min-split-size":     "2M",
-		"lowest-speed-limit": "500K",
-		"seed-time":          "1.5",
-		"max-tries":          float64(3),
-		"auto-file-renaming": true,
+		"min-split-size":     int64(2 << 20),
+		"lowest-speed-limit": int(1024),
+		"max-tries":          int64(4),
+		"seed-ratio":         int(2),
+		"seed-time":          int(30),
+		"timeout":            float64(45),
+		"retry-wait":         int(10),
+		"allow-overwrite":    true,
 	})
 	if err != nil {
-		t.Fatalf("unit parsing failed: %v", err)
+		t.Fatalf("numeric options failed: %v", err)
 	}
-	if v, _ := layer.MaxDownloadLimit.Get(); v.BytesPerSec() != 10<<20 {
-		t.Fatalf("max-download-limit = %d, want %d", v.BytesPerSec(), 10<<20)
+	if v, _ := opts.MaxDownloadLimit.Get(); v.BytesPerSec() != 4096 {
+		t.Fatalf("max-download-limit = %d, want 4096", v.BytesPerSec())
 	}
-	if v, _ := layer.MaxUploadLimit.Get(); v.BytesPerSec() != 256<<10 {
-		t.Fatalf("max-upload-limit = %d, want %d", v.BytesPerSec(), 256<<10)
+	if v, _ := opts.MaxUploadLimit.Get(); v.BytesPerSec() != 256<<10 {
+		t.Fatalf("max-upload-limit = %d, want 262144", v.BytesPerSec())
 	}
-	if v, _ := layer.SeedTime.Get(); v.Std() != 90*time.Second {
-		t.Fatalf("seed-time = %v, want 90s", v.Std())
-	}
-	if encoded := MapOptionLayerToAria2(layer); encoded["seed-time"] != "1.5" {
-		t.Fatalf("encoded fractional seed-time = %q, want \"1.5\"", encoded["seed-time"])
+	if v, _ := opts.MinSplitSize.Get(); v.Bytes() != 2<<20 {
+		t.Fatalf("min-split-size = %d, want %d", v.Bytes(), 2<<20)
 	}
 
-	assertOptionScopesAndCredentials(t)
-	assertGlobalSnapshotRedactionAndUploadKeys(t)
-}
-
-func assertOptionScopesAndCredentials(t *testing.T) {
-	t.Helper()
-	if _, err := MapAria2ToTaskOptionLayer(map[string]any{"max-concurrent-downloads": "5"}); !errors.Is(err, engine.ErrInvalidOption) {
-		t.Fatalf("expected ErrInvalidOption for global key in task scope, got %v", err)
-	}
-	if _, err := MapAria2ToTaskOptionLayer(map[string]any{"max-overall-upload-limit": "512K"}); !errors.Is(err, engine.ErrInvalidOption) {
-		t.Fatalf("expected ErrInvalidOption for max-overall-upload-limit in task scope, got %v", err)
-	}
-	globalUpload, err := MapAria2ToGlobalOptionLayer(map[string]any{"max-overall-upload-limit": "512K", "max-upload-limit": "128K"})
-	if err != nil {
-		t.Fatalf("MapAria2ToGlobalOptionLayer(upload limits): %v", err)
-	}
-	if v, ok := globalUpload.MaxOverallUploadLimit.Get(); !ok || v.BytesPerSec() != 512<<10 {
-		t.Fatalf("max-overall-upload-limit = (%v, %v), want 524288", v, ok)
-	}
-	if v, ok := globalUpload.MaxUploadLimit.Get(); !ok || v.BytesPerSec() != 128<<10 {
-		t.Fatalf("max-upload-limit = (%v, %v), want 131072", v, ok)
-	}
-	if _, err := MapAria2ToGlobalOptionLayer(map[string]any{"out": "foo.bin"}); !errors.Is(err, engine.ErrInvalidOption) {
-		t.Fatalf("expected ErrInvalidOption for task key in global scope, got %v", err)
-	}
-	if _, err := MapAria2ToTaskOptionLayer(map[string]any{"checksum": "sha-256=bad"}); !errors.Is(err, engine.ErrInvalidChecksum) {
-		t.Fatalf("expected ErrInvalidChecksum for malformed checksum, got %v", err)
+	if _, err := MapAria2ToTaskOptions(map[string]any{"checksum": "sha-256=bad"}); !errors.Is(err, engine.ErrInvalidChecksum) {
+		t.Fatalf("malformed checksum err = %v, want ErrInvalidChecksum", err)
 	}
 
-	for _, key := range []string{"rpc-secret", "rpc-passwd", "all-proxy-passwd", "my-token"} {
-		if _, err := MapAria2ToGlobalOptionLayer(map[string]any{key: "secret"}); !errors.Is(err, engine.ErrInvalidOption) {
-			t.Fatalf("expected ErrInvalidOption for credential key %q, got %v", key, err)
+	badInputs := []map[string]any{
+		{"dir": 123},
+		{"max-download-limit": -1},
+		{"max-download-limit": 1.5},
+		{"max-upload-limit": -1},
+		{"max-upload-limit": "invalid"},
+		{"min-split-size": "invalid"},
+		{"max-tries": 1.5},
+		{"seed-time": -5},
+		{"timeout": -1},
+		{"auto-file-renaming": "yes"},
+		{"check-certificate": "yes"},
+		{"bt-sequential": 1},
+		{"header": []any{123}},
+		{"header": "X-Bad: 1\r\nEvil: 2"},
+		{"select-file": "0"},
+		{"max-concurrent-downloads": "5"},
+		{"max-overall-upload-limit": "512K"},
+		{"rpc-secret": "secret"},
+		{"enable-mmap": "false"},
+		{"legacy-obj": map[string]any{"nested": true}},
+	}
+	for i, bad := range badInputs {
+		if _, err := MapAria2ToTaskOptions(bad); err == nil {
+			t.Errorf("badInputs[%d] (%v): expected error, got nil", i, bad)
 		}
-	}
-}
-
-func assertGlobalSnapshotRedactionAndUploadKeys(t *testing.T) {
-	t.Helper()
-	defaults, err := option.ResolveEffectiveOptions(
-		option.TaskOptionLayer{},
-		option.TaskOptionLayer{},
-		option.GlobalOptionLayer{
-			AllProxy: algebraic.Some("http://alice:supersecret@proxy.example.com:8080"),
-			Header:   algebraic.Some([]string{"Authorization: Bearer topsecret", "X-Safe: ok"}),
-		},
-		option.GlobalOptionLayer{},
-		option.GlobalOptionLayer{},
-	)
-	if err != nil {
-		t.Fatalf("ResolveEffectiveOptions: %v", err)
-	}
-	defaults.LegacyPassthrough["rpc-secret"] = "must-not-leak"
-	defaults.LegacyPassthrough["enable-mmap"] = "false"
-	globalEff, err := option.ResolveEffectiveGlobalOptions(option.GlobalOptionLayer{}, option.GlobalOptionLayer{}, option.GlobalOptionLayer{})
-	if err != nil {
-		t.Fatalf("ResolveEffectiveGlobalOptions: %v", err)
-	}
-	mappedGlobal := MapGlobalOptionsSnapshotToAria2(engine.GlobalOptionsSnapshot{
-		Global:   globalEff,
-		Defaults: defaults,
-	})
-	if _, leakedKey := mappedGlobal["rpc-secret"]; leakedKey {
-		t.Fatalf("rpc-secret leaked in MapGlobalOptionsSnapshotToAria2: %v", mappedGlobal)
-	}
-	if strings.Contains(mappedGlobal["all-proxy"], "supersecret") {
-		t.Fatalf("proxy password leaked: %q", mappedGlobal["all-proxy"])
-	}
-	if strings.Contains(mappedGlobal["header"], "topsecret") {
-		t.Fatalf("Authorization header leaked: %q", mappedGlobal["header"])
-	}
-	if mappedGlobal["enable-mmap"] != "false" {
-		t.Fatalf("expected non-credential passthrough preserved, got %q", mappedGlobal["enable-mmap"])
-	}
-	if mappedGlobal["max-concurrent-downloads"] != "5" ||
-		mappedGlobal["max-overall-download-limit"] != "0" ||
-		mappedGlobal["max-overall-upload-limit"] != "0" ||
-		mappedGlobal["max-upload-limit"] != "0" {
-		t.Fatalf("missing global effective keys: %v", mappedGlobal)
-	}
-	mappedTask := MapEffectiveTaskOptionsToAria2(defaults)
-	if mappedTask[option.KeyMaxUploadLimit] != "0" {
-		t.Fatalf("MapEffectiveTaskOptionsToAria2 missing max-upload-limit: %v", mappedTask)
-	}
-	if _, leakedGlobal := mappedTask[option.KeyMaxOverallUploadLimit]; leakedGlobal {
-		t.Fatalf("MapEffectiveTaskOptionsToAria2 leaked global-only key max-overall-upload-limit: %v", mappedTask)
 	}
 }
 
@@ -498,8 +439,11 @@ func TestMapper_StatesAndHTTPBitfieldKeys(t *testing.T) {
 		t.Fatalf("numeric fields must be stringified: %+v", full)
 	}
 	files, ok := full["files"].([]FileDTO)
-	if !ok || len(files) != 1 || files[0].Path != "/downloads/iso/ubuntu.iso" || files[0].URIs[0].Status != "used" {
+	if !ok || len(files) != 1 || files[0].Index != "1" || files[0].Path != "/downloads/iso/ubuntu.iso" || files[0].URIs[0].Status != "used" {
 		t.Fatalf("unexpected files DTO: %+v", full["files"])
+	}
+	if files[0].CompletedLength != "2621440" {
+		t.Fatalf("live FileCompletedLengths override not applied: got %q, want 2621440", files[0].CompletedLength)
 	}
 
 	proj, err := MapTaskStatus(httpTask, []string{"gid", "status", "bitfield", "nonexistent"})
@@ -524,10 +468,7 @@ func TestMapper_UnknownLengthAndBTWindowsPaths(t *testing.T) {
 		t.Fatalf("bitfield must be omitted when totalLength is unknown, got %v", unkStatus["bitfield"])
 	}
 
-	gid, err := task.ParseGID("0123456789abcdef")
-	if err != nil {
-		t.Fatalf("ParseGID: %v", err)
-	}
+	id := mustParseTestTaskID(t, "0123456789abcdef")
 	winDir, err := pathalg.ParseLocalDirFor(`D:\Media`, pathalg.LocalPathFlavorWindows)
 	if err != nil {
 		t.Fatalf("ParseLocalDirFor(win): %v", err)
@@ -541,15 +482,14 @@ func TestMapper_UnknownLengthAndBTWindowsPaths(t *testing.T) {
 		t.Fatalf("ParseInfoHash: %v", err)
 	}
 	btTask := &task.Task{
-		ID:        2,
-		GID:       gid,
+		ID:        id,
 		Protocol:  task.ProtocolBitTorrent,
 		State:     task.StateSeeding,
 		Name:      "Album",
 		InfoHash:  algebraic.Some(ih),
 		TargetDir: winDir,
 		Files: []task.TaskFile{{
-			Index:           1,
+			Index:           0,
 			RelPath:         winRel,
 			Length:          1024,
 			CompletedLength: 1024,
@@ -559,11 +499,13 @@ func TestMapper_UnknownLengthAndBTWindowsPaths(t *testing.T) {
 			TotalLength:     1024,
 			CompletedLength: 1024,
 			UploadedLength:  4096,
-			UploadSpeed:     2048,
 			Bitfield:        []byte{0xff, 0x80},
 			PieceLength:     16384,
 			NumPieces:       9,
-			NumSeeders:      12,
+		},
+		Metrics: task.TaskLiveMetrics{
+			UploadSpeed: 2048,
+			NumSeeders:  12,
 		},
 	}
 	btStatus, err := MapTaskStatus(btTask, nil)
@@ -579,8 +521,8 @@ func TestMapper_UnknownLengthAndBTWindowsPaths(t *testing.T) {
 	btDownloading.State = task.StateActive
 	btDownloading.Progress.CompletedLength = 512
 	btDownloading.Progress.UploadedLength = 256
-	btDownloading.Progress.UploadSpeed = 128
-	btDownloading.Progress.NumSeeders = 4
+	btDownloading.Metrics.UploadSpeed = 128
+	btDownloading.Metrics.NumSeeders = 4
 	btDLStatus, err := MapTaskStatus(&btDownloading, nil)
 	if err != nil {
 		t.Fatalf("MapTaskStatus(BT downloading): %v", err)
@@ -593,16 +535,16 @@ func TestMapper_UnknownLengthAndBTWindowsPaths(t *testing.T) {
 		t.Fatalf("Windows task dir must stay untouched: got %q, want D:\\Media", btStatus["dir"])
 	}
 	btFiles := btStatus["files"].([]FileDTO)
-	if btFiles[0].Path != "D:/Media/album/track01.flac" {
-		t.Fatalf("Windows file path = %q, want D:/Media/album/track01.flac", btFiles[0].Path)
+	if btFiles[0].Index != "1" || btFiles[0].Path != "D:/Media/album/track01.flac" {
+		t.Fatalf("Windows file = %+v, want index=1 path=D:/Media/album/track01.flac", btFiles[0])
 	}
 
 	assertDirAndFilePathJoining(t, winDir)
 	if len(MapTaskFiles(nil)) != 0 {
 		t.Fatal("MapTaskFiles(nil) must return empty slice")
 	}
-	if _, err := MapTaskStatus(nil, nil); !errors.Is(err, engine.ErrInvalidGID) {
-		t.Fatalf("MapTaskStatus(nil) = %v, want ErrInvalidGID", err)
+	if _, err := MapTaskStatus(nil, nil); !errors.Is(err, engine.ErrInvalidTaskID) {
+		t.Fatalf("MapTaskStatus(nil) = %v, want ErrInvalidTaskID", err)
 	}
 	doneTask := httpTask.Clone()
 	doneTask.State = task.StateCompleted
@@ -648,61 +590,6 @@ func assertDirAndFilePathJoining(t *testing.T, winDir pathalg.LocalDir) {
 	}
 }
 
-func TestOptionMapper_NumericTypesAndInvalidInputs(t *testing.T) {
-	layer, err := MapAria2ToTaskOptionLayer(map[string]any{
-		"max-download-limit": float64(4096),
-		"min-split-size":     int64(2 << 20),
-		"lowest-speed-limit": int(1024),
-		"max-tries":          int64(4),
-		"seed-ratio":         int(2),
-		"seed-time":          int(30),
-		"timeout":            float64(45),
-		"retry-wait":         int(10),
-		"allow-overwrite":    true,
-		"enable-mmap":        false,
-		"max-file-not-found": float64(5),
-	})
-	if err != nil {
-		t.Fatalf("numeric options failed: %v", err)
-	}
-	if v, _ := layer.MaxDownloadLimit.Get(); v.BytesPerSec() != 4096 {
-		t.Fatalf("max-download-limit = %d, want 4096", v.BytesPerSec())
-	}
-	if v, _ := layer.MinSplitSize.Get(); v.Bytes() != 2<<20 {
-		t.Fatalf("min-split-size = %d, want %d", v.Bytes(), 2<<20)
-	}
-	if layer.LegacyPassthrough["enable-mmap"] != "false" || layer.LegacyPassthrough["max-file-not-found"] != "5" {
-		t.Fatalf("unexpected passthrough: %+v", layer.LegacyPassthrough)
-	}
-
-	badInputs := []map[string]any{
-		{"dir": 123},
-		{"max-download-limit": -1},
-		{"max-download-limit": 1.5},
-		{"max-upload-limit": -1},
-		{"max-upload-limit": 1.5},
-		{"max-upload-limit": "invalid"},
-		{"min-split-size": "invalid"},
-		{"max-tries": 1.5},
-		{"seed-time": -5},
-		{"timeout": -1},
-		{"auto-file-renaming": "yes"},
-		{"check-certificate": "yes"},
-		{"check-certificate": 1},
-		{"bt-sequential": "yes"},
-		{"bt-sequential": 1},
-		{"header": []any{123}},
-		{"header": "X-Bad: 1\r\nEvil: 2"},
-		{"select-file": "0"},
-		{"legacy-obj": map[string]any{"nested": true}},
-	}
-	for i, bad := range badInputs {
-		if _, err := MapAria2ToTaskOptionLayer(bad); err == nil {
-			t.Errorf("badInputs[%d] (%v): expected error, got nil", i, bad)
-		}
-	}
-}
-
 func TestMapper_PeersAndFileServersDTO(t *testing.T) {
 	if got := MapPeers(nil); got == nil || len(got) != 0 {
 		t.Fatalf("MapPeers(nil) = %#v, want non-nil empty slice", got)
@@ -736,13 +623,10 @@ func TestMapper_PeersAndFileServersDTO(t *testing.T) {
 	if got := MapFileServers(nil); got == nil || len(got) != 0 {
 		t.Fatalf("MapFileServers(nil) = %#v, want non-nil empty slice", got)
 	}
-	srvs := MapFileServers([]engine.FileServers{{
-		Index: 1,
-		Servers: []engine.ServerInfo{
-			{URI: "https://mirror1.example.com/a.iso", CurrentURI: "https://cdn1.example.com/a.iso", DownloadSpeed: 409600},
-			{URI: "https://mirror2.example.com/a.iso", CurrentURI: "", DownloadSpeed: -1},
-		},
-	}})
+	srvs := MapFileServers([]engine.ServerInfo{
+		{URI: "https://mirror1.example.com/a.iso", CurrentURI: "https://cdn1.example.com/a.iso", DownloadSpeed: 409600},
+		{URI: "https://mirror2.example.com/a.iso", CurrentURI: "", DownloadSpeed: -1},
+	})
 	if len(srvs) != 1 || srvs[0].Index != "1" || len(srvs[0].Servers) != 2 ||
 		srvs[0].Servers[0].URI != "https://mirror1.example.com/a.iso" ||
 		srvs[0].Servers[0].CurrentURI != "https://cdn1.example.com/a.iso" ||
@@ -755,10 +639,7 @@ func TestMapper_PeersAndFileServersDTO(t *testing.T) {
 
 func buildTestHTTPTask(t *testing.T) *task.Task {
 	t.Helper()
-	gid, err := task.ParseGID("0123456789abcdef")
-	if err != nil {
-		t.Fatalf("ParseGID: %v", err)
-	}
+	id := mustParseTestTaskID(t, "0123456789abcdef")
 	dir, err := pathalg.ParseLocalDirFor("/downloads", pathalg.LocalPathFlavorPOSIX)
 	if err != nil {
 		t.Fatalf("ParseLocalDirFor: %v", err)
@@ -773,14 +654,13 @@ func buildTestHTTPTask(t *testing.T) *task.Task {
 		t.Fatalf("segs.Add: %v", err)
 	}
 	return &task.Task{
-		ID:        1,
-		GID:       gid,
+		ID:        id,
 		Protocol:  task.ProtocolHTTP,
 		State:     task.StateActive,
 		TargetDir: dir,
 		URIs:      []string{"https://example.com/ubuntu.iso"},
 		Files: []task.TaskFile{{
-			Index:           1,
+			Index:           0,
 			RelPath:         rel,
 			Length:          4 << 20,
 			CompletedLength: 2 << 20,
@@ -789,65 +669,13 @@ func buildTestHTTPTask(t *testing.T) *task.Task {
 		Progress: task.TaskProgress{
 			TotalLength:     4 << 20,
 			CompletedLength: 2 << 20,
-			DownloadSpeed:   102400,
-			Connections:     8,
 			Segments:        segs,
 		},
-	}
-}
-
-func assertOptionLayersEqual(t *testing.T, got, want option.OptionLayer) {
-	t.Helper()
-	if !algebraic.EqualOption(got.Dir, want.Dir) ||
-		!algebraic.EqualOption(got.Out, want.Out) ||
-		!algebraic.EqualOption(got.TempDir, want.TempDir) ||
-		!algebraic.EqualOption(got.MaxConnectionPerServer, want.MaxConnectionPerServer) ||
-		!algebraic.EqualOption(got.Split, want.Split) ||
-		!algebraic.EqualOption(got.MinSplitSize, want.MinSplitSize) ||
-		!algebraic.EqualOption(got.MaxDownloadLimit, want.MaxDownloadLimit) ||
-		!algebraic.EqualOption(got.MaxOverallDownloadLimit, want.MaxOverallDownloadLimit) ||
-		!algebraic.EqualOption(got.MaxUploadLimit, want.MaxUploadLimit) ||
-		!algebraic.EqualOption(got.MaxOverallUploadLimit, want.MaxOverallUploadLimit) ||
-		!algebraic.EqualOption(got.MaxConcurrentDownloads, want.MaxConcurrentDownloads) ||
-		!algebraic.EqualOption(got.AllProxy, want.AllProxy) ||
-		!algebraic.EqualOption(got.UserAgent, want.UserAgent) ||
-		!algebraic.EqualOption(got.Referer, want.Referer) ||
-		!algebraic.EqualOption(got.SeedRatio, want.SeedRatio) ||
-		!algebraic.EqualOption(got.SeedTime, want.SeedTime) ||
-		!algebraic.EqualOption(got.MaxTries, want.MaxTries) ||
-		!algebraic.EqualOption(got.RetryWait, want.RetryWait) ||
-		!algebraic.EqualOption(got.Timeout, want.Timeout) ||
-		!algebraic.EqualOption(got.ConnectTimeout, want.ConnectTimeout) ||
-		!algebraic.EqualOption(got.LowestSpeedLimit, want.LowestSpeedLimit) ||
-		!algebraic.EqualOption(got.AutoFileRenaming, want.AutoFileRenaming) ||
-		!algebraic.EqualOption(got.AllowOverwrite, want.AllowOverwrite) ||
-		!algebraic.EqualOption(got.Continue, want.Continue) ||
-		!algebraic.EqualOption(got.CheckCertificate, want.CheckCertificate) ||
-		!algebraic.EqualOption(got.SequentialDownload, want.SequentialDownload) {
-		t.Fatalf("scalar OptionLayer mismatch:\ngot:  %+v\nwant: %+v", got, want)
-	}
-	gh, gok := got.Header.Get()
-	wh, wok := want.Header.Get()
-	if gok != wok || !slices.Equal(gh, wh) {
-		t.Fatalf("Header mismatch: got (%v, %v), want (%v, %v)", gh, gok, wh, wok)
-	}
-	gcs, gcsOK := got.Checksum.Get()
-	wcs, wcsOK := want.Checksum.Get()
-	if gcsOK != wcsOK || (gcsOK && !gcs.Equal(wcs)) {
-		t.Fatalf("Checksum mismatch: got %v, want %v", gcs, wcs)
-	}
-	gsel, gselOK := got.SelectFile.Get()
-	wsel, wselOK := want.SelectFile.Get()
-	if gselOK != wselOK || (gselOK && !gsel.Equal(wsel)) {
-		t.Fatalf("SelectFile mismatch: got %v, want %v", gsel, wsel)
-	}
-	if len(got.LegacyPassthrough) != len(want.LegacyPassthrough) {
-		t.Fatalf("LegacyPassthrough len mismatch: got %v, want %v", got.LegacyPassthrough, want.LegacyPassthrough)
-	}
-	for k, wv := range want.LegacyPassthrough {
-		if got.LegacyPassthrough[k] != wv {
-			t.Fatalf("LegacyPassthrough[%q] = %q, want %q", k, got.LegacyPassthrough[k], wv)
-		}
+		Metrics: task.TaskLiveMetrics{
+			DownloadSpeed:        102400,
+			Connections:          8,
+			FileCompletedLengths: []int64{2621440},
+		},
 	}
 }
 
@@ -894,21 +722,18 @@ func mustValidMultiFileTorrentBytes(name string, announceList [][]string, creati
 }
 
 func TestMapper_BitTorrentMetadataAndMagnetTrackers(t *testing.T) {
-	gid, err := task.ParseGID("0123456789abcdef")
-	if err != nil {
-		t.Fatalf("ParseGID: %v", err)
-	}
+	id := mustParseTestTaskID(t, "0123456789abcdef")
 	dir, err := pathalg.ParseLocalDirFor("/downloads", pathalg.LocalPathFlavorPOSIX)
 	if err != nil {
 		t.Fatalf("ParseLocalDirFor: %v", err)
 	}
 
-	assertMultiFileTorrentMetadataMapping(t, gid, dir)
-	assertSingleFileAndMinimalTorrentMetadataMapping(t, gid, dir)
-	assertUnresolvedMagnetMetadataMapping(t, gid, dir)
+	assertMultiFileTorrentMetadataMapping(t, id, dir)
+	assertSingleFileAndMinimalTorrentMetadataMapping(t, id, dir)
+	assertUnresolvedMagnetMetadataMapping(t, id, dir)
 }
 
-func assertMultiFileTorrentMetadataMapping(t *testing.T, gid task.GID, dir pathalg.LocalDir) {
+func assertMultiFileTorrentMetadataMapping(t *testing.T, id task.TaskID, dir pathalg.LocalDir) {
 	t.Helper()
 	blob := mustValidMultiFileTorrentBytes(
 		"LinuxDistro",
@@ -920,8 +745,7 @@ func assertMultiFileTorrentMetadataMapping(t *testing.T, gid task.GID, dir patha
 		"Mirror from https://bob:pw123@site.example.com/?token=tok999",
 	)
 	btTask := &task.Task{
-		ID:        10,
-		GID:       gid,
+		ID:        id,
 		Protocol:  task.ProtocolBitTorrent,
 		State:     task.StateActive,
 		Name:      "",
@@ -964,7 +788,7 @@ func assertMultiFileTorrentMetadataMapping(t *testing.T, gid task.GID, dir patha
 	}
 	infoMap, ok := btMap["info"].(map[string]any)
 	if !ok || infoMap["name"] != "LinuxDistro" {
-		t.Fatalf("bittorrent.info.name = %#v, want LinuxDistro (fallback to meta.Name)", btMap["info"])
+		t.Fatalf("bittorrent.info.name = %#v, want LinuxDistro", btMap["info"])
 	}
 
 	named := btTask.Clone()
@@ -979,12 +803,11 @@ func assertMultiFileTorrentMetadataMapping(t *testing.T, gid task.GID, dir patha
 	}
 }
 
-func assertSingleFileAndMinimalTorrentMetadataMapping(t *testing.T, gid task.GID, dir pathalg.LocalDir) {
+func assertSingleFileAndMinimalTorrentMetadataMapping(t *testing.T, id task.TaskID, dir pathalg.LocalDir) {
 	t.Helper()
 	singleBlob := mustValidTorrentBytes("ubuntu.iso")
 	singleTask := &task.Task{
-		ID:        11,
-		GID:       gid,
+		ID:        id,
 		Protocol:  task.ProtocolBitTorrent,
 		State:     task.StatePaused,
 		Name:      "ubuntu.iso",
@@ -1009,15 +832,14 @@ func assertSingleFileAndMinimalTorrentMetadataMapping(t *testing.T, gid task.GID
 	}
 }
 
-func assertUnresolvedMagnetMetadataMapping(t *testing.T, gid task.GID, dir pathalg.LocalDir) {
+func assertUnresolvedMagnetMetadataMapping(t *testing.T, id task.TaskID, dir pathalg.LocalDir) {
 	t.Helper()
 	magnetURI := "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567" +
 		"&tr=https%3A%2F%2Fpt.example.com%2Fannounce%3Fpasskey%3Dmagnetsecret" +
 		"&tr=udp%3A%2F%2Ftracker.example.org%3A6969%2Fannounce" +
 		"&tr=udp%3A%2F%2Ftracker.example.org%3A6969%2Fannounce"
 	magTask := &task.Task{
-		ID:        12,
-		GID:       gid,
+		ID:        id,
 		Protocol:  task.ProtocolBitTorrent,
 		State:     task.StateResolving,
 		Name:      "PendingMagnet",
@@ -1062,8 +884,7 @@ func assertUnresolvedMagnetMetadataMapping(t *testing.T, gid task.GID, dir patha
 	}
 
 	bareMagnet := &task.Task{
-		ID:        13,
-		GID:       gid,
+		ID:        id,
 		Protocol:  task.ProtocolBitTorrent,
 		State:     task.StateResolving,
 		URIs:      []string{"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"},
@@ -1088,7 +909,7 @@ func TestMapper_VerifiedLengthOnlyInStateVerifying(t *testing.T) {
 	for _, st := range states {
 		tk := base.Clone()
 		tk.State = st
-		tk.Progress.VerifiedLength = 524288
+		tk.Metrics.VerifiedLength = 524288
 
 		status, err := MapTaskStatus(&tk, nil)
 		if err != nil {
@@ -1111,51 +932,38 @@ func TestMapper_VerifiedLengthOnlyInStateVerifying(t *testing.T) {
 
 	verifyingZero := base.Clone()
 	verifyingZero.State = task.StateVerifying
-	verifyingZero.Progress.VerifiedLength = 0
+	verifyingZero.Metrics.VerifiedLength = 0
 	zStatus, err := MapTaskStatus(&verifyingZero, []string{"gid", "verifiedLength"})
 	if err != nil || len(zStatus) != 2 || zStatus["verifiedLength"] != "0" {
 		t.Fatalf("StateVerifying zero verifiedLength projection = (%+v, %v)", zStatus, err)
 	}
 	verifyingNeg := base.Clone()
 	verifyingNeg.State = task.StateVerifying
-	verifyingNeg.Progress.VerifiedLength = -42
+	verifyingNeg.Metrics.VerifiedLength = -42
 	nStatus, err := MapTaskStatus(&verifyingNeg, nil)
 	if err != nil || nStatus["verifiedLength"] != "0" {
 		t.Fatalf("StateVerifying negative verifiedLength must clamp to \"0\", got (%+v, %v)", nStatus, err)
 	}
 }
 
-func TestServer_TellStatusMergesActivePublicBTTrackersAndRedacts(t *testing.T) {
+func TestHandler_TellStatusMergesLiveTrackersAndRedacts(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
 	fb := newFakeBackend(t)
-	var lookups int
 	ih, err := task.ParseInfoHash("0123456789abcdef0123456789abcdef01234567")
 	if err != nil {
 		t.Fatalf("ParseInfoHash: %v", err)
 	}
-	srv, err := newServerWithBackend(Config{
-		ActiveBTTrackers: func(gotIH string) []string {
-			lookups++
-			if !strings.EqualFold(gotIH, ih.String()) {
-				return nil
-			}
-			return []string{
-				"https://orig.example/announce",
-				"udp://sub-new.example:6969/announce",
-				"https://sub-auth.example/announce?passkey=topsecret999",
-			}
-		},
-	}, fb)
+	h, err := newHandlerWithBackend(Config{}, fb)
 	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
+		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
-	defer func() { _ = srv.Shutdown(context.Background()) }()
-	h := srv.Handler()
+	defer func() { _ = h.Shutdown(context.Background()) }()
 
 	blob := mustValidMultiFileTorrentBytes("PublicPack", [][]string{{"https://orig.example/announce"}}, 1700000100, "")
-	activeGID := mustParseTestGID(t, "abcd000000000001")
+	activeID := mustParseTestTaskID(t, "0bcd000000000001")
 	fb.seedTask(t, task.Task{
-		ID:        501,
-		GID:       activeGID,
+		ID:        activeID,
 		Protocol:  task.ProtocolBitTorrent,
 		State:     task.StateActive,
 		Name:      "PublicPack",
@@ -1163,11 +971,15 @@ func TestServer_TellStatusMergesActivePublicBTTrackersAndRedacts(t *testing.T) {
 		MetaBlob:  blob,
 		TargetDir: fb.defaultDir,
 	})
+	fb.trackers[activeID] = []engine.TrackerInfo{
+		{URL: "https://sub-tier2.example/announce?passkey=topsecret999", Tier: 2},
+		{URL: "https://orig.example/announce", Tier: 0},
+		{URL: "udp://sub-tier1.example:6969/announce", Tier: 1},
+	}
 
-	pausedGID := mustParseTestGID(t, "abcd000000000002")
+	pausedID := mustParseTestTaskID(t, "0bcd000000000002")
 	fb.seedTask(t, task.Task{
-		ID:        502,
-		GID:       pausedGID,
+		ID:        pausedID,
 		Protocol:  task.ProtocolBitTorrent,
 		State:     task.StatePaused,
 		Name:      "PublicPackPaused",
@@ -1175,14 +987,15 @@ func TestServer_TellStatusMergesActivePublicBTTrackersAndRedacts(t *testing.T) {
 		MetaBlob:  blob,
 		TargetDir: fb.defaultDir,
 	})
+	fb.trackers[pausedID] = []engine.TrackerInfo{{URL: "udp://should-not-query.example:6969/announce", Tier: 1}}
 
-	status := mustCallRPCOK[map[string]any](t, h, "aria2.tellStatus", `["`+activeGID.String()+`"]`)
+	status := mustCallRPCOK[map[string]any](t, h, "aria2.tellStatus", `["`+activeID.String()+`"]`)
 	wire, err := jsonv2.Marshal(status)
 	if err != nil {
 		t.Fatalf("marshal status: %v", err)
 	}
 	if strings.Contains(string(wire), "topsecret999") {
-		t.Fatalf("tellStatus leaked passkey from extra trackers: %s", string(wire))
+		t.Fatalf("tellStatus leaked passkey from live trackers: %s", string(wire))
 	}
 	btMap, ok := status["bittorrent"].(map[string]any)
 	if !ok {
@@ -1190,21 +1003,24 @@ func TestServer_TellStatusMergesActivePublicBTTrackersAndRedacts(t *testing.T) {
 	}
 	rawAL, ok := btMap["announceList"].([]any)
 	if !ok || len(rawAL) != 3 {
-		t.Fatalf("announceList = %#v, want 3 deduplicated tiers (orig + 2 subscribed)", btMap["announceList"])
+		t.Fatalf("announceList = %#v, want 3 deduplicated tier-ordered entries", btMap["announceList"])
 	}
-	if tier1, _ := rawAL[1].([]any); len(tier1) != 1 || tier1[0] != "udp://sub-new.example:6969/announce" {
-		t.Fatalf("tier 1 = %#v, want [udp://sub-new.example:6969/announce]", rawAL[1])
+	if tier1, _ := rawAL[1].([]any); len(tier1) != 1 || tier1[0] != "udp://sub-tier1.example:6969/announce" {
+		t.Fatalf("tier 1 = %#v, want tier-sorted [udp://sub-tier1.example:6969/announce]", rawAL[1])
 	}
-
-	beforeLookups := lookups
-	_ = mustCallRPCOK[map[string]any](t, h, "aria2.tellStatus", `["`+activeGID.String()+`",["gid","status"]]`)
-	if lookups != beforeLookups {
-		t.Fatalf("keys projection without bittorrent unexpectedly invoked ActiveBTTrackers (%d -> %d)", beforeLookups, lookups)
+	if tier2, _ := rawAL[2].([]any); len(tier2) != 1 || tier2[0] != "https://sub-tier2.example/announce?passkey=[REDACTED]" {
+		t.Fatalf("tier 2 = %#v, want redacted tier-2 tracker", rawAL[2])
 	}
 
-	pausedStatus := mustCallRPCOK[map[string]any](t, h, "aria2.tellStatus", `["`+pausedGID.String()+`"]`)
-	if lookups != beforeLookups {
-		t.Fatalf("paused task unexpectedly invoked ActiveBTTrackers (%d -> %d)", beforeLookups, lookups)
+	beforeLookups := fb.trackersCalls
+	_ = mustCallRPCOK[map[string]any](t, h, "aria2.tellStatus", `["`+activeID.String()+`",["gid","status"]]`)
+	if fb.trackersCalls != beforeLookups {
+		t.Fatalf("keys projection without bittorrent unexpectedly invoked Trackers (%d -> %d)", beforeLookups, fb.trackersCalls)
+	}
+
+	pausedStatus := mustCallRPCOK[map[string]any](t, h, "aria2.tellStatus", `["`+pausedID.String()+`"]`)
+	if fb.trackersCalls != beforeLookups {
+		t.Fatalf("paused task unexpectedly invoked Trackers (%d -> %d)", beforeLookups, fb.trackersCalls)
 	}
 	pausedBT := pausedStatus["bittorrent"].(map[string]any)
 	if pausedAL, _ := pausedBT["announceList"].([]any); len(pausedAL) != 1 {

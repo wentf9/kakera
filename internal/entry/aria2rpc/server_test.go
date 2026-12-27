@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 	"github.com/wentf9/kakera/core/domain/secret"
 	"github.com/wentf9/kakera/core/domain/task"
 	"github.com/wentf9/kakera/core/engine"
+	"github.com/wentf9/kakera/internal/entry/compat"
 	"go.uber.org/goleak"
 )
 
@@ -52,122 +54,109 @@ func mustCallRPCOK[T any](t *testing.T, h http.Handler, method, paramsJSON strin
 	return out
 }
 
-func TestServer_FailClosedValidationAndLifecycle(t *testing.T) {
+func TestHandler_FailClosedValidationPathRoutingAndLifecycle(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
-	var zero Server
-	if zero.IsValid() || zero.Addr() != "" {
-		t.Fatalf("zero Server must be invalid: valid=%v addr=%q", zero.IsValid(), zero.Addr())
+	var zero Handler
+	if zero.IsValid() {
+		t.Fatal("zero Handler must be invalid")
 	}
-	if err := zero.Start(context.Background()); !errors.Is(err, ErrServerInvalid) {
-		t.Fatalf("zero.Start = %v, want ErrServerInvalid", err)
-	}
-	rec := postJSONRPC(t, zero.Handler(), `{"jsonrpc":"2.0","id":"1","method":"aria2.getVersion"}`)
+	rec := postJSONRPC(t, &zero, `{"jsonrpc":"2.0","id":"1","method":"aria2.getVersion"}`)
 	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("zero.Handler status = %d, want 503", rec.Code)
+		t.Fatalf("zero.ServeHTTP status = %d, want 503", rec.Code)
 	}
 	if err := zero.Shutdown(context.Background()); err != nil {
 		t.Fatalf("zero.Shutdown = %v, want nil", err)
 	}
 
-	assertInvalidServerConfigs(t)
-	assertServerStartShutdownLifecycle(t)
+	assertInvalidHandlerConfigs(t)
+	assertHandlerRoutingAndShutdownLifecycle(t)
 }
 
-func assertInvalidServerConfigs(t *testing.T) {
+func assertInvalidHandlerConfigs(t *testing.T) {
 	t.Helper()
-	if _, err := NewServer(Config{}); !errors.Is(err, ErrInvalidConfig) {
-		t.Fatalf("NewServer(nil Engine) = %v, want ErrInvalidConfig", err)
+	if _, err := NewHandler(Config{}); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("NewHandler(nil Engine) = %v, want ErrInvalidConfig", err)
 	}
 	var zeroEngine engine.Engine
-	if _, err := NewServer(Config{Engine: &zeroEngine}); !errors.Is(err, ErrInvalidConfig) {
-		t.Fatalf("NewServer(zero Engine) = %v, want ErrInvalidConfig", err)
+	if _, err := NewHandler(Config{Engine: &zeroEngine}); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("NewHandler(zero Engine) = %v, want ErrInvalidConfig", err)
 	}
 	fb := newFakeBackend(t)
-	if _, err := newServerWithBackend(Config{MaxBodyBytes: -1}, fb); !errors.Is(err, ErrInvalidConfig) {
+	if _, err := newHandlerWithBackend(Config{MaxBodyBytes: -1}, fb); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("negative MaxBodyBytes = %v, want ErrInvalidConfig", err)
 	}
-	if _, err := newServerWithBackend(Config{CORSAllowOrigin: "https://a\r\nX-Injected: 1"}, fb); !errors.Is(err, ErrInvalidConfig) {
+	if _, err := newHandlerWithBackend(Config{CORSAllowOrigin: "https://a\r\nX-Injected: 1"}, fb); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("CRLF CORS = %v, want ErrInvalidConfig", err)
 	}
 }
 
-func assertServerStartShutdownLifecycle(t *testing.T) {
+func assertHandlerRoutingAndShutdownLifecycle(t *testing.T) {
 	t.Helper()
 	fb := newFakeBackend(t)
-	sec := secret.New("ephemeral-secret")
-	srv, err := newServerWithBackend(Config{ListenAddr: "127.0.0.1:0", Secret: sec}, fb)
+	h, err := newHandlerWithBackend(Config{
+		Credentials: compat.Credentials{Password: secret.New("ephemeral-secret")},
+	}, fb)
 	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
+		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
-	if !srv.IsValid() {
-		t.Fatal("constructed Server must report IsValid() == true")
-	}
-	if err := srv.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	if srv.Addr() == "" {
-		t.Fatal("Addr() must be populated immediately after Start")
-	}
-	if err := srv.Start(context.Background()); !errors.Is(err, ErrServerAlreadyStarted) {
-		t.Fatalf("second Start = %v, want ErrServerAlreadyStarted", err)
+	if !h.IsValid() {
+		t.Fatal("constructed Handler must report IsValid() == true")
 	}
 
-	tr := &http.Transport{}
-	defer tr.CloseIdleConnections()
-	client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
-	resp, err := client.Get("http://" + srv.Addr() + "/healthz")
-	if err != nil {
-		t.Fatalf("GET /healthz: %v", err)
-	}
-	body := readBodyString(t, resp.Body)
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || body != `{"status":"ok"}` {
-		t.Fatalf("GET /healthz = (%d, %q), want (200, {\"status\":\"ok\"})", resp.StatusCode, body)
+	for _, nonRPCPath := range []string{"/", "/healthz", "/api/v2/health", "/metrics", "/debug/pprof/"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, nonRPCPath, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("GET %s = %d, want 404 (pure /jsonrpc handler)", nonRPCPath, rec.Code)
+		}
 	}
 
-	if err := srv.Shutdown(context.Background()); err != nil {
+	if err := h.Shutdown(context.Background()); err != nil {
 		t.Fatalf("Shutdown: %v", err)
 	}
-	srv.secretMu.RLock()
-	cleared := !srv.secret.IsValid()
-	hasSecret := srv.hasSecret
-	srv.secretMu.RUnlock()
-	if !cleared || !hasSecret {
-		t.Fatalf("Shutdown must clear s.secret while preserving hasSecret=true (cleared=%v hasSecret=%v)", cleared, hasSecret)
+	authReq, creds := h.currentCreds()
+	if !authReq || creds.AuthRequired() {
+		t.Fatalf("Shutdown must clear creds while preserving authRequired=true (authReq=%v credsReq=%v)", authReq, creds.AuthRequired())
 	}
-	if err := srv.verifySecretCandidate("ephemeral-secret"); !errors.Is(err, ErrUnauthorized) {
+	if err := h.verifySecretCandidate("ephemeral-secret"); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("verifySecretCandidate after Shutdown = %v, want ErrUnauthorized", err)
 	}
-	if err := srv.Shutdown(context.Background()); err != nil {
+	if err := h.Shutdown(context.Background()); err != nil {
 		t.Fatalf("second Shutdown: %v", err)
 	}
-	if err := srv.Start(context.Background()); !errors.Is(err, ErrServerClosed) {
-		t.Fatalf("Start after Shutdown = %v, want ErrServerClosed", err)
+
+	postAfter := postJSONRPC(t, h, `{"jsonrpc":"2.0","id":"1","method":"aria2.getVersion"}`)
+	if postAfter.Code != http.StatusServiceUnavailable {
+		t.Fatalf("POST /jsonrpc after Shutdown = %d, want 503", postAfter.Code)
+	}
+	wsAfter := httptest.NewRecorder()
+	h.ServeHTTP(wsAfter, httptest.NewRequest(http.MethodGet, "/jsonrpc", nil))
+	if wsAfter.Code != http.StatusServiceUnavailable {
+		t.Fatalf("GET /jsonrpc after Shutdown = %d, want 503", wsAfter.Code)
 	}
 }
 
-func TestServer_CORSMethodsBodyLimitAndSecretAuthNoEcho(t *testing.T) {
+func TestHandler_CORSMethodsBodyLimitAndSecretAuthNoEcho(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	var logBuf bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	fb := newFakeBackend(t)
-	sec := secret.New("correct-rpc-secret")
-	srv, err := newServerWithBackend(Config{
-		Secret:          sec,
+	h, err := newHandlerWithBackend(Config{
+		Credentials:     compat.Credentials{Password: secret.New("correct-rpc-secret")},
 		CORSAllowOrigin: "https://ariang.local",
 		MaxBodyBytes:    256,
 		Logger:          logger,
 	}, fb)
 	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
+		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
-	defer func() { _ = srv.Shutdown(context.Background()) }()
+	defer func() { _ = h.Shutdown(context.Background()) }()
 
 	optReq := httptest.NewRequest(http.MethodOptions, "/jsonrpc", nil)
 	optRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(optRec, optReq)
+	h.ServeHTTP(optRec, optReq)
 	if optRec.Code != http.StatusNoContent ||
 		optRec.Header().Get("Access-Control-Allow-Origin") != "https://ariang.local" ||
 		optRec.Header().Get("Access-Control-Allow-Methods") != "POST, GET, OPTIONS" ||
@@ -177,13 +166,13 @@ func TestServer_CORSMethodsBodyLimitAndSecretAuthNoEcho(t *testing.T) {
 
 	delReq := httptest.NewRequest(http.MethodDelete, "/jsonrpc", nil)
 	delRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(delRec, delReq)
+	h.ServeHTTP(delRec, delReq)
 	if delRec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("DELETE /jsonrpc status = %d, want 405", delRec.Code)
 	}
 
 	oversized := `{"jsonrpc":"2.0","id":"big","method":"aria2.addUri","params":[["https://example.com/` + strings.Repeat("a", 300) + `"]]}`
-	if bigRec := postJSONRPC(t, srv.Handler(), oversized); bigRec.Code != http.StatusRequestEntityTooLarge {
+	if bigRec := postJSONRPC(t, h, oversized); bigRec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversized status = %d, want 413", bigRec.Code)
 	}
 
@@ -192,7 +181,7 @@ func TestServer_CORSMethodsBodyLimitAndSecretAuthNoEcho(t *testing.T) {
 		`{"jsonrpc":"2.0","id":"a2","method":"aria2.getVersion","params":["token:WRONG-TOKEN-9999"]}`,
 		`{"jsonrpc":"2.0","id":"a3","method":"aria2.getVersion","params":["not-a-token-prefix"]}`,
 	} {
-		rec := postJSONRPC(t, srv.Handler(), payload)
+		rec := postJSONRPC(t, h, payload)
 		if strings.Contains(rec.Body.String(), "WRONG-TOKEN-9999") || strings.Contains(rec.Body.String(), "correct-rpc-secret") {
 			t.Fatalf("response leaked token: %s", rec.Body.String())
 		}
@@ -206,16 +195,207 @@ func TestServer_CORSMethodsBodyLimitAndSecretAuthNoEcho(t *testing.T) {
 	}
 }
 
+func TestRPC_ParseAria2GID_Contract(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	fb := newFakeBackend(t)
+	existingID := mustParseTestTaskID(t, "0000000000000042")
+	fb.seedTask(t, task.Task{ID: existingID, State: task.StatePending, Name: "ok.bin", URIs: []string{"https://example.com/ok.bin"}})
+	h, err := newHandlerWithBackend(Config{}, fb)
+	if err != nil {
+		t.Fatalf("newHandlerWithBackend: %v", err)
+	}
+	defer func() { _ = h.Shutdown(context.Background()) }()
+
+	for _, invalid := range []string{
+		"",
+		"123",
+		"0000000000000001a",
+		"000000000000000g",
+		"000000000000000A",
+		"0000000000000000",
+	} {
+		rec := postJSONRPC(t, h, `{"jsonrpc":"2.0","id":"inv","method":"aria2.tellStatus","params":[`+strconv.Quote(invalid)+`]}`)
+		_, rpcErr := decodeRPCError(t, rec.Body.Bytes())
+		if rpcErr.Code != CodeAria2InvalidOption {
+			t.Errorf("tellStatus(%q) code = %d, want %d (CodeAria2InvalidOption)", invalid, rpcErr.Code, CodeAria2InvalidOption)
+		}
+	}
+
+	for _, highNibble := range []string{
+		"8000000000000000",
+		"9abcdef012345678",
+		"ffffffffffffffff",
+	} {
+		rec := postJSONRPC(t, h, `{"jsonrpc":"2.0","id":"hi","method":"aria2.tellStatus","params":[`+strconv.Quote(highNibble)+`]}`)
+		_, rpcErr := decodeRPCError(t, rec.Body.Bytes())
+		if rpcErr.Code != CodeAria2NotFound {
+			t.Errorf("tellStatus(%q) code = %d, want %d (CodeAria2NotFound)", highNibble, rpcErr.Code, CodeAria2NotFound)
+		}
+	}
+
+	st := mustCallRPCOK[map[string]any](t, h, "aria2.tellStatus", `["`+existingID.String()+`",["gid"]]`)
+	if st["gid"] != existingID.String() {
+		t.Fatalf("tellStatus existing = %+v, want %s", st, existingID)
+	}
+	absentRec := postJSONRPC(t, h, `{"jsonrpc":"2.0","id":"abs","method":"aria2.tellStatus","params":["7fffffffffffffff"]}`)
+	if _, rpcErr := decodeRPCError(t, absentRec.Body.Bytes()); rpcErr.Code != CodeAria2NotFound {
+		t.Fatalf("tellStatus(absent valid TaskID) = %+v, want NotFound (3)", rpcErr)
+	}
+}
+
+func TestRPC_TellStopped_OutOfOrderCompletionTimestampSort(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	fb := newFakeBackend(t)
+	base := time.Unix(1700001000, 0).UTC()
+	// IDs deliberately opposite to completion order so sorting by ID would fail this test.
+	idOldest := fb.seedTask(t, task.Task{
+		ID:          mustParseTestTaskID(t, "0000000000000040"),
+		State:       task.StateCompleted,
+		Name:        "oldest.bin",
+		UpdatedAt:   base.Add(10 * time.Second),
+		CompletedAt: algebraic.Some(base.Add(10 * time.Second)),
+	})
+	idMiddleFallback := fb.seedTask(t, task.Task{
+		ID:        mustParseTestTaskID(t, "0000000000000030"),
+		State:     task.StateError,
+		ErrorKind: task.ErrorNetwork,
+		Name:      "middle-fallback.bin",
+		UpdatedAt: base.Add(20 * time.Second),
+	})
+	// Force CompletedAt=None to verify CompletedAt.OrElse(UpdatedAt) and tie-break.
+	fb.tasks[idMiddleFallback].CompletedAt = algebraic.None[time.Time]()
+
+	idMiddleCompleted := fb.seedTask(t, task.Task{
+		ID:          mustParseTestTaskID(t, "0000000000000020"),
+		State:       task.StateCompleted,
+		Name:        "middle-completed.bin",
+		UpdatedAt:   base.Add(20 * time.Second),
+		CompletedAt: algebraic.Some(base.Add(20 * time.Second)),
+	})
+	idNewest := fb.seedTask(t, task.Task{
+		ID:          mustParseTestTaskID(t, "0000000000000010"),
+		State:       task.StateRemoved,
+		Name:        "newest.bin",
+		UpdatedAt:   base.Add(30 * time.Second),
+		CompletedAt: algebraic.Some(base.Add(30 * time.Second)),
+	})
+
+	h, err := newHandlerWithBackend(Config{}, fb)
+	if err != nil {
+		t.Fatalf("newHandlerWithBackend: %v", err)
+	}
+	defer func() { _ = h.Shutdown(context.Background()) }()
+
+	asc := mustCallRPCOK[[]map[string]any](t, h, "aria2.tellStopped", `[0, 10, ["gid"]]`)
+	wantAsc := []string{idOldest.String(), idMiddleFallback.String(), idMiddleCompleted.String(), idNewest.String()}
+	gotAsc := extractStatusGIDs(asc)
+	if !slices.Equal(gotAsc, wantAsc) {
+		t.Fatalf("tellStopped(0,10) = %v, want ascending completion order %v", gotAsc, wantAsc)
+	}
+
+	desc := mustCallRPCOK[[]map[string]any](t, h, "aria2.tellStopped", `[-1, 10, ["gid"]]`)
+	wantDesc := []string{idNewest.String(), idMiddleCompleted.String(), idMiddleFallback.String(), idOldest.String()}
+	gotDesc := extractStatusGIDs(desc)
+	if !slices.Equal(gotDesc, wantDesc) {
+		t.Fatalf("tellStopped(-1,10) = %v, want newest-first %v", gotDesc, wantDesc)
+	}
+}
+
+func extractStatusGIDs(items []map[string]any) []string {
+	out := make([]string, len(items))
+	for i, m := range items {
+		out[i], _ = m["gid"].(string)
+	}
+	return out
+}
+
+func TestRPC_ChangeURI_InternalizedValidationAndShortCircuit(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	fb := newFakeBackend(t)
+	h, err := newHandlerWithBackend(Config{}, fb)
+	if err != nil {
+		t.Fatalf("newHandlerWithBackend: %v", err)
+	}
+	defer func() { _ = h.Shutdown(context.Background()) }()
+
+	httpID := fb.seedTask(t, task.Task{
+		State: task.StateActive,
+		Name:  "file.bin",
+		URIs:  []string{"https://m1.example.com/file.bin"},
+	})
+	finID := fb.seedTask(t, task.Task{
+		State: task.StateFinalizing,
+		Name:  "fin.bin",
+		URIs:  []string{"https://m1.example.com/fin.bin"},
+	})
+	doneID := fb.seedTask(t, task.Task{
+		State: task.StateCompleted,
+		Name:  "done.bin",
+		URIs:  []string{"https://m1.example.com/done.bin"},
+	})
+	ih, _ := task.ParseInfoHash(strings.Repeat("ab", 20))
+	btID := fb.seedTask(t, task.Task{
+		Protocol: task.ProtocolBitTorrent,
+		State:    task.StateActive,
+		Name:     "tor.bin",
+		InfoHash: algebraic.Some(ih),
+		URIs:     []string{"https://ws.example.com/tor.bin"},
+	})
+
+	assertRPCBadRequestCode(t, h, `{"jsonrpc":"2.0","id":"1","method":"aria2.changeUri","params":["`+finID.String()+`",1,[],["https://m2.example.com/fin.bin"]]}`, CodeAria2NotInterruptible, "finalizing")
+	assertRPCBadRequestCode(t, h, `{"jsonrpc":"2.0","id":"2","method":"aria2.changeUri","params":["`+doneID.String()+`",1,[],["https://m2.example.com/done.bin"]]}`, CodeAria2IllegalState, "completed")
+	assertRPCBadRequestCode(t, h, `{"jsonrpc":"2.0","id":"3","method":"aria2.changeUri","params":["`+httpID.String()+`",2,[],[]]}`, CodeAria2InvalidOption, "fileIndex out of range")
+	assertRPCBadRequestCode(t, h, `{"jsonrpc":"2.0","id":"4a","method":"aria2.changeUri","params":["`+httpID.String()+`",1,[],[""]]}`, CodeAria2InvalidURI, "empty addUri")
+	assertRPCBadRequestCode(t, h, `{"jsonrpc":"2.0","id":"4b","method":"aria2.changeUri","params":["`+httpID.String()+`",1,[],["https://bad.example.com/\r\nx"]]}`, CodeAria2InvalidURI, "ctrl addUri")
+	assertRPCBadRequestCode(t, h, `{"jsonrpc":"2.0","id":"5","method":"aria2.changeUri","params":["`+httpID.String()+`",1,["https://m1.example.com/file.bin"],[]]}`, CodeAria2InvalidURI, "http empty uris")
+	if fb.updateURICalls != 0 {
+		t.Fatalf("pre-validation rejections invoked UpdateURIs %d times, want 0", fb.updateURICalls)
+	}
+	assertRPCBadRequestCode(t, h, `{"jsonrpc":"2.0","id":"4c","method":"aria2.changeUri","params":["`+httpID.String()+`",1,[],["not-a-valid-uri"]]}`, CodeAria2InvalidURI, "backend scheme reject")
+	fb.updateURICalls = 0
+
+	noopCounts := mustCallRPCOK[[2]int](t, h, "aria2.changeUri", `["`+httpID.String()+`",1,["https://absent.example.com/file.bin"],[]]`)
+	if noopCounts != [2]int{0, 0} || fb.updateURICalls != 0 {
+		t.Fatalf("zero-change changeUri = (%v, updateCalls=%d), want ([0 0], 0)", noopCounts, fb.updateURICalls)
+	}
+
+	btCounts := mustCallRPCOK[[2]int](t, h, "aria2.changeUri", `["`+btID.String()+`",1,["https://ws.example.com/tor.bin"],[]]`)
+	if btCounts != [2]int{1, 0} || fb.updateURICalls != 1 || len(fb.tasks[btID].URIs) != 0 {
+		t.Fatalf("BT delete-all-webseeds = (%v, calls=%d, uris=%v), want ([1 0], 1, [])", btCounts, fb.updateURICalls, fb.tasks[btID].URIs)
+	}
+}
+
+func TestRPC_AllowShutdownDefaultFalse(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	var fired atomic.Bool
+	h, err := newHandlerWithBackend(Config{
+		OnShutdown: func(bool) { fired.Store(true) },
+	}, newFakeBackend(t))
+	if err != nil {
+		t.Fatalf("newHandlerWithBackend: %v", err)
+	}
+	defer func() { _ = h.Shutdown(context.Background()) }()
+
+	assertRPCBadRequestCode(t, h, `{"jsonrpc":"2.0","id":"1","method":"aria2.shutdown"}`, CodeAria2Unauthorized, "default shutdown")
+	assertRPCBadRequestCode(t, h, `{"jsonrpc":"2.0","id":"2","method":"aria2.forceShutdown"}`, CodeAria2Unauthorized, "default forceShutdown")
+	if fired.Load() {
+		t.Fatal("OnShutdown must not fire when AllowShutdown defaults to false")
+	}
+}
+
 func TestRPC_QueueInspectionAndPagination(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
-	fb, activeGID, _ := seedRichFakeBackend(t)
-	srv, err := newServerWithBackend(Config{BuildVersion: "1.37.0-Kakera"}, fb)
+	fb, activeID, _ := seedRichFakeBackend(t)
+	h, err := newHandlerWithBackend(Config{BuildVersion: "1.37.0-Kakera"}, fb)
 	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
+		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
-	defer func() { _ = srv.Shutdown(context.Background()) }()
-	h := srv.Handler()
+	defer func() { _ = h.Shutdown(context.Background()) }()
 
 	w1 := mustCallRPCOK[string](t, h, "aria2.addUri", `[["https://example.com/w1.bin"], {"out":"w1.bin","max-download-limit":"500K","header":["X-A: 1"]}]`)
 	w2 := mustCallRPCOK[string](t, h, "aria2.addUri", `[["https://example.com/w2.bin"], {"out":"w2.bin"}]`)
@@ -241,18 +421,18 @@ func TestRPC_QueueInspectionAndPagination(t *testing.T) {
 	}
 
 	actives := mustCallRPCOK[[]map[string]any](t, h, "aria2.tellActive", `[]`)
-	if len(actives) != 1 || actives[0]["gid"] != activeGID.String() || actives[0]["bitfield"] != "80" {
+	if len(actives) != 1 || actives[0]["gid"] != activeID.String() || actives[0]["bitfield"] != "80" {
 		t.Fatalf("tellActive unexpected: %+v", actives)
 	}
-	proj := mustCallRPCOK[map[string]any](t, h, "aria2.tellStatus", `["`+activeGID.String()+`", ["gid", "bitfield", "pieceLength", "numPieces"]]`)
+	proj := mustCallRPCOK[map[string]any](t, h, "aria2.tellStatus", `["`+activeID.String()+`", ["gid", "bitfield", "pieceLength", "numPieces"]]`)
 	if len(proj) != 4 || proj["bitfield"] != "80" || proj["numPieces"] != "2" {
 		t.Fatalf("tellStatus projection mismatch: %+v", proj)
 	}
-	files := mustCallRPCOK[[]FileDTO](t, h, "aria2.getFiles", `["`+activeGID.String()+`"]`)
+	files := mustCallRPCOK[[]FileDTO](t, h, "aria2.getFiles", `["`+activeID.String()+`"]`)
 	if len(files) != 1 || files[0].Index != "1" || files[0].Path != "/downloads/movie.mkv" || files[0].Selected != "true" {
 		t.Fatalf("getFiles = %+v", files)
 	}
-	activeURIs := mustCallRPCOK[[]URIDTO](t, h, "aria2.getUris", `["`+activeGID.String()+`"]`)
+	activeURIs := mustCallRPCOK[[]URIDTO](t, h, "aria2.getUris", `["`+activeID.String()+`"]`)
 	waitingURIs := mustCallRPCOK[[]URIDTO](t, h, "aria2.getUris", `["`+w1+`"]`)
 	if len(activeURIs) != 1 || activeURIs[0].Status != "used" || len(waitingURIs) != 1 || waitingURIs[0].Status != "waiting" {
 		t.Fatalf("getUris mismatch: active=%+v waiting=%+v", activeURIs, waitingURIs)
@@ -267,13 +447,17 @@ func TestRPC_QueueInspectionAndPagination(t *testing.T) {
 func TestRPC_TaskControlsOptionsAndStoppedHistory(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
-	fb, activeGID, stoppedGIDs := seedRichFakeBackend(t)
-	srv, err := newServerWithBackend(Config{BuildVersion: "1.37.0-Kakera"}, fb)
+	fb, activeID, stoppedIDs := seedRichFakeBackend(t)
+	bridge := newFakeConfigBridge()
+	bridge.snap.AllProxy = "http://u:secretpass@proxy.local:8080"
+	h, err := newHandlerWithBackend(Config{
+		BuildVersion: "1.37.0-Kakera",
+		GlobalConfig: bridge,
+	}, fb)
 	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
+		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
-	defer func() { _ = srv.Shutdown(context.Background()) }()
-	h := srv.Handler()
+	defer func() { _ = h.Shutdown(context.Background()) }()
 
 	w1 := mustCallRPCOK[string](t, h, "aria2.addUri", `[["https://example.com/w1.bin"], {"max-download-limit":"500K"}]`)
 	w2 := mustCallRPCOK[string](t, h, "aria2.addUri", `[["https://example.com/w2.bin"]]`)
@@ -285,8 +469,8 @@ func TestRPC_TaskControlsOptionsAndStoppedHistory(t *testing.T) {
 		t.Fatalf("getVersion = %+v, want features %v", ver, wantFeatures)
 	}
 	gopts := mustCallRPCOK[map[string]string](t, h, "aria2.getGlobalOption", `[]`)
-	if strings.Contains(gopts["all-proxy"], "secretpass") || gopts["file-allocation"] != "none" {
-		t.Fatalf("getGlobalOption unexpected: %+v", gopts)
+	if strings.Contains(gopts["all-proxy"], "secretpass") || gopts["all-proxy"] != "http://[REDACTED]@proxy.local:8080" {
+		t.Fatalf("getGlobalOption all-proxy unexpected: %+v", gopts["all-proxy"])
 	}
 	if ok := mustCallRPCOK[string](t, h, "aria2.changeGlobalOption", `[{"max-overall-download-limit":"2M","max-concurrent-downloads":"10"}]`); ok != "OK" {
 		t.Fatalf("changeGlobalOption = %q", ok)
@@ -302,10 +486,10 @@ func TestRPC_TaskControlsOptionsAndStoppedHistory(t *testing.T) {
 		t.Fatalf("getOption after change to 0 = %+v", topts)
 	}
 
-	if g := mustCallRPCOK[string](t, h, "aria2.pause", `["`+activeGID.String()+`"]`); g != activeGID.String() {
+	if g := mustCallRPCOK[string](t, h, "aria2.pause", `["`+activeID.String()+`"]`); g != activeID.String() {
 		t.Fatalf("pause = %q", g)
 	}
-	if g := mustCallRPCOK[string](t, h, "aria2.unpause", `["`+activeGID.String()+`"]`); g != activeGID.String() {
+	if g := mustCallRPCOK[string](t, h, "aria2.unpause", `["`+activeID.String()+`"]`); g != activeID.String() {
 		t.Fatalf("unpause = %q", g)
 	}
 	if g := mustCallRPCOK[string](t, h, "aria2.forcePause", `["`+w1+`"]`); g != w1 {
@@ -319,14 +503,14 @@ func TestRPC_TaskControlsOptionsAndStoppedHistory(t *testing.T) {
 	}
 
 	stoppedNeg := mustCallRPCOK[[]map[string]any](t, h, "aria2.tellStopped", `[-1, 3, ["gid", "status"]]`)
-	if len(stoppedNeg) != 3 || stoppedNeg[0]["gid"] != w3 || stoppedNeg[1]["gid"] != w2 || stoppedNeg[2]["gid"] != stoppedGIDs[2].String() {
+	if len(stoppedNeg) != 3 || stoppedNeg[0]["gid"] != w3 || stoppedNeg[1]["gid"] != w2 || stoppedNeg[2]["gid"] != stoppedIDs[2].String() {
 		t.Fatalf("tellStopped(-1,3) = %+v", stoppedNeg)
 	}
-	errStatus := mustCallRPCOK[map[string]any](t, h, "aria2.tellStatus", `["`+stoppedGIDs[1].String()+`"]`)
+	errStatus := mustCallRPCOK[map[string]any](t, h, "aria2.tellStatus", `["`+stoppedIDs[1].String()+`"]`)
 	if errStatus["errorCode"] != "3" || strings.Contains(errStatus["errorMessage"].(string), ":p@") {
 		t.Fatalf("stop2 error fields unexpected: %+v", errStatus)
 	}
-	if ok := mustCallRPCOK[string](t, h, "aria2.removeDownloadResult", `["`+stoppedGIDs[0].String()+`"]`); ok != "OK" {
+	if ok := mustCallRPCOK[string](t, h, "aria2.removeDownloadResult", `["`+stoppedIDs[0].String()+`"]`); ok != "OK" {
 		t.Fatalf("removeDownloadResult = %q", ok)
 	}
 	if ok := mustCallRPCOK[string](t, h, "aria2.purgeDownloadResult", `[]`); ok != "OK" {
@@ -341,11 +525,11 @@ func TestRPC_InvalidMethodParamsAndEngineBackendFailClosed(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	fb := newFakeBackend(t)
-	srv, err := newServerWithBackend(Config{}, fb)
+	h, err := newHandlerWithBackend(Config{}, fb)
 	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
+		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
-	defer func() { _ = srv.Shutdown(context.Background()) }()
+	defer func() { _ = h.Shutdown(context.Background()) }()
 
 	cases := []struct {
 		name     string
@@ -358,7 +542,7 @@ func TestRPC_InvalidMethodParamsAndEngineBackendFailClosed(t *testing.T) {
 		{"getVersion_extra_arg", `{"jsonrpc":"2.0","id":"1","method":"aria2.getVersion","params":["extra"]}`, CodeInvalidParams},
 	}
 	for _, tc := range cases {
-		rec := postJSONRPC(t, srv.Handler(), tc.body)
+		rec := postJSONRPC(t, h, tc.body)
 		_, rpcErr := decodeRPCError(t, rec.Body.Bytes())
 		if rpcErr.Code != tc.wantCode {
 			t.Errorf("%s: code = %d, want %d (msg=%q)", tc.name, rpcErr.Code, tc.wantCode, rpcErr.Message)
@@ -371,32 +555,26 @@ func TestRPC_InvalidMethodParamsAndEngineBackendFailClosed(t *testing.T) {
 		t.Fatalf("zero engine EnabledProtocols() = %v, want empty", got)
 	}
 	ctx := context.Background()
-	gid, _ := task.ParseGID("0000000000000001")
+	id := mustParseTestTaskID(t, "0000000000000001")
 	checks := []error{
 		func() error { _, err := eb.AddURI(ctx, engine.AddURIRequest{}); return err }(),
 		func() error { _, err := eb.AddTorrent(ctx, engine.AddTorrentRequest{}); return err }(),
-		func() error { _, err := eb.GetTask(ctx, gid); return err }(),
-		func() error { _, err := eb.GetPeers(ctx, gid); return err }(),
-		func() error { _, err := eb.GetServers(ctx, gid); return err }(),
-		func() error { _, _, err := eb.ChangeURI(ctx, gid, 1, nil, nil, algebraic.None[int]()); return err }(),
-		eb.Pause(ctx, gid),
-		eb.ForcePause(ctx, gid),
-		eb.PauseAll(ctx),
-		eb.ForcePauseAll(ctx),
-		eb.Unpause(ctx, gid),
-		eb.UnpauseAll(ctx),
-		eb.Remove(ctx, gid),
-		eb.ForceRemove(ctx, gid),
-		eb.RemoveDownloadResult(ctx, gid),
-		func() error { _, err := eb.PurgeDownloadResult(ctx); return err }(),
-		func() error { _, err := eb.TellActive(ctx); return err }(),
-		func() error { _, err := eb.TellWaiting(ctx, 0, 10); return err }(),
-		func() error { _, err := eb.TellStopped(ctx, 0, 10); return err }(),
-		func() error { _, err := eb.ChangePosition(ctx, gid, 0, engine.PositionSet); return err }(),
-		func() error { _, err := eb.GetTaskOption(ctx, gid); return err }(),
-		eb.ChangeTaskOption(ctx, gid, option.TaskOptionLayer{}),
-		func() error { _, err := eb.GetEffectiveGlobalOptions(ctx); return err }(),
-		eb.ChangeGlobalOption(ctx, option.GlobalOptionLayer{}),
+		func() error { _, err := eb.AddMetalink(ctx, engine.AddMetalinkRequest{}); return err }(),
+		func() error { _, err := eb.GetTask(ctx, id); return err }(),
+		func() error { _, err := eb.Search(ctx, engine.TaskFilter{}); return err }(),
+		func() error { _, err := eb.GetPeers(ctx, id); return err }(),
+		func() error { _, err := eb.GetServers(ctx, id); return err }(),
+		func() error { _, err := eb.Trackers(ctx, id); return err }(),
+		eb.UpdateURIs(ctx, id, nil),
+		eb.Pause(ctx, id, engine.PauseOptions{}),
+		eb.PauseAll(ctx, engine.PauseOptions{}),
+		eb.Resume(ctx, id),
+		eb.ResumeAll(ctx),
+		func() error { _, err := eb.Remove(ctx, id, engine.RemoveOptions{}); return err }(),
+		func() error { _, err := eb.PurgeStopped(ctx); return err }(),
+		func() error { _, err := eb.MovePosition(ctx, id, 0, engine.QueueStart); return err }(),
+		func() error { _, err := eb.EffectiveOptions(ctx, id); return err }(),
+		eb.PatchOptions(ctx, id, option.TaskOptionsPatch{}),
 		func() error { _, err := eb.GlobalStat(ctx); return err }(),
 		func() error { _, err := eb.SubscribeEvents(ctx); return err }(),
 	}
@@ -405,54 +583,25 @@ func TestRPC_InvalidMethodParamsAndEngineBackendFailClosed(t *testing.T) {
 			t.Errorf("engineBackend check[%d] = %v, want ErrEngineClosed", i, err)
 		}
 	}
-
-	hOpt := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(hOpt, httptest.NewRequest(http.MethodOptions, "/healthz", nil))
-	if hOpt.Code != http.StatusNoContent {
-		t.Fatalf("OPTIONS /healthz = %d, want 204", hOpt.Code)
-	}
-	hPost := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(hPost, httptest.NewRequest(http.MethodPost, "/healthz", nil))
-	if hPost.Code != http.StatusMethodNotAllowed {
-		t.Fatalf("POST /healthz = %d, want 405", hPost.Code)
-	}
-	badAddrSrv, err := newServerWithBackend(Config{ListenAddr: "invalid:host:addr:999999"}, fb)
-	if err != nil {
-		t.Fatalf("newServerWithBackend(badAddr): %v", err)
-	}
-	defer func() { _ = badAddrSrv.Shutdown(ctx) }()
-	if err := badAddrSrv.Start(ctx); err == nil {
-		t.Fatal("Start with invalid address must return error")
-	}
-	_ = badAddrSrv.Shutdown(ctx)
-	wsAfter := httptest.NewRecorder()
-	badAddrSrv.Handler().ServeHTTP(wsAfter, httptest.NewRequest(http.MethodGet, "/jsonrpc", nil))
-	if wsAfter.Code != http.StatusServiceUnavailable {
-		t.Fatalf("GET /jsonrpc after Shutdown = %d, want 503", wsAfter.Code)
-	}
 }
 
-func TestServer_WebSocketSingleBatchMulticallAndGracefulShutdown(t *testing.T) {
+func TestHandler_WebSocketSingleBatchMulticallAndGracefulShutdown(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	fb := newFakeBackend(t)
-	sec := secret.New("ws-secret")
-	srv, err := newServerWithBackend(Config{
-		ListenAddr:      "127.0.0.1:0",
-		Secret:          sec,
+	h, err := newHandlerWithBackend(Config{
+		Credentials:     compat.Credentials{Password: secret.New("ws-secret")},
 		CORSAllowOrigin: DefaultCORSAllowOrigin,
 		BuildVersion:    "1.37.0-ws",
 	}, fb)
 	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
+		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
-	if err := srv.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
+	wsURL, _, cleanup := startTestWSServer(t, h)
+	defer cleanup()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	wsURL := "ws://" + srv.Addr() + "/jsonrpc"
 
 	c1 := dialTestWS(t, ctx, wsURL, nil)
 	assertWSSingleMulticallAndBatch(t, ctx, c1)
@@ -469,7 +618,7 @@ func TestServer_WebSocketSingleBatchMulticallAndGracefulShutdown(t *testing.T) {
 				return err
 			}
 		}
-		return srv.Shutdown(rCtx)
+		return h.Shutdown(rCtx)
 	}); err != nil {
 		t.Fatalf("Shutdown with active WS clients failed: %v", err)
 	}
@@ -481,14 +630,11 @@ func TestServer_WebSocketSingleBatchMulticallAndGracefulShutdown(t *testing.T) {
 			t.Fatalf("ws client %d read returned nil error after Shutdown", i)
 		}
 	}
-	srv.secretMu.RLock()
-	wsSecretCleared := !srv.secret.IsValid()
-	hasSecret := srv.hasSecret
-	srv.secretMu.RUnlock()
-	if !wsSecretCleared || !hasSecret {
-		t.Fatalf("secret.Box must be cleared after Shutdown while preserving hasSecret=true (cleared=%v hasSecret=%v)", wsSecretCleared, hasSecret)
+	authReq, creds := h.currentCreds()
+	if !authReq || creds.AuthRequired() {
+		t.Fatalf("creds must be cleared after Shutdown while preserving authRequired=true (authReq=%v credsReq=%v)", authReq, creds.AuthRequired())
 	}
-	if err := srv.verifySecretCandidate("ws-secret"); !errors.Is(err, ErrUnauthorized) {
+	if err := h.verifySecretCandidate("ws-secret"); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("verifySecretCandidate after WS Shutdown = %v, want ErrUnauthorized", err)
 	}
 }
@@ -549,89 +695,18 @@ func assertWSSingleMulticallAndBatch(t *testing.T, ctx context.Context, conn *we
 	}
 }
 
-func TestServer_TLSAndOriginRestriction(t *testing.T) {
-	defer goleak.VerifyNone(t)
-
-	srvTLS, cliTLS := mustSelfSignedTLS(t)
-	fb := newFakeBackend(t)
-	srv, err := newServerWithBackend(Config{
-		ListenAddr:      "127.0.0.1:0",
-		TLSConfig:       srvTLS,
-		CORSAllowOrigin: "https://allowed.example",
-		BuildVersion:    "1.37.0-tls",
-	}, fb)
-	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
-	}
-	if err := srv.Start(context.Background()); err != nil {
-		t.Fatalf("Start(TLS): %v", err)
-	}
-	defer func() { _ = srv.Shutdown(context.Background()) }()
-
-	tr := &http.Transport{TLSClientConfig: cliTLS}
-	defer tr.CloseIdleConnections()
-	httpClient := &http.Client{Transport: tr, Timeout: 5 * time.Second}
-
-	resp, err := httpClient.Post(
-		"https://"+srv.Addr()+"/jsonrpc",
-		"application/json",
-		strings.NewReader(`{"jsonrpc":"2.0","id":"tls-1","method":"aria2.getVersion"}`),
-	)
-	if err != nil {
-		t.Fatalf("HTTPS POST: %v", err)
-	}
-	body := readBodyString(t, resp.Body)
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "1.37.0-tls") {
-		t.Fatalf("HTTPS POST = (%d, %q)", resp.StatusCode, body)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	wssURL := "wss://" + srv.Addr() + "/jsonrpc"
-
-	badConn, badResp, badErr := websocket.Dial(ctx, wssURL, &websocket.DialOptions{
-		HTTPClient: httpClient,
-		HTTPHeader: http.Header{"Origin": {"https://evil.example"}},
-	})
-	if badConn != nil {
-		_ = badConn.CloseNow()
-	}
-	if badResp != nil && badResp.Body != nil {
-		_ = badResp.Body.Close()
-	}
-	if badErr == nil {
-		t.Fatal("expected WSS dial with mismatched Origin to fail")
-	}
-
-	okConn := dialTestWS(t, ctx, wssURL, &websocket.DialOptions{
-		HTTPClient: httpClient,
-		HTTPHeader: http.Header{"Origin": {"https://allowed.example"}},
-	})
-	if err := okConn.Write(ctx, websocket.MessageText, []byte(`{"jsonrpc":"2.0","id":"wss-1","method":"aria2.getVersion"}`)); err != nil {
-		t.Fatalf("WSS write: %v", err)
-	}
-	_, msg, err := okConn.Read(ctx)
-	if err != nil || !strings.Contains(string(msg), "1.37.0-tls") {
-		t.Fatalf("WSS read = (%q, %v)", string(msg), err)
-	}
-	_ = okConn.Close(websocket.StatusNormalClosure, "done")
-}
-
 func TestRPC_PaginationNegativeNumAndMaxIntOverflow(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
-	fb, _, stoppedGIDs := seedRichFakeBackend(t)
-	srv, err := newServerWithBackend(Config{}, fb)
+	fb, _, stoppedIDs := seedRichFakeBackend(t)
+	h, err := newHandlerWithBackend(Config{}, fb)
 	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
+		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
-	defer func() { _ = srv.Shutdown(context.Background()) }()
-	h := srv.Handler()
+	defer func() { _ = h.Shutdown(context.Background()) }()
 
-	w1 := mustCallRPCOK[string](t, h, "aria2.addUri", `[["https://example.com/p1.bin"]]`)
+	_ = mustCallRPCOK[string](t, h, "aria2.addUri", `[["https://example.com/p1.bin"]]`)
 	w2 := mustCallRPCOK[string](t, h, "aria2.addUri", `[["https://example.com/p2.bin"]]`)
-	_ = w1
 
 	for _, body := range []string{
 		`{"jsonrpc":"2.0","id":"1","method":"aria2.tellWaiting","params":[0,-1]}`,
@@ -650,29 +725,24 @@ func TestRPC_PaginationNegativeNumAndMaxIntOverflow(t *testing.T) {
 		t.Fatalf("tellWaiting(1, MaxInt) = %+v, want [%s]", waitPage, w2)
 	}
 	stopPage := mustCallRPCOK[[]map[string]any](t, h, "aria2.tellStopped", `[1,`+maxNumStr+`,["gid"]]`)
-	if len(stopPage) != 2 || stopPage[0]["gid"] != stoppedGIDs[1].String() || stopPage[1]["gid"] != stoppedGIDs[2].String() {
+	if len(stopPage) != 2 || stopPage[0]["gid"] != stoppedIDs[1].String() || stopPage[1]["gid"] != stoppedIDs[2].String() {
 		t.Fatalf("tellStopped(1, MaxInt) = %+v", stopPage)
 	}
 }
 
-func TestServer_FailClosedCORSDisabled(t *testing.T) {
+func TestHandler_FailClosedCORSDisabled(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	fb := newFakeBackend(t)
-	srv, err := newServerWithBackend(Config{
-		ListenAddr:      "127.0.0.1:0",
-		CORSAllowOrigin: "",
-	}, fb)
+	h, err := newHandlerWithBackend(Config{CORSAllowOrigin: ""}, fb)
 	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
+		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
-	if err := srv.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	defer func() { _ = srv.Shutdown(context.Background()) }()
+	wsURL, addr, cleanup := startTestWSServer(t, h)
+	defer cleanup()
 
 	optRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(optRec, httptest.NewRequest(http.MethodOptions, "/jsonrpc", nil))
+	h.ServeHTTP(optRec, httptest.NewRequest(http.MethodOptions, "/jsonrpc", nil))
 	if optRec.Code != http.StatusNoContent {
 		t.Fatalf("OPTIONS /jsonrpc status = %d, want 204", optRec.Code)
 	}
@@ -682,19 +752,13 @@ func TestServer_FailClosedCORSDisabled(t *testing.T) {
 		}
 	}
 
-	postRec := postJSONRPC(t, srv.Handler(), `{"jsonrpc":"2.0","id":"1","method":"aria2.getVersion"}`)
+	postRec := postJSONRPC(t, h, `{"jsonrpc":"2.0","id":"1","method":"aria2.getVersion"}`)
 	if v := postRec.Header().Get("Access-Control-Allow-Origin"); v != "" {
 		t.Fatalf("POST emitted Access-Control-Allow-Origin=%q when disabled", v)
-	}
-	hzOpt := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(hzOpt, httptest.NewRequest(http.MethodOptions, "/healthz", nil))
-	if hzOpt.Header().Get("Access-Control-Allow-Origin") != "" || hzOpt.Header().Get("Access-Control-Allow-Methods") != "" {
-		t.Fatalf("OPTIONS /healthz emitted CORS headers when disabled: %v", hzOpt.Header())
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	wsURL := "ws://" + srv.Addr() + "/jsonrpc"
 	badConn, badResp, badErr := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
 		HTTPHeader: http.Header{"Origin": {"https://evil.example"}},
 	})
@@ -709,7 +773,7 @@ func TestServer_FailClosedCORSDisabled(t *testing.T) {
 	}
 
 	sameConn := dialTestWS(t, ctx, wsURL, &websocket.DialOptions{
-		HTTPHeader: http.Header{"Origin": {"http://" + srv.Addr()}},
+		HTTPHeader: http.Header{"Origin": {"http://" + addr}},
 	})
 	if err := sameConn.Write(ctx, websocket.MessageText, []byte(`{"jsonrpc":"2.0","id":"same","method":"aria2.getVersion"}`)); err != nil {
 		t.Fatalf("same-origin WS write: %v", err)
@@ -720,24 +784,19 @@ func TestServer_FailClosedCORSDisabled(t *testing.T) {
 	_ = sameConn.Close(websocket.StatusNormalClosure, "done")
 }
 
-func TestServer_ShutdownBoundedWithIdleNonReadingWSClients(t *testing.T) {
+func TestHandler_ShutdownBoundedWithIdleNonReadingWSClients(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	fb := newFakeBackend(t)
-	srv, err := newServerWithBackend(Config{
-		ListenAddr:      "127.0.0.1:0",
-		CORSAllowOrigin: DefaultCORSAllowOrigin,
-	}, fb)
+	h, err := newHandlerWithBackend(Config{CORSAllowOrigin: DefaultCORSAllowOrigin}, fb)
 	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
+		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
-	if err := srv.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
+	wsURL, _, cleanup := startTestWSServer(t, h)
+	defer cleanup()
 
 	dialCtx, dialCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer dialCancel()
-	wsURL := "ws://" + srv.Addr() + "/jsonrpc"
 
 	conns := make([]*websocket.Conn, 3)
 	for i := range conns {
@@ -752,137 +811,28 @@ func TestServer_ShutdownBoundedWithIdleNonReadingWSClients(t *testing.T) {
 	shutCtx, shutCancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer shutCancel()
 	start := time.Now()
-	_ = srv.Shutdown(shutCtx)
+	_ = h.Shutdown(shutCtx)
 	elapsed := time.Since(start)
 	if elapsed > 800*time.Millisecond {
 		t.Fatalf("Shutdown with 3 idle non-reading WS clients took %v, expected bounded by 150ms ctx", elapsed)
 	}
 }
 
-func TestServer_NonLoopbackUnauthenticatedWarning(t *testing.T) {
-	defer goleak.VerifyNone(t)
-
-	var nonLoopBuf bytes.Buffer
-	fb := newFakeBackend(t)
-	srvWarn, err := newServerWithBackend(Config{
-		ListenAddr: "0.0.0.0:0",
-		Logger:     slog.New(slog.NewTextHandler(&nonLoopBuf, &slog.HandlerOptions{Level: slog.LevelWarn})),
-	}, fb)
-	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
-	}
-	if err := srvWarn.Start(context.Background()); err != nil {
-		t.Fatalf("Start(0.0.0.0:0): %v", err)
-	}
-	_ = srvWarn.Shutdown(context.Background())
-	if !strings.Contains(nonLoopBuf.String(), "WARN") || !strings.Contains(nonLoopBuf.String(), "non-loopback") {
-		t.Fatalf("expected non-loopback unauthenticated WARN log, got %q", nonLoopBuf.String())
-	}
-
-	var loopBuf bytes.Buffer
-	srvLoop, err := newServerWithBackend(Config{
-		ListenAddr: "127.0.0.1:0",
-		Logger:     slog.New(slog.NewTextHandler(&loopBuf, &slog.HandlerOptions{Level: slog.LevelWarn})),
-	}, fb)
-	if err != nil {
-		t.Fatalf("newServerWithBackend(loopback): %v", err)
-	}
-	if err := srvLoop.Start(context.Background()); err != nil {
-		t.Fatalf("Start(127.0.0.1:0): %v", err)
-	}
-	_ = srvLoop.Shutdown(context.Background())
-	if loopBuf.Len() != 0 {
-		t.Fatalf("unexpected WARN on loopback bind: %q", loopBuf.String())
-	}
-}
-
-func TestServer_TLSPEMWithBoxAndValidation(t *testing.T) {
-	defer goleak.VerifyNone(t)
-
-	certPEM, keyBox, cliTLS := mustSelfSignedTLSPEM(t)
-	srvTLS, _ := mustSelfSignedTLS(t)
-	fb := newFakeBackend(t)
-
-	keyErr1 := secret.New("dummy")
-	if _, err := newServerWithBackend(Config{TLSConfig: srvTLS, TLSCertPEM: certPEM, TLSKeyPEM: keyErr1}, fb); !errors.Is(err, ErrInvalidConfig) {
-		t.Fatalf("mutually exclusive TLSConfig+PEM = %v, want ErrInvalidConfig", err)
-	}
-	if _, err := newServerWithBackend(Config{TLSCertPEM: certPEM}, fb); !errors.Is(err, ErrInvalidConfig) {
-		t.Fatalf("cert-only PEM = %v, want ErrInvalidConfig", err)
-	}
-	keyErr2 := secret.New("dummy")
-	if _, err := newServerWithBackend(Config{TLSKeyPEM: keyErr2}, fb); !errors.Is(err, ErrInvalidConfig) {
-		t.Fatalf("key-only PEM = %v, want ErrInvalidConfig", err)
-	}
-	keyErr3 := secret.New("not-a-pem-key")
-	if _, err := newServerWithBackend(Config{TLSCertPEM: certPEM, TLSKeyPEM: keyErr3}, fb); !errors.Is(err, ErrInvalidConfig) {
-		t.Fatalf("malformed key PEM = %v, want ErrInvalidConfig", err)
-	}
-	keyErr4 := secret.New("dummy")
-	if _, err := NewServer(Config{TLSCertPEM: certPEM, TLSKeyPEM: keyErr4}); !errors.Is(err, ErrInvalidConfig) {
-		t.Fatalf("NewServer(nil Engine, TLSKeyPEM) = %v, want ErrInvalidConfig", err)
-	}
-
-	srv, err := newServerWithBackend(Config{
-		ListenAddr:      "127.0.0.1:0",
-		TLSCertPEM:      certPEM,
-		TLSKeyPEM:       keyBox,
-		CORSAllowOrigin: DefaultCORSAllowOrigin,
-		BuildVersion:    "1.37.0-pem",
-	}, fb)
-	if err != nil {
-		t.Fatalf("newServerWithBackend(PEM): %v", err)
-	}
-	if err := srv.Start(context.Background()); err != nil {
-		t.Fatalf("Start(PEM): %v", err)
-	}
-	defer func() { _ = srv.Shutdown(context.Background()) }()
-
-	tr := &http.Transport{TLSClientConfig: cliTLS}
-	defer tr.CloseIdleConnections()
-	httpClient := &http.Client{Transport: tr, Timeout: 5 * time.Second}
-
-	resp, err := httpClient.Post(
-		"https://"+srv.Addr()+"/jsonrpc",
-		"application/json",
-		strings.NewReader(`{"jsonrpc":"2.0","id":"pem-http","method":"aria2.getVersion"}`),
-	)
-	if err != nil {
-		t.Fatalf("HTTPS POST (PEM): %v", err)
-	}
-	body := readBodyString(t, resp.Body)
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "1.37.0-pem") {
-		t.Fatalf("HTTPS POST (PEM) = (%d, %q)", resp.StatusCode, body)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	wsConn := dialTestWS(t, ctx, "wss://"+srv.Addr()+"/jsonrpc", &websocket.DialOptions{HTTPClient: httpClient})
-	if err := wsConn.Write(ctx, websocket.MessageText, []byte(`{"jsonrpc":"2.0","id":"pem-ws","method":"aria2.getVersion"}`)); err != nil {
-		t.Fatalf("WSS write (PEM): %v", err)
-	}
-	if _, msg, err := wsConn.Read(ctx); err != nil || !strings.Contains(string(msg), "1.37.0-pem") {
-		t.Fatalf("WSS read (PEM) = (%q, %v)", string(msg), err)
-	}
-	_ = wsConn.Close(websocket.StatusNormalClosure, "done")
-}
-
 func TestRPC_V1MethodsAddTorrentPeersServersChangeURIControlsAndShutdown(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	fb := newFakeBackend(t)
-	activeGID := fb.seedTask(t, task.Task{
+	activeID := fb.seedTask(t, task.Task{
 		State: task.StateActive,
 		Name:  "iso.bin",
 		URIs:  []string{"https://m1.example.com/iso.bin", "https://m2.example.com/iso.bin"},
 	})
-	pendingGID := fb.seedTask(t, task.Task{
+	pendingID := fb.seedTask(t, task.Task{
 		State: task.StatePending,
 		Name:  "queued.bin",
 		URIs:  []string{"https://m1.example.com/queued.bin"},
 	})
-	fb.peers[activeGID] = []engine.PeerInfo{{
+	fb.peers[activeID] = []engine.PeerInfo{{
 		PeerID:        "-KK0100-0123456789ab",
 		IP:            "203.0.113.5",
 		Port:          51413,
@@ -893,39 +843,36 @@ func TestRPC_V1MethodsAddTorrentPeersServersChangeURIControlsAndShutdown(t *test
 		DownloadSpeed: 8192,
 		UploadSpeed:   4096,
 	}}
-	fb.servers[activeGID] = []engine.FileServers{{
-		Index: 1,
-		Servers: []engine.ServerInfo{{
-			URI:           "https://m1.example.com/iso.bin",
-			CurrentURI:    "https://edge.example.com/iso.bin",
-			DownloadSpeed: 102400,
-		}},
+	fb.servers[activeID] = []engine.ServerInfo{{
+		URI:           "https://m1.example.com/iso.bin",
+		CurrentURI:    "https://edge.example.com/iso.bin",
+		DownloadSpeed: 102400,
 	}}
 
 	shutdownCh := make(chan bool, 4)
-	srv, err := newServerWithBackend(Config{
-		Secret:       secret.New("v1-secret"),
-		MaxBodyBytes: 4096,
+	h, err := newHandlerWithBackend(Config{
+		Credentials:   compat.Credentials{Password: secret.New("v1-secret")},
+		MaxBodyBytes:  4096,
+		AllowShutdown: true,
 		OnShutdown: func(force bool) {
 			shutdownCh <- force
 		},
 	}, fb)
 	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
+		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
-	defer func() { _ = srv.Shutdown(context.Background()) }()
-	h := srv.Handler()
+	defer func() { _ = h.Shutdown(context.Background()) }()
 
 	torrentBytes := mustValidTorrentBytes("debian.iso")
 	torrentB64 := base64.StdEncoding.EncodeToString(torrentBytes)
 
-	assertV1AuthEnforcement(t, h, activeGID)
-	assertV1AddTorrentAndInspection(t, h, fb, activeGID, torrentBytes, torrentB64)
-	assertV1ChangeURIAndBulkControls(t, h, fb, activeGID, pendingGID)
-	assertV1ShutdownAndInvalidParams(t, h, fb, activeGID, torrentB64, shutdownCh)
+	assertV1AuthEnforcement(t, h, activeID)
+	assertV1AddTorrentAndInspection(t, h, fb, activeID, torrentBytes, torrentB64)
+	assertV1ChangeURIAndBulkControls(t, h, fb, activeID, pendingID)
+	assertV1ShutdownAndInvalidParams(t, h, fb, activeID, torrentB64, shutdownCh)
 }
 
-func assertV1AuthEnforcement(t *testing.T, h http.Handler, activeGID task.GID) {
+func assertV1AuthEnforcement(t *testing.T, h http.Handler, activeID task.TaskID) {
 	t.Helper()
 	for _, tc := range []struct {
 		name   string
@@ -933,9 +880,9 @@ func assertV1AuthEnforcement(t *testing.T, h http.Handler, activeGID task.GID) {
 		params string
 	}{
 		{"addTorrent", "aria2.addTorrent", `["AA=="]`},
-		{"getPeers", "aria2.getPeers", `["` + activeGID.String() + `"]`},
-		{"getServers", "aria2.getServers", `["` + activeGID.String() + `"]`},
-		{"changeUri", "aria2.changeUri", `["` + activeGID.String() + `", 1, [], []]`},
+		{"getPeers", "aria2.getPeers", `["` + activeID.String() + `"]`},
+		{"getServers", "aria2.getServers", `["` + activeID.String() + `"]`},
+		{"changeUri", "aria2.changeUri", `["` + activeID.String() + `", 1, [], []]`},
 		{"pauseAll", "aria2.pauseAll", `[]`},
 		{"forcePauseAll", "aria2.forcePauseAll", `[]`},
 		{"unpauseAll", "aria2.unpauseAll", `[]`},
@@ -954,7 +901,7 @@ func assertV1AddTorrentAndInspection(
 	t *testing.T,
 	h http.Handler,
 	fb *fakeBackend,
-	activeGID task.GID,
+	activeID task.TaskID,
 	torrentBytes []byte,
 	torrentB64 string,
 ) {
@@ -977,14 +924,14 @@ func assertV1AddTorrentAndInspection(
 		t.Fatalf("addTorrent minimal gid = %q", btGID2)
 	}
 
-	peers := mustCallRPCOK[[]PeerDTO](t, h, "aria2.getPeers", `["token:v1-secret", "`+activeGID.String()+`"]`)
+	peers := mustCallRPCOK[[]PeerDTO](t, h, "aria2.getPeers", `["token:v1-secret", "`+activeID.String()+`"]`)
 	if len(peers) != 1 || peers[0].PeerID != "-KK0100-0123456789ab" || peers[0].IP != "203.0.113.5" ||
 		peers[0].Port != "51413" || peers[0].Bitfield != "f0" || peers[0].AmChoking != "true" ||
 		peers[0].PeerChoking != "false" || peers[0].Seeder != "true" ||
 		peers[0].DownloadSpeed != "8192" || peers[0].UploadSpeed != "4096" {
 		t.Fatalf("getPeers = %+v", peers)
 	}
-	srvs := mustCallRPCOK[[]FileServersDTO](t, h, "aria2.getServers", `["token:v1-secret", "`+activeGID.String()+`"]`)
+	srvs := mustCallRPCOK[[]FileServersDTO](t, h, "aria2.getServers", `["token:v1-secret", "`+activeID.String()+`"]`)
 	if len(srvs) != 1 || srvs[0].Index != "1" || len(srvs[0].Servers) != 1 ||
 		srvs[0].Servers[0].URI != "https://m1.example.com/iso.bin" ||
 		srvs[0].Servers[0].CurrentURI != "https://edge.example.com/iso.bin" ||
@@ -993,14 +940,14 @@ func assertV1AddTorrentAndInspection(
 	}
 }
 
-func assertV1ChangeURIAndBulkControls(t *testing.T, h http.Handler, fb *fakeBackend, activeGID, pendingGID task.GID) {
+func assertV1ChangeURIAndBulkControls(t *testing.T, h http.Handler, fb *fakeBackend, activeID, pendingID task.TaskID) {
 	t.Helper()
 	counts := mustCallRPCOK[[2]int](t, h, "aria2.changeUri",
-		`["token:v1-secret", "`+activeGID.String()+`", 1, ["https://m1.example.com/iso.bin"], ["https://m3.example.com/iso.bin", "https://m4.example.com/iso.bin"], 0]`)
+		`["token:v1-secret", "`+activeID.String()+`", 1, ["https://m1.example.com/iso.bin"], ["https://m3.example.com/iso.bin", "https://m4.example.com/iso.bin"], 0]`)
 	if counts != [2]int{1, 2} {
 		t.Fatalf("changeUri counts = %v, want [1 2]", counts)
 	}
-	urisAfter := mustCallRPCOK[[]URIDTO](t, h, "aria2.getUris", `["token:v1-secret", "`+activeGID.String()+`"]`)
+	urisAfter := mustCallRPCOK[[]URIDTO](t, h, "aria2.getUris", `["token:v1-secret", "`+activeID.String()+`"]`)
 	if len(urisAfter) != 3 || urisAfter[0].URI != "https://m3.example.com/iso.bin" || urisAfter[2].URI != "https://m2.example.com/iso.bin" {
 		t.Fatalf("URIs after changeUri = %+v", urisAfter)
 	}
@@ -1008,14 +955,14 @@ func assertV1ChangeURIAndBulkControls(t *testing.T, h http.Handler, fb *fakeBack
 	if res := mustCallRPCOK[string](t, h, "aria2.pauseAll", `["token:v1-secret"]`); res != "OK" {
 		t.Fatalf("pauseAll = %q", res)
 	}
-	if fb.tasks[activeGID].State != task.StatePaused || fb.tasks[pendingGID].State != task.StatePaused {
-		t.Fatalf("pauseAll did not pause tasks: active=%s pending=%s", fb.tasks[activeGID].State, fb.tasks[pendingGID].State)
+	if fb.tasks[activeID].State != task.StatePaused || fb.tasks[pendingID].State != task.StatePaused {
+		t.Fatalf("pauseAll did not pause tasks: active=%s pending=%s", fb.tasks[activeID].State, fb.tasks[pendingID].State)
 	}
 	if res := mustCallRPCOK[string](t, h, "aria2.unpauseAll", `["token:v1-secret"]`); res != "OK" {
 		t.Fatalf("unpauseAll = %q", res)
 	}
-	if fb.tasks[activeGID].State != task.StatePending || fb.tasks[pendingGID].State != task.StatePending {
-		t.Fatalf("unpauseAll did not unpause tasks: active=%s pending=%s", fb.tasks[activeGID].State, fb.tasks[pendingGID].State)
+	if fb.tasks[activeID].State != task.StatePending || fb.tasks[pendingID].State != task.StatePending {
+		t.Fatalf("unpauseAll did not unpause tasks: active=%s pending=%s", fb.tasks[activeID].State, fb.tasks[pendingID].State)
 	}
 	if res := mustCallRPCOK[string](t, h, "aria2.forcePauseAll", `["token:v1-secret"]`); res != "OK" {
 		t.Fatalf("forcePauseAll = %q", res)
@@ -1030,7 +977,7 @@ func assertV1ShutdownAndInvalidParams(
 	t *testing.T,
 	h http.Handler,
 	fb *fakeBackend,
-	activeGID task.GID,
+	activeID task.TaskID,
 	torrentB64 string,
 	shutdownCh <-chan bool,
 ) {
@@ -1047,10 +994,10 @@ func assertV1ShutdownAndInvalidParams(
 		{"addTorrent_empty", `{"jsonrpc":"2.0","id":"1","method":"aria2.addTorrent","params":["token:v1-secret",""]}`},
 		{"addTorrent_neg_pos", `{"jsonrpc":"2.0","id":"1","method":"aria2.addTorrent","params":["token:v1-secret","` + torrentB64 + `",[],{},-1]}`},
 		{"getPeers_no_gid", `{"jsonrpc":"2.0","id":"1","method":"aria2.getPeers","params":["token:v1-secret"]}`},
-		{"getServers_extra", `{"jsonrpc":"2.0","id":"1","method":"aria2.getServers","params":["token:v1-secret","` + activeGID.String() + `","x"]}`},
-		{"changeUri_fileIndex_0", `{"jsonrpc":"2.0","id":"1","method":"aria2.changeUri","params":["token:v1-secret","` + activeGID.String() + `",0,[],[]]}`},
-		{"changeUri_neg_pos", `{"jsonrpc":"2.0","id":"1","method":"aria2.changeUri","params":["token:v1-secret","` + activeGID.String() + `",1,[],[],-2]}`},
-		{"changeUri_missing_args", `{"jsonrpc":"2.0","id":"1","method":"aria2.changeUri","params":["token:v1-secret","` + activeGID.String() + `",1]}`},
+		{"getServers_extra", `{"jsonrpc":"2.0","id":"1","method":"aria2.getServers","params":["token:v1-secret","` + activeID.String() + `","x"]}`},
+		{"changeUri_fileIndex_0", `{"jsonrpc":"2.0","id":"1","method":"aria2.changeUri","params":["token:v1-secret","` + activeID.String() + `",0,[],[]]}`},
+		{"changeUri_neg_pos", `{"jsonrpc":"2.0","id":"1","method":"aria2.changeUri","params":["token:v1-secret","` + activeID.String() + `",1,[],[],-2]}`},
+		{"changeUri_missing_args", `{"jsonrpc":"2.0","id":"1","method":"aria2.changeUri","params":["token:v1-secret","` + activeID.String() + `",1]}`},
 		{"pauseAll_extra", `{"jsonrpc":"2.0","id":"1","method":"aria2.pauseAll","params":["token:v1-secret","x"]}`},
 		{"forcePauseAll_extra", `{"jsonrpc":"2.0","id":"1","method":"aria2.forcePauseAll","params":["token:v1-secret","x"]}`},
 		{"unpauseAll_extra", `{"jsonrpc":"2.0","id":"1","method":"aria2.unpauseAll","params":["token:v1-secret","x"]}`},
@@ -1065,15 +1012,15 @@ func assertV1ShutdownAndInvalidParams(
 		}
 	}
 
-	smallSrv, err := newServerWithBackend(Config{MaxBodyBytes: 128}, fb)
+	smallH, err := newHandlerWithBackend(Config{MaxBodyBytes: 128, AllowShutdown: true}, fb)
 	if err != nil {
-		t.Fatalf("newServerWithBackend(small): %v", err)
+		t.Fatalf("newHandlerWithBackend(small): %v", err)
 	}
-	defer func() { _ = smallSrv.Shutdown(context.Background()) }()
+	defer func() { _ = smallH.Shutdown(context.Background()) }()
 	for _, overSize := range []int{129, 131, 256} {
 		oversizedB64 := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("a"), overSize))
 		overPayload := []byte(`{"jsonrpc":"2.0","id":"big-tor","method":"aria2.addTorrent","params":["` + oversizedB64 + `"]}`)
-		_, overErr := decodeRPCError(t, smallSrv.handlePayload(context.Background(), overPayload))
+		_, overErr := decodeRPCError(t, smallH.handlePayload(context.Background(), overPayload))
 		if overErr.Code != CodeInvalidParams {
 			t.Fatalf("oversized(%d) addTorrent code = %d, want %d (msg=%q)", overSize, overErr.Code, CodeInvalidParams, overErr.Message)
 		}
@@ -1084,11 +1031,11 @@ func assertV1ShutdownAndInvalidParams(
 	}
 	wrappedB64 := base64.StdEncoding.EncodeToString(exactTorrent)
 	wrappedB64 = wrappedB64[:16] + `\r\n` + wrappedB64[16:]
-	exactResp := smallSrv.handlePayload(context.Background(), []byte(`{"jsonrpc":"2.0","id":"ok-tor","method":"aria2.addTorrent","params":["`+wrappedB64+`"]}`))
+	exactResp := smallH.handlePayload(context.Background(), []byte(`{"jsonrpc":"2.0","id":"ok-tor","method":"aria2.addTorrent","params":["`+wrappedB64+`"]}`))
 	if !strings.Contains(string(exactResp), `"result":"`) {
 		t.Fatalf("exact/wrapped addTorrent failed: %s", string(exactResp))
 	}
-	if ok := mustCallRPCOK[string](t, smallSrv.Handler(), "aria2.shutdown", `[]`); ok != "OK" {
+	if ok := mustCallRPCOK[string](t, smallH, "aria2.shutdown", `[]`); ok != "OK" {
 		t.Fatalf("shutdown with nil callback = %q, want OK", ok)
 	}
 }
@@ -1108,134 +1055,6 @@ func assertShutdownRPC(t *testing.T, h http.Handler, method string, wantForce bo
 	}
 }
 
-func TestServer_OptionalWebUIMount(t *testing.T) {
-	defer goleak.VerifyNone(t)
-
-	fb := newFakeBackend(t)
-	uiHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("webui:" + r.URL.Path))
-	})
-
-	srv, err := newServerWithBackend(Config{
-		ListenAddr:      "127.0.0.1:0",
-		CORSAllowOrigin: DefaultCORSAllowOrigin,
-		WebUI:           uiHandler,
-		BuildVersion:    "1.37.0-ui",
-	}, fb)
-	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
-	}
-	if err := srv.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	defer func() { _ = srv.Shutdown(context.Background()) }()
-
-	for _, p := range []string{"/", "/index.html", "/js/ariang.js"} {
-		rec := httptest.NewRecorder()
-		srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, p, nil))
-		if rec.Code != http.StatusOK || rec.Body.String() != "webui:"+p {
-			t.Fatalf("GET %s = (%d, %q), want (200, %q)", p, rec.Code, rec.Body.String(), "webui:"+p)
-		}
-	}
-
-	ver := mustCallRPCOK[VersionDTO](t, srv.Handler(), "aria2.getVersion", `[]`)
-	if ver.Version != "1.37.0-ui" {
-		t.Fatalf("POST /jsonrpc with WebUI mounted = %+v", ver)
-	}
-	hzRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(hzRec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
-	if hzRec.Code != http.StatusOK || hzRec.Body.String() != `{"status":"ok"}` {
-		t.Fatalf("GET /healthz with WebUI mounted = (%d, %q)", hzRec.Code, hzRec.Body.String())
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	wsConn := dialTestWS(t, ctx, "ws://"+srv.Addr()+"/jsonrpc", nil)
-	if err := wsConn.Write(ctx, websocket.MessageText, []byte(`{"jsonrpc":"2.0","id":"ui-ws","method":"aria2.getVersion"}`)); err != nil {
-		t.Fatalf("WS write with WebUI mounted: %v", err)
-	}
-	if _, msg, err := wsConn.Read(ctx); err != nil || !strings.Contains(string(msg), "1.37.0-ui") {
-		t.Fatalf("WS read with WebUI mounted = (%q, %v)", string(msg), err)
-	}
-	_ = wsConn.Close(websocket.StatusNormalClosure, "done")
-
-	plainSrv, err := newServerWithBackend(Config{}, fb)
-	if err != nil {
-		t.Fatalf("newServerWithBackend(plain): %v", err)
-	}
-	defer func() { _ = plainSrv.Shutdown(context.Background()) }()
-	notFoundRec := httptest.NewRecorder()
-	plainSrv.Handler().ServeHTTP(notFoundRec, httptest.NewRequest(http.MethodGet, "/", nil))
-	if notFoundRec.Code != http.StatusNotFound {
-		t.Fatalf("GET / without WebUI = %d, want 404", notFoundRec.Code)
-	}
-}
-
-func TestServer_OptionalNativeAPIMount(t *testing.T) {
-	defer goleak.VerifyNone(t)
-
-	fb := newFakeBackend(t)
-	uiHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("webui:" + r.URL.Path))
-	})
-	nativeHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("native:" + r.URL.Path))
-	})
-
-	srv, err := newServerWithBackend(Config{
-		ListenAddr:      "127.0.0.1:0",
-		CORSAllowOrigin: DefaultCORSAllowOrigin,
-		WebUI:           uiHandler,
-		NativeAPI:       nativeHandler,
-		BuildVersion:    "2.0.0-mounted",
-	}, fb)
-	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
-	}
-	defer func() { _ = srv.Shutdown(context.Background()) }()
-
-	for _, p := range []string{"/api/v2/health", "/api/v2/tasks", "/api/v2/events", "/metrics", "/debug/pprof/", "/debug/pprof/cmdline"} {
-		rec := httptest.NewRecorder()
-		srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, p, nil))
-		if rec.Code != http.StatusOK || rec.Body.String() != "native:"+p {
-			t.Fatalf("GET %s = (%d, %q), want (200, %q)", p, rec.Code, rec.Body.String(), "native:"+p)
-		}
-	}
-
-	ver := mustCallRPCOK[VersionDTO](t, srv.Handler(), "aria2.getVersion", `[]`)
-	if ver.Version != "2.0.0-mounted" {
-		t.Fatalf("POST /jsonrpc with NativeAPI mounted = %+v", ver)
-	}
-	hzRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(hzRec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
-	if hzRec.Code != http.StatusOK || hzRec.Body.String() != `{"status":"ok"}` {
-		t.Fatalf("GET /healthz with NativeAPI mounted = (%d, %q)", hzRec.Code, hzRec.Body.String())
-	}
-	uiRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(uiRec, httptest.NewRequest(http.MethodGet, "/index.html", nil))
-	if uiRec.Code != http.StatusOK || uiRec.Body.String() != "webui:/index.html" {
-		t.Fatalf("GET /index.html with NativeAPI mounted = (%d, %q)", uiRec.Code, uiRec.Body.String())
-	}
-
-	plainSrv, err := newServerWithBackend(Config{}, fb)
-	if err != nil {
-		t.Fatalf("newServerWithBackend(plain): %v", err)
-	}
-	defer func() { _ = plainSrv.Shutdown(context.Background()) }()
-	for _, p := range []string{"/api/v2/health", "/metrics", "/debug/pprof/"} {
-		rec := httptest.NewRecorder()
-		plainSrv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, p, nil))
-		if rec.Code != http.StatusNotFound {
-			t.Fatalf("GET %s without NativeAPI = %d, want 404", p, rec.Code)
-		}
-	}
-}
-
 func dialTestWS(t *testing.T, ctx context.Context, url string, opts *websocket.DialOptions) *websocket.Conn {
 	t.Helper()
 	conn, resp, err := websocket.Dial(ctx, url, opts)
@@ -1248,24 +1067,20 @@ func dialTestWS(t *testing.T, ctx context.Context, url string, opts *websocket.D
 	return conn
 }
 
-func seedRichFakeBackend(t *testing.T) (*fakeBackend, task.GID, [3]task.GID) {
+func seedRichFakeBackend(t *testing.T) (*fakeBackend, task.TaskID, [3]task.TaskID) {
 	t.Helper()
 	fb := newFakeBackend(t)
-	fb.staticYAML = option.GlobalOptionLayer{
-		AllProxy:          algebraic.Some("http://u:secretpass@proxy.local:8080"),
-		LegacyPassthrough: map[string]string{"file-allocation": "none"},
-	}
 	dir, _ := pathalg.ParseLocalDirFor("/downloads", pathalg.LocalPathFlavorPOSIX)
 	rel, _ := pathalg.ParseLocalRootedDestFor("movie.mkv", pathalg.LocalPathFlavorPOSIX)
 	var segs interval.Set
 	segs, _ = segs.Add(0, 1<<20)
-	activeGID := fb.seedTask(t, task.Task{
+	activeID := fb.seedTask(t, task.Task{
 		State:     task.StateActive,
 		Name:      "movie.mkv",
 		TargetDir: dir,
 		URIs:      []string{"https://cdn.example.com/movie.mkv"},
 		Files: []task.TaskFile{{
-			Index:           1,
+			Index:           0,
 			RelPath:         rel,
 			Length:          2 << 20,
 			CompletedLength: 1 << 20,
@@ -1274,30 +1089,37 @@ func seedRichFakeBackend(t *testing.T) (*fakeBackend, task.GID, [3]task.GID) {
 		Progress: task.TaskProgress{
 			TotalLength:     2 << 20,
 			CompletedLength: 1 << 20,
-			DownloadSpeed:   250000,
-			UploadSpeed:     1000,
-			Connections:     4,
 			Segments:        segs,
+		},
+		Metrics: task.TaskLiveMetrics{
+			DownloadSpeed: 250000,
+			UploadSpeed:   1000,
+			Connections:   4,
 		},
 	})
 	s1 := fb.seedTask(t, task.Task{State: task.StateCompleted, Name: "s1.bin", URIs: []string{"https://example.com/s1"}})
-	s2 := fb.seedTask(t, task.Task{State: task.StateError, ErrorCode: 3, ErrorMessage: "404 http://u:p@h/x", Name: "s2.bin", URIs: []string{"https://example.com/s2"}})
+	s2 := fb.seedTask(t, task.Task{
+		State:        task.StateError,
+		ErrorKind:    task.ErrorNotFound,
+		ErrorMessage: "404 http://u:p@h/x",
+		Name:         "s2.bin",
+		URIs:         []string{"https://example.com/s2"},
+	})
 	s3 := fb.seedTask(t, task.Task{State: task.StateRemoved, Name: "s3.bin", URIs: []string{"https://example.com/s3"}})
-	return fb, activeGID, [3]task.GID{s1, s2, s3}
+	return fb, activeID, [3]task.TaskID{s1, s2, s3}
 }
 
-func TestServer_HTTPStatusForSingleErrorsBatchMulticallAndNotifications(t *testing.T) {
+func TestHandler_HTTPStatusForSingleErrorsBatchMulticallAndNotifications(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	fb := newFakeBackend(t)
-	srv, err := newServerWithBackend(Config{
-		Secret: secret.New("status-secret"),
+	h, err := newHandlerWithBackend(Config{
+		Credentials: compat.Credentials{Password: secret.New("status-secret")},
 	}, fb)
 	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
+		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
-	defer func() { _ = srv.Shutdown(context.Background()) }()
-	h := srv.Handler()
+	defer func() { _ = h.Shutdown(context.Background()) }()
 
 	singleErrorCases := []struct {
 		name     string
@@ -1359,12 +1181,11 @@ func TestRPC_AddPausedAndStripPauseOption(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	fb := newFakeBackend(t)
-	srv, err := newServerWithBackend(Config{}, fb)
+	h, err := newHandlerWithBackend(Config{}, fb)
 	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
+		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
-	defer func() { _ = srv.Shutdown(context.Background()) }()
-	h := srv.Handler()
+	defer func() { _ = h.Shutdown(context.Background()) }()
 
 	gid := mustCallRPCOK[string](t, h, "aria2.addUri", `[["https://example.com/later.bin"],{"pause":"true","out":"later.bin"}]`)
 	st := mustCallRPCOK[map[string]any](t, h, "aria2.tellStatus", `["`+gid+`"]`)
@@ -1413,18 +1234,11 @@ func TestRPC_AddPausedAndStripPauseOption(t *testing.T) {
 		`{"jsonrpc":"2.0","id":"bp3","method":"aria2.addTorrent","params":["` + torB64 + `",[],{"pause":"yes"}]}`,
 	}
 	for _, body := range badPausePayloads {
-		rec := postJSONRPC(t, h, body)
-		if rec.Code != http.StatusBadRequest {
-			t.Fatalf("invalid pause HTTP status = %d, want 400 (body=%s)", rec.Code, rec.Body.String())
-		}
-		_, rpcErr := decodeRPCError(t, rec.Body.Bytes())
-		if rpcErr.Code != CodeAria2InvalidOption {
-			t.Fatalf("invalid pause error.code = %d, want %d (msg=%q)", rpcErr.Code, CodeAria2InvalidOption, rpcErr.Message)
-		}
+		assertRPCBadRequestCode(t, h, body, CodeAria2InvalidOption, "invalid pause")
 	}
 }
 
-func TestServer_ExplicitWebSocketOriginMatching(t *testing.T) {
+func TestHandler_ExplicitWebSocketOriginMatching(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	assertExplicitWSOriginPolicy(t, "https://ariang.example:8443",
@@ -1444,21 +1258,15 @@ func TestServer_ExplicitWebSocketOriginMatching(t *testing.T) {
 func assertExplicitWSOriginPolicy(t *testing.T, corsOrigin string, allowOrigins, denyOrigins []string) {
 	t.Helper()
 	fb := newFakeBackend(t)
-	srv, err := newServerWithBackend(Config{
-		ListenAddr:      "127.0.0.1:0",
-		CORSAllowOrigin: corsOrigin,
-	}, fb)
+	h, err := newHandlerWithBackend(Config{CORSAllowOrigin: corsOrigin}, fb)
 	if err != nil {
-		t.Fatalf("newServerWithBackend(%q): %v", corsOrigin, err)
+		t.Fatalf("newHandlerWithBackend(%q): %v", corsOrigin, err)
 	}
-	if err := srv.Start(context.Background()); err != nil {
-		t.Fatalf("Start(%q): %v", corsOrigin, err)
-	}
-	defer func() { _ = srv.Shutdown(context.Background()) }()
+	wsURL, _, cleanup := startTestWSServer(t, h)
+	defer cleanup()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	wsURL := "ws://" + srv.Addr() + "/jsonrpc"
 
 	for _, origin := range allowOrigins {
 		hdr := http.Header{}
@@ -1488,15 +1296,14 @@ func TestRPC_RemoveOptionalTrailingRemoveFileParam(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	fb := newFakeBackend(t)
-	srv, err := newServerWithBackend(Config{
-		Secret:       secret.New("ext-secret"),
+	h, err := newHandlerWithBackend(Config{
+		Credentials:  compat.Credentials{Password: secret.New("ext-secret")},
 		BuildVersion: "1.37.0-Kakera",
 	}, fb)
 	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
+		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
-	defer func() { _ = srv.Shutdown(context.Background()) }()
-	h := srv.Handler()
+	defer func() { _ = h.Shutdown(context.Background()) }()
 
 	for _, tc := range []struct {
 		name      string

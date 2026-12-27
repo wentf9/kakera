@@ -14,6 +14,7 @@ import (
 
 	"github.com/wentf9/kakera/core/domain/secret"
 	"github.com/wentf9/kakera/core/domain/task"
+	"github.com/wentf9/kakera/internal/entry/compat"
 )
 
 const sampleMetalinkV4Single = `<?xml version="1.0" encoding="UTF-8"?>
@@ -58,16 +59,14 @@ func TestRPC_AddMetalink_V4V3OptionsPositionAndPause(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	fb := newFakeBackend(t)
-	seedGID := fb.seedTask(t, task.Task{Name: "existing.bin", State: task.StatePending})
+	seedID := fb.seedTask(t, task.Task{Name: "existing.bin", State: task.StatePending})
 
-	srv, err := newServerWithBackend(Config{}, fb)
+	h, err := newHandlerWithBackend(Config{}, fb)
 	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
+		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
-	defer func() { _ = srv.Shutdown(context.Background()) }()
-	h := srv.Handler()
+	defer func() { _ = h.Shutdown(context.Background()) }()
 
-	// 多文件 Metalink v4 + position=0 + pause=true + dir 选项，验证返回多 GID 且队列顺序递进。
 	multiB64 := base64.StdEncoding.EncodeToString([]byte(sampleMetalinkV4Multi))
 	params := fmt.Sprintf(`[%q,{"dir":"/custom/meta","pause":"true"},0]`, multiB64)
 	gids := mustCallRPCOK[[]string](t, h, "aria2.addMetalink", params)
@@ -75,8 +74,8 @@ func TestRPC_AddMetalink_V4V3OptionsPositionAndPause(t *testing.T) {
 		t.Fatalf("addMetalink multi returned %d gids, want 2 (%v)", len(gids), gids)
 	}
 
-	g0, _ := task.ParseGID(gids[0])
-	g1, _ := task.ParseGID(gids[1])
+	g0 := mustParseTestTaskID(t, gids[0])
+	g1 := mustParseTestTaskID(t, gids[1])
 	t0, err := fb.GetTask(context.Background(), g0)
 	if err != nil {
 		t.Fatalf("GetTask(%s): %v", gids[0], err)
@@ -103,29 +102,27 @@ func TestRPC_AddMetalink_V4V3OptionsPositionAndPause(t *testing.T) {
 	if cs, ok := t0.Options.Checksum.Get(); !ok || cs.String() != "sha-256=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" {
 		t.Fatalf("t0 checksum = %v (%v), want sha-256", cs, ok)
 	}
-	if !slices.Equal(fb.waitingOrder, []task.GID{g0, g1, seedGID}) {
-		t.Fatalf("waitingOrder = %v, want [%s %s %s]", fb.waitingOrder, g0, g1, seedGID)
+	if !slices.Equal(fb.waitingOrder, []task.TaskID{g0, g1, seedID}) {
+		t.Fatalf("waitingOrder = %v, want [%s %s %s]", fb.waitingOrder, g0, g1, seedID)
 	}
 
-	// 验证 select-file 仅选中第 2 个文件。
 	selGids := mustCallRPCOK[[]string](t, h, "aria2.addMetalink", fmt.Sprintf(`[%q,{"select-file":"2"}]`, multiB64))
 	if len(selGids) != 1 {
 		t.Fatalf("select-file=2 returned %v, want 1 gid", selGids)
 	}
-	gSel, _ := task.ParseGID(selGids[0])
+	gSel := mustParseTestTaskID(t, selGids[0])
 	tSel, _ := fb.GetTask(context.Background(), gSel)
 	if got := tSel.Options.Out.OrElse(""); got != "sub/beta.bin" {
 		t.Fatalf("selected file out = %q, want sub/beta.bin", got)
 	}
 
-	// 验证 Metalink v3（含换行的 base64 与 preference 排序）。
 	v3B64 := base64.StdEncoding.EncodeToString([]byte(sampleMetalinkV3))
 	v3WithNL := v3B64[:12] + "\r\n" + v3B64[12:]
 	v3Gids := mustCallRPCOK[[]string](t, h, "aria2.addMetalink", fmt.Sprintf(`[%q]`, v3WithNL))
 	if len(v3Gids) != 1 {
 		t.Fatalf("v3 returned %v, want 1 gid", v3Gids)
 	}
-	gV3, _ := task.ParseGID(v3Gids[0])
+	gV3 := mustParseTestTaskID(t, v3Gids[0])
 	tV3, _ := fb.GetTask(context.Background(), gV3)
 	if !slices.Equal(tV3.URIs, []string{"https://fast.example.com/legacy.iso", "https://slow.example.com/legacy.iso"}) {
 		t.Fatalf("v3 URIs order = %v", tV3.URIs)
@@ -139,15 +136,14 @@ func TestRPC_AddMetalink_ValidationAuthAndMulticall(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	fb := newFakeBackend(t)
-	srv, err := newServerWithBackend(Config{
-		Secret:       secret.New("ml-secret"),
+	h, err := newHandlerWithBackend(Config{
+		Credentials:  compat.Credentials{Password: secret.New("ml-secret")},
 		MaxBodyBytes: 4096,
 	}, fb)
 	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
+		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
-	defer func() { _ = srv.Shutdown(context.Background()) }()
-	h := srv.Handler()
+	defer func() { _ = h.Shutdown(context.Background()) }()
 
 	validB64 := base64.StdEncoding.EncodeToString([]byte(sampleMetalinkV4Single))
 	xxeXML := `<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><metalink xmlns="urn:ietf:params:xml:ns:metalink"><file name="a"><url>https://example.com/a</url></file></metalink>`
@@ -237,7 +233,6 @@ func TestRPC_AddMetalink_ValidationAuthAndMulticall(t *testing.T) {
 		})
 	}
 
-	// 验证带正确 token 与 system.multicall 路径均正常工作。
 	mcBody := fmt.Sprintf(`{
 		"jsonrpc":"2.0",
 		"id":"mc-ml",

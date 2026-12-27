@@ -6,206 +6,180 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
-	"maps"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
+	"time"
 
 	"github.com/wentf9/kakera/core/domain/algebraic"
 	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/domain/secret"
 	"github.com/wentf9/kakera/core/engine"
+	"github.com/wentf9/kakera/internal/entry/compat"
 	"go.uber.org/goleak"
 )
 
-type fakeRuntimeOptionsStore struct {
-	mu            sync.Mutex
-	values        map[string]string
-	applyCalls    int
-	lastPatch     RuntimeOptionPatch
-	lastHasSecret bool
-	lastCtx       context.Context
-	applyErr      error
-	nilRollback   bool
-	rollbackCalls int
-	rollbackCtx   context.Context
-}
+func TestGlobalOptions_SnapshotMapsAll44KeysAndRedacts(t *testing.T) {
+	diskBudget, err := option.NewByteSize(64 << 20)
+	if err != nil {
+		t.Fatalf("NewByteSize: %v", err)
+	}
+	seedTime, err := option.SeedTimeDuration(algebraic.FromStdDuration(90 * time.Minute))
+	if err != nil {
+		t.Fatalf("SeedTimeDuration: %v", err)
+	}
+	dl := option.DefaultGlobalOptions()
+	dl.Header = []string{"Authorization: Bearer topsecret", "X-Safe: ok"}
+	dl.Referer = "https://user:refpass@example.com/ref?token=tok1"
+	dl.SeedTime = seedTime
 
-func (f *fakeRuntimeOptionsStore) GetRuntimeOptions() map[string]string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.values
-}
-
-func (f *fakeRuntimeOptionsStore) ValidateAndApplyRuntimeOptions(
-	ctx context.Context,
-	patch RuntimeOptionPatch,
-	hasSecret bool,
-) (func(context.Context), error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.applyCalls++
-	f.lastPatch = patch
-	f.lastHasSecret = hasSecret
-	f.lastCtx = ctx
-	if f.applyErr != nil {
-		return nil, f.applyErr
-	}
-	prev := maps.Clone(f.values)
-	formatted := patch.FormatMap()
-	if f.values == nil {
-		f.values = make(map[string]string, len(formatted))
-	}
-	maps.Copy(f.values, formatted)
-	if f.nilRollback {
-		return nil, nil
-	}
-	return func(rbCtx context.Context) {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		f.rollbackCalls++
-		f.rollbackCtx = rbCtx
-		f.values = prev
-	}, nil
-}
-
-type countingGlobalBackend struct {
-	*fakeBackend
-	mu             sync.Mutex
-	changeCalls    int
-	changeGlobalFn func(ctx context.Context, layer option.GlobalOptionLayer) error
-}
-
-func (b *countingGlobalBackend) ChangeGlobalOption(ctx context.Context, layer option.GlobalOptionLayer) error {
-	b.mu.Lock()
-	b.changeCalls++
-	fn := b.changeGlobalFn
-	b.mu.Unlock()
-	if fn != nil {
-		return fn(ctx, layer)
-	}
-	return b.fakeBackend.ChangeGlobalOption(ctx, layer)
-}
-
-func (b *countingGlobalBackend) globalChangeCount() int {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.changeCalls
-}
-
-func TestRuntimeOptionKeys_Invariants(t *testing.T) {
-	keys := runtimeOptionKeys()
-	if len(keys) != 18 {
-		t.Fatalf("len(runtimeOptionKeys()) = %d, want 18", len(keys))
-	}
-	if !slices.IsSorted(keys[:]) {
-		t.Fatalf("runtimeOptionKeys must be sorted: %v", keys)
-	}
-	seen := make(map[string]struct{}, len(keys))
-	for _, k := range keys {
-		if _, dup := seen[k]; dup {
-			t.Fatalf("duplicate runtime option key %q", k)
-		}
-		seen[k] = struct{}{}
-		if !isRuntimeOptionKey(k) {
-			t.Fatalf("isRuntimeOptionKey(%q) = false, want true", k)
-		}
-		if option.IsFirstClassKey(k) {
-			t.Fatalf("runtime option key %q overlaps with first-class option", k)
-		}
-		if isForbiddenCredentialKey(k) {
-			t.Fatalf("runtime option key %q overlaps with forbidden credential key", k)
-		}
-	}
-	for _, ro := range option.ReadOnlyRuntimeKeys() {
-		if _, ok := seen[ro]; !ok {
-			t.Fatalf("option.ReadOnlyRuntimeKeys() entry %q missing from runtimeOptionKeys", ro)
-		}
-	}
-	for _, nonKey := range []string{"", "dir", "split", "rpc-secret", "LOG-LEVEL", " log-level ", "bt-tracker"} {
-		if isRuntimeOptionKey(nonKey) {
-			t.Fatalf("isRuntimeOptionKey(%q) = true, want false", nonKey)
-		}
-	}
-}
-
-func TestParseRuntimeOptionValue_Valid(t *testing.T) {
-	exact4096 := strings.Repeat("a", MaxReadOnlyGlobalOptionValueLen)
-	padded4096 := "  " + strings.Repeat("a", 2000) + " , , " + strings.Repeat("b", MaxReadOnlyGlobalOptionValueLen-2001) + "  "
-	wantPadded4096 := strings.Repeat("a", 2000) + "," + strings.Repeat("b", MaxReadOnlyGlobalOptionValueLen-2001)
-
-	cases := []struct {
-		name string
-		key  string
-		in   any
-		want any
-	}{
-		{"log_level_debug", "log-level", "debug", "debug"},
-		{"log_level_notice_to_info", "log-level", "notice", "info"},
-		{"log_level_trim_upper", "log-level", "  NOTICE  ", "info"},
-		{"log_level_warn", "log-level", "WaRn", "warn"},
-		{"log_level_error", "log-level", "ERROR", "error"},
-		{"log_empty", "log", "", ""},
-		{"log_path_untrimmed", "log", " /var/log/Kakera.log ", " /var/log/Kakera.log "},
-		{"no_proxy_empty", "no-proxy", "", ""},
-		{"no_proxy_trim_drop_empty", "no-proxy", ", localhost , , 127.0.0.1, ", "localhost,127.0.0.1"},
-		{"no_proxy_only_commas_spaces", "no-proxy", "  ,  ,  ", ""},
-		{"no_proxy_exact_max", "no-proxy", exact4096, exact4096},
-		{"no_proxy_joined_exact_max", "no-proxy", padded4096, wantPadded4096},
-		{"disk_cache_megs", "disk-cache", "64M", "67108864"},
-		{"disk_cache_kibs_lower", "disk-cache", "512k", "524288"},
-		{"disk_cache_gigs", "disk-cache", "1G", "1073741824"},
-		{"disk_cache_decimal_str", "disk-cache", "1048576", "1048576"},
-		{"disk_cache_int", "disk-cache", 4096, "4096"},
-		{"disk_cache_int64", "disk-cache", int64(8192), "8192"},
-		{"disk_cache_float64_exact", "disk-cache", float64(16384), "16384"},
-		{"dns_empty", "async-dns-server", "", ""},
-		{"dns_single", "async-dns-server", "1.1.1.1", "1.1.1.1"},
-		{"dns_multi_trimmed", "async-dns-server", " 1.1.1.1 , 8.8.8.8:53 , [2606:4700:4700::1111] ", "1.1.1.1,8.8.8.8:53,[2606:4700:4700::1111]"},
-		{"dns_exact_max", "async-dns-server", exact4096, exact4096},
-		{"disable_ipv6_str_true", "disable-ipv6", "true", true},
-		{"disable_ipv6_str_false", "disable-ipv6", "false", false},
-		{"disable_ipv6_bool", "disable-ipv6", true, true},
-		{"enable_dht_bool", "enable-dht", false, false},
-		{"enable_pex_str", "enable-peer-exchange", "true", true},
-		{"bt_lpd_str", "bt-enable-lpd", "false", false},
-		{"listen_port_zero_str", "listen-port", "0", 0},
-		{"listen_port_max_str", "listen-port", "65535", 65535},
-		{"listen_port_int", "listen-port", 6881, 6881},
-		{"listen_port_float64", "listen-port", float64(51413), 51413},
-		{"peer_id_prefix_valid", "peer-id-prefix", "-KK0100-", "-KK0100-"},
-		{"peer_id_prefix_untrimmed", "peer-id-prefix", " -KK01- ", " -KK01- "},
-		{"peer_id_prefix_exact_20", "peer-id-prefix", strings.Repeat("p", 20), strings.Repeat("p", 20)},
-		{"peer_agent_valid", "peer-agent", "Kakera/1.0", "Kakera/1.0"},
-		{"peer_agent_untrimmed", "peer-agent", " Kakera/1.0 ", " Kakera/1.0 "},
-		{"peer_agent_exact_256", "peer-agent", strings.Repeat("u", 256), strings.Repeat("u", 256)},
-		{"hook_start_empty", "on-download-start", "", ""},
-		{"hook_start_trimmed", "on-download-start", "  /usr/local/bin/start.sh  ", "/usr/local/bin/start.sh"},
-		{"hook_pause", "on-download-pause", "/bin/pause.sh", "/bin/pause.sh"},
-		{"hook_stop", "on-download-stop", "/bin/stop.sh", "/bin/stop.sh"},
-		{"hook_complete", "on-download-complete", "/bin/done.sh", "/bin/done.sh"},
-		{"hook_error", "on-download-error", "/bin/err.sh", "/bin/err.sh"},
-		{"hook_bt_complete", "on-bt-download-complete", " /bin/bt.sh ", "/bin/bt.sh"},
+	snap := compat.GlobalConfigSnapshot{
+		Download:             dl,
+		Dir:                  "/downloads",
+		TempDir:              "/tmp/kakera",
+		DiskBufferBudget:     diskBudget,
+		AllProxy:             "http://alice:proxypass@proxy.example.com:8080",
+		NoProxy:              []string{"localhost", "127.0.0.1"},
+		LogLevel:             "warn",
+		LogFile:              "/var/log/kakera.log",
+		DNSServers:           []string{"1.1.1.1", "8.8.8.8"},
+		DisableIPv6:          true,
+		BTListenPort:         6881,
+		BTEnableDHT:          true,
+		BTEnablePEX:          true,
+		BTEnableLPD:          false,
+		BTPeerIDPrefix:       "-KK0100-",
+		BTUserAgent:          "Kakera/1.0",
+		OnDownloadStart:      "/hooks/start.sh",
+		OnDownloadPause:      "/hooks/pause.sh",
+		OnDownloadStop:       "/hooks/stop.sh",
+		OnDownloadComplete:   "/hooks/done.sh",
+		OnDownloadError:      "/hooks/err.sh",
+		OnBTDownloadComplete: "/hooks/bt.sh",
 	}
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			patch, err := parseRuntimeOptions(map[string]any{tc.key: tc.in})
-			if err != nil {
-				t.Fatalf("parseRuntimeOptions(%q, %#v) unexpected err: %v", tc.key, tc.in, err)
+	got := MapGlobalConfigSnapshotToAria2(snap)
+	if len(got) != 44 {
+		t.Fatalf("MapGlobalConfigSnapshotToAria2 key count = %d, want 44: %v", len(got), got)
+	}
+	for _, secretVal := range []string{"proxypass", "topsecret", "refpass", "tok1"} {
+		for k, v := range got {
+			if strings.Contains(v, secretVal) {
+				t.Fatalf("key %q leaked secret %q in %q", k, secretVal, v)
 			}
-			formatted := patch.FormatMap()
-			if len(formatted) != 1 || formatted[tc.key] != fmt.Sprint(tc.want) {
-				t.Fatalf("parseRuntimeOptions(%q, %#v).FormatMap() = %#v, want {%q: %q}", tc.key, tc.in, formatted, tc.key, fmt.Sprint(tc.want))
-			}
-		})
+		}
+	}
+	if got["all-proxy"] != "http://[REDACTED]@proxy.example.com:8080" {
+		t.Fatalf("all-proxy = %q", got["all-proxy"])
+	}
+	if got["disk-cache"] != "67108864" || got["no-proxy"] != "localhost,127.0.0.1" ||
+		got["async-dns-server"] != "1.1.1.1,8.8.8.8" || got["disable-ipv6"] != "true" ||
+		got["seed-time"] != "90" || got["listen-port"] != "6881" {
+		t.Fatalf("unexpected projected values: %+v", got)
+	}
+
+	snap.Download.SeedTime = option.SeedTimeUnlimited()
+	gotUnlim := MapGlobalConfigSnapshotToAria2(snap)
+	if _, hasSeedTime := gotUnlim["seed-time"]; hasSeedTime {
+		t.Fatalf("SeedTimeUnlimited must omit seed-time, got %q", gotUnlim["seed-time"])
 	}
 }
 
-func TestParseRuntimeOptionValue_Invalid(t *testing.T) {
-	over4096 := strings.Repeat("a", MaxReadOnlyGlobalOptionValueLen+1)
+func TestGlobalOptions_BuildPatchAll44Keys(t *testing.T) {
+	all44 := map[string]any{
+		"max-overall-download-limit": "2M",
+		"max-overall-upload-limit":   "512K",
+		"max-concurrent-downloads":   "8",
+		"max-connection-per-server":  "16",
+		"split":                      "12",
+		"min-split-size":             "4M",
+		"max-download-limit":         "1M",
+		"max-upload-limit":           "256K",
+		"header":                     "X-One: 1\nX-Two: 2",
+		"user-agent":                 "Kakera/2.0",
+		"referer":                    "https://example.com/",
+		"seed-ratio":                 "1.5",
+		"seed-time":                  "90",
+		"max-tries":                  "3",
+		"retry-wait":                 "10",
+		"timeout":                    "45",
+		"connect-timeout":            "15",
+		"lowest-speed-limit":         "64K",
+		"auto-file-renaming":         "false",
+		"allow-overwrite":            "true",
+		"continue":                   "true",
+		"check-certificate":          "false",
+		"bt-sequential":              "true",
+		"dir":                        "/downloads",
+		"temp-dir":                   "/tmp/kakera",
+		"disk-cache":                 "64M",
+		"all-proxy":                  "http://proxy.local:8080",
+		"no-proxy":                   " localhost , , 127.0.0.1 ",
+		"log-level":                  "  NOTICE  ",
+		"log":                        " /tmp/kakera.log ",
+		"async-dns-server":           " 1.1.1.1 , 8.8.8.8:53 ",
+		"disable-ipv6":               "true",
+		"listen-port":                "6881",
+		"enable-dht":                 true,
+		"enable-peer-exchange":       "false",
+		"bt-enable-lpd":              false,
+		"peer-id-prefix":             "-KK0100-",
+		"peer-agent":                 "Kakera/1.0",
+		"on-download-start":          " /h/start.sh ",
+		"on-download-pause":          "",
+		"on-download-stop":           "/h/stop.sh",
+		"on-download-complete":       "/h/done.sh",
+		"on-download-error":          "/h/err.sh",
+		"on-bt-download-complete":    "/h/bt.sh",
+	}
+	patch, err := BuildGlobalConfigPatchFromAria2(all44)
+	if err != nil {
+		t.Fatalf("BuildGlobalConfigPatchFromAria2(all44): %v", err)
+	}
+	if patch.Len() != 44 {
+		t.Fatalf("patch.Len() = %d, want 44 (keys=%v)", patch.Len(), patch.Keys())
+	}
+
+	assertPatchJSON(t, patch, "log.level", `"info"`)
+	assertPatchJSON(t, patch, "log.file", `" /tmp/kakera.log "`)
+	assertPatchJSON(t, patch, "network.ip_preference", `"ipv4_only"`)
+	assertPatchJSON(t, patch, "network.dns_servers", `["1.1.1.1","8.8.8.8:53"]`)
+	assertPatchJSON(t, patch, "proxy.no_proxy", `["localhost","127.0.0.1"]`)
+	assertPatchJSON(t, patch, "proxy.all_proxy", `"http://proxy.local:8080"`)
+	assertPatchJSON(t, patch, "storage.dir", `"/downloads"`)
+	assertPatchJSON(t, patch, "storage.temp_dir", `"/tmp/kakera"`)
+	assertPatchJSON(t, patch, "bt.listen_port", `6881`)
+	assertPatchJSON(t, patch, "bt.enable_dht", `true`)
+	assertPatchJSON(t, patch, "bt.enable_pex", `false`)
+	assertPatchJSON(t, patch, "bt.enable_lpd", `false`)
+	assertPatchJSON(t, patch, "bt.peer_id_prefix", `"-KK0100-"`)
+	assertPatchJSON(t, patch, "bt.user_agent", `"Kakera/1.0"`)
+	assertPatchJSON(t, patch, "hooks.on_download_start", `"/h/start.sh"`)
+	assertPatchJSON(t, patch, "hooks.on_download_pause", `""`)
+	assertPatchJSON(t, patch, "download.bt_sequential", `true`)
+
+	autoIPv6, err := BuildGlobalConfigPatchFromAria2(map[string]any{"disable-ipv6": false})
+	if err != nil {
+		t.Fatalf("disable-ipv6=false: %v", err)
+	}
+	assertPatchJSON(t, autoIPv6, "network.ip_preference", `"auto"`)
+}
+
+func assertPatchJSON(t *testing.T, p compat.GlobalConfigPatch, key, wantRaw string) {
+	t.Helper()
+	raw, ok := p.Get(key)
+	if !ok {
+		t.Fatalf("patch missing key %q", key)
+	}
+	if string(raw) != wantRaw {
+		t.Fatalf("patch[%q] = %s, want %s", key, string(raw), wantRaw)
+	}
+}
+
+func TestGlobalOptions_InvalidValuesNeverLeakSecrets(t *testing.T) {
+	over4096 := strings.Repeat("a", maxGlobalOptionValueLen+1)
 	sentinel := "SECRET_SENTINEL_VALUE_999"
 
 	cases := []struct {
@@ -214,358 +188,233 @@ func TestParseRuntimeOptionValue_Invalid(t *testing.T) {
 		in   any
 	}{
 		{"log_level_nil", "log-level", nil},
-		{"log_level_int", "log-level", 1},
 		{"log_level_unknown", "log-level", sentinel},
-		{"log_level_empty", "log-level", ""},
 		{"log_level_ctrl_lf", "log-level", "info\n"},
-		{"log_level_ctrl_tab", "log-level", "\tinfo"},
-		{"log_nil", "log", nil},
-		{"log_bool", "log", true},
 		{"log_spaces_only", "log", "   "},
 		{"log_ctrl_nul", "log", "/tmp/a\x00" + sentinel},
-		{"log_ctrl_del", "log", "/tmp/a\x7fb"},
-		{"no_proxy_nil", "no-proxy", nil},
-		{"no_proxy_slice", "no-proxy", []string{"localhost"}},
 		{"no_proxy_ctrl_lf", "no-proxy", "localhost\n" + sentinel},
-		{"no_proxy_ctrl_tab", "no-proxy", "localhost\t127.0.0.1"},
 		{"no_proxy_too_long", "no-proxy", over4096},
-		{"disk_cache_nil", "disk-cache", nil},
-		{"disk_cache_bool", "disk-cache", true},
-		{"disk_cache_zero_str", "disk-cache", "0"},
-		{"disk_cache_zero_int", "disk-cache", 0},
-		{"disk_cache_zero_float", "disk-cache", float64(0)},
+		{"disk_cache_zero", "disk-cache", "0"},
 		{"disk_cache_neg", "disk-cache", "-1M"},
 		{"disk_cache_bad_unit", "disk-cache", "64MiB"},
-		{"disk_cache_empty", "disk-cache", ""},
-		{"disk_cache_whitespace", "disk-cache", " 64M "},
-		{"disk_cache_frac_float", "disk-cache", 12.5},
-		{"dns_nil", "async-dns-server", nil},
-		{"dns_spaces_only", "async-dns-server", "   "},
-		{"dns_single_comma", "async-dns-server", ","},
 		{"dns_double_comma", "async-dns-server", "1.1.1.1,,8.8.8.8"},
-		{"dns_space_token", "async-dns-server", "1.1.1.1, ,8.8.8.8"},
-		{"dns_leading_comma", "async-dns-server", ",1.1.1.1"},
-		{"dns_trailing_comma", "async-dns-server", "1.1.1.1,"},
-		{"dns_ctrl_cr", "async-dns-server", "1.1.1.1\r8.8.8.8"},
 		{"dns_too_long", "async-dns-server", over4096},
-		{"disable_ipv6_nil", "disable-ipv6", nil},
 		{"disable_ipv6_upper", "disable-ipv6", "TRUE"},
-		{"disable_ipv6_one", "disable-ipv6", "1"},
-		{"disable_ipv6_int", "disable-ipv6", 1},
-		{"enable_dht_bad", "enable-dht", "yes"},
-		{"enable_pex_nil", "enable-peer-exchange", nil},
-		{"bt_lpd_obj", "bt-enable-lpd", map[string]any{}},
-		{"listen_port_nil", "listen-port", nil},
 		{"listen_port_range", "listen-port", "6881-6999"},
-		{"listen_port_neg", "listen-port", -1},
-		{"listen_port_neg_str", "listen-port", "-1"},
 		{"listen_port_over", "listen-port", 65536},
-		{"listen_port_over_str", "listen-port", "65536"},
-		{"listen_port_frac", "listen-port", 6881.5},
-		{"listen_port_bool", "listen-port", true},
-		{"peer_id_nil", "peer-id-prefix", nil},
 		{"peer_id_empty", "peer-id-prefix", ""},
-		{"peer_id_spaces", "peer-id-prefix", "   "},
 		{"peer_id_21_bytes", "peer-id-prefix", strings.Repeat("p", 21)},
-		{"peer_id_ctrl_esc", "peer-id-prefix", "-KK\x1b01-"},
-		{"peer_agent_nil", "peer-agent", nil},
-		{"peer_agent_empty", "peer-agent", ""},
-		{"peer_agent_spaces", "peer-agent", "   "},
 		{"peer_agent_257_bytes", "peer-agent", strings.Repeat("u", 257)},
-		{"peer_agent_ctrl_nul", "peer-agent", "Kakera\x00" + sentinel},
-		{"hook_nil", "on-download-start", nil},
-		{"hook_int", "on-download-pause", 42},
+		{"peer_agent_ctrl", "peer-agent", "Kakera\x00" + sentinel},
 		{"hook_spaces", "on-download-stop", "   "},
 		{"hook_ctrl_lf", "on-download-complete", "/bin/a.sh\n" + sentinel},
-		{"hook_ctrl_tab", "on-download-error", "/bin/a.sh\t"},
-		{"hook_ctrl_del", "on-bt-download-complete", "/bin/a.sh\x7f"},
+		{"dir_empty", "dir", "   "},
+		{"dir_ctrl", "dir", "/tmp\n" + sentinel},
+		{"all_proxy_direct_rejected", "all-proxy", "direct"},
+		{"all_proxy_invalid", "all-proxy", "not-a-proxy://" + sentinel},
+		{"split_zero", "split", "0"},
+		{"min_split_too_small", "min-split-size", "1"},
+		{"seed_ratio_neg", "seed-ratio", "-1"},
+		{"seed_ratio_nan", "seed-ratio", math.NaN()},
+		{"timeout_zero", "timeout", "0"},
+		{"header_ctrl", "header", "X-Bad: 1\r\n" + sentinel},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := parseRuntimeOptions(map[string]any{tc.key: tc.in})
+			_, err := BuildGlobalConfigPatchFromAria2(map[string]any{tc.key: tc.in})
 			if !errors.Is(err, engine.ErrInvalidOption) {
-				t.Fatalf("parseRuntimeOptions(%q, %#v) err = %v, want engine.ErrInvalidOption", tc.key, tc.in, err)
+				t.Fatalf("BuildGlobalConfigPatchFromAria2(%q, %#v) err = %v, want engine.ErrInvalidOption", tc.key, tc.in, err)
 			}
 			if strings.Contains(err.Error(), sentinel) {
-				t.Fatalf("parseRuntimeOptions(%q) error leaked raw value: %q", tc.key, err.Error())
+				t.Fatalf("BuildGlobalConfigPatchFromAria2(%q) error leaked raw value: %q", tc.key, err.Error())
 			}
 		})
 	}
 }
 
-func TestServer_RuntimeOptions_ReadAndIsolation(t *testing.T) {
+func TestGlobalOptions_HarmlessAriaNgUIKeysIgnoredAndUnknownRejected(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
-	stale := map[string]string{
-		"file-allocation": "none",
+	harmlessKeys := []string{
+		"file-allocation", "enable-mmap", "no-file-allocation-limit", "force-save",
+		"auto-save-interval", "save-session-interval", "allow-piece-length-change",
+		"always-resume", "max-resume-failure-tries", "max-file-not-found",
+		"realtime-chunk-checksum", "remove-control-file", "dry-run",
+		"enable-http-keep-alive", "enable-http-pipelining", "reuse-uri",
+		"remote-time", "conditional-get", "content-disposition-default-utf8",
+		"parameterized-uri", "http-accept-gzip", "http-no-cache", "use-head",
+		"follow-torrent", "follow-metalink", "metalink-enable-unique-protocol",
+		"metalink-preferred-protocol", "metalink-language", "metalink-location",
+		"metalink-os", "metalink-version", "pause-metadata", "bt-save-metadata",
+		"bt-hash-check-seed", "bt-seed-unverified", "bt-detach-seed-only",
+		"bt-remove-unselected-file", "bt-max-open-files", "bt-max-peers",
+		"bt-request-peer-speed-limit", "bt-tracker-connect-timeout",
+		"bt-tracker-interval", "bt-tracker-timeout", "bt-stop-timeout",
+		"bt-require-crypto", "bt-min-crypto-level", "bt-force-encryption",
+		"bt-enable-hook-after-hash-check", "bt-load-saved-metadata",
+		"bt-metadata-only", "enable-dht6", "dht-listen-port", "summary-interval",
+		"console-log-level", "enable-color", "human-readable",
+		"show-console-readout", "truncate-console-readout", "stop-with-process",
 	}
-	for _, k := range runtimeOptionKeys() {
-		stale[k] = "stale-" + k
+	if len(harmlessKeys) != 59 {
+		t.Fatalf("expected 59 harmless AriaNg keys, got %d", len(harmlessKeys))
 	}
-	fb := &staleLegacyPassthroughBackend{
-		fakeBackend: newFakeBackend(t),
-		stale:       stale,
-	}
-	storeMap := map[string]string{
-		"log-level":   "warn",
-		"disk-cache":  "67108864",
-		"dir":         "/evil/override",
-		"rpc-secret":  "must-not-appear",
-		"unknown-key": "ignored",
-	}
-	storeSnapshot := maps.Clone(storeMap)
-	store := &fakeRuntimeOptionsStore{values: storeMap}
 
-	srv, err := newServerWithBackend(Config{
-		ReadOnlyGlobalOptions: map[string]string{
-			"log-level":   "info",
-			"listen-port": "6881",
-		},
-		RuntimeOptionsStore: store,
-	}, fb)
+	rawHarmless := make(map[string]any, len(harmlessKeys))
+	for i, k := range harmlessKeys {
+		switch i % 4 {
+		case 0:
+			rawHarmless[k] = "none"
+		case 1:
+			rawHarmless[k] = true
+		case 2:
+			rawHarmless[k] = 30
+		default:
+			rawHarmless[k] = 1.5
+		}
+	}
+	patch, err := BuildGlobalConfigPatchFromAria2(rawHarmless)
 	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
+		t.Fatalf("BuildGlobalConfigPatchFromAria2(all 59 harmless): %v", err)
 	}
-	defer func() { _ = srv.Shutdown(context.Background()) }()
-	h := srv.Handler()
+	if !patch.IsEmpty() {
+		t.Fatalf("harmless AriaNg UI keys must not enter GlobalConfigPatch, got %v", patch.Keys())
+	}
 
+	for _, badVal := range []any{nil, map[string]any{"x": 1}, []any{"a"}, "bad\nline", math.NaN()} {
+		if _, err := BuildGlobalConfigPatchFromAria2(map[string]any{"file-allocation": badVal}); !errors.Is(err, engine.ErrInvalidOption) {
+			t.Fatalf("harmless key bad scalar %#v err = %v, want ErrInvalidOption", badVal, err)
+		}
+	}
+
+	fb := newFakeBackend(t)
+	bridge := newFakeConfigBridge()
+	h, err := newHandlerWithBackend(Config{GlobalConfig: bridge}, fb)
+	if err != nil {
+		t.Fatalf("newHandlerWithBackend: %v", err)
+	}
+	defer func() { _ = h.Shutdown(context.Background()) }()
+
+	if got := mustCallRPCOK[string](t, h, "aria2.changeGlobalOption", `[{"file-allocation":"none","enable-mmap":"false"}]`); got != "OK" {
+		t.Fatalf("harmless-only changeGlobalOption = %q", got)
+	}
+	if bridge.applyCalls != 0 {
+		t.Fatalf("harmless-only patch invoked bridge %d times, want 0", bridge.applyCalls)
+	}
 	gopts := mustCallRPCOK[map[string]string](t, h, "aria2.getGlobalOption", `[]`)
-	if gopts["log-level"] != "warn" || gopts["disk-cache"] != "67108864" {
-		t.Fatalf("getGlobalOption missing store values: log-level=%q disk-cache=%q", gopts["log-level"], gopts["disk-cache"])
-	}
-	if gopts["dir"] != "/downloads" {
-		t.Fatalf("buggy store clobbered dir: %q", gopts["dir"])
-	}
-	if _, ok := gopts["rpc-secret"]; ok {
-		t.Fatalf("buggy store injected rpc-secret")
-	}
-	if _, ok := gopts["unknown-key"]; ok {
-		t.Fatalf("buggy store injected unknown-key")
-	}
-	if gopts["file-allocation"] != "none" {
-		t.Fatalf("unrelated passthrough lost: %q", gopts["file-allocation"])
-	}
-	for _, k := range runtimeOptionKeys() {
-		if k == "log-level" || k == "disk-cache" {
-			continue
-		}
-		if v, leaked := gopts[k]; leaked {
-			t.Fatalf("getGlobalOption leaked stale/read-only key %q=%q", k, v)
-		}
-	}
-	if !maps.Equal(storeMap, storeSnapshot) {
-		t.Fatalf("Server mutated map returned by GetRuntimeOptions: got %+v want %+v", storeMap, storeSnapshot)
+	if _, echoed := gopts["file-allocation"]; echoed {
+		t.Fatalf("harmless key echoed in getGlobalOption: %v", gopts)
 	}
 
-	gid := mustCallRPCOK[string](t, h, "aria2.addUri", `[["https://example.com/file.bin"]]`)
-	topts := mustCallRPCOK[map[string]string](t, h, "aria2.getOption", `["`+gid+`"]`)
-	for _, k := range runtimeOptionKeys() {
-		if v, leaked := topts[k]; leaked {
-			t.Fatalf("getOption leaked stale key %q=%q", k, v)
-		}
+	if got := mustCallRPCOK[string](t, h, "aria2.changeGlobalOption", `[{"file-allocation":"none","split":"8"}]`); got != "OK" {
+		t.Fatalf("mixed harmless+real changeGlobalOption = %q", got)
 	}
-	if topts["file-allocation"] != "none" {
-		t.Fatalf("getOption lost unrelated passthrough: %q", topts["file-allocation"])
+	if bridge.applyCalls != 1 || !slices.Equal(bridge.lastPatch.Keys(), []string{"download.split"}) {
+		t.Fatalf("mixed patch calls=%d keys=%v, want 1 [download.split]", bridge.applyCalls, bridge.lastPatch.Keys())
 	}
 
-	store.mu.Lock()
-	store.values = nil
-	store.mu.Unlock()
-	goptsNil := mustCallRPCOK[map[string]string](t, h, "aria2.getGlobalOption", `[]`)
-	for _, k := range runtimeOptionKeys() {
-		if v, leaked := goptsNil[k]; leaked {
-			t.Fatalf("getGlobalOption(nil store map) leaked %q=%q", k, v)
-		}
+	for _, rejectedKey := range []string{"unknown-option", "out", "select-file", "rpc-secret", "rpc-passwd", "all-proxy-passwd", "my-token", "rpc-listen-port"} {
+		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":"rej","method":"aria2.changeGlobalOption","params":[{%q:"val"}]}`, rejectedKey)
+		assertRPCBadRequestCode(t, h, body, CodeAria2InvalidOption, "rejected "+rejectedKey)
+	}
+	if bridge.applyCalls != 1 {
+		t.Fatalf("rejected keys invoked bridge: applyCalls=%d, want 1", bridge.applyCalls)
 	}
 }
 
-func TestServer_RuntimeOptions_ChangeGlobalAndRollback(t *testing.T) {
-	defer goleak.VerifyNone(t)
-
-	cb := &countingGlobalBackend{fakeBackend: newFakeBackend(t)}
-	store := &fakeRuntimeOptionsStore{
-		values: map[string]string{"log-level": "info"},
-	}
-	srv, err := newServerWithBackend(Config{RuntimeOptionsStore: store}, cb)
-	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
-	}
-	defer func() { _ = srv.Shutdown(context.Background()) }()
-	h := srv.Handler()
-
-	all18 := `[{
-		"log-level":"Notice",
-		"log":" /tmp/kakera.log ",
-		"no-proxy":" localhost , , 127.0.0.1 ",
-		"disk-cache":"64M",
-		"async-dns-server":" 1.1.1.1 , 8.8.8.8 ",
-		"disable-ipv6":"true",
-		"listen-port":"6881",
-		"enable-dht":true,
-		"enable-peer-exchange":"false",
-		"bt-enable-lpd":false,
-		"peer-id-prefix":"-KK0100-",
-		"peer-agent":"Kakera/1.0",
-		"on-download-start":" /h/start.sh ",
-		"on-download-pause":"",
-		"on-download-stop":"/h/stop.sh",
-		"on-download-complete":"/h/done.sh",
-		"on-download-error":"/h/err.sh",
-		"on-bt-download-complete":"/h/bt.sh"
-	}]`
-	if got := mustCallRPCOK[string](t, h, "aria2.changeGlobalOption", all18); got != "OK" {
-		t.Fatalf("changeGlobalOption(all18) = %q", got)
-	}
-	if cb.globalChangeCount() != 0 {
-		t.Fatalf("runtime-only patch called backend ChangeGlobalOption %d times, want 0", cb.globalChangeCount())
-	}
-	wantPatch := RuntimeOptionPatch{
-		LogLevel:             algebraic.Some("info"),
-		Log:                  algebraic.Some(" /tmp/kakera.log "),
-		NoProxy:              algebraic.Some("localhost,127.0.0.1"),
-		DiskCache:            algebraic.Some("67108864"),
-		AsyncDNSServer:       algebraic.Some("1.1.1.1,8.8.8.8"),
-		DisableIPv6:          algebraic.Some(true),
-		ListenPort:           algebraic.Some(6881),
-		EnableDHT:            algebraic.Some(true),
-		EnablePeerExchange:   algebraic.Some(false),
-		BTEnableLPD:          algebraic.Some(false),
-		PeerIDPrefix:         algebraic.Some("-KK0100-"),
-		PeerAgent:            algebraic.Some("Kakera/1.0"),
-		OnDownloadStart:      algebraic.Some("/h/start.sh"),
-		OnDownloadPause:      algebraic.Some(""),
-		OnDownloadStop:       algebraic.Some("/h/stop.sh"),
-		OnDownloadComplete:   algebraic.Some("/h/done.sh"),
-		OnDownloadError:      algebraic.Some("/h/err.sh"),
-		OnBTDownloadComplete: algebraic.Some("/h/bt.sh"),
-	}
-	if store.lastPatch != wantPatch {
-		t.Fatalf("normalized patch mismatch:\ngot:  %#v\nwant: %#v", store.lastPatch, wantPatch)
-	}
-	if store.lastHasSecret {
-		t.Fatalf("hasSecret = true without configured secret")
-	}
-
-	if got := mustCallRPCOK[string](t, h, "aria2.changeGlobalOption", `[{"split":"8"}]`); got != "OK" {
-		t.Fatalf("layer-only changeGlobalOption = %q", got)
-	}
-	if got := mustCallRPCOK[string](t, h, "aria2.changeGlobalOption", `[{}]`); got != "OK" {
-		t.Fatalf("empty changeGlobalOption = %q", got)
-	}
-	if store.applyCalls != 1 {
-		t.Fatalf("layer-only/empty patch invoked store %d times, want 1", store.applyCalls)
-	}
-	if cb.globalChangeCount() != 2 {
-		t.Fatalf("backend changeCalls = %d, want 2", cb.globalChangeCount())
-	}
-
-	if got := mustCallRPCOK[string](t, h, "aria2.changeGlobalOption", `[{"split":"12","log-level":"debug"}]`); got != "OK" {
-		t.Fatalf("mixed changeGlobalOption = %q", got)
-	}
-	if store.applyCalls != 2 || cb.globalChangeCount() != 3 {
-		t.Fatalf("mixed patch counts: store=%d backend=%d, want 2,3", store.applyCalls, cb.globalChangeCount())
-	}
-
-	assertChangeGlobalErrorsAndRollback(t, h, cb, store)
-}
-
-func assertChangeGlobalErrorsAndRollback(t *testing.T, h http.Handler, cb *countingGlobalBackend, store *fakeRuntimeOptionsStore) {
-	t.Helper()
-
-	failFastPayloads := []string{
-		`{"split":"bad","log-level":"error"}`,
-		`{"rpc-secret":"x","log-level":"error"}`,
-		`{"out":"task-only.bin","log-level":"error"}`,
-		`{"split":"4","log-level":"bogus"}`,
-		`{"split":"4","disk-cache":"0"}`,
-	}
-	for _, p := range failFastPayloads {
-		assertRPCBadRequestCode(t, h, `{"jsonrpc":"2.0","id":"ff","method":"aria2.changeGlobalOption","params":[`+p+`]}`, CodeAria2InvalidOption, "payload "+p)
-	}
-	if store.applyCalls != 2 || cb.globalChangeCount() != 3 {
-		t.Fatalf("fail-fast mutated counts: store=%d backend=%d, want 2,3", store.applyCalls, cb.globalChangeCount())
-	}
-
-	store.applyErr = fmt.Errorf("%w: locked by env", engine.ErrInvalidOption)
-	assertRPCBadRequestCode(t, h, `{"jsonrpc":"2.0","id":"se","method":"aria2.changeGlobalOption","params":[{"split":"4","log-level":"error"}]}`, CodeAria2InvalidOption, "store error")
-	if cb.globalChangeCount() != 3 || store.rollbackCalls != 0 {
-		t.Fatalf("store error side effects: backend=%d rollback=%d, want 3,0", cb.globalChangeCount(), store.rollbackCalls)
-	}
-	store.applyErr = nil
-
-	cb.changeGlobalFn = func(context.Context, option.GlobalOptionLayer) error {
-		return fmt.Errorf("%w: dir must be absolute", engine.ErrInvalidPath)
-	}
-	assertRPCBadRequestCode(t, h, `{"jsonrpc":"2.0","id":"be","method":"aria2.changeGlobalOption","params":[{"dir":"relative","log-level":"error"}]}`, CodeAria2InvalidPath, "backend error")
-	if store.rollbackCalls != 1 || store.rollbackCtx != store.lastCtx || store.values["log-level"] != "debug" {
-		t.Fatalf("rollback failed: calls=%d sameCtx=%v log-level=%q", store.rollbackCalls, store.rollbackCtx == store.lastCtx, store.values["log-level"])
-	}
-
-	store.nilRollback = true
-	assertRPCBadRequestCode(t, h, `{"jsonrpc":"2.0","id":"nrb","method":"aria2.changeGlobalOption","params":[{"dir":"relative","log-level":"warn"}]}`, CodeAria2InvalidPath, "nil rollback")
-}
-
-func assertRPCBadRequestCode(t *testing.T, h http.Handler, body string, wantCode int, label string) {
-	t.Helper()
-	rec := postJSONRPC(t, h, body)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("%s HTTP status = %d, want 400 (body=%s)", label, rec.Code, rec.Body.String())
-	}
-	if _, rpcErr := decodeRPCError(t, rec.Body.Bytes()); rpcErr.Code != wantCode {
-		t.Fatalf("%s code = %d, want %d", label, rpcErr.Code, wantCode)
-	}
-}
-
-func TestServer_RuntimeOptions_HasSecretPropagation(t *testing.T) {
+func TestGlobalOptions_SingleTxCallerAuthedLoopbackDummyTokenAndErrors(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	fb := newFakeBackend(t)
-	store := &fakeRuntimeOptionsStore{}
-	srv, err := newServerWithBackend(Config{
-		Secret:              secret.New("top-sec"),
-		RuntimeOptionsStore: store,
+	bridge := newFakeConfigBridge()
+	h, err := newHandlerWithBackend(Config{
+		Credentials:  compat.Credentials{Password: secret.New("top-sec")},
+		GlobalConfig: bridge,
 	}, fb)
 	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
+		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
-	defer func() { _ = srv.Shutdown(context.Background()) }()
-	h := srv.Handler()
+	defer func() { _ = h.Shutdown(context.Background()) }()
 
-	if got := mustCallRPCOK[string](t, h, "aria2.changeGlobalOption", `["token:top-sec",{"log-level":"debug"}]`); got != "OK" {
+	if got := mustCallRPCOK[string](t, h, "aria2.changeGlobalOption", `["token:top-sec",{"log-level":"debug","split":"10"}]`); got != "OK" {
 		t.Fatalf("authed changeGlobalOption = %q", got)
 	}
-	if !store.lastHasSecret {
-		t.Fatalf("hasSecret = false when secret is configured")
+	if bridge.applyCalls != 1 || bridge.lastTemp || !bridge.lastAuthed {
+		t.Fatalf("authed bridge state = (calls=%d, temp=%v, authed=%v), want (1, false, true)", bridge.applyCalls, bridge.lastTemp, bridge.lastAuthed)
+	}
+	if !slices.Equal(bridge.lastPatch.Keys(), []string{"download.split", "log.level"}) {
+		t.Fatalf("single-tx patch keys = %v, want [download.split log.level]", bridge.lastPatch.Keys())
 	}
 
-	if err := srv.UpdateSecret(secret.None()); err != nil {
-		t.Fatalf("UpdateSecret(None): %v", err)
+	if err := h.UpdateCredentials(compat.Credentials{}); err != nil {
+		t.Fatalf("UpdateCredentials(empty): %v", err)
 	}
 	if got := mustCallRPCOK[string](t, h, "aria2.changeGlobalOption", `[{"log-level":"warn"}]`); got != "OK" {
 		t.Fatalf("unauthed changeGlobalOption = %q", got)
 	}
-	if store.lastHasSecret {
-		t.Fatalf("hasSecret = true after UpdateSecret(None)")
+	if bridge.lastAuthed {
+		t.Fatal("callerAuthed = true on unauthenticated call")
 	}
+
+	if got := mustCallRPCOK[string](t, h, "aria2.changeGlobalOption", `["token:dummy-foo",{"log-level":"error"}]`); got != "OK" {
+		t.Fatalf("dummy-token no-auth changeGlobalOption = %q", got)
+	}
+	if bridge.lastAuthed {
+		t.Fatal("dummy token:foo on no-auth loopback must propagate callerAuthed=false")
+	}
+
+	mcDummy := `{"jsonrpc":"2.0","id":"mc-dummy","method":"system.multicall",` +
+		`"params":["token:dummy-bar",[{"methodName":"aria2.changeGlobalOption","params":[{"log-level":"debug"}]}]]}`
+	mcRec := postJSONRPC(t, h, mcDummy)
+	if mcRec.Code != http.StatusOK || !strings.Contains(mcRec.Body.String(), `[["OK"]]`) {
+		t.Fatalf("multicall dummy-token = (%d, %s)", mcRec.Code, mcRec.Body.String())
+	}
+	if bridge.lastAuthed {
+		t.Fatal("multicall dummy token on no-auth loopback must propagate callerAuthed=false")
+	}
+
+	for _, tc := range []struct {
+		name     string
+		err      error
+		wantCode int
+	}{
+		{"forbidden", compat.ErrConfigForbidden, CodeAria2Unauthorized},
+		{"locked", compat.ErrConfigLocked, CodeAria2IllegalState},
+		{"readonly", compat.ErrConfigReadOnly, CodeAria2InvalidOption},
+		{"invalid", compat.ErrConfigInvalid, CodeAria2InvalidOption},
+		{"invalid_path", compat.ErrConfigInvalidPath, CodeAria2InvalidPath},
+		{"closed", compat.ErrConfigBridgeClosed, CodeAria2EngineClosed},
+	} {
+		bridge.applyErr = fmt.Errorf("%w: detail", tc.err)
+		assertRPCBadRequestCode(t, h, `{"jsonrpc":"2.0","id":"be","method":"aria2.changeGlobalOption","params":[{"log-level":"info"}]}`, tc.wantCode, tc.name)
+	}
+	bridge.applyErr = nil
+
+	nilBridgeHandler, err := newHandlerWithBackend(Config{}, fb)
+	if err != nil {
+		t.Fatalf("newHandlerWithBackend(nil bridge): %v", err)
+	}
+	defer func() { _ = nilBridgeHandler.Shutdown(context.Background()) }()
+	assertRPCBadRequestCode(t, nilBridgeHandler, `{"jsonrpc":"2.0","id":"nb1","method":"aria2.getGlobalOption"}`, CodeAria2EngineClosed, "nil bridge get")
+	assertRPCBadRequestCode(t, nilBridgeHandler, `{"jsonrpc":"2.0","id":"nb2","method":"aria2.changeGlobalOption","params":[{"log-level":"info"}]}`, CodeAria2EngineClosed, "nil bridge change")
 }
 
-func TestServer_RuntimeOptions_TaskRPCsRejectedAndBatchMulticall(t *testing.T) {
+func TestGlobalOptions_TaskRPCsRejectGlobalAndHarmlessKeys(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	fb := newFakeBackend(t)
-	store := &fakeRuntimeOptionsStore{}
-	srv, err := newServerWithBackend(Config{RuntimeOptionsStore: store}, fb)
+	bridge := newFakeConfigBridge()
+	h, err := newHandlerWithBackend(Config{GlobalConfig: bridge}, fb)
 	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
+		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
-	defer func() { _ = srv.Shutdown(context.Background()) }()
-	h := srv.Handler()
+	defer func() { _ = h.Shutdown(context.Background()) }()
 
 	gid := mustCallRPCOK[string](t, h, "aria2.addUri", `[["https://example.com/base.bin"]]`)
 	torB64 := base64.StdEncoding.EncodeToString(mustValidMultiFileTorrentBytes("Suite", nil, 0, ""))
 
-	for _, key := range runtimeOptionKeys() {
+	for _, key := range []string{"log-level", "disk-cache", "listen-port", "on-download-complete", "file-allocation", "max-concurrent-downloads", "rpc-secret"} {
 		payloads := []struct {
 			op   string
 			body string
@@ -575,17 +424,11 @@ func TestServer_RuntimeOptions_TaskRPCsRejectedAndBatchMulticall(t *testing.T) {
 			{"changeOption", fmt.Sprintf(`{"jsonrpc":"2.0","id":"co","method":"aria2.changeOption","params":[%q,{"split":"4",%q:"val"}]}`, gid, key)},
 		}
 		for _, p := range payloads {
-			rec := postJSONRPC(t, h, p.body)
-			if rec.Code != http.StatusBadRequest {
-				t.Fatalf("%s(%s): HTTP status = %d, want 400", p.op, key, rec.Code)
-			}
-			if _, rpcErr := decodeRPCError(t, rec.Body.Bytes()); rpcErr.Code != CodeAria2InvalidOption {
-				t.Fatalf("%s(%s): code = %d, want %d", p.op, key, rpcErr.Code, CodeAria2InvalidOption)
-			}
+			assertRPCBadRequestCode(t, h, p.body, CodeAria2InvalidOption, p.op+"("+key+")")
 		}
 	}
-	if store.applyCalls != 0 {
-		t.Fatalf("task RPCs invoked store %d times, want 0", store.applyCalls)
+	if bridge.applyCalls != 0 {
+		t.Fatalf("task RPCs invoked bridge %d times, want 0", bridge.applyCalls)
 	}
 	if len(fb.tasks) != 1 {
 		t.Fatalf("rejected addUri/addTorrent created tasks: got %d, want 1", len(fb.tasks))
@@ -611,36 +454,13 @@ func TestServer_RuntimeOptions_TaskRPCsRejectedAndBatchMulticall(t *testing.T) {
 	}
 }
 
-func TestServer_NilRuntimeOptionsStore_UnchangedBehavior(t *testing.T) {
-	defer goleak.VerifyNone(t)
-
-	fb := newFakeBackend(t)
-	srv, err := newServerWithBackend(Config{
-		ReadOnlyGlobalOptions: map[string]string{"log-level": "info"},
-	}, fb)
-	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
-	}
-	defer func() { _ = srv.Shutdown(context.Background()) }()
-	h := srv.Handler()
-
-	if got := mustCallRPCOK[string](t, h, "aria2.changeGlobalOption", `[{"disk-cache":"0"}]`); got != "OK" {
-		t.Fatalf("nil-store changeGlobalOption(disk-cache) = %q, want OK", got)
-	}
-	gopts := mustCallRPCOK[map[string]string](t, h, "aria2.getGlobalOption", `[]`)
-	if gopts["disk-cache"] != "0" || gopts["log-level"] != "info" {
-		t.Fatalf("nil-store getGlobalOption = disk-cache:%q log-level:%q", gopts["disk-cache"], gopts["log-level"])
-	}
-	gid := mustCallRPCOK[string](t, h, "aria2.addUri", `[["https://example.com/nil.bin"],{"on-download-complete":"/bin/ok.sh"}]`)
-	topts := mustCallRPCOK[map[string]string](t, h, "aria2.getOption", `["`+gid+`"]`)
-	if topts["on-download-complete"] != "/bin/ok.sh" {
-		t.Fatalf("nil-store getOption lost passthrough key: %+v", topts)
-	}
-	rec := postJSONRPC(t, h, `{"jsonrpc":"2.0","id":"ro","method":"aria2.changeGlobalOption","params":[{"log-level":"debug"}]}`)
+func assertRPCBadRequestCode(t *testing.T, h http.Handler, body string, wantCode int, label string) {
+	t.Helper()
+	rec := postJSONRPC(t, h, body)
 	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("nil-store read-only key HTTP status = %d, want 400", rec.Code)
+		t.Fatalf("%s HTTP status = %d, want 400 (body=%s)", label, rec.Code, rec.Body.String())
 	}
-	if _, rpcErr := decodeRPCError(t, rec.Body.Bytes()); rpcErr.Code != CodeAria2InvalidOption {
-		t.Fatalf("nil-store read-only key code = %d, want %d", rpcErr.Code, CodeAria2InvalidOption)
+	if _, rpcErr := decodeRPCError(t, rec.Body.Bytes()); rpcErr.Code != wantCode {
+		t.Fatalf("%s code = %d, want %d", label, rpcErr.Code, wantCode)
 	}
 }

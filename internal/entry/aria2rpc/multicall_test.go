@@ -1,12 +1,10 @@
 package aria2rpc
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -16,6 +14,7 @@ import (
 	"github.com/wentf9/kakera/core/domain/secret"
 	"github.com/wentf9/kakera/core/domain/task"
 	"github.com/wentf9/kakera/core/engine"
+	"github.com/wentf9/kakera/internal/entry/compat"
 	"go.uber.org/goleak"
 )
 
@@ -44,11 +43,11 @@ func TestRPC_EnvelopeIDPreservationAndProtocolErrors(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	fb := newFakeBackend(t)
-	srv, err := newServerWithBackend(Config{BuildVersion: "1.37.0-test"}, fb)
+	h, err := newHandlerWithBackend(Config{BuildVersion: "1.37.0-test"}, fb)
 	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
+		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
-	defer func() { _ = srv.Shutdown(context.Background()) }()
+	defer func() { _ = h.Shutdown(context.Background()) }()
 
 	for _, tc := range []struct {
 		name   string
@@ -60,7 +59,7 @@ func TestRPC_EnvelopeIDPreservationAndProtocolErrors(t *testing.T) {
 		{"float_id", `3.5`, `3.5`},
 		{"null_id", `null`, `null`},
 	} {
-		rec := postJSONRPC(t, srv.Handler(), `{"jsonrpc":"2.0","id":`+tc.reqID+`,"method":"aria2.getVersion","params":[]}`)
+		rec := postJSONRPC(t, h, `{"jsonrpc":"2.0","id":`+tc.reqID+`,"method":"aria2.getVersion","params":[]}`)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s: status = %d, want 200", tc.name, rec.Code)
 		}
@@ -91,7 +90,7 @@ func TestRPC_EnvelopeIDPreservationAndProtocolErrors(t *testing.T) {
 		{"non_array_params", `{"jsonrpc":"2.0","id":"1","method":"aria2.getVersion","params":{}}`, CodeInvalidParams},
 		{"unknown_method", `{"jsonrpc":"2.0","id":"1","method":"foo.bar"}`, CodeMethodNotFound},
 	} {
-		rec := postJSONRPC(t, srv.Handler(), tc.body)
+		rec := postJSONRPC(t, h, tc.body)
 		_, rpcErr := decodeRPCError(t, rec.Body.Bytes())
 		if rpcErr.Code != tc.wantCode {
 			t.Errorf("%s: code = %d, want %d (msg=%q)", tc.name, rpcErr.Code, tc.wantCode, rpcErr.Message)
@@ -103,13 +102,13 @@ func TestRPC_BatchAndNotifications(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	fb := newFakeBackend(t)
-	srv, err := newServerWithBackend(Config{BuildVersion: "1.37.0-test"}, fb)
+	h, err := newHandlerWithBackend(Config{BuildVersion: "1.37.0-test"}, fb)
 	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
+		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
-	defer func() { _ = srv.Shutdown(context.Background()) }()
+	defer func() { _ = h.Shutdown(context.Background()) }()
 
-	notifRec := postJSONRPC(t, srv.Handler(), `{"jsonrpc":"2.0","method":"aria2.addUri","params":[["https://example.com/n.bin"]]}`)
+	notifRec := postJSONRPC(t, h, `{"jsonrpc":"2.0","method":"aria2.addUri","params":[["https://example.com/n.bin"]]}`)
 	if notifRec.Code != http.StatusNoContent || notifRec.Body.Len() != 0 {
 		t.Fatalf("notification response = (%d, %q), want (204, empty)", notifRec.Code, notifRec.Body.String())
 	}
@@ -123,7 +122,7 @@ func TestRPC_BatchAndNotifications(t *testing.T) {
 		{"jsonrpc":"2.0","id":2,"method":"aria2.unknownMethod"},
 		{"jsonrpc":"2.0","id":null,"method":"aria2.tellActive","params":[]}
 	]`
-	batchRec := postJSONRPC(t, srv.Handler(), batchBody)
+	batchRec := postJSONRPC(t, h, batchBody)
 	if batchRec.Code != http.StatusOK {
 		t.Fatalf("batch status = %d, want 200", batchRec.Code)
 	}
@@ -144,7 +143,7 @@ func TestRPC_BatchAndNotifications(t *testing.T) {
 		t.Fatalf("batch[2] expected id=null result=[], got %v", batchOut[2])
 	}
 
-	allNotif := postJSONRPC(t, srv.Handler(), `[
+	allNotif := postJSONRPC(t, h, `[
 		{"jsonrpc":"2.0","method":"aria2.getVersion"},
 		{"jsonrpc":"2.0","method":"aria2.getGlobalStat"}
 	]`)
@@ -157,24 +156,26 @@ func TestSystemMulticall_WrappingAndPartialErrorIsolation(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	fb := newFakeBackend(t)
-	gid := fb.seedTask(t, task.Task{
+	id := fb.seedTask(t, task.Task{
 		State: task.StateActive,
 		Name:  "demo.iso",
 		URIs:  []string{"https://example.com/demo.iso"},
 		Progress: task.TaskProgress{
 			TotalLength:     2 << 20,
 			CompletedLength: 1 << 20,
-			DownloadSpeed:   50000,
+		},
+		Metrics: task.TaskLiveMetrics{
+			DownloadSpeed: 50000,
 		},
 	})
-	srv, err := newServerWithBackend(Config{
-		Secret:       secret.New("s3cr3t-tok"),
+	h, err := newHandlerWithBackend(Config{
+		Credentials:  compat.Credentials{Password: secret.New("s3cr3t-tok")},
 		BuildVersion: "1.37.0-mc",
 	}, fb)
 	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
+		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
-	defer func() { _ = srv.Shutdown(context.Background()) }()
+	defer func() { _ = h.Shutdown(context.Background()) }()
 
 	mcReq := `{
 		"jsonrpc": "2.0",
@@ -182,15 +183,15 @@ func TestSystemMulticall_WrappingAndPartialErrorIsolation(t *testing.T) {
 		"method": "system.multicall",
 		"params": [[
 			{"methodName": "aria2.getVersion", "params": ["token:s3cr3t-tok"]},
-			{"methodName": "aria2.tellStatus", "params": ["token:WRONG-INNER-TOKEN", "` + gid.String() + `"]},
+			{"methodName": "aria2.tellStatus", "params": ["token:WRONG-INNER-TOKEN", "` + id.String() + `"]},
 			{"methodName": "aria2.tellStatus", "params": ["token:s3cr3t-tok", "ffffffffffffffff"]},
-			{"methodName": "aria2.tellStatus", "params": ["token:s3cr3t-tok", "` + gid.String() + `", ["gid", "status"]]},
+			{"methodName": "aria2.tellStatus", "params": ["token:s3cr3t-tok", "` + id.String() + `", ["gid", "status"]]},
 			{"methodName": "system.multicall", "params": [[]]},
 			{"methodName": "aria2.tellWaiting", "params": ["token:s3cr3t-tok", 0, 10]},
 			"not-an-object"
 		]]
 	}`
-	rec := postJSONRPC(t, srv.Handler(), mcReq)
+	rec := postJSONRPC(t, h, mcReq)
 	if strings.Contains(rec.Body.String(), "WRONG-INNER-TOKEN") || strings.Contains(rec.Body.String(), "s3cr3t-tok") {
 		t.Fatalf("multicall response leaked secret token: %s", rec.Body.String())
 	}
@@ -205,7 +206,7 @@ func TestSystemMulticall_WrappingAndPartialErrorIsolation(t *testing.T) {
 	assertMulticallVersionWrapped(t, mcResp.Result[0], "1.37.0-mc")
 	assertMulticallErrorCode(t, mcResp.Result[1], CodeAria2Unauthorized, "Unauthorized")
 	assertMulticallErrorCode(t, mcResp.Result[2], CodeAria2NotFound, "")
-	assertMulticallProjectedStatus(t, mcResp.Result[3], gid.String())
+	assertMulticallProjectedStatus(t, mcResp.Result[3], id.String())
 	assertMulticallErrorCode(t, mcResp.Result[4], CodeInvalidRequest, "")
 	if string(mcResp.Result[5]) != `[[]]` {
 		t.Fatalf("entry 5 expected [[]], got %s", string(mcResp.Result[5]))
@@ -217,14 +218,14 @@ func TestSystemMulticall_OuterTokenAuth(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	fb := newFakeBackend(t)
-	srv, err := newServerWithBackend(Config{
-		Secret:       secret.New("s3cr3t-tok"),
+	h, err := newHandlerWithBackend(Config{
+		Credentials:  compat.Credentials{Password: secret.New("s3cr3t-tok")},
 		BuildVersion: "1.37.0-mc",
 	}, fb)
 	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
+		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
-	defer func() { _ = srv.Shutdown(context.Background()) }()
+	defer func() { _ = h.Shutdown(context.Background()) }()
 
 	outerOKReq := `{
 		"jsonrpc": "2.0",
@@ -239,7 +240,7 @@ func TestSystemMulticall_OuterTokenAuth(t *testing.T) {
 			]
 		]
 	}`
-	outerOKRec := postJSONRPC(t, srv.Handler(), outerOKReq)
+	outerOKRec := postJSONRPC(t, h, outerOKReq)
 	if strings.Contains(outerOKRec.Body.String(), "bad-override") {
 		t.Fatalf("outer multicall echoed bad inner token: %s", outerOKRec.Body.String())
 	}
@@ -255,7 +256,7 @@ func TestSystemMulticall_OuterTokenAuth(t *testing.T) {
 	assertMulticallErrorCode(t, outerResp.Result[2], CodeAria2Unauthorized, "Unauthorized")
 
 	outerBadReq := `{"jsonrpc":"2.0","id":"mc-bad","method":"system.multicall","params":["token:WRONG-OUTER",[{"methodName":"aria2.getVersion","params":[]}]]}`
-	outerBadRec := postJSONRPC(t, srv.Handler(), outerBadReq)
+	outerBadRec := postJSONRPC(t, h, outerBadReq)
 	if strings.Contains(outerBadRec.Body.String(), "WRONG-OUTER") {
 		t.Fatalf("wrong outer token echoed in response: %s", outerBadRec.Body.String())
 	}
@@ -270,7 +271,7 @@ func TestSystemMulticall_OuterTokenAuth(t *testing.T) {
 		`{"jsonrpc":"2.0","id":"1","method":"system.multicall","params":["not-an-array"]}`,
 		`{"jsonrpc":"2.0","id":"1","method":"system.multicall","params":[1,2,3]}`,
 	} {
-		rec := postJSONRPC(t, srv.Handler(), body)
+		rec := postJSONRPC(t, h, body)
 		_, e := decodeRPCError(t, rec.Body.Bytes())
 		if e.Code != CodeInvalidParams {
 			t.Errorf("body %s: code = %d, want %d", body, e.Code, CodeInvalidParams)
@@ -282,13 +283,15 @@ func TestSystemListMethodsAndNotifications(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	fb := newFakeBackend(t)
-	srv, err := newServerWithBackend(Config{Secret: secret.New("tok")}, fb)
+	h, err := newHandlerWithBackend(Config{
+		Credentials: compat.Credentials{Password: secret.New("tok")},
+	}, fb)
 	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
+		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
-	defer func() { _ = srv.Shutdown(context.Background()) }()
+	defer func() { _ = h.Shutdown(context.Background()) }()
 
-	mRec := postJSONRPC(t, srv.Handler(), `{"jsonrpc":"2.0","id":"m","method":"system.listMethods"}`)
+	mRec := postJSONRPC(t, h, `{"jsonrpc":"2.0","id":"m","method":"system.listMethods"}`)
 	var mResp struct {
 		Result []string `json:"result"`
 	}
@@ -315,7 +318,7 @@ func TestSystemListMethodsAndNotifications(t *testing.T) {
 		t.Fatalf("system.listMethods =\n%v\nwant:\n%v", mResp.Result, wantMethods)
 	}
 
-	nRec := postJSONRPC(t, srv.Handler(), `{"jsonrpc":"2.0","id":"n","method":"system.listNotifications"}`)
+	nRec := postJSONRPC(t, h, `{"jsonrpc":"2.0","id":"n","method":"system.listNotifications"}`)
 	var nResp struct {
 		Result []string `json:"result"`
 	}
@@ -339,12 +342,12 @@ func TestSystemMulticall_V1MethodsAndAuth(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	fb := newFakeBackend(t)
-	gid := fb.seedTask(t, task.Task{
+	id := fb.seedTask(t, task.Task{
 		State: task.StateActive,
 		Name:  "multi.bin",
 		URIs:  []string{"https://mirror1.example.com/multi.bin"},
 	})
-	fb.peers[gid] = []engine.PeerInfo{{
+	fb.peers[id] = []engine.PeerInfo{{
 		PeerID:        "-KK0100-peer1",
 		IP:            "198.51.100.7",
 		Port:          6881,
@@ -355,26 +358,24 @@ func TestSystemMulticall_V1MethodsAndAuth(t *testing.T) {
 		DownloadSpeed: 1000,
 		UploadSpeed:   500,
 	}}
-	fb.servers[gid] = []engine.FileServers{{
-		Index: 1,
-		Servers: []engine.ServerInfo{{
-			URI:           "https://mirror1.example.com/multi.bin",
-			CurrentURI:    "https://cdn.example.com/multi.bin",
-			DownloadSpeed: 2048,
-		}},
+	fb.servers[id] = []engine.ServerInfo{{
+		URI:           "https://mirror1.example.com/multi.bin",
+		CurrentURI:    "https://cdn.example.com/multi.bin",
+		DownloadSpeed: 2048,
 	}}
 
 	shutdownCh := make(chan bool, 2)
-	srv, err := newServerWithBackend(Config{
-		Secret: secret.New("mc-v1-secret"),
+	h, err := newHandlerWithBackend(Config{
+		Credentials:   compat.Credentials{Password: secret.New("mc-v1-secret")},
+		AllowShutdown: true,
 		OnShutdown: func(force bool) {
 			shutdownCh <- force
 		},
 	}, fb)
 	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
+		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
-	defer func() { _ = srv.Shutdown(context.Background()) }()
+	defer func() { _ = h.Shutdown(context.Background()) }()
 
 	torrentB64 := base64.StdEncoding.EncodeToString(mustValidTorrentBytes("ubuntu.iso"))
 	mcReq := `{
@@ -385,9 +386,9 @@ func TestSystemMulticall_V1MethodsAndAuth(t *testing.T) {
 			"token:mc-v1-secret",
 			[
 				{"methodName": "aria2.addTorrent", "params": ["` + torrentB64 + `", ["https://webseed.example.com/u.iso"], {"check-certificate": "false"}, 0]},
-				{"methodName": "aria2.getPeers", "params": ["` + gid.String() + `"]},
-				{"methodName": "aria2.getServers", "params": ["` + gid.String() + `"]},
-				{"methodName": "aria2.changeUri", "params": ["` + gid.String() + `", 1, ["https://mirror1.example.com/multi.bin"], ["https://mirror2.example.com/multi.bin"], 0]},
+				{"methodName": "aria2.getPeers", "params": ["` + id.String() + `"]},
+				{"methodName": "aria2.getServers", "params": ["` + id.String() + `"]},
+				{"methodName": "aria2.changeUri", "params": ["` + id.String() + `", 1, ["https://mirror1.example.com/multi.bin"], ["https://mirror2.example.com/multi.bin"], 0]},
 				{"methodName": "aria2.pauseAll", "params": []},
 				{"methodName": "aria2.unpauseAll", "params": []},
 				{"methodName": "aria2.forcePauseAll", "params": []},
@@ -395,7 +396,7 @@ func TestSystemMulticall_V1MethodsAndAuth(t *testing.T) {
 			]
 		]
 	}`
-	rec := postJSONRPC(t, srv.Handler(), mcReq)
+	rec := postJSONRPC(t, h, mcReq)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("multicall v1 HTTP status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -432,7 +433,7 @@ func TestSystemMulticall_V1MethodsAndAuth(t *testing.T) {
 	}
 
 	mcForce := `{"jsonrpc":"2.0","id":"mc-force","method":"system.multicall","params":["token:mc-v1-secret",[{"methodName":"aria2.forceShutdown","params":[]}]]}`
-	recForce := postJSONRPC(t, srv.Handler(), mcForce)
+	recForce := postJSONRPC(t, h, mcForce)
 	if recForce.Code != http.StatusOK || !strings.Contains(recForce.Body.String(), `[["OK"]]`) {
 		t.Fatalf("multicall forceShutdown = (%d, %s)", recForce.Code, recForce.Body.String())
 	}
@@ -467,13 +468,4 @@ func assertMulticallProjectedStatus(t *testing.T, raw jsontext.Value, wantGID st
 		wrapped[0]["gid"] != wantGID || wrapped[0]["status"] != "active" || len(wrapped[0]) != 2 {
 		t.Fatalf("expected projected [status] for %s, got %s (err=%v)", wantGID, string(raw), err)
 	}
-}
-
-func readBodyString(t *testing.T, r io.Reader) string {
-	t.Helper()
-	b, err := io.ReadAll(r)
-	if err != nil {
-		t.Fatalf("ReadAll: %v", err)
-	}
-	return string(bytes.TrimSpace(b))
 }

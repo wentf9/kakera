@@ -235,8 +235,10 @@ func (h *Handler) lookupTaskTrackers(ctx context.Context, t *task.Task, keys []s
 	}
 	switch t.State {
 	case task.StateActive, task.StateVerifying, task.StateFinalizing, task.StateSeeding:
-	default:
+	case task.StatePending, task.StateResolving, task.StatePaused, task.StateCompleted, task.StateError, task.StateRemoved:
 		return nil, nil
+	default:
+		return nil, fmt.Errorf("%w: invalid task state %v", engine.ErrIllegalState, t.State)
 	}
 	trs, err := h.backend.Trackers(ctx, t.ID)
 	if err != nil {

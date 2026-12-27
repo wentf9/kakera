@@ -3,17 +3,9 @@ package aria2rpc
 import (
 	"cmp"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/tls"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/pem"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
-	"math/big"
-	"net"
 	"slices"
 	"sync"
 	"testing"
@@ -22,35 +14,38 @@ import (
 	"github.com/wentf9/kakera/core/domain/algebraic"
 	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/domain/pathalg"
-	"github.com/wentf9/kakera/core/domain/secret"
 	"github.com/wentf9/kakera/core/domain/task"
 	"github.com/wentf9/kakera/core/engine"
 	"github.com/wentf9/kakera/core/events"
+	"github.com/wentf9/kakera/internal/entry/compat"
 )
 
 type fakeBackend struct {
 	mu                 sync.Mutex
 	nextID             int64
+	clock              time.Time
 	defaultDir         pathalg.LocalDir
 	protocols          []task.Protocol
-	tasks              map[task.GID]*task.Task
-	peers              map[task.GID][]engine.PeerInfo
-	servers            map[task.GID][]engine.FileServers
-	waitingOrder       []task.GID
-	stoppedOrder       []task.GID
+	tasks              map[task.TaskID]*task.Task
+	peers              map[task.TaskID][]engine.PeerInfo
+	servers            map[task.TaskID][]engine.ServerInfo
+	trackers           map[task.TaskID][]engine.TrackerInfo
+	waitingOrder       []task.TaskID
 	stoppedTotal       int
-	globalDyn          option.GlobalOptionLayer
-	staticYAML         option.GlobalOptionLayer
+	globalOpts         option.GlobalOptions
 	forceErr           error
-	lastChangeOpts     option.TaskOptionLayer
-	lastGlobalOpts     option.GlobalOptionLayer
+	lastPatchOpts      option.TaskOptionsPatch
 	lastTorrentReq     engine.AddTorrentRequest
 	lastMetalinkReq    engine.AddMetalinkRequest
 	pauseAllCalls      int
 	forcePauseAllCalls int
 	unpauseAllCalls    int
+	trackersCalls      int
+	updateURICalls     int
 	bus                *events.SystemBus
 }
+
+var _ rpcBackend = (*fakeBackend)(nil)
 
 func newFakeBackend(t *testing.T) *fakeBackend {
 	t.Helper()
@@ -60,11 +55,27 @@ func newFakeBackend(t *testing.T) *fakeBackend {
 	}
 	return &fakeBackend{
 		nextID:     1,
+		clock:      time.Unix(1700000000, 0).UTC(),
 		defaultDir: dir,
 		protocols:  []task.Protocol{task.ProtocolHTTP, task.ProtocolBitTorrent},
-		tasks:      make(map[task.GID]*task.Task),
-		peers:      make(map[task.GID][]engine.PeerInfo),
-		servers:    make(map[task.GID][]engine.FileServers),
+		tasks:      make(map[task.TaskID]*task.Task),
+		peers:      make(map[task.TaskID][]engine.PeerInfo),
+		servers:    make(map[task.TaskID][]engine.ServerInfo),
+		trackers:   make(map[task.TaskID][]engine.TrackerInfo),
+		globalOpts: option.DefaultGlobalOptions(),
+	}
+}
+
+func (f *fakeBackend) tickLocked() time.Time {
+	f.clock = f.clock.Add(time.Second)
+	return f.clock
+}
+
+func (f *fakeBackend) syncWaitingQueueOrderLocked() {
+	for i, id := range f.waitingOrder {
+		if tk, ok := f.tasks[id]; ok {
+			tk.QueueOrder = int64(i + 1)
+		}
 	}
 }
 
@@ -74,20 +85,13 @@ func (f *fakeBackend) EnabledProtocols() []task.Protocol {
 	return slices.Clone(f.protocols)
 }
 
-func (f *fakeBackend) seedTask(t *testing.T, tk task.Task) task.GID {
+func (f *fakeBackend) seedTask(t *testing.T, tk task.Task) task.TaskID {
 	t.Helper()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !tk.ID.IsValid() {
 		tk.ID = task.TaskID(f.nextID)
 		f.nextID++
-	}
-	if !tk.GID.IsValid() {
-		gid, err := task.GIDFromTaskID(tk.ID)
-		if err != nil {
-			t.Fatalf("GIDFromTaskID: %v", err)
-		}
-		tk.GID = gid
 	}
 	if !tk.TargetDir.IsValid() {
 		tk.TargetDir = f.defaultDir
@@ -98,16 +102,22 @@ func (f *fakeBackend) seedTask(t *testing.T, tk task.Task) task.GID {
 	if !tk.State.IsValid() {
 		tk.State = task.StatePending
 	}
+	if tk.UpdatedAt.IsZero() {
+		tk.UpdatedAt = f.tickLocked()
+	}
+	if tk.State.IsTerminal() && tk.CompletedAt.IsNone() {
+		tk.CompletedAt = algebraic.Some(tk.UpdatedAt)
+	}
 	cp := tk.Clone()
-	f.tasks[cp.GID] = &cp
+	f.tasks[cp.ID] = &cp
 	switch cp.State {
 	case task.StatePending, task.StatePaused:
-		f.waitingOrder = append(f.waitingOrder, cp.GID)
+		f.waitingOrder = append(f.waitingOrder, cp.ID)
+		f.syncWaitingQueueOrderLocked()
 	case task.StateCompleted, task.StateError, task.StateRemoved:
-		f.stoppedOrder = append(f.stoppedOrder, cp.GID)
 		f.stoppedTotal++
 	}
-	return cp.GID
+	return cp.ID
 }
 
 func (f *fakeBackend) AddURI(_ context.Context, req engine.AddURIRequest) (*task.Task, error) {
@@ -119,15 +129,11 @@ func (f *fakeBackend) AddURI(_ context.Context, req engine.AddURIRequest) (*task
 	if len(req.URIs) == 0 {
 		return nil, fmt.Errorf("%w: uris required", engine.ErrInvalidURI)
 	}
-	if err := req.Options.ValidateTaskScope(); err != nil {
+	if err := req.Options.Validate(); err != nil {
 		return nil, fmt.Errorf("%w: %w", engine.ErrInvalidOption, err)
 	}
 	id := task.TaskID(f.nextID)
 	f.nextID++
-	gid, err := task.GIDFromTaskID(id)
-	if err != nil {
-		return nil, err
-	}
 	targetDir := f.defaultDir
 	if dirRaw, ok := req.Options.Dir.Get(); ok {
 		parsed, err := pathalg.ParseLocalDirFor(dirRaw, pathalg.LocalPathFlavorPOSIX)
@@ -147,23 +153,25 @@ func (f *fakeBackend) AddURI(_ context.Context, req engine.AddURIRequest) (*task
 	if req.Paused {
 		initState = task.StatePaused
 	}
+	now := f.tickLocked()
 	tk := task.Task{
 		ID:        id,
-		GID:       gid,
 		Protocol:  task.ProtocolHTTP,
 		State:     initState,
 		Name:      name,
 		URIs:      slices.Clone(req.URIs),
 		TargetDir: targetDir,
 		Options:   req.Options.Clone(),
+		UpdatedAt: now,
 	}
-	f.tasks[gid] = &tk
+	f.tasks[id] = &tk
 	if pos, ok := req.Position.Get(); ok {
 		idx := min(max(pos, 0), len(f.waitingOrder))
-		f.waitingOrder = slices.Insert(f.waitingOrder, idx, gid)
+		f.waitingOrder = slices.Insert(f.waitingOrder, idx, id)
 	} else {
-		f.waitingOrder = append(f.waitingOrder, gid)
+		f.waitingOrder = append(f.waitingOrder, id)
 	}
+	f.syncWaitingQueueOrderLocked()
 	cp := tk.Clone()
 	return &cp, nil
 }
@@ -178,15 +186,11 @@ func (f *fakeBackend) AddTorrent(_ context.Context, req engine.AddTorrentRequest
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", engine.ErrInvalidOption, err)
 	}
-	if err := req.Options.ValidateTaskScope(); err != nil {
+	if err := req.Options.Validate(); err != nil {
 		return nil, fmt.Errorf("%w: %w", engine.ErrInvalidOption, err)
 	}
 	id := task.TaskID(f.nextID)
 	f.nextID++
-	gid, err := task.GIDFromTaskID(id)
-	if err != nil {
-		return nil, err
-	}
 	targetDir := f.defaultDir
 	if dirRaw, ok := req.Options.Dir.Get(); ok {
 		parsed, err := pathalg.ParseLocalDirFor(dirRaw, pathalg.LocalPathFlavorPOSIX)
@@ -216,9 +220,9 @@ func (f *fakeBackend) AddTorrent(_ context.Context, req engine.AddTorrentRequest
 	if req.Paused {
 		initState = task.StatePaused
 	}
+	now := f.tickLocked()
 	tk := task.Task{
 		ID:        id,
-		GID:       gid,
 		Protocol:  task.ProtocolBitTorrent,
 		State:     initState,
 		Name:      meta.Name,
@@ -228,6 +232,7 @@ func (f *fakeBackend) AddTorrent(_ context.Context, req engine.AddTorrentRequest
 		TargetDir: targetDir,
 		Options:   req.Options.Clone(),
 		Files:     files,
+		UpdatedAt: now,
 		Progress: task.TaskProgress{
 			TotalLength: meta.TotalLength,
 			PieceLength: meta.PieceLength,
@@ -235,13 +240,14 @@ func (f *fakeBackend) AddTorrent(_ context.Context, req engine.AddTorrentRequest
 			Bitfield:    bitfield,
 		},
 	}
-	f.tasks[gid] = &tk
+	f.tasks[id] = &tk
 	if pos, ok := req.Position.Get(); ok {
 		idx := min(max(pos, 0), len(f.waitingOrder))
-		f.waitingOrder = slices.Insert(f.waitingOrder, idx, gid)
+		f.waitingOrder = slices.Insert(f.waitingOrder, idx, id)
 	} else {
-		f.waitingOrder = append(f.waitingOrder, gid)
+		f.waitingOrder = append(f.waitingOrder, id)
 	}
+	f.syncWaitingQueueOrderLocked()
 	cp := tk.Clone()
 	return &cp, nil
 }
@@ -280,7 +286,7 @@ func (f *fakeBackend) AddMetalink(_ context.Context, req engine.AddMetalinkReque
 
 func (f *fakeBackend) prepareMetalinkAddLocked(req engine.AddMetalinkRequest) ([]task.MetalinkFile, pathalg.LocalDir, error) {
 	var zeroDir pathalg.LocalDir
-	if err := req.Options.ValidateTaskScope(); err != nil {
+	if err := req.Options.Validate(); err != nil {
 		return nil, zeroDir, fmt.Errorf("%w: %w", engine.ErrInvalidOption, err)
 	}
 	meta, err := task.ParseMetalinkMeta(req.MetaBlob)
@@ -315,7 +321,7 @@ func filterFakeMetalinkFiles(files []task.MetalinkFile, selOpt algebraic.Option[
 	}
 	var picked []task.MetalinkFile
 	for i, mf := range files {
-		if sel.Contains(i + 1) {
+		if sel.Contains(i) {
 			picked = append(picked, mf)
 		}
 	}
@@ -327,7 +333,7 @@ func filterFakeMetalinkFiles(files []task.MetalinkFile, selOpt algebraic.Option[
 
 func (f *fakeBackend) enqueueMetalinkFileLocked(
 	mf task.MetalinkFile,
-	baseOpts option.TaskOptionLayer,
+	baseOpts option.TaskOptions,
 	targetDir pathalg.LocalDir,
 	initState task.TaskStateKind,
 	pos int,
@@ -339,10 +345,6 @@ func (f *fakeBackend) enqueueMetalinkFileLocked(
 	}
 	id := task.TaskID(f.nextID)
 	f.nextID++
-	gid, err := task.GIDFromTaskID(id)
-	if err != nil {
-		return nil, err
-	}
 	subOpts := baseOpts.Clone()
 	subOpts.SelectFile = algebraic.None[option.FileSelection]()
 	if subOpts.Out.IsNone() {
@@ -351,400 +353,312 @@ func (f *fakeBackend) enqueueMetalinkFileLocked(
 	if subOpts.Checksum.IsNone() && mf.Checksum.IsSome() {
 		subOpts.Checksum = mf.Checksum
 	}
+	now := f.tickLocked()
 	tk := task.Task{
 		ID:        id,
-		GID:       gid,
 		Protocol:  task.ProtocolHTTP,
 		State:     initState,
 		Name:      subOpts.Out.OrElse(mf.Name),
 		URIs:      slices.Clone(uris),
 		TargetDir: targetDir,
 		Options:   subOpts,
+		UpdatedAt: now,
 	}
-	f.tasks[gid] = &tk
+	f.tasks[id] = &tk
 	if hasPos {
 		idx := min(max(pos, 0), len(f.waitingOrder))
-		f.waitingOrder = slices.Insert(f.waitingOrder, idx, gid)
+		f.waitingOrder = slices.Insert(f.waitingOrder, idx, id)
 	} else {
-		f.waitingOrder = append(f.waitingOrder, gid)
+		f.waitingOrder = append(f.waitingOrder, id)
+	}
+	f.syncWaitingQueueOrderLocked()
+	cp := tk.Clone()
+	return &cp, nil
+}
+
+func (f *fakeBackend) GetTask(_ context.Context, id task.TaskID) (*task.Task, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.forceErr != nil {
+		return nil, f.forceErr
+	}
+	tk, ok := f.tasks[id]
+	if !ok {
+		return nil, fmt.Errorf("%w: id %s", engine.ErrNotFound, id)
 	}
 	cp := tk.Clone()
 	return &cp, nil
 }
 
-func (f *fakeBackend) GetPeers(_ context.Context, gid task.GID) ([]engine.PeerInfo, error) {
+func (f *fakeBackend) Search(_ context.Context, filter engine.TaskFilter) (engine.SearchResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.forceErr != nil {
-		return nil, f.forceErr
+		return engine.SearchResult{}, f.forceErr
 	}
-	if _, ok := f.tasks[gid]; !ok {
-		return nil, fmt.Errorf("%w: gid %s", engine.ErrNotFound, gid)
+	var items []*task.Task
+	for _, tk := range f.tasks {
+		if len(filter.States) > 0 && !slices.Contains(filter.States, tk.State) {
+			continue
+		}
+		if len(filter.Protocols) > 0 && !slices.Contains(filter.Protocols, tk.Protocol) {
+			continue
+		}
+		cp := tk.Clone()
+		items = append(items, &cp)
 	}
-	return slices.Clone(f.peers[gid]), nil
+	slices.SortFunc(items, func(a, b *task.Task) int { return cmp.Compare(a.ID, b.ID) })
+	return engine.SearchResult{Items: items, Total: len(items)}, nil
 }
 
-func (f *fakeBackend) GetServers(_ context.Context, gid task.GID) ([]engine.FileServers, error) {
+func (f *fakeBackend) GetPeers(_ context.Context, id task.TaskID) ([]engine.PeerInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.forceErr != nil {
 		return nil, f.forceErr
 	}
-	tk, ok := f.tasks[gid]
-	if !ok {
-		return nil, fmt.Errorf("%w: gid %s", engine.ErrNotFound, gid)
+	if _, ok := f.tasks[id]; !ok {
+		return nil, fmt.Errorf("%w: id %s", engine.ErrNotFound, id)
 	}
-	if custom, exists := f.servers[gid]; exists {
-		out := make([]engine.FileServers, len(custom))
-		for i, fs := range custom {
-			out[i] = engine.FileServers{
-				Index:   fs.Index,
-				Servers: slices.Clone(fs.Servers),
-			}
-		}
-		return out, nil
+	return slices.Clone(f.peers[id]), nil
+}
+
+func (f *fakeBackend) GetServers(_ context.Context, id task.TaskID) ([]engine.ServerInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.forceErr != nil {
+		return nil, f.forceErr
+	}
+	tk, ok := f.tasks[id]
+	if !ok {
+		return nil, fmt.Errorf("%w: id %s", engine.ErrNotFound, id)
+	}
+	if custom, exists := f.servers[id]; exists {
+		return slices.Clone(custom), nil
 	}
 	if len(tk.URIs) == 0 {
-		return []engine.FileServers{}, nil
+		return []engine.ServerInfo{}, nil
 	}
 	srvs := make([]engine.ServerInfo, len(tk.URIs))
 	for i, u := range tk.URIs {
 		srvs[i] = engine.ServerInfo{URI: u, CurrentURI: u}
 	}
-	return []engine.FileServers{{Index: 1, Servers: srvs}}, nil
+	return srvs, nil
 }
 
-func (f *fakeBackend) ChangeURI(
-	_ context.Context,
-	gid task.GID,
-	fileIndex int,
-	delURIs, addURIs []string,
-	position algebraic.Option[int],
-) (int, int, error) {
+func (f *fakeBackend) Trackers(_ context.Context, id task.TaskID) ([]engine.TrackerInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.trackersCalls++
 	if f.forceErr != nil {
-		return 0, 0, f.forceErr
+		return nil, f.forceErr
 	}
-	tk, ok := f.tasks[gid]
+	if _, ok := f.tasks[id]; !ok {
+		return nil, fmt.Errorf("%w: id %s", engine.ErrNotFound, id)
+	}
+	return slices.Clone(f.trackers[id]), nil
+}
+
+func (f *fakeBackend) UpdateURIs(_ context.Context, id task.TaskID, uris []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.updateURICalls++
+	if f.forceErr != nil {
+		return f.forceErr
+	}
+	tk, ok := f.tasks[id]
 	if !ok {
-		return 0, 0, fmt.Errorf("%w: gid %s", engine.ErrNotFound, gid)
+		return fmt.Errorf("%w: id %s", engine.ErrNotFound, id)
 	}
-	if fileIndex < 1 || (len(tk.Files) > 0 && fileIndex > len(tk.Files)) || (len(tk.Files) == 0 && fileIndex != 1) {
-		return 0, 0, fmt.Errorf("%w: fileIndex %d out of range", engine.ErrInvalidOption, fileIndex)
-	}
-	remaining := slices.Clone(tk.URIs)
-	deleted := 0
-	for _, target := range delURIs {
-		if idx := slices.Index(remaining, target); idx >= 0 {
-			remaining = slices.Delete(remaining, idx, idx+1)
-			deleted++
+	for _, u := range uris {
+		if err := task.ValidateRawURI(u); err != nil {
+			return fmt.Errorf("%w: %w", engine.ErrInvalidURI, err)
+		}
+		if _, valid := task.ClassifyURIProtocol(u); !valid {
+			return fmt.Errorf("%w: unsupported uri scheme", engine.ErrInvalidURI)
 		}
 	}
-	added := len(addURIs)
-	if added > 0 {
-		insertAt := len(remaining)
-		if pos, ok := position.Get(); ok && pos < insertAt {
-			insertAt = pos
-		}
-		next := make([]string, 0, len(remaining)+added)
-		next = append(next, remaining[:insertAt]...)
-		next = append(next, addURIs...)
-		next = append(next, remaining[insertAt:]...)
-		remaining = next
-	}
-	if len(remaining) == 0 && tk.Protocol != task.ProtocolBitTorrent {
-		return 0, 0, fmt.Errorf("%w: task must retain at least one URI", engine.ErrInvalidURI)
-	}
-	tk.URIs = remaining
-	return deleted, added, nil
+	tk.URIs = slices.Clone(uris)
+	return nil
 }
 
-func (f *fakeBackend) PauseAll(_ context.Context) error {
+func (f *fakeBackend) Pause(_ context.Context, id task.TaskID, _ engine.PauseOptions) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.forceErr != nil {
 		return f.forceErr
 	}
-	f.pauseAllCalls++
-	f.pauseAllLocked()
+	tk, ok := f.tasks[id]
+	if !ok {
+		return fmt.Errorf("%w: id %s", engine.ErrNotFound, id)
+	}
+	if tk.State.IsTerminal() {
+		return fmt.Errorf("%w: cannot pause terminal task", engine.ErrIllegalState)
+	}
+	tk.State = task.StatePaused
+	if !slices.Contains(f.waitingOrder, id) {
+		f.waitingOrder = append(f.waitingOrder, id)
+		f.syncWaitingQueueOrderLocked()
+	}
 	return nil
 }
 
-func (f *fakeBackend) ForcePauseAll(_ context.Context) error {
+func (f *fakeBackend) PauseAll(_ context.Context, opts engine.PauseOptions) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.forceErr != nil {
 		return f.forceErr
 	}
-	f.forcePauseAllCalls++
-	f.pauseAllLocked()
-	return nil
-}
-
-func (f *fakeBackend) pauseAllLocked() {
-	for gid, tk := range f.tasks {
+	if opts.Force {
+		f.forcePauseAllCalls++
+	} else {
+		f.pauseAllCalls++
+	}
+	for id, tk := range f.tasks {
 		if tk.State.IsTerminal() || tk.State == task.StatePaused {
 			continue
 		}
 		tk.State = task.StatePaused
-		if !slices.Contains(f.waitingOrder, gid) {
-			f.waitingOrder = append(f.waitingOrder, gid)
+		if !slices.Contains(f.waitingOrder, id) {
+			f.waitingOrder = append(f.waitingOrder, id)
 		}
 	}
+	f.syncWaitingQueueOrderLocked()
+	return nil
 }
 
-func (f *fakeBackend) UnpauseAll(_ context.Context) error {
+func (f *fakeBackend) Resume(_ context.Context, id task.TaskID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.forceErr != nil {
+		return f.forceErr
+	}
+	tk, ok := f.tasks[id]
+	if !ok {
+		return fmt.Errorf("%w: id %s", engine.ErrNotFound, id)
+	}
+	if tk.State != task.StatePaused && tk.State != task.StateError {
+		return fmt.Errorf("%w: cannot resume state %s", engine.ErrIllegalState, tk.State)
+	}
+	tk.State = task.StatePending
+	tk.CompletedAt = algebraic.None[time.Time]()
+	if !slices.Contains(f.waitingOrder, id) {
+		f.waitingOrder = append(f.waitingOrder, id)
+		f.syncWaitingQueueOrderLocked()
+	}
+	return nil
+}
+
+func (f *fakeBackend) ResumeAll(_ context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.forceErr != nil {
 		return f.forceErr
 	}
 	f.unpauseAllCalls++
-	for gid, tk := range f.tasks {
+	for id, tk := range f.tasks {
 		if tk.State == task.StatePaused {
 			tk.State = task.StatePending
-			if !slices.Contains(f.waitingOrder, gid) {
-				f.waitingOrder = append(f.waitingOrder, gid)
+			if !slices.Contains(f.waitingOrder, id) {
+				f.waitingOrder = append(f.waitingOrder, id)
 			}
 		}
 	}
+	f.syncWaitingQueueOrderLocked()
 	return nil
 }
 
-func (f *fakeBackend) SubscribeEvents(_ context.Context) (*events.SystemSubscription, error) {
-	f.mu.Lock()
-	err := f.forceErr
-	bus := f.bus
-	f.mu.Unlock()
-	if err != nil {
-		return nil, err
-	}
-	if bus == nil {
-		return nil, nil
-	}
-	return bus.Subscribe()
-}
-
-func (f *fakeBackend) GetTask(_ context.Context, gid task.GID) (*task.Task, error) {
+func (f *fakeBackend) Remove(_ context.Context, id task.TaskID, opts engine.RemoveOptions) (engine.RemoveResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.forceErr != nil {
-		return nil, f.forceErr
+		return engine.RemoveResult{}, f.forceErr
 	}
-	tk, ok := f.tasks[gid]
+	tk, ok := f.tasks[id]
 	if !ok {
-		return nil, fmt.Errorf("%w: gid %s", engine.ErrNotFound, gid)
+		return engine.RemoveResult{}, fmt.Errorf("%w: id %s", engine.ErrNotFound, id)
 	}
-	cp := tk.Clone()
-	return &cp, nil
-}
-
-func (f *fakeBackend) Pause(_ context.Context, gid task.GID) error {
-	return f.pauseTask(gid)
-}
-
-func (f *fakeBackend) ForcePause(_ context.Context, gid task.GID) error {
-	return f.pauseTask(gid)
-}
-
-func (f *fakeBackend) pauseTask(gid task.GID) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.forceErr != nil {
-		return f.forceErr
-	}
-	tk, ok := f.tasks[gid]
-	if !ok {
-		return fmt.Errorf("%w: gid %s", engine.ErrNotFound, gid)
-	}
-	if tk.State.IsTerminal() {
-		return fmt.Errorf("%w: cannot pause terminal task", engine.ErrIllegalState)
-	}
-	tk.State = task.StatePaused
-	if !slices.Contains(f.waitingOrder, gid) {
-		f.waitingOrder = append(f.waitingOrder, gid)
-	}
-	return nil
-}
-
-func (f *fakeBackend) Unpause(_ context.Context, gid task.GID) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.forceErr != nil {
-		return f.forceErr
-	}
-	tk, ok := f.tasks[gid]
-	if !ok {
-		return fmt.Errorf("%w: gid %s", engine.ErrNotFound, gid)
-	}
-	if tk.State != task.StatePaused && tk.State != task.StateError {
-		return fmt.Errorf("%w: cannot unpause state %s", engine.ErrIllegalState, tk.State)
-	}
-	tk.State = task.StatePending
-	f.stoppedOrder = removeGID(f.stoppedOrder, gid)
-	if !slices.Contains(f.waitingOrder, gid) {
-		f.waitingOrder = append(f.waitingOrder, gid)
-	}
-	return nil
-}
-
-func (f *fakeBackend) Remove(_ context.Context, gid task.GID) error {
-	return f.removeTask(gid)
-}
-
-func (f *fakeBackend) ForceRemove(_ context.Context, gid task.GID) error {
-	return f.removeTask(gid)
-}
-
-func (f *fakeBackend) removeTask(gid task.GID) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.forceErr != nil {
-		return f.forceErr
-	}
-	tk, ok := f.tasks[gid]
-	if !ok {
-		return fmt.Errorf("%w: gid %s", engine.ErrNotFound, gid)
+	if opts.OnlyIfStopped {
+		if !tk.State.IsTerminal() {
+			return engine.RemoveResult{}, fmt.Errorf("%w: task is not stopped", engine.ErrIllegalState)
+		}
+		if opts.Purge {
+			delete(f.tasks, id)
+		}
+		return engine.RemoveResult{}, nil
 	}
 	if tk.State == task.StateRemoved {
-		return fmt.Errorf("%w: already removed", engine.ErrIllegalState)
+		return engine.RemoveResult{}, fmt.Errorf("%w: already removed", engine.ErrIllegalState)
 	}
+	now := f.tickLocked()
 	tk.State = task.StateRemoved
-	f.waitingOrder = removeGID(f.waitingOrder, gid)
-	if !slices.Contains(f.stoppedOrder, gid) {
-		f.stoppedOrder = append(f.stoppedOrder, gid)
-		f.stoppedTotal++
-	}
-	return nil
+	tk.UpdatedAt = now
+	tk.CompletedAt = algebraic.Some(now)
+	f.waitingOrder = removeTaskID(f.waitingOrder, id)
+	f.syncWaitingQueueOrderLocked()
+	f.stoppedTotal++
+	return engine.RemoveResult{}, nil
 }
 
-func (f *fakeBackend) RemoveDownloadResult(_ context.Context, gid task.GID) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.forceErr != nil {
-		return f.forceErr
-	}
-	tk, ok := f.tasks[gid]
-	if !ok {
-		return fmt.Errorf("%w: gid %s", engine.ErrNotFound, gid)
-	}
-	if !tk.State.IsTerminal() {
-		return fmt.Errorf("%w: task is not stopped", engine.ErrIllegalState)
-	}
-	delete(f.tasks, gid)
-	f.stoppedOrder = removeGID(f.stoppedOrder, gid)
-	return nil
-}
-
-func (f *fakeBackend) PurgeDownloadResult(_ context.Context) (int64, error) {
+func (f *fakeBackend) PurgeStopped(_ context.Context) (int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.forceErr != nil {
 		return 0, f.forceErr
 	}
 	var count int64
-	for gid, tk := range f.tasks {
+	for id, tk := range f.tasks {
 		if tk.State.IsTerminal() {
-			delete(f.tasks, gid)
+			delete(f.tasks, id)
 			count++
 		}
 	}
-	f.stoppedOrder = nil
 	return count, nil
 }
 
-func (f *fakeBackend) TellActive(_ context.Context) ([]*task.Task, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.forceErr != nil {
-		return nil, f.forceErr
-	}
-	var out []*task.Task
-	for _, tk := range f.tasks {
-		if isFakeActiveState(tk.State) {
-			cp := tk.Clone()
-			out = append(out, &cp)
-		}
-	}
-	slices.SortFunc(out, func(a, b *task.Task) int { return cmp.Compare(a.ID, b.ID) })
-	return out, nil
-}
-
-func (f *fakeBackend) TellWaiting(_ context.Context, offset, num int) ([]*task.Task, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.forceErr != nil {
-		return nil, f.forceErr
-	}
-	items := make([]*task.Task, 0, len(f.waitingOrder))
-	for _, gid := range f.waitingOrder {
-		if tk, ok := f.tasks[gid]; ok && (tk.State == task.StatePending || tk.State == task.StatePaused) {
-			cp := tk.Clone()
-			items = append(items, &cp)
-		}
-	}
-	return paginateAria2Test(items, offset, num), nil
-}
-
-func (f *fakeBackend) TellStopped(_ context.Context, offset, num int) ([]*task.Task, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.forceErr != nil {
-		return nil, f.forceErr
-	}
-	items := make([]*task.Task, 0, len(f.stoppedOrder))
-	for _, gid := range f.stoppedOrder {
-		if tk, ok := f.tasks[gid]; ok && tk.State.IsTerminal() {
-			cp := tk.Clone()
-			items = append(items, &cp)
-		}
-	}
-	return paginateAria2Test(items, offset, num), nil
-}
-
-func (f *fakeBackend) ChangePosition(_ context.Context, gid task.GID, pos int, how engine.PositionHow) (int, error) {
+func (f *fakeBackend) MovePosition(_ context.Context, id task.TaskID, pos int, origin engine.QueueMoveOrigin) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.forceErr != nil {
 		return 0, f.forceErr
 	}
-	cur := slices.Index(f.waitingOrder, gid)
+	cur := slices.Index(f.waitingOrder, id)
 	if cur < 0 {
-		if _, ok := f.tasks[gid]; !ok {
-			return 0, fmt.Errorf("%w: gid %s", engine.ErrNotFound, gid)
+		if _, ok := f.tasks[id]; !ok {
+			return 0, fmt.Errorf("%w: id %s", engine.ErrNotFound, id)
 		}
 		return 0, fmt.Errorf("%w: task is not waiting", engine.ErrIllegalState)
 	}
 	n := len(f.waitingOrder)
 	var target int
-	switch how {
-	case engine.PositionSet:
+	switch origin {
+	case engine.QueueStart:
 		target = pos
-	case engine.PositionCur:
+	case engine.QueueCurrent:
 		target = cur + pos
-	case engine.PositionEnd:
+	case engine.QueueEnd:
 		target = (n - 1) + pos
 	default:
-		return 0, fmt.Errorf("%w: invalid how %v", engine.ErrInvalidOption, how)
+		return 0, fmt.Errorf("%w: invalid origin %v", engine.ErrInvalidOption, origin)
 	}
 	target = min(max(target, 0), n-1)
 	f.waitingOrder = slices.Delete(f.waitingOrder, cur, cur+1)
-	f.waitingOrder = slices.Insert(f.waitingOrder, target, gid)
+	f.waitingOrder = slices.Insert(f.waitingOrder, target, id)
+	f.syncWaitingQueueOrderLocked()
 	return target, nil
 }
 
-func (f *fakeBackend) GetTaskOption(_ context.Context, gid task.GID) (option.EffectiveTaskOptions, error) {
+func (f *fakeBackend) EffectiveOptions(_ context.Context, id task.TaskID) (option.EffectiveTaskOptions, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.forceErr != nil {
 		return option.EffectiveTaskOptions{}, f.forceErr
 	}
-	tk, ok := f.tasks[gid]
+	tk, ok := f.tasks[id]
 	if !ok {
-		return option.EffectiveTaskOptions{}, fmt.Errorf("%w: gid %s", engine.ErrNotFound, gid)
+		return option.EffectiveTaskOptions{}, fmt.Errorf("%w: id %s", engine.ErrNotFound, id)
 	}
-	eff, err := option.ResolveEffectiveOptions(tk.Options, option.TaskOptionLayer{}, f.globalDyn, option.GlobalOptionLayer{}, f.staticYAML)
+	eff, err := option.Resolve(tk.Options, option.CategoryOptions{}, option.DomainOptions{}, f.globalOpts)
 	if err != nil {
 		return option.EffectiveTaskOptions{}, fmt.Errorf("%w: %w", engine.ErrInvalidOption, err)
 	}
@@ -754,20 +668,20 @@ func (f *fakeBackend) GetTaskOption(_ context.Context, gid task.GID) (option.Eff
 	return eff, nil
 }
 
-func (f *fakeBackend) ChangeTaskOption(_ context.Context, gid task.GID, layer option.TaskOptionLayer) error {
+func (f *fakeBackend) PatchOptions(_ context.Context, id task.TaskID, patch option.TaskOptionsPatch) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.forceErr != nil {
 		return f.forceErr
 	}
-	tk, ok := f.tasks[gid]
+	tk, ok := f.tasks[id]
 	if !ok {
-		return fmt.Errorf("%w: gid %s", engine.ErrNotFound, gid)
+		return fmt.Errorf("%w: id %s", engine.ErrNotFound, id)
 	}
-	if err := layer.ValidateTaskScope(); err != nil {
+	if err := patch.Validate(); err != nil {
 		return fmt.Errorf("%w: %w", engine.ErrInvalidOption, err)
 	}
-	if sel, ok := layer.SelectFile.Get(); ok {
+	if sel, ok := patch.SelectFile.Get(); ok {
 		if tk.State == task.StateSeeding {
 			return fmt.Errorf("%w: cannot change select-file while seeding", engine.ErrIllegalState)
 		}
@@ -785,42 +699,8 @@ func (f *fakeBackend) ChangeTaskOption(_ context.Context, gid task.GID, layer op
 			tk.Files = updated
 		}
 	}
-	f.lastChangeOpts = layer.Clone()
-	tk.Options = mergeFakeLayer(tk.Options, layer)
-	return nil
-}
-
-func (f *fakeBackend) GetEffectiveGlobalOptions(_ context.Context) (engine.GlobalOptionsSnapshot, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.forceErr != nil {
-		return engine.GlobalOptionsSnapshot{}, f.forceErr
-	}
-	g, err := option.ResolveEffectiveGlobalOptions(f.globalDyn, option.GlobalOptionLayer{}, f.staticYAML)
-	if err != nil {
-		return engine.GlobalOptionsSnapshot{}, fmt.Errorf("%w: %w", engine.ErrInvalidOption, err)
-	}
-	d, err := option.ResolveEffectiveOptions(option.TaskOptionLayer{}, option.TaskOptionLayer{}, f.globalDyn, option.GlobalOptionLayer{}, f.staticYAML)
-	if err != nil {
-		return engine.GlobalOptionsSnapshot{}, fmt.Errorf("%w: %w", engine.ErrInvalidOption, err)
-	}
-	if d.Dir.IsNone() {
-		d.Dir = algebraic.Some(f.defaultDir.Raw())
-	}
-	return engine.GlobalOptionsSnapshot{Global: g, Defaults: d}, nil
-}
-
-func (f *fakeBackend) ChangeGlobalOption(_ context.Context, layer option.GlobalOptionLayer) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.forceErr != nil {
-		return f.forceErr
-	}
-	if err := layer.ValidateGlobalScope(); err != nil {
-		return fmt.Errorf("%w: %w", engine.ErrInvalidOption, err)
-	}
-	f.lastGlobalOpts = layer.Clone()
-	f.globalDyn = mergeFakeLayer(f.globalDyn, layer)
+	f.lastPatchOpts = patch.Clone()
+	tk.Options = tk.Options.ApplyPatch(patch)
 	return nil
 }
 
@@ -835,8 +715,8 @@ func (f *fakeBackend) GlobalStat(_ context.Context) (engine.GlobalStat, error) {
 		switch {
 		case isFakeActiveState(tk.State):
 			stat.NumActive++
-			stat.DownloadSpeed += tk.Progress.DownloadSpeed
-			stat.UploadSpeed += tk.Progress.UploadSpeed
+			stat.DownloadSpeed += tk.Metrics.DownloadSpeed
+			stat.UploadSpeed += tk.Metrics.UploadSpeed
 		case tk.State == task.StatePending || tk.State == task.StatePaused:
 			stat.NumWaiting++
 		case tk.State.IsTerminal():
@@ -845,6 +725,20 @@ func (f *fakeBackend) GlobalStat(_ context.Context) (engine.GlobalStat, error) {
 	}
 	stat.NumStoppedTotal = max(f.stoppedTotal, stat.NumStopped)
 	return stat, nil
+}
+
+func (f *fakeBackend) SubscribeEvents(_ context.Context) (*events.SystemSubscription, error) {
+	f.mu.Lock()
+	err := f.forceErr
+	bus := f.bus
+	f.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if bus == nil {
+		return nil, nil
+	}
+	return bus.Subscribe()
 }
 
 func isFakeActiveState(s task.TaskStateKind) bool {
@@ -856,153 +750,108 @@ func isFakeActiveState(s task.TaskStateKind) bool {
 	}
 }
 
-func removeGID(in []task.GID, target task.GID) []task.GID {
-	return slices.DeleteFunc(in, func(g task.GID) bool { return g == target })
+func removeTaskID(in []task.TaskID, target task.TaskID) []task.TaskID {
+	return slices.DeleteFunc(in, func(id task.TaskID) bool { return id == target })
 }
 
-func paginateAria2Test[T any](items []T, offset, num int) []T {
-	n := len(items)
-	if n == 0 || num <= 0 {
-		return []T{}
-	}
-	if offset >= 0 {
-		if offset >= n {
-			return []T{}
-		}
-		count := min(num, n-offset)
-		return slices.Clone(items[offset : offset+count])
-	}
-	start := n + offset
-	if start < 0 {
-		return []T{}
-	}
-	count := min(num, start+1)
-	out := make([]T, count)
-	for i := range count {
-		out[i] = items[start-i]
-	}
-	return out
+type fakeConfigBridge struct {
+	mu          sync.Mutex
+	snap        compat.GlobalConfigSnapshot
+	snapErr     error
+	applyErr    error
+	applyCalls  int
+	lastPatch   compat.GlobalConfigPatch
+	lastTemp    bool
+	lastAuthed  bool
+	lastCtx     context.Context
+	applyCustom func(ctx context.Context, patch compat.GlobalConfigPatch, temporary, callerAuthed bool) error
 }
 
-func mergeFakeLayer(base, overlay option.OptionLayer) option.OptionLayer {
-	out := base.Clone()
-	out.Dir = overlay.Dir.Or(out.Dir)
-	out.Out = overlay.Out.Or(out.Out)
-	out.TempDir = overlay.TempDir.Or(out.TempDir)
-	out.MaxConnectionPerServer = overlay.MaxConnectionPerServer.Or(out.MaxConnectionPerServer)
-	out.Split = overlay.Split.Or(out.Split)
-	out.MinSplitSize = overlay.MinSplitSize.Or(out.MinSplitSize)
-	out.MaxDownloadLimit = overlay.MaxDownloadLimit.Or(out.MaxDownloadLimit)
-	out.MaxOverallDownloadLimit = overlay.MaxOverallDownloadLimit.Or(out.MaxOverallDownloadLimit)
-	out.MaxUploadLimit = overlay.MaxUploadLimit.Or(out.MaxUploadLimit)
-	out.MaxOverallUploadLimit = overlay.MaxOverallUploadLimit.Or(out.MaxOverallUploadLimit)
-	out.MaxConcurrentDownloads = overlay.MaxConcurrentDownloads.Or(out.MaxConcurrentDownloads)
-	out.Header = overlay.Header.Or(out.Header)
-	out.AllProxy = overlay.AllProxy.Or(out.AllProxy)
-	out.UserAgent = overlay.UserAgent.Or(out.UserAgent)
-	out.Referer = overlay.Referer.Or(out.Referer)
-	out.Checksum = overlay.Checksum.Or(out.Checksum)
-	out.SelectFile = overlay.SelectFile.Or(out.SelectFile)
-	out.SeedRatio = overlay.SeedRatio.Or(out.SeedRatio)
-	out.SeedTime = overlay.SeedTime.Or(out.SeedTime)
-	out.MaxTries = overlay.MaxTries.Or(out.MaxTries)
-	out.RetryWait = overlay.RetryWait.Or(out.RetryWait)
-	out.Timeout = overlay.Timeout.Or(out.Timeout)
-	out.ConnectTimeout = overlay.ConnectTimeout.Or(out.ConnectTimeout)
-	out.LowestSpeedLimit = overlay.LowestSpeedLimit.Or(out.LowestSpeedLimit)
-	out.AutoFileRenaming = overlay.AutoFileRenaming.Or(out.AutoFileRenaming)
-	out.AllowOverwrite = overlay.AllowOverwrite.Or(out.AllowOverwrite)
-	out.Continue = overlay.Continue.Or(out.Continue)
-	out.CheckCertificate = overlay.CheckCertificate.Or(out.CheckCertificate)
-	out.SequentialDownload = overlay.SequentialDownload.Or(out.SequentialDownload)
-	if len(overlay.LegacyPassthrough) > 0 {
-		if out.LegacyPassthrough == nil {
-			out.LegacyPassthrough = make(map[string]string)
-		}
-		for k, v := range overlay.LegacyPassthrough {
-			out.LegacyPassthrough[k] = v
-		}
+var _ compat.GlobalConfigBridge = (*fakeConfigBridge)(nil)
+
+func newFakeConfigBridge() *fakeConfigBridge {
+	return &fakeConfigBridge{
+		snap: compat.GlobalConfigSnapshot{
+			Download: option.DefaultGlobalOptions(),
+			Dir:      "/downloads",
+			LogLevel: "info",
+		},
 	}
-	return out
 }
 
-func mustSelfSignedTLS(t *testing.T) (*tls.Config, *tls.Config) {
+func (b *fakeConfigBridge) Snapshot(_ context.Context) (compat.GlobalConfigSnapshot, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.snapErr != nil {
+		return compat.GlobalConfigSnapshot{}, b.snapErr
+	}
+	return b.snap.Clone(), nil
+}
+
+func (b *fakeConfigBridge) ApplyPatch(ctx context.Context, patch compat.GlobalConfigPatch, temporary, callerAuthed bool) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.applyCalls++
+	b.lastPatch = patch.Clone()
+	b.lastTemp = temporary
+	b.lastAuthed = callerAuthed
+	b.lastCtx = ctx
+	if b.applyCustom != nil {
+		return b.applyCustom(ctx, patch.Clone(), temporary, callerAuthed)
+	}
+	if b.applyErr != nil {
+		return b.applyErr
+	}
+	b.applyPatchToSnapshotLocked(patch)
+	return nil
+}
+
+func (b *fakeConfigBridge) applyPatchToSnapshotLocked(patch compat.GlobalConfigPatch) {
+	if raw, ok := patch.Get("download.max_overall_download_limit"); ok {
+		var br option.ByteRate
+		if err := jsonv2.Unmarshal(raw, &br); err == nil {
+			b.snap.Download.MaxOverallDownloadLimit = br
+		}
+	}
+	if raw, ok := patch.Get("download.max_concurrent_downloads"); ok {
+		var n int
+		if err := jsonv2.Unmarshal(raw, &n); err == nil {
+			b.snap.Download.MaxConcurrentDownloads = n
+		}
+	}
+	if raw, ok := patch.Get("log.level"); ok {
+		var s string
+		if err := jsonv2.Unmarshal(raw, &s); err == nil {
+			b.snap.LogLevel = s
+		}
+	}
+	if raw, ok := patch.Get("storage.dir"); ok {
+		var s string
+		if err := jsonv2.Unmarshal(raw, &s); err == nil {
+			b.snap.Dir = s
+		}
+	}
+	if raw, ok := patch.Get("proxy.all_proxy"); ok {
+		var s string
+		if err := jsonv2.Unmarshal(raw, &s); err == nil {
+			b.snap.AllProxy = s
+		}
+	}
+	if raw, ok := patch.Get("network.ip_preference"); ok {
+		var s string
+		if err := jsonv2.Unmarshal(raw, &s); err == nil {
+			b.snap.DisableIPv6 = s == "ipv4_only"
+		}
+	}
+}
+
+func mustParseTestTaskID(t *testing.T, raw string) task.TaskID {
 	t.Helper()
-	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	id, err := task.ParseTaskID(raw)
 	if err != nil {
-		t.Fatalf("GenerateKey: %v", err)
+		t.Fatalf("ParseTaskID(%q): %v", raw, err)
 	}
-	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{CommonName: "127.0.0.1"},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(time.Hour),
-		KeyUsage:     x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
-		DNSNames:     []string{"localhost"},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
-	if err != nil {
-		t.Fatalf("CreateCertificate: %v", err)
-	}
-	cert, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatalf("ParseCertificate: %v", err)
-	}
-	pool := x509.NewCertPool()
-	pool.AddCert(cert)
-	srvTLS := &tls.Config{
-		MinVersion: tls.VersionTLS12,
-		Certificates: []tls.Certificate{{
-			Certificate: [][]byte{der},
-			PrivateKey:  priv,
-		}},
-	}
-	cliTLS := &tls.Config{
-		MinVersion: tls.VersionTLS12,
-		RootCAs:    pool,
-	}
-	return srvTLS, cliTLS
-}
-
-func mustSelfSignedTLSPEM(t *testing.T) ([]byte, secret.Box, *tls.Config) {
-	t.Helper()
-	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("GenerateKey: %v", err)
-	}
-	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(2),
-		Subject:      pkix.Name{CommonName: "127.0.0.1"},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(time.Hour),
-		KeyUsage:     x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
-		DNSNames:     []string{"localhost"},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
-	if err != nil {
-		t.Fatalf("CreateCertificate: %v", err)
-	}
-	cert, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatalf("ParseCertificate: %v", err)
-	}
-	keyDER, err := x509.MarshalECPrivateKey(priv)
-	if err != nil {
-		t.Fatalf("MarshalECPrivateKey: %v", err)
-	}
-	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
-	pool := x509.NewCertPool()
-	pool.AddCert(cert)
-	cliTLS := &tls.Config{
-		MinVersion: tls.VersionTLS12,
-		RootCAs:    pool,
-	}
-	return certPEM, secret.New(string(keyPEM)), cliTLS
+	return id
 }
 
 func errTestUnmapped() error {

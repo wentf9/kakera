@@ -30,11 +30,11 @@ func (h *Handler) dispatchMethod(
 	if !strings.HasPrefix(method, "aria2.") {
 		return nil, newRPCErr(CodeMethodNotFound, "Method not found: "+method)
 	}
-	methodParams, callerAuthed, authErr := h.authorizeAria2Call(params, call)
+	authRes, authErr := h.authorizeAria2Call(params, call)
 	if authErr != nil {
 		return nil, authErr
 	}
-	return h.dispatchAria2Method(ctx, method, methodParams, call.hooks, callerAuthed)
+	return h.dispatchAria2Method(ctx, method, authRes.params, call.hooks, authRes.callerAuthed)
 }
 
 func (h *Handler) dispatchAria2Method(ctx context.Context, method string, params []jsontext.Value, hooks *postWriteHooks, callerAuthed bool) (any, *rpcError) {

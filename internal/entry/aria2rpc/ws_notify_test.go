@@ -16,6 +16,7 @@ import (
 	"github.com/wentf9/kakera/core/domain/secret"
 	"github.com/wentf9/kakera/core/domain/task"
 	"github.com/wentf9/kakera/core/events"
+	"github.com/wentf9/kakera/internal/entry/compat"
 	"go.uber.org/goleak"
 )
 
@@ -26,6 +27,17 @@ func mustTestEventMeta(t *testing.T, seq uint64) events.EventMeta {
 		t.Fatalf("NewEventMeta(%d): %v", seq, err)
 	}
 	return meta
+}
+
+func startTestWSServer(t *testing.T, h *Handler) (wsURL string, httpAddr string, cleanup func()) {
+	t.Helper()
+	ts := httptest.NewServer(h)
+	ws := "ws" + strings.TrimPrefix(ts.URL, "http") + "/jsonrpc"
+	addr := strings.TrimPrefix(ts.URL, "http://")
+	return ws, addr, func() {
+		_ = h.Shutdown(context.Background())
+		ts.Close()
+	}
 }
 
 func readWSNotification(t *testing.T, ctx context.Context, conn *websocket.Conn) (method, gid string) {
@@ -73,21 +85,15 @@ func TestWSNotify_AllSixLifecycleNotificationsAndNoDuplicates(t *testing.T) {
 
 	fb := newFakeBackend(t)
 	fb.bus = bus
-	srv, err := newServerWithBackend(Config{
-		ListenAddr:      "127.0.0.1:0",
-		CORSAllowOrigin: DefaultCORSAllowOrigin,
-	}, fb)
+	h, err := newHandlerWithBackend(Config{CORSAllowOrigin: DefaultCORSAllowOrigin}, fb)
 	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
+		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
-	if err := srv.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	defer func() { _ = srv.Shutdown(context.Background()) }()
+	wsURL, _, cleanup := startTestWSServer(t, h)
+	defer cleanup()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	wsURL := "ws://" + srv.Addr() + "/jsonrpc"
 
 	c1 := dialTestWS(t, ctx, wsURL, nil)
 	defer func() { _ = c1.CloseNow() }()
@@ -97,10 +103,7 @@ func TestWSNotify_AllSixLifecycleNotificationsAndNoDuplicates(t *testing.T) {
 	syncWSConnected(t, ctx, c1)
 	syncWSConnected(t, ctx, c2)
 
-	gid, err := task.ParseGID("0123456789abcdef")
-	if err != nil {
-		t.Fatalf("ParseGID: %v", err)
-	}
+	id := mustParseTestTaskID(t, "0123456789abcdef")
 
 	var seq uint64
 	nextMeta := func() events.EventMeta {
@@ -117,28 +120,28 @@ func TestWSNotify_AllSixLifecycleNotificationsAndNoDuplicates(t *testing.T) {
 		}
 	}
 
-	publish(events.NewTaskAdded(nextMeta(), gid, task.ProtocolHTTP))
-	publish(events.NewTaskStateChanged(nextMeta(), gid, task.StateResolving, task.StateActive))
-	publish(events.NewTaskProgressUpdated(nextMeta(), gid, events.ProgressSnapshot{TotalLength: 100, CompletedLength: 50}))
-	publish(events.NewGlobalOptionsChanged(nextMeta(), []string{"split"}))
+	publish(events.NewTaskAdded(nextMeta(), id, task.ProtocolHTTP))
+	publish(events.NewTaskStateChanged(nextMeta(), id, task.StateResolving, task.StateActive))
+	publish(events.NewTaskProgressUpdated(nextMeta(), id, events.ProgressSnapshot{TotalLength: 100, CompletedLength: 50}))
+	publish(events.NewGlobalConfigChanged(nextMeta(), []string{"download.split"}))
 	publish(events.NewGlobalStatUpdated(nextMeta(), events.GlobalStat{NumActive: 1}))
 
-	publish(events.NewTaskStateChangedWithProtocol(nextMeta(), gid, task.StatePending, task.StateResolving, task.ProtocolHTTP))
-	publish(events.NewTaskStateChangedWithProtocol(nextMeta(), gid, task.StateActive, task.StatePaused, task.ProtocolHTTP))
-	publish(events.NewTaskStateChangedWithProtocol(nextMeta(), gid, task.StateActive, task.StateRemoved, task.ProtocolHTTP))
-	publish(events.NewTaskRemoved(nextMeta(), gid))
-	publish(events.NewTaskStateChangedWithProtocol(nextMeta(), gid, task.StateCompleted, task.StateRemoved, task.ProtocolHTTP))
-	publish(events.NewTaskStateChangedWithProtocol(nextMeta(), gid, task.StateError, task.StateRemoved, task.ProtocolHTTP))
-	publish(events.NewTaskStateChangedWithProtocol(nextMeta(), gid, task.StateFinalizing, task.StateCompleted, task.ProtocolHTTP))
-	publish(events.NewTaskCompleted(nextMeta(), gid))
-	publish(events.NewTaskStateChangedWithProtocol(nextMeta(), gid, task.StateFinalizing, task.StateSeeding, task.ProtocolBitTorrent))
-	publish(events.NewTaskStateChangedWithProtocol(nextMeta(), gid, task.StateSeeding, task.StateCompleted, task.ProtocolBitTorrent))
-	publish(events.NewTaskStateChangedWithProtocol(nextMeta(), gid, task.StateFinalizing, task.StateCompleted, task.ProtocolBitTorrent))
-	publish(events.NewTaskStateChangedWithProtocol(nextMeta(), gid, task.StateActive, task.StateError, task.ProtocolHTTP))
-	publish(events.NewTaskErrored(nextMeta(), gid, 3, "not found"))
-	publish(events.NewTaskStateChangedWithProtocol(nextMeta(), gid, task.StatePending, task.StateSeeding, task.ProtocolBitTorrent))
-	publish(events.NewTaskStateChanged(nextMeta(), gid, task.StateActive, task.StateVerifying))
-	publish(events.NewTaskStateChanged(nextMeta(), gid, task.StateVerifying, task.StateFinalizing))
+	publish(events.NewTaskStateChangedWithProtocol(nextMeta(), id, task.StatePending, task.StateResolving, task.ProtocolHTTP))
+	publish(events.NewTaskStateChangedWithProtocol(nextMeta(), id, task.StateActive, task.StatePaused, task.ProtocolHTTP))
+	publish(events.NewTaskStateChangedWithProtocol(nextMeta(), id, task.StateActive, task.StateRemoved, task.ProtocolHTTP))
+	publish(events.NewTaskRemoved(nextMeta(), id))
+	publish(events.NewTaskStateChangedWithProtocol(nextMeta(), id, task.StateCompleted, task.StateRemoved, task.ProtocolHTTP))
+	publish(events.NewTaskStateChangedWithProtocol(nextMeta(), id, task.StateError, task.StateRemoved, task.ProtocolHTTP))
+	publish(events.NewTaskStateChangedWithProtocol(nextMeta(), id, task.StateFinalizing, task.StateCompleted, task.ProtocolHTTP))
+	publish(events.NewTaskCompleted(nextMeta(), id))
+	publish(events.NewTaskStateChangedWithProtocol(nextMeta(), id, task.StateFinalizing, task.StateSeeding, task.ProtocolBitTorrent))
+	publish(events.NewTaskStateChangedWithProtocol(nextMeta(), id, task.StateSeeding, task.StateCompleted, task.ProtocolBitTorrent))
+	publish(events.NewTaskStateChangedWithProtocol(nextMeta(), id, task.StateFinalizing, task.StateCompleted, task.ProtocolBitTorrent))
+	publish(events.NewTaskStateChangedWithProtocol(nextMeta(), id, task.StateActive, task.StateError, task.ProtocolHTTP))
+	publish(events.NewTaskErrored(nextMeta(), id, task.ErrorNotFound, "not found"))
+	publish(events.NewTaskStateChangedWithProtocol(nextMeta(), id, task.StatePending, task.StateSeeding, task.ProtocolBitTorrent))
+	publish(events.NewTaskStateChanged(nextMeta(), id, task.StateActive, task.StateVerifying))
+	publish(events.NewTaskStateChanged(nextMeta(), id, task.StateVerifying, task.StateFinalizing))
 
 	wantMethods := []string{
 		"aria2.onDownloadStart",
@@ -156,15 +159,15 @@ func TestWSNotify_AllSixLifecycleNotificationsAndNoDuplicates(t *testing.T) {
 	for ci, conn := range []*websocket.Conn{c1, c2} {
 		for i, want := range wantMethods {
 			gotMethod, gotGID := readWSNotification(t, ctx, conn)
-			if gotMethod != want || gotGID != gid.String() {
-				t.Fatalf("client %d notif[%d] = (%q, %q), want (%q, %q)", ci, i, gotMethod, gotGID, want, gid.String())
+			if gotMethod != want || gotGID != id.String() {
+				t.Fatalf("client %d notif[%d] = (%q, %q), want (%q, %q)", ci, i, gotMethod, gotGID, want, id.String())
 			}
 		}
 		syncWSConnected(t, ctx, conn)
 	}
 }
 
-func TestWSNotify_HandlerOnlyWithoutStart(t *testing.T) {
+func TestWSNotify_HandlerMountedOnHTTPServer(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	bus, err := events.NewSystemBus(events.SystemBusConfig{DefaultSubscriberBuffer: 64})
@@ -175,25 +178,21 @@ func TestWSNotify_HandlerOnlyWithoutStart(t *testing.T) {
 
 	fb := newFakeBackend(t)
 	fb.bus = bus
-	srv, err := newServerWithBackend(Config{CORSAllowOrigin: DefaultCORSAllowOrigin}, fb)
+	h, err := newHandlerWithBackend(Config{CORSAllowOrigin: DefaultCORSAllowOrigin}, fb)
 	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
+		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
-	httpSrv := httptest.NewServer(srv.Handler())
-	defer func() {
-		_ = srv.Shutdown(context.Background())
-		httpSrv.Close()
-	}()
+	wsURL, _, cleanup := startTestWSServer(t, h)
+	defer cleanup()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	wsURL := "ws" + strings.TrimPrefix(httpSrv.URL, "http") + "/jsonrpc"
 	conn := dialTestWS(t, ctx, wsURL, nil)
 	defer func() { _ = conn.CloseNow() }()
 	syncWSConnected(t, ctx, conn)
 
-	gid, _ := task.ParseGID("fedcba9876543210")
-	ev, err := events.NewTaskStateChanged(mustTestEventMeta(t, 1), gid, task.StateFinalizing, task.StateCompleted)
+	id := mustParseTestTaskID(t, "7edcba9876543210")
+	ev, err := events.NewTaskStateChanged(mustTestEventMeta(t, 1), id, task.StateFinalizing, task.StateCompleted)
 	if err != nil {
 		t.Fatalf("NewTaskStateChanged: %v", err)
 	}
@@ -201,8 +200,8 @@ func TestWSNotify_HandlerOnlyWithoutStart(t *testing.T) {
 		t.Fatalf("bus.Publish: %v", err)
 	}
 	method, gotGID := readWSNotification(t, ctx, conn)
-	if method != "aria2.onDownloadComplete" || gotGID != gid.String() {
-		t.Fatalf("handler-only notification = (%q, %q), want (aria2.onDownloadComplete, %q)", method, gotGID, gid.String())
+	if method != "aria2.onDownloadComplete" || gotGID != id.String() {
+		t.Fatalf("handler notification = (%q, %q), want (aria2.onDownloadComplete, %q)", method, gotGID, id.String())
 	}
 }
 
@@ -217,17 +216,12 @@ func TestWSNotify_SlowClientIsolationAndNonBlockingDrop(t *testing.T) {
 
 	fb := newFakeBackend(t)
 	fb.bus = bus
-	srv, err := newServerWithBackend(Config{
-		ListenAddr:      "127.0.0.1:0",
-		CORSAllowOrigin: DefaultCORSAllowOrigin,
-	}, fb)
+	h, err := newHandlerWithBackend(Config{CORSAllowOrigin: DefaultCORSAllowOrigin}, fb)
 	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
+		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
-	if err := srv.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	defer func() { _ = srv.Shutdown(context.Background()) }()
+	wsURL, _, cleanup := startTestWSServer(t, h)
+	defer cleanup()
 
 	slowWriteEntered := make(chan struct{})
 	slowClient := newWSClient(nil, true)
@@ -239,11 +233,11 @@ func TestWSNotify_SlowClientIsolationAndNonBlockingDrop(t *testing.T) {
 		<-wCtx.Done()
 		return wCtx.Err()
 	}
-	if !srv.registerWSConn(slowClient) {
+	if !h.registerWSConn(slowClient) {
 		t.Fatal("failed to register slow client")
 	}
-	if err := srv.wsNursery.Go(func(wCtx context.Context) error {
-		defer srv.unregisterWSConn(slowClient)
+	if err := h.wsNursery.Go(func(wCtx context.Context) error {
+		defer h.unregisterWSConn(slowClient)
 		defer slowClient.stop()
 		slowClient.runWriter(wCtx)
 		return nil
@@ -253,7 +247,7 @@ func TestWSNotify_SlowClientIsolationAndNonBlockingDrop(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	fastConn := dialTestWS(t, ctx, "ws://"+srv.Addr()+"/jsonrpc", nil)
+	fastConn := dialTestWS(t, ctx, wsURL, nil)
 	defer func() { _ = fastConn.CloseNow() }()
 	syncWSConnected(t, ctx, fastConn)
 
@@ -278,11 +272,8 @@ func publishAndExpectStartBatch(
 ) {
 	t.Helper()
 	for i := startID; i <= endID; i++ {
-		gid, err := task.GIDFromTaskID(task.TaskID(i))
-		if err != nil {
-			t.Fatalf("GIDFromTaskID(%d): %v", i, err)
-		}
-		ev, err := events.NewTaskStateChanged(mustTestEventMeta(t, uint64(i)), gid, task.StatePending, task.StateResolving)
+		id := task.TaskID(i)
+		ev, err := events.NewTaskStateChanged(mustTestEventMeta(t, uint64(i)), id, task.StatePending, task.StateResolving)
 		if err != nil {
 			t.Fatalf("NewTaskStateChanged: %v", err)
 		}
@@ -298,10 +289,10 @@ func publishAndExpectStartBatch(
 		}
 	}
 	for i := startID; i <= endID; i++ {
-		wantGID, _ := task.GIDFromTaskID(task.TaskID(i))
+		wantID := task.TaskID(i)
 		method, gotGID := readWSNotification(t, ctx, fastConn)
-		if method != "aria2.onDownloadStart" || gotGID != wantGID.String() {
-			t.Fatalf("fast client notif[%d] = (%q, %q), want (aria2.onDownloadStart, %q)", i, method, gotGID, wantGID.String())
+		if method != "aria2.onDownloadStart" || gotGID != wantID.String() {
+			t.Fatalf("fast client notif[%d] = (%q, %q), want (aria2.onDownloadStart, %q)", i, method, gotGID, wantID.String())
 		}
 	}
 }
@@ -317,22 +308,19 @@ func TestWSNotify_ConcurrentRPCRepliesAndPushSerialization(t *testing.T) {
 
 	fb := newFakeBackend(t)
 	fb.bus = bus
-	srv, err := newServerWithBackend(Config{
-		ListenAddr:      "127.0.0.1:0",
+	h, err := newHandlerWithBackend(Config{
 		CORSAllowOrigin: DefaultCORSAllowOrigin,
 		BuildVersion:    "1.37.0-race",
 	}, fb)
 	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
+		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
-	if err := srv.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	defer func() { _ = srv.Shutdown(context.Background()) }()
+	wsURL, _, cleanup := startTestWSServer(t, h)
+	defer cleanup()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	conn := dialTestWS(t, ctx, "ws://"+srv.Addr()+"/jsonrpc", nil)
+	conn := dialTestWS(t, ctx, wsURL, nil)
 	defer func() { _ = conn.CloseNow() }()
 	syncWSConnected(t, ctx, conn)
 
@@ -357,8 +345,7 @@ func TestWSNotify_ConcurrentRPCRepliesAndPushSerialization(t *testing.T) {
 
 func publishPausedBurst(t *testing.T, bus *events.SystemBus, count int) error {
 	for i := 1; i <= count; i++ {
-		gid, _ := task.GIDFromTaskID(task.TaskID(i))
-		ev, err := events.NewTaskStateChanged(mustTestEventMeta(t, uint64(i)), gid, task.StateActive, task.StatePaused)
+		ev, err := events.NewTaskStateChanged(mustTestEventMeta(t, uint64(i)), task.TaskID(i), task.StateActive, task.StatePaused)
 		if err != nil {
 			return err
 		}
@@ -419,34 +406,36 @@ func TestWSNotify_ShutdownOverWebSocketFlushesOKBeforeClose(t *testing.T) {
 	t.Run("force", func(t *testing.T) {
 		runWSShutdownCase(t, "aria2.forceShutdown", true)
 	})
+	t.Run("disabled_by_default_rejects_over_ws", func(t *testing.T) {
+		runWSShutdownDisabledCase(t)
+	})
 }
 
 func runWSShutdownCase(t *testing.T, method string, wantForce bool) {
 	t.Helper()
 	fb := newFakeBackend(t)
 	shutdownReqCh := make(chan bool, 1)
-	srv, err := newServerWithBackend(Config{
-		ListenAddr:      "127.0.0.1:0",
+	h, err := newHandlerWithBackend(Config{
 		CORSAllowOrigin: DefaultCORSAllowOrigin,
+		AllowShutdown:   true,
 		OnShutdown: func(force bool) {
 			shutdownReqCh <- force
 		},
 	}, fb)
 	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
+		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
-	if err := srv.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
+	wsURL, _, cleanup := startTestWSServer(t, h)
+	defer cleanup()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	wsConn := dialTestWS(t, ctx, "ws://"+srv.Addr()+"/jsonrpc", nil)
+	wsConn := dialTestWS(t, ctx, wsURL, nil)
 	defer func() { _ = wsConn.CloseNow() }()
 
 	if err := conc.RunWait(ctx, func(rCtx context.Context, n *conc.Nursery) error {
 		if err := n.Go(func(sCtx context.Context) error {
-			return awaitShutdownSignalAndStop(t, sCtx, srv, shutdownReqCh, wantForce)
+			return awaitShutdownSignalAndStop(t, sCtx, h, shutdownReqCh, wantForce)
 		}); err != nil {
 			return err
 		}
@@ -456,13 +445,50 @@ func runWSShutdownCase(t *testing.T, method string, wantForce bool) {
 	}
 }
 
-func awaitShutdownSignalAndStop(t *testing.T, ctx context.Context, srv *Server, ch <-chan bool, wantForce bool) error {
+func runWSShutdownDisabledCase(t *testing.T) {
+	t.Helper()
+	fb := newFakeBackend(t)
+	var fired atomic.Bool
+	h, err := newHandlerWithBackend(Config{
+		CORSAllowOrigin: DefaultCORSAllowOrigin,
+		OnShutdown: func(bool) {
+			fired.Store(true)
+		},
+	}, fb)
+	if err != nil {
+		t.Fatalf("newHandlerWithBackend: %v", err)
+	}
+	wsURL, _, cleanup := startTestWSServer(t, h)
+	defer cleanup()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	wsConn := dialTestWS(t, ctx, wsURL, nil)
+	defer func() { _ = wsConn.CloseNow() }()
+
+	if err := wsConn.Write(ctx, websocket.MessageText, []byte(`{"jsonrpc":"2.0","id":"sd-deny","method":"aria2.shutdown"}`)); err != nil {
+		t.Fatalf("ws write shutdown: %v", err)
+	}
+	_, msg, err := wsConn.Read(ctx)
+	if err != nil {
+		t.Fatalf("ws read shutdown: %v", err)
+	}
+	_, rpcErr := decodeRPCError(t, msg)
+	if rpcErr.Code != CodeAria2Unauthorized || rpcErr.Message != "Unauthorized" {
+		t.Fatalf("WS shutdown when AllowShutdown=false got %+v, want Unauthorized", rpcErr)
+	}
+	if fired.Load() {
+		t.Fatal("OnShutdown unexpectedly fired when AllowShutdown=false")
+	}
+}
+
+func awaitShutdownSignalAndStop(t *testing.T, ctx context.Context, h *Handler, ch <-chan bool, wantForce bool) error {
 	select {
 	case forced := <-ch:
 		if forced != wantForce {
 			t.Errorf("OnShutdown force = %v, want %v", forced, wantForce)
 		}
-		return srv.Shutdown(ctx)
+		return h.Shutdown(ctx)
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -499,22 +525,18 @@ func TestWSNotify_FailClosedAuthGate(t *testing.T) {
 
 	fb := newFakeBackend(t)
 	fb.bus = bus
-	srv, err := newServerWithBackend(Config{
-		ListenAddr:      "127.0.0.1:0",
-		Secret:          secret.New("ws-gate-secret"),
+	h, err := newHandlerWithBackend(Config{
+		Credentials:     compat.Credentials{Password: secret.New("ws-gate-secret")},
 		CORSAllowOrigin: DefaultCORSAllowOrigin,
 	}, fb)
 	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
+		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
-	if err := srv.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	defer func() { _ = srv.Shutdown(context.Background()) }()
+	wsURL, _, cleanup := startTestWSServer(t, h)
+	defer cleanup()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	wsURL := "ws://" + srv.Addr() + "/jsonrpc"
 
 	canaryConn := dialTestWS(t, ctx, wsURL, nil)
 	defer func() { _ = canaryConn.CloseNow() }()
@@ -531,24 +553,24 @@ func TestWSNotify_FailClosedAuthGate(t *testing.T) {
 	wsCallExpectID(t, ctx, directConn, "bad-tok", `{"jsonrpc":"2.0","id":"bad-tok","method":"aria2.getVersion","params":["token:WRONG-SECRET"]}`)
 	wsCallExpectID(t, ctx, outerMCConn, "bad-mc", `{"jsonrpc":"2.0","id":"bad-mc","method":"system.multicall","params":["token:WRONG-OUTER",[]]}`)
 
-	gid1, _ := task.ParseGID("1111111111111111")
-	ev1, err := events.NewTaskStateChanged(mustTestEventMeta(t, 1), gid1, task.StatePending, task.StateResolving)
+	id1 := mustParseTestTaskID(t, "1111111111111111")
+	ev1, err := events.NewTaskStateChanged(mustTestEventMeta(t, 1), id1, task.StatePending, task.StateResolving)
 	if err != nil {
 		t.Fatalf("NewTaskStateChanged: %v", err)
 	}
 	if err := bus.Publish(ev1); err != nil {
 		t.Fatalf("bus.Publish(ev1): %v", err)
 	}
-	if m, g := readWSNotification(t, ctx, canaryConn); m != notifyDownloadStart || g != gid1.String() {
-		t.Fatalf("canary got (%q, %q), want (%q, %q)", m, g, notifyDownloadStart, gid1.String())
+	if m, g := readWSNotification(t, ctx, canaryConn); m != notifyDownloadStart || g != id1.String() {
+		t.Fatalf("canary got (%q, %q), want (%q, %q)", m, g, notifyDownloadStart, id1.String())
 	}
 
 	wsCallExpectID(t, ctx, directConn, "auth-1", `{"jsonrpc":"2.0","id":"auth-1","method":"aria2.getVersion","params":["token:ws-gate-secret"]}`)
 	wsCallExpectID(t, ctx, outerMCConn, "auth-2", `{"jsonrpc":"2.0","id":"auth-2","method":"system.multicall","params":["token:ws-gate-secret",[]]}`)
 	wsCallExpectID(t, ctx, innerMCConn, "auth-3", `{"jsonrpc":"2.0","id":"auth-3","method":"system.multicall","params":[[{"methodName":"aria2.getVersion","params":["token:ws-gate-secret"]}]]}`)
 
-	gid2, _ := task.ParseGID("2222222222222222")
-	ev2, err := events.NewTaskStateChangedWithProtocol(mustTestEventMeta(t, 2), gid2, task.StateFinalizing, task.StateCompleted, task.ProtocolHTTP)
+	id2 := mustParseTestTaskID(t, "2222222222222222")
+	ev2, err := events.NewTaskStateChangedWithProtocol(mustTestEventMeta(t, 2), id2, task.StateFinalizing, task.StateCompleted, task.ProtocolHTTP)
 	if err != nil {
 		t.Fatalf("NewTaskStateChangedWithProtocol: %v", err)
 	}
@@ -557,8 +579,8 @@ func TestWSNotify_FailClosedAuthGate(t *testing.T) {
 	}
 	for i, conn := range []*websocket.Conn{canaryConn, directConn, outerMCConn, innerMCConn} {
 		method, gotGID := readWSNotification(t, ctx, conn)
-		if method != notifyDownloadComplete || gotGID != gid2.String() {
-			t.Fatalf("authed client %d got (%q, %q), want (%q, %q)", i, method, gotGID, notifyDownloadComplete, gid2.String())
+		if method != notifyDownloadComplete || gotGID != id2.String() {
+			t.Fatalf("authed client %d got (%q, %q), want (%q, %q)", i, method, gotGID, notifyDownloadComplete, id2.String())
 		}
 	}
 }
@@ -580,7 +602,7 @@ func wsCallExpectID(t *testing.T, ctx context.Context, conn *websocket.Conn, wan
 	}
 }
 
-func TestServer_OnShutdownReentrantAndCoalescing(t *testing.T) {
+func TestHandler_OnShutdownReentrantAndCoalescing(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	t.Run("reentrant-shutdown-no-deadlock", runReentrantShutdownSubtest)
@@ -590,25 +612,24 @@ func TestServer_OnShutdownReentrantAndCoalescing(t *testing.T) {
 func runReentrantShutdownSubtest(t *testing.T) {
 	fb := newFakeBackend(t)
 	cbDone := make(chan error, 1)
-	var srv *Server
+	var h *Handler
 	var err error
-	srv, err = newServerWithBackend(Config{
-		ListenAddr:      "127.0.0.1:0",
+	h, err = newHandlerWithBackend(Config{
 		CORSAllowOrigin: DefaultCORSAllowOrigin,
+		AllowShutdown:   true,
 		OnShutdown: func(bool) {
-			cbDone <- srv.Shutdown(context.Background())
+			cbDone <- h.Shutdown(context.Background())
 		},
 	}, fb)
 	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
+		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
-	if err := srv.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
+	wsURL, _, cleanup := startTestWSServer(t, h)
+	defer cleanup()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	wsConn := dialTestWS(t, ctx, "ws://"+srv.Addr()+"/jsonrpc", nil)
+	wsConn := dialTestWS(t, ctx, wsURL, nil)
 	defer func() { _ = wsConn.CloseNow() }()
 
 	start := time.Now()
@@ -623,13 +644,13 @@ func runReentrantShutdownSubtest(t *testing.T) {
 	select {
 	case shutErr := <-cbDone:
 		if shutErr != nil {
-			t.Fatalf("re-entrant srv.Shutdown error: %v", shutErr)
+			t.Fatalf("re-entrant h.Shutdown error: %v", shutErr)
 		}
 		if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
 			t.Fatalf("re-entrant shutdown took %v, expected <200ms", elapsed)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("deadlock: re-entrant srv.Shutdown inside OnShutdown timed out")
+		t.Fatal("deadlock: re-entrant h.Shutdown inside OnShutdown timed out")
 	}
 }
 
@@ -637,7 +658,8 @@ func runCoalesceShutdownSubtest(t *testing.T) {
 	fb := newFakeBackend(t)
 	var softCount, forceCount atomic.Int32
 	cbCh := make(chan bool, 16)
-	srv, err := newServerWithBackend(Config{
+	h, err := newHandlerWithBackend(Config{
+		AllowShutdown: true,
 		OnShutdown: func(force bool) {
 			if force {
 				forceCount.Add(1)
@@ -648,30 +670,30 @@ func runCoalesceShutdownSubtest(t *testing.T) {
 		},
 	}, fb)
 	if err != nil {
-		t.Fatalf("newServerWithBackend: %v", err)
+		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
-	defer func() { _ = srv.Shutdown(context.Background()) }()
+	defer func() { _ = h.Shutdown(context.Background()) }()
 
-	rec := postJSONRPC(t, srv.Handler(), buildShutdownBatchJSON("aria2.shutdown", 10))
+	rec := postJSONRPC(t, h, buildShutdownBatchJSON("aria2.shutdown", 10))
 	if rec.Code != 200 {
 		t.Fatalf("batch soft shutdown HTTP status = %d", rec.Code)
 	}
 	if got := waitBoolChan(t, cbCh); got {
 		t.Fatal("first coalesced callback had force=true, want false")
 	}
-	_ = mustCallRPCOK[string](t, srv.Handler(), "aria2.shutdown", `[]`)
+	_ = mustCallRPCOK[string](t, h, "aria2.shutdown", `[]`)
 
-	recForce := postJSONRPC(t, srv.Handler(), buildShutdownBatchJSON("aria2.forceShutdown", 5))
+	recForce := postJSONRPC(t, h, buildShutdownBatchJSON("aria2.forceShutdown", 5))
 	if recForce.Code != 200 {
 		t.Fatalf("batch force shutdown HTTP status = %d", recForce.Code)
 	}
 	if got := waitBoolChan(t, cbCh); !got {
 		t.Fatal("escalated callback had force=false, want true")
 	}
-	_ = mustCallRPCOK[string](t, srv.Handler(), "aria2.forceShutdown", `[]`)
-	_ = mustCallRPCOK[string](t, srv.Handler(), "aria2.shutdown", `[]`)
+	_ = mustCallRPCOK[string](t, h, "aria2.forceShutdown", `[]`)
+	_ = mustCallRPCOK[string](t, h, "aria2.shutdown", `[]`)
 
-	if err := srv.Shutdown(context.Background()); err != nil {
+	if err := h.Shutdown(context.Background()); err != nil {
 		t.Fatalf("Shutdown: %v", err)
 	}
 	if softCount.Load() != 1 || forceCount.Load() != 1 {

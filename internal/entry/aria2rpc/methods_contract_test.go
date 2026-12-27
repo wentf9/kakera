@@ -15,7 +15,7 @@ import (
 func TestAria2RPCMethodsAndNotifications_ASTBijection(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
-	var srv Server
+	var srv Handler
 
 	rawMethods, rpcErr := srv.handleSystemListMethods(nil)
 	if rpcErr != nil {
