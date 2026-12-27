@@ -3,16 +3,16 @@ module github.com/wentf9/kakera
 go 1.27.0
 
 require (
-	charm.land/bubbletea/v2 v2.3.0
+	charm.land/bubbletea/v2 v2.4.1
 	charm.land/lipgloss/v2 v2.1.1
-	github.com/anacrolix/torrent v1.66.1
-	github.com/coder/websocket v1.8.16
-	github.com/quic-go/quic-go v0.66.0
+	github.com/anacrolix/torrent v1.66.2
+	github.com/coder/websocket v1.8.17
+	github.com/quic-go/quic-go v0.67.0
 	github.com/wentf9/kakera/core v0.0.0-20261227024613-0bd6dab786a5
 	go.uber.org/goleak v1.3.0
 	go.yaml.in/yaml/v3 v3.0.6
-	golang.org/x/crypto v0.61.0
-	golang.org/x/time v0.14.0
+	golang.org/x/crypto v0.62.0
+	golang.org/x/time v0.16.0
 	modernc.org/sqlite v1.64.0
 )
 
