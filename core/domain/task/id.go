@@ -3,98 +3,103 @@ package task
 import (
 	"encoding"
 	"fmt"
-	"strconv"
 )
 
 var (
-	_ encoding.TextAppender    = GID{}
-	_ encoding.TextMarshaler   = GID{}
-	_ encoding.TextUnmarshaler = (*GID)(nil)
+	_ encoding.TextAppender    = TaskID(0)
+	_ encoding.TextMarshaler   = TaskID(0)
+	_ encoding.TextUnmarshaler = (*TaskID)(nil)
 )
 
-const gidLen = 16
+const (
+	TaskIDHexLen = 16
+	hexDigits    = "0123456789abcdef"
+)
 
 type TaskID int64
+
+func ParseTaskID(raw string) (TaskID, error) {
+	if len(raw) != TaskIDHexLen {
+		return 0, fmt.Errorf("%w: length %d, want %d", ErrInvalidTaskID, len(raw), TaskIDHexLen)
+	}
+	if raw[0] < '0' || raw[0] > '7' {
+		return 0, fmt.Errorf("%w: leading nibble must be '0'..'7'", ErrInvalidTaskID)
+	}
+	var v uint64
+	for i := range TaskIDHexLen {
+		d, ok := lowerHexVal(raw[i])
+		if !ok {
+			return 0, fmt.Errorf("%w: non-lowercase-hex byte at offset %d", ErrInvalidTaskID, i)
+		}
+		v = (v << 4) | uint64(d)
+	}
+	if v == 0 {
+		return 0, fmt.Errorf("%w: all-zero task id is reserved", ErrInvalidTaskID)
+	}
+	return TaskID(v), nil
+}
+
+func TaskIDFromInt64(v int64) (TaskID, error) {
+	if v <= 0 {
+		return 0, fmt.Errorf("%w: %d", ErrInvalidTaskID, v)
+	}
+	return TaskID(v), nil
+}
 
 func (id TaskID) IsValid() bool {
 	return id > 0
 }
 
+func (id TaskID) Int64() int64 {
+	return int64(id)
+}
+
 func (id TaskID) String() string {
-	return strconv.FormatInt(int64(id), 10)
-}
-
-//kakera:opaque
-//kakera:failclosed
-type GID struct {
-	raw string
-}
-
-func ParseGID(raw string) (GID, error) {
-	if len(raw) != gidLen {
-		return GID{}, fmt.Errorf("%w: length %d, want %d", ErrInvalidGID, len(raw), gidLen)
-	}
-	allZero := true
-	for i := range len(raw) {
-		c := raw[i]
-		if !isLowerHex(c) {
-			return GID{}, fmt.Errorf("%w: non-lowercase-hex byte at offset %d", ErrInvalidGID, i)
-		}
-		if c != '0' {
-			allZero = false
-		}
-	}
-	if allZero {
-		return GID{}, fmt.Errorf("%w: all-zero gid is reserved", ErrInvalidGID)
-	}
-	return GID{raw: raw}, nil
-}
-
-func GIDFromTaskID(id TaskID) (GID, error) {
 	if !id.IsValid() {
-		return GID{}, fmt.Errorf("%w: %d", ErrInvalidTaskID, int64(id))
+		return ""
 	}
-	var buf [gidLen]byte
-	v := uint64(id)
-	for i := gidLen - 1; i >= 0; i-- {
-		buf[i] = "0123456789abcdef"[v&0xf]
-		v >>= 4
+	buf := formatTaskIDHex(id)
+	return string(buf[:])
+}
+
+func (id TaskID) AppendText(b []byte) ([]byte, error) {
+	if !id.IsValid() {
+		return b, ErrInvalidTaskID
 	}
-	return GID{raw: string(buf[:])}, nil
+	buf := formatTaskIDHex(id)
+	return append(b, buf[:]...), nil
 }
 
-func (g GID) IsValid() bool {
-	return len(g.raw) == gidLen
+func (id TaskID) MarshalText() ([]byte, error) {
+	return id.AppendText(nil)
 }
 
-func (g GID) String() string {
-	return g.raw
-}
-
-func (g GID) Equal(other GID) bool {
-	return g.IsValid() && g.raw == other.raw
-}
-
-func (g GID) AppendText(b []byte) ([]byte, error) {
-	if !g.IsValid() {
-		return b, ErrInvalidGID
-	}
-	return append(b, g.raw...), nil
-}
-
-func (g GID) MarshalText() ([]byte, error) {
-	return g.AppendText(nil)
-}
-
-func (g *GID) UnmarshalText(text []byte) error {
-	if g == nil {
+func (id *TaskID) UnmarshalText(text []byte) error {
+	if id == nil {
 		return ErrNilReceiver
 	}
-	parsed, err := ParseGID(string(text))
-	*g = parsed
+	parsed, err := ParseTaskID(string(text))
+	*id = parsed
 	return err
 }
 
-func isLowerHex(c byte) bool {
-	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+func formatTaskIDHex(id TaskID) [TaskIDHexLen]byte {
+	var buf [TaskIDHexLen]byte
+	v := uint64(id)
+	for i := TaskIDHexLen - 1; i >= 0; i-- {
+		buf[i] = hexDigits[v&0xf]
+		v >>= 4
+	}
+	return buf
+}
+
+func lowerHexVal(c byte) (byte, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return c - '0', true
+	case c >= 'a' && c <= 'f':
+		return c - 'a' + 10, true
+	default:
+		return 0, false
+	}
 }

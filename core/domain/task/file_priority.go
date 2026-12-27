@@ -12,9 +12,8 @@ const (
 	FilePriorityHigh    = 1
 	FilePriorityHighest = 2
 
-	// FilePriorityMaxAllowed stays 3 (> FilePriorityHighest=2) for backward compatibility with persisted legacy priority-3 tasks.
-	FilePriorityMinAllowed = -1
-	FilePriorityMaxAllowed = 3
+	FilePriorityMinAllowed = FilePriorityLow
+	FilePriorityMaxAllowed = FilePriorityHighest
 )
 
 func ApplyTaskFilePriorities(files []TaskFile, meta *TorrentMeta, updates map[int]int) ([]TaskFile, error) {
@@ -24,13 +23,13 @@ func ApplyTaskFilePriorities(files []TaskFile, meta *TorrentMeta, updates map[in
 	out := slices.Clone(files)
 	for _, idx := range slices.Sorted(maps.Keys(updates)) {
 		prio := updates[idx]
-		if idx < 1 || idx > len(out) {
-			return nil, fmt.Errorf("%w: file index %d out of range [1, %d]", ErrInvalidTask, idx, len(out))
+		if idx < 0 || idx >= len(out) {
+			return nil, fmt.Errorf("%w: file index %d out of range [0, %d)", ErrInvalidTask, idx, len(out))
 		}
 		if prio < FilePriorityLow || prio > FilePriorityHighest {
 			return nil, fmt.Errorf("%w: file priority %d out of range [%d, %d]", ErrInvalidTask, prio, FilePriorityLow, FilePriorityHighest)
 		}
-		pos := idx - 1
+		pos := idx
 		if out[pos].Index != idx {
 			return nil, fmt.Errorf("%w: non-contiguous file index %d at position %d", ErrInvalidTask, out[pos].Index, pos)
 		}

@@ -326,19 +326,23 @@ func TestCategoryValidateCloneAndTagSummary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	seedTime, err := option.ParseSeedTime("2h")
+	if err != nil {
+		t.Fatal(err)
+	}
 	now := time.Unix(1700000000, 0).UTC()
 	cat := task.Category{
 		Name: catName,
-		Options: option.CategoryOptionLayer{
+		Options: option.CategoryOptions{
 			Dir:                algebraic.Some("movies/4k"),
 			TempDir:            algebraic.Some("/ssd/tmp"),
+			ProxyOverride:      algebraic.Some(option.DirectProxyOverride()),
 			MaxDownloadLimit:   algebraic.Some(rate),
 			MaxUploadLimit:     algebraic.Some(option.UnlimitedByteRate()),
 			SeedRatio:          algebraic.Some(0.0),
-			SeedTime:           algebraic.Some(algebraic.FromStdDuration(2 * time.Hour)),
+			SeedTime:           algebraic.Some(seedTime),
 			SequentialDownload: algebraic.Some(true),
 			Header:             algebraic.Some([]string{"X-Test: 1"}),
-			LegacyPassthrough:  map[string]string{"enable-mmap": "true"},
 		},
 		CreatedAt: now,
 		UpdatedAt: now,
@@ -350,9 +354,8 @@ func TestCategoryValidateCloneAndTagSummary(t *testing.T) {
 	cloned := cat.Clone()
 	h, _ := cloned.Options.Header.Get()
 	h[0] = "X-Test: mutated"
-	cloned.Options.LegacyPassthrough["enable-mmap"] = "false"
 	origH, _ := cat.Options.Header.Get()
-	if origH[0] != "X-Test: 1" || cat.Options.LegacyPassthrough["enable-mmap"] != "true" {
+	if origH[0] != "X-Test: 1" {
 		t.Fatal("Category.Clone must deep-copy Options")
 	}
 
@@ -362,29 +365,18 @@ func TestCategoryValidateCloneAndTagSummary(t *testing.T) {
 		t.Fatalf("zero-name Category.Validate() = %v, want ErrInvalidCategoryName", err)
 	}
 
-	cs, _ := option.ParseChecksum("md5=" + strings.Repeat("a", 32))
-	sel, _ := option.ParseFileSelection("1")
-	badOpts := []option.CategoryOptionLayer{
-		{MaxOverallDownloadLimit: algebraic.Some(rate)},
-		{MaxOverallUploadLimit: algebraic.Some(rate)},
-		{MaxConcurrentDownloads: algebraic.Some(4)},
-		{Out: algebraic.Some("file.mkv")},
-		{Checksum: algebraic.Some(cs)},
-		{SelectFile: algebraic.Some(sel)},
+	badOpts := []option.CategoryOptions{
+		{Dir: algebraic.Some("")},
+		{SeedRatio: algebraic.Some(-1.0)},
+		{SeedTime: algebraic.Some(algebraic.Zero[option.SeedTime]())},
+		{ProxyOverride: algebraic.Some(algebraic.Zero[option.ProxyOverride]())},
+		{Split: algebraic.Some(0)},
 	}
 	for i, opts := range badOpts {
 		c := task.Category{Name: catName, Options: opts}
-		if err := c.Validate(); !errors.Is(err, option.ErrOptionScope) {
-			t.Fatalf("badOpts[%d] Category.Validate() = %v, want option.ErrOptionScope", i, err)
+		if err := c.Validate(); !errors.Is(err, option.ErrInvalidOption) {
+			t.Fatalf("badOpts[%d] Category.Validate() = %v, want option.ErrInvalidOption", i, err)
 		}
-	}
-
-	badVal := task.Category{
-		Name:    catName,
-		Options: option.CategoryOptionLayer{SeedRatio: algebraic.Some(-1.0)},
-	}
-	if err := badVal.Validate(); !errors.Is(err, option.ErrInvalidOption) {
-		t.Fatalf("negative SeedRatio Category.Validate() = %v, want option.ErrInvalidOption", err)
 	}
 
 	tagName, err := task.ParseTagName("4k")

@@ -63,8 +63,11 @@ func TestTaskIDGeneratorMonotonicAndClockRegression(t *testing.T) {
 		if !id.IsValid() || id <= prev {
 			t.Fatalf("Next #%d not strictly increasing: prev=%d id=%d", i, prev, id)
 		}
-		if _, err := task.GIDFromTaskID(id); err != nil {
-			t.Fatalf("GIDFromTaskID(%d): %v", id, err)
+		if prev.IsValid() && prev.String() >= id.String() {
+			t.Fatalf("Next #%d hex not lexicographically increasing: prev=%s id=%s", i, prev, id)
+		}
+		if parsed, err := task.ParseTaskID(id.String()); err != nil || parsed != id {
+			t.Fatalf("ParseTaskID(%q) = (%d, %v)", id.String(), parsed, err)
 		}
 		prev = id
 	}
@@ -241,21 +244,17 @@ func validTask(t *testing.T) task.Task {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gid, err := task.GIDFromTaskID(42)
-	if err != nil {
-		t.Fatal(err)
-	}
 	segs, err := interval.New(interval.Range{Start: 0, End: 1024})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return task.Task{
-		ID: 42, GID: gid, Protocol: task.ProtocolHTTP, State: task.StateActive,
+		ID: 42, Protocol: task.ProtocolHTTP, State: task.StateActive,
 		FinalizingPhase: task.FinalizingPhaseNone, QueueOrder: 7,
 		Name: "ubuntu.iso", URIs: []string{"https://mirror.example/ubuntu.iso"},
 		TempDir: algebraic.Some(tmp), TargetDir: dir,
-		Options: option.TaskOptionLayer{Header: algebraic.Some([]string{"X-A: 1"}), LegacyPassthrough: map[string]string{"enable-mmap": "true"}},
-		Files:   []task.TaskFile{{Index: 1, RelPath: rel, Length: 4096, CompletedLength: 1024, Selected: true}},
+		Options: option.TaskOptions{Header: algebraic.Some([]string{"X-A: 1"})},
+		Files:   []task.TaskFile{{Index: 0, RelPath: rel, Length: 4096, CompletedLength: 1024, Selected: true}},
 		Progress: task.TaskProgress{
 			TotalLength: 4096, CompletedLength: 1024, Segments: segs,
 			Bitfield: []byte{0x80}, PieceLength: 1024, NumPieces: 4,
@@ -271,43 +270,57 @@ func TestTaskValidateAndClone(t *testing.T) {
 	}
 	winDir, _ := pathalg.ParseLocalDirFor(`C:\dl`, pathalg.LocalPathFlavorWindows)
 	mutations := map[string]func(*task.Task){
-		"zero id":                 func(x *task.Task) { x.ID = 0 },
-		"zero gid":                func(x *task.Task) { x.GID = algebraic.Zero[task.GID]() },
-		"invalid protocol":        func(x *task.Task) { x.Protocol = task.ProtocolInvalid },
-		"invalid state":           func(x *task.Task) { x.State = task.StateInvalid },
-		"no uris http":            func(x *task.Task) { x.URIs = nil },
-		"bt without source":       func(x *task.Task) { x.Protocol, x.URIs = task.ProtocolBitTorrent, nil },
-		"bad infohash":            func(x *task.Task) { x.InfoHash = algebraic.Some(algebraic.Zero[task.InfoHash]()) },
-		"bad target":              func(x *task.Task) { x.TargetDir = algebraic.Zero[pathalg.LocalDir]() },
-		"temp flavor":             func(x *task.Task) { x.TempDir = algebraic.Some(winDir) },
-		"global option":           func(x *task.Task) { x.Options.MaxConcurrentDownloads = algebraic.Some(3) },
-		"file index":              func(x *task.Task) { x.Files[0].Index = 2 },
-		"file bad path":           func(x *task.Task) { x.Files[0].RelPath = algebraic.Zero[pathalg.LocalRootedDest]() },
-		"file overflow":           func(x *task.Task) { x.Files[0].CompletedLength = 5000 },
-		"file neg length":         func(x *task.Task) { x.Files[0].Length = -2 },
-		"progress overflow":       func(x *task.Task) { x.Progress.CompletedLength = 5000 },
-		"progress neg speed":      func(x *task.Task) { x.Progress.DownloadSpeed = -1 },
-		"progress neg verified":   func(x *task.Task) { x.Progress.VerifiedLength = -1 },
-		"progress neg file bytes": func(x *task.Task) { x.Progress.FileCompletedLengths = []int64{10, -1} },
+		"zero id":           func(x *task.Task) { x.ID = 0 },
+		"invalid protocol":  func(x *task.Task) { x.Protocol = task.ProtocolInvalid },
+		"invalid state":     func(x *task.Task) { x.State = task.StateInvalid },
+		"no uris http":      func(x *task.Task) { x.URIs = nil },
+		"bt without source": func(x *task.Task) { x.Protocol, x.URIs = task.ProtocolBitTorrent, nil },
+		"bad infohash":      func(x *task.Task) { x.InfoHash = algebraic.Some(algebraic.Zero[task.InfoHash]()) },
+		"bad target":        func(x *task.Task) { x.TargetDir = algebraic.Zero[pathalg.LocalDir]() },
+		"temp flavor":       func(x *task.Task) { x.TempDir = algebraic.Some(winDir) },
+		"invalid option":    func(x *task.Task) { x.Options.Split = algebraic.Some(0) },
+		"file index neg":    func(x *task.Task) { x.Files[0].Index = -1 },
+		"file index 1":      func(x *task.Task) { x.Files[0].Index = 1 },
+		"file bad path":     func(x *task.Task) { x.Files[0].RelPath = algebraic.Zero[pathalg.LocalRootedDest]() },
+		"file overflow":     func(x *task.Task) { x.Files[0].CompletedLength = 5000 },
+		"file neg length":   func(x *task.Task) { x.Files[0].Length = -2 },
+		"progress overflow": func(x *task.Task) { x.Progress.CompletedLength = 5000 },
+		"metrics neg speed": func(x *task.Task) { x.Metrics.DownloadSpeed = -1 },
+		"metrics neg ul":    func(x *task.Task) { x.Metrics.UploadSpeed = -1 },
+		"metrics neg conn":  func(x *task.Task) { x.Metrics.Connections = -1 },
+		"metrics neg seed":  func(x *task.Task) { x.Metrics.NumSeeders = -1 },
+		"metrics neg ver":   func(x *task.Task) { x.Metrics.VerifiedLength = -1 },
+		"metrics neg file":  func(x *task.Task) { x.Metrics.FileCompletedLengths = []int64{-1} },
 		"file completed len mismatch": func(x *task.Task) {
-			x.Progress.FileCompletedLengths = []int64{10, 20}
+			x.Metrics.FileCompletedLengths = []int64{10, 20}
 		},
 		"file completed without files": func(x *task.Task) {
 			x.Files = nil
-			x.Progress.FileCompletedLengths = []int64{10}
+			x.Metrics.FileCompletedLengths = []int64{10}
 		},
 		"verified length outside verifying": func(x *task.Task) {
 			x.State = task.StateActive
-			x.Progress.VerifiedLength = 128
+			x.Metrics.VerifiedLength = 128
+		},
+		"invalid error kind": func(x *task.Task) {
+			x.ErrorKind = task.ErrorKind(99)
+		},
+		"error state with none kind": func(x *task.Task) {
+			x.State = task.StateError
+			x.ErrorKind = task.ErrorNone
+		},
+		"active state with error kind": func(x *task.Task) {
+			x.State = task.StateActive
+			x.ErrorKind = task.ErrorNetwork
 		},
 		"unredacted error url": func(x *task.Task) {
 			x.State = task.StateError
-			x.ErrorCode = 3
+			x.ErrorKind = task.ErrorNotFound
 			x.ErrorMessage = "GET https://alice:topsecret@example.com/file.bin failed"
 		},
 		"unredacted error bearer": func(x *task.Task) {
 			x.State = task.StateError
-			x.ErrorCode = 3
+			x.ErrorKind = task.ErrorAuthFailed
 			x.ErrorMessage = "Authorization: Bearer supersecrettoken"
 		},
 		"bitfield len":      func(x *task.Task) { x.Progress.Bitfield = []byte{1, 2} },
@@ -332,6 +345,11 @@ func TestTaskValidateAndClone(t *testing.T) {
 			t.Fatalf("%s: Validate() = %v, want ErrInvalidTask", name, err)
 		}
 	}
+	assertTaskValidVariantsAndClone(t, base)
+}
+
+func assertTaskValidVariantsAndClone(t *testing.T, base task.Task) {
+	t.Helper()
 	bt := base.Clone()
 	bt.Protocol, bt.URIs = task.ProtocolBitTorrent, nil
 	h, _ := task.ParseInfoHash(strings.Repeat("ab", 20))
@@ -342,21 +360,26 @@ func TestTaskValidateAndClone(t *testing.T) {
 	}
 	ver := bt.Clone()
 	ver.State = task.StateVerifying
-	ver.Progress.VerifiedLength = 512
-	ver.Progress.FileCompletedLengths = []int64{1024}
+	ver.Metrics.VerifiedLength = 512
+	ver.Metrics.FileCompletedLengths = []int64{1024}
 	if err := ver.Validate(); err != nil {
 		t.Fatalf("valid verifying task with CompletedAt, VerifiedLength, and FileCompletedLengths rejected: %v", err)
 	}
 	redactedErrTask := base.Clone()
 	redactedErrTask.State = task.StateError
-	redactedErrTask.ErrorCode = 3
+	redactedErrTask.ErrorKind = task.ErrorNotFound
 	redactedErrTask.ErrorMessage = redact.Text("GET https://alice:topsecret@example.com/file.bin failed")
 	if err := redactedErrTask.Validate(); err != nil {
 		t.Fatalf("redacted ErrorMessage rejected: %v", err)
 	}
+	removedWithHistory := redactedErrTask.Clone()
+	removedWithHistory.State = task.StateRemoved
+	if err := removedWithHistory.Validate(); err != nil {
+		t.Fatalf("StateRemoved retaining historical ErrorKind must validate: %v", err)
+	}
 	secretErrTask := base.Clone()
 	secretErrTask.State = task.StateError
-	secretErrTask.ErrorCode = 3
+	secretErrTask.ErrorKind = task.ErrorNotFound
 	secretErrTask.ErrorMessage = "GET https://alice:leakprobe99@example.com/file.bin failed"
 	if err := secretErrTask.Validate(); !errors.Is(err, task.ErrInvalidTask) || strings.Contains(err.Error(), "leakprobe99") {
 		t.Fatalf("unredacted ErrorMessage validation = %v, want ErrInvalidTask without leaking secret", err)
@@ -367,28 +390,39 @@ func TestTaskValidateAndClone(t *testing.T) {
 		t.Fatalf("unknown lengths must be allowed: %v", err)
 	}
 
-	base.Progress.FileCompletedLengths = []int64{1024}
-	base.Progress.VerifiedLength = 512
+	if err := (task.TaskLiveMetrics{}).Validate(-1, task.StateActive); !errors.Is(err, task.ErrInvalidTask) {
+		t.Fatalf("TaskLiveMetrics.Validate(-1) = %v, want ErrInvalidTask", err)
+	}
+	if !(task.TaskLiveMetrics{}).IsZero() {
+		t.Fatal("zero TaskLiveMetrics must report IsZero() == true")
+	}
+
+	base.Metrics.DownloadSpeed = 1024
+	base.Metrics.FileCompletedLengths = []int64{1024}
+	base.Metrics.VerifiedLength = 512
+	if base.Metrics.IsZero() {
+		t.Fatal("non-zero TaskLiveMetrics must report IsZero() == false")
+	}
 	clone := base.Clone()
-	if clone.QueueOrder != base.QueueOrder || clone.FinalizingPhase != base.FinalizingPhase || clone.Progress.VerifiedLength != 512 {
-		t.Fatal("Task.Clone must preserve QueueOrder, FinalizingPhase, and VerifiedLength")
+	if clone.QueueOrder != base.QueueOrder || clone.FinalizingPhase != base.FinalizingPhase || clone.Metrics.VerifiedLength != 512 {
+		t.Fatal("Task.Clone must preserve QueueOrder, FinalizingPhase, and Metrics.VerifiedLength")
 	}
 	clone.URIs[0] = "mutated"
 	clone.Files[0].Selected = false
 	clone.Progress.Bitfield[0] = 0
-	clone.Progress.FileCompletedLengths[0] = 9999
+	clone.Metrics.FileCompletedLengths[0] = 9999
 	h2, _ := clone.Options.Header.Get()
 	h2[0] = "mutated"
-	clone.Options.LegacyPassthrough["enable-mmap"] = "mutated"
 	h1, _ := base.Options.Header.Get()
 	if base.URIs[0] == "mutated" || !base.Files[0].Selected || base.Progress.Bitfield[0] != 0x80 ||
-		base.Progress.FileCompletedLengths[0] != 1024 ||
-		h1[0] == "mutated" || base.Options.LegacyPassthrough["enable-mmap"] == "mutated" {
+		base.Metrics.FileCompletedLengths[0] != 1024 || h1[0] == "mutated" {
 		t.Fatal("Task.Clone must deep copy")
 	}
-	zeroClone := task.TaskProgress{}.Clone()
-	if !bytes.Equal(zeroClone.Bitfield, nil) || zeroClone.FileCompletedLengths != nil {
-		t.Fatal("nil transient slices in clone must stay nil")
+	if !bytes.Equal((task.TaskProgress{}).Clone().Bitfield, nil) {
+		t.Fatal("nil Bitfield in TaskProgress.Clone must stay nil")
+	}
+	if (task.TaskLiveMetrics{}).Clone().FileCompletedLengths != nil {
+		t.Fatal("nil FileCompletedLengths in TaskLiveMetrics.Clone must stay nil")
 	}
 	type progressJSONProbe struct {
 		task.TaskProgress
@@ -398,8 +432,10 @@ func TestTaskValidateAndClone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("jsonv2.Marshal(progressJSONProbe): %v", err)
 	}
-	if strings.Contains(string(rawProg), "FileCompletedLengths") || strings.Contains(string(rawProg), "VerifiedLength") {
-		t.Fatalf("transient progress fields must be json:\"-\", got: %s", rawProg)
+	for _, transient := range []string{"DownloadSpeed", "UploadSpeed", "Connections", "NumSeeders", "FileCompletedLengths", "VerifiedLength"} {
+		if strings.Contains(string(rawProg), transient) {
+			t.Fatalf("TaskProgress must not contain transient field %s, got: %s", transient, rawProg)
+		}
 	}
 }
 
@@ -414,6 +450,9 @@ func TestTaskCompletedAtAllowedAndDisallowedStates(t *testing.T) {
 	for _, st := range allowed {
 		x := base.Clone()
 		x.State = st
+		if st == task.StateError {
+			x.ErrorKind = task.ErrorNetwork
+		}
 		x.CompletedAt = doneAt
 		if err := x.Validate(); err != nil {
 			t.Fatalf("CompletedAt must be allowed on state %s: %v", st, err)
@@ -429,6 +468,25 @@ func TestTaskCompletedAtAllowedAndDisallowedStates(t *testing.T) {
 		x.CompletedAt = doneAt
 		if err := x.Validate(); !errors.Is(err, task.ErrInvalidTask) {
 			t.Fatalf("CompletedAt must be rejected on state %s, got %v", st, err)
+		}
+	}
+}
+
+func TestTaskErrorKindStateMatrix(t *testing.T) {
+	base := validTask(t)
+	for _, st := range task.AllTaskStateKinds() {
+		x := base.Clone()
+		x.State = st
+		x.ErrorKind = task.ErrorTimeout
+		err := x.Validate()
+		if st == task.StateError || st == task.StateRemoved {
+			if err != nil {
+				t.Fatalf("ErrorKind on state %s must be allowed: %v", st, err)
+			}
+			continue
+		}
+		if !errors.Is(err, task.ErrInvalidTask) {
+			t.Fatalf("non-none ErrorKind on state %s = %v, want ErrInvalidTask", st, err)
 		}
 	}
 }

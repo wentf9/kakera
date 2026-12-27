@@ -131,101 +131,215 @@ func TestProtocolContract(t *testing.T) {
 	}
 }
 
-func TestTaskIDAndGIDContract(t *testing.T) {
-	if task.TaskID(0).IsValid() || task.TaskID(-1).IsValid() || !task.TaskID(1).IsValid() || task.TaskID(42).String() != "42" {
-		t.Fatal("TaskID validity/String contract violated")
+func TestTaskIDContract(t *testing.T) {
+	if task.TaskIDHexLen != 16 {
+		t.Fatalf("TaskIDHexLen = %d, want 16", task.TaskIDHexLen)
 	}
-	assertGIDParse(t)
-	assertGIDFromTaskID(t)
+	assertTaskIDZeroAndInvalid(t)
+	assertTaskIDValidAndMonotonic(t)
+	assertTaskIDParseAndUnmarshal(t)
 }
 
-func assertGIDParse(t *testing.T) {
+func assertTaskIDZeroAndInvalid(t *testing.T) {
 	t.Helper()
-	var zero task.GID
-	if zero.IsValid() || zero.String() != "" || zero.Equal(zero) {
-		t.Fatal("zero GID must be fail-closed")
-	}
-	if _, err := zero.MarshalText(); !errors.Is(err, task.ErrInvalidGID) {
-		t.Fatalf("zero GID MarshalText = %v, want ErrInvalidGID", err)
-	}
-	if _, err := jsonv2.Marshal(zero); !errors.Is(err, task.ErrInvalidGID) {
-		t.Fatalf("jsonv2.Marshal(zero GID) = %v, want ErrInvalidGID", err)
-	}
-
-	g, err := task.ParseGID("2089b05ecca3d829")
-	if err != nil || !g.IsValid() || g.String() != "2089b05ecca3d829" || !g.Equal(g) {
-		t.Fatalf("ParseGID valid = (%v, %v)", g, err)
-	}
-	raw, err := jsonv2.Marshal(g)
-	if err != nil || string(raw) != `"2089b05ecca3d829"` {
-		t.Fatalf("jsonv2.Marshal(GID) = (%s, %v)", raw, err)
-	}
-	var decoded task.GID
-	if err := jsonv2.Unmarshal(raw, &decoded); err != nil || !decoded.Equal(g) {
-		t.Fatalf("jsonv2.Unmarshal(GID) = (%v, %v)", decoded, err)
-	}
-
-	for _, bad := range []string{
-		"", "2089b05ecca3d82", "2089b05ecca3d8290", "2089B05ECCA3D829", "2089b05ecca3d82g",
-		"0000000000000000", " 089b05ecca3d829", "2089b05ecca3d82\x00", "-089b05ecca3d829",
-	} {
-		if g, err := task.ParseGID(bad); !errors.Is(err, task.ErrInvalidGID) || g.IsValid() {
-			t.Fatalf("ParseGID(%q) = (%v, %v), want ErrInvalidGID", bad, g, err)
+	for _, bad := range []task.TaskID{0, -1, task.TaskID(math.MinInt64)} {
+		if bad.IsValid() || bad.String() != "" || bad.Int64() != int64(bad) {
+			t.Fatalf("invalid TaskID(%d) contract mismatch: valid=%v str=%q", bad, bad.IsValid(), bad.String())
+		}
+		if _, err := bad.MarshalText(); !errors.Is(err, task.ErrInvalidTaskID) {
+			t.Fatalf("TaskID(%d).MarshalText = %v, want ErrInvalidTaskID", bad, err)
+		}
+		if _, err := jsonv2.Marshal(bad); !errors.Is(err, task.ErrInvalidTaskID) {
+			t.Fatalf("jsonv2.Marshal(TaskID(%d)) = %v, want ErrInvalidTaskID", bad, err)
+		}
+		if got, err := task.TaskIDFromInt64(int64(bad)); !errors.Is(err, task.ErrInvalidTaskID) || got.IsValid() {
+			t.Fatalf("TaskIDFromInt64(%d) = (%d, %v), want ErrInvalidTaskID", bad, got, err)
 		}
 	}
-	dst := g
-	if err := dst.UnmarshalText([]byte("XYZ")); !errors.Is(err, task.ErrInvalidGID) || dst.IsValid() {
-		t.Fatalf("UnmarshalText(XYZ) must reset GID: dst=%v err=%v", dst, err)
-	}
-	var nilGID *task.GID
-	if err := nilGID.UnmarshalText([]byte("2089b05ecca3d829")); !errors.Is(err, task.ErrNilReceiver) {
-		t.Fatalf("nil GID UnmarshalText = %v, want ErrNilReceiver", err)
-	}
 }
 
-func assertGIDFromTaskID(t *testing.T) {
+func assertTaskIDValidAndMonotonic(t *testing.T) {
 	t.Helper()
-	for _, tc := range []struct {
-		id   task.TaskID
+	cases := []struct {
+		v    int64
 		want string
 	}{
 		{1, "0000000000000001"},
+		{42, "000000000000002a"},
 		{0xabcdef, "0000000000abcdef"},
-		{task.TaskID(math.MaxInt64), "7fffffffffffffff"},
-	} {
-		g, err := task.GIDFromTaskID(tc.id)
-		if err != nil || g.String() != tc.want {
-			t.Fatalf("GIDFromTaskID(%d) = (%v, %v), want %s", tc.id, g, err, tc.want)
-		}
-		if round, err := task.ParseGID(g.String()); err != nil || !round.Equal(g) {
-			t.Fatalf("GIDFromTaskID(%d) not ParseGID round-trippable: %v", tc.id, err)
-		}
+		{0x2089b05ecca3d829, "2089b05ecca3d829"},
+		{math.MaxInt64, "7fffffffffffffff"},
 	}
-	for _, bad := range []task.TaskID{0, -1, task.TaskID(math.MinInt64)} {
-		if g, err := task.GIDFromTaskID(bad); !errors.Is(err, task.ErrInvalidTaskID) || g.IsValid() {
-			t.Fatalf("GIDFromTaskID(%d) = (%v, %v), want ErrInvalidTaskID", bad, g, err)
+	var prev task.TaskID
+	for _, tc := range cases {
+		id, err := task.TaskIDFromInt64(tc.v)
+		if err != nil || !id.IsValid() || id.Int64() != tc.v || id.String() != tc.want {
+			t.Fatalf("TaskIDFromInt64(%d) = (%v, %v), want %s", tc.v, id, err, tc.want)
 		}
+		if prev.IsValid() && (prev >= id || prev.String() >= id.String()) {
+			t.Fatalf("lexicographic monotonicity failed: %s vs %s", prev, id)
+		}
+		appended, err := id.AppendText([]byte("id:"))
+		if err != nil || string(appended) != "id:"+tc.want {
+			t.Fatalf("AppendText(%d) = (%q, %v)", tc.v, appended, err)
+		}
+		raw, err := jsonv2.Marshal(id)
+		if err != nil || string(raw) != `"`+tc.want+`"` {
+			t.Fatalf("jsonv2.Marshal(%d) = (%s, %v), want JSON string", tc.v, raw, err)
+		}
+		var decoded task.TaskID
+		if err := jsonv2.Unmarshal(raw, &decoded); err != nil || decoded != id {
+			t.Fatalf("jsonv2.Unmarshal(%s) = (%v, %v)", raw, decoded, err)
+		}
+		prev = id
 	}
 }
 
-func FuzzParseGID(f *testing.F) {
-	for _, seed := range []string{"2089b05ecca3d829", "0000000000000000", "", "2089B05ECCA3D829", "ffffffffffffffff", "0000000000000001"} {
+func assertTaskIDParseAndUnmarshal(t *testing.T) {
+	t.Helper()
+	id, err := task.ParseTaskID("2089b05ecca3d829")
+	if err != nil || !id.IsValid() || id.String() != "2089b05ecca3d829" {
+		t.Fatalf("ParseTaskID valid = (%v, %v)", id, err)
+	}
+	for _, bad := range []string{
+		"", "2089b05ecca3d82", "2089b05ecca3d8290", "2089B05ECCA3D829", "2089b05ecca3d82g",
+		"0000000000000000", "8000000000000000", "ffffffffffffffff",
+		" 089b05ecca3d829", "2089b05ecca3d82\x00", "-089b05ecca3d829",
+	} {
+		if got, err := task.ParseTaskID(bad); !errors.Is(err, task.ErrInvalidTaskID) || got.IsValid() {
+			t.Fatalf("ParseTaskID(%q) = (%v, %v), want ErrInvalidTaskID", bad, got, err)
+		}
+	}
+	dst := id
+	if err := dst.UnmarshalText([]byte("XYZ")); !errors.Is(err, task.ErrInvalidTaskID) || dst != 0 {
+		t.Fatalf("UnmarshalText(XYZ) must reset TaskID to 0: dst=%d err=%v", dst, err)
+	}
+	var nilID *task.TaskID
+	if err := nilID.UnmarshalText([]byte("2089b05ecca3d829")); !errors.Is(err, task.ErrNilReceiver) {
+		t.Fatalf("nil TaskID UnmarshalText = %v, want ErrNilReceiver", err)
+	}
+}
+
+func FuzzParseTaskID(f *testing.F) {
+	for _, seed := range []string{
+		"2089b05ecca3d829", "0000000000000001", "7fffffffffffffff",
+		"0000000000000000", "8000000000000000", "ffffffffffffffff",
+		"", "2089B05ECCA3D829", "000000000000000",
+	} {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, raw string) {
-		g, err := task.ParseGID(raw)
+		id, err := task.ParseTaskID(raw)
 		if err != nil {
-			if !errors.Is(err, task.ErrInvalidGID) || g.IsValid() {
-				t.Fatalf("ParseGID(%q) error contract violated: g=%v err=%v", raw, g, err)
+			if !errors.Is(err, task.ErrInvalidTaskID) || id.IsValid() {
+				t.Fatalf("ParseTaskID(%q) error contract violated: id=%d err=%v", raw, id, err)
 			}
 			return
 		}
-		if !g.IsValid() || g.String() != raw || len(raw) != 16 || strings.Trim(raw, "0123456789abcdef") != "" || strings.Trim(raw, "0") == "" {
-			t.Fatalf("ParseGID(%q) accepted invalid input: %v", raw, g)
+		if !id.IsValid() || id.String() != raw || len(raw) != task.TaskIDHexLen ||
+			raw[0] < '0' || raw[0] > '7' ||
+			strings.Trim(raw, "0123456789abcdef") != "" || strings.Trim(raw, "0") == "" {
+			t.Fatalf("ParseTaskID(%q) accepted invalid input: %d", raw, id)
 		}
-		text, err := g.MarshalText()
+		fromInt, err := task.TaskIDFromInt64(id.Int64())
+		if err != nil || fromInt != id {
+			t.Fatalf("TaskIDFromInt64(%d) = (%d, %v)", id.Int64(), fromInt, err)
+		}
+		text, err := id.MarshalText()
 		if err != nil || string(text) != raw {
-			t.Fatalf("GID MarshalText round-trip mismatch: %q vs %q (%v)", text, raw, err)
+			t.Fatalf("TaskID MarshalText round-trip mismatch: %q vs %q (%v)", text, raw, err)
 		}
 	})
+}
+
+func TestErrorKindContract(t *testing.T) {
+	var zero task.ErrorKind
+	if zero != task.ErrorNone || !zero.IsValid() || zero.IsError() || zero.String() != "" {
+		t.Fatalf("zero ErrorKind must be valid ErrorNone: %v", zero)
+	}
+	if text, err := zero.MarshalText(); err != nil || string(text) != "" {
+		t.Fatalf("ErrorNone.MarshalText = (%q, %v), want empty", text, err)
+	}
+	if raw, err := jsonv2.Marshal(zero); err != nil || string(raw) != `""` {
+		t.Fatalf("jsonv2.Marshal(ErrorNone) = (%s, %v)", raw, err)
+	}
+	if parsed, err := task.ParseErrorKind(""); err != nil || parsed != task.ErrorNone {
+		t.Fatalf("ParseErrorKind(\"\") = (%v, %v)", parsed, err)
+	}
+
+	outOfRange := task.ErrorKind(200)
+	if outOfRange.IsValid() || outOfRange.IsError() || outOfRange.String() != "invalid" {
+		t.Fatalf("out-of-range ErrorKind contract violated: %v", outOfRange)
+	}
+	if _, err := outOfRange.MarshalText(); !errors.Is(err, task.ErrInvalidErrorKind) {
+		t.Fatalf("out-of-range MarshalText = %v, want ErrInvalidErrorKind", err)
+	}
+	if _, err := jsonv2.Marshal(outOfRange); !errors.Is(err, task.ErrInvalidErrorKind) {
+		t.Fatalf("jsonv2.Marshal(outOfRange) = %v, want ErrInvalidErrorKind", err)
+	}
+
+	want := map[task.ErrorKind]string{
+		task.ErrorUnknown:           "unknown",
+		task.ErrorTimeout:           "timeout",
+		task.ErrorNotFound:          "not_found",
+		task.ErrorNetwork:           "network",
+		task.ErrorSourceChanged:     "source_changed",
+		task.ErrorInsufficientSpace: "insufficient_space",
+		task.ErrorFileConflict:      "file_conflict",
+		task.ErrorDiskIO:            "disk_io",
+		task.ErrorRemoteFatal:       "remote_fatal",
+		task.ErrorAuthFailed:        "auth_failed",
+		task.ErrorProtocol:          "protocol",
+		task.ErrorInvalidInput:      "invalid_input",
+		task.ErrorChecksumMismatch:  "checksum_mismatch",
+		task.ErrorCanceled:          "canceled",
+	}
+	all := task.AllErrorKinds()
+	if len(all) != len(want) || len(all) != 14 {
+		t.Fatalf("AllErrorKinds() len = %d, want 14", len(all))
+	}
+	for _, k := range all {
+		assertErrorKindRoundTrip(t, k, want[k])
+	}
+	all[0] = task.ErrorNone
+	if task.AllErrorKinds()[0] != task.ErrorUnknown {
+		t.Fatal("AllErrorKinds must return a defensive copy")
+	}
+
+	for _, bad := range []string{"invalid", "none", "UNKNOWN", " timeout", "timeout ", "error_timeout", "not-found"} {
+		if k, err := task.ParseErrorKind(bad); !errors.Is(err, task.ErrInvalidErrorKind) || k != task.ErrorNone {
+			t.Fatalf("ParseErrorKind(%q) = (%v, %v), want ErrInvalidErrorKind", bad, k, err)
+		}
+	}
+	dst := task.ErrorTimeout
+	if err := dst.UnmarshalText([]byte("bogus")); !errors.Is(err, task.ErrInvalidErrorKind) || dst != task.ErrorNone {
+		t.Fatalf("UnmarshalText(bogus) must reset to ErrorNone: dst=%v err=%v", dst, err)
+	}
+	var nilKind *task.ErrorKind
+	if err := nilKind.UnmarshalText([]byte("timeout")); !errors.Is(err, task.ErrNilReceiver) {
+		t.Fatalf("nil ErrorKind UnmarshalText = %v, want ErrNilReceiver", err)
+	}
+}
+
+func assertErrorKindRoundTrip(t *testing.T, k task.ErrorKind, wantName string) {
+	t.Helper()
+	if !k.IsValid() || !k.IsError() || k.String() != wantName {
+		t.Fatalf("ErrorKind(%d) mismatch: valid=%v isErr=%v str=%q want=%q", uint8(k), k.IsValid(), k.IsError(), k.String(), wantName)
+	}
+	parsed, err := task.ParseErrorKind(wantName)
+	if err != nil || parsed != k {
+		t.Fatalf("ParseErrorKind(%q) = (%v, %v)", wantName, parsed, err)
+	}
+	appended, err := k.AppendText([]byte("err:"))
+	if err != nil || string(appended) != "err:"+wantName {
+		t.Fatalf("AppendText(%v) = (%q, %v)", k, appended, err)
+	}
+	raw, err := jsonv2.Marshal(k)
+	if err != nil || string(raw) != `"`+wantName+`"` {
+		t.Fatalf("jsonv2.Marshal(%v) = (%s, %v)", k, raw, err)
+	}
+	var decoded task.ErrorKind
+	if err := jsonv2.Unmarshal(raw, &decoded); err != nil || decoded != k {
+		t.Fatalf("jsonv2.Unmarshal(%s) = (%v, %v)", raw, decoded, err)
+	}
 }

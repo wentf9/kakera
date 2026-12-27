@@ -66,7 +66,7 @@ func BuildTorrentTaskFiles(
 	}
 	sel, hasSelect := selectFile.Get()
 	if hasSelect && !sel.IsValid() {
-		return nil, fmt.Errorf("%w: invalid select-file", option.ErrInvalidFileSelection)
+		return nil, fmt.Errorf("%w: invalid select_file", option.ErrInvalidFileSelection)
 	}
 
 	isSingle := isSingleFileTorrentMeta(meta)
@@ -83,7 +83,7 @@ func BuildTorrentTaskFiles(
 	files := make([]TaskFile, 0, len(meta.Files))
 	selectedCount := 0
 	for i, fm := range meta.Files {
-		fileIdx := i + 1
+		fileIdx := i
 		dest := initialDests[i]
 		if isSingle && hasOut {
 			partDest, pErr := dest.WithSuffix(partSuffix)
@@ -166,7 +166,7 @@ func prepareInitialTorrentDests(
 	initial := make([]pathalg.LocalRootedDest, len(rawFiles))
 	usedDirs := make(map[string]struct{})
 	for i, fm := range rawFiles {
-		fileIdx := i + 1
+		fileIdx := i
 		if fm.Length < 0 {
 			return nil, nil, fmt.Errorf("%w: file %d has negative length %d", ErrInvalidTorrent, fileIdx, fm.Length)
 		}

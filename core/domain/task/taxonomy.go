@@ -200,7 +200,7 @@ func NormalizeTagNames(tags []TagName) ([]TagName, error) {
 
 type Category struct {
 	Name      CategoryName
-	Options   option.CategoryOptionLayer
+	Options   option.CategoryOptions
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
@@ -209,7 +209,7 @@ func (c Category) Validate() error {
 	if !c.Name.IsValid() {
 		return fmt.Errorf("%w: category name must be valid", ErrInvalidCategoryName)
 	}
-	if err := c.Options.ValidateCategoryScope(); err != nil {
+	if err := c.Options.Validate(); err != nil {
 		return fmt.Errorf("category %q options: %w", c.Name.String(), err)
 	}
 	return nil

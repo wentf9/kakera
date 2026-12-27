@@ -95,7 +95,7 @@ func TestBuildTorrentTaskFiles_SingleMultiPaddingDedupAndSelection(t *testing.T)
 	if err != nil {
 		t.Fatalf("BuildTorrentTaskFiles(single+out): %v", err)
 	}
-	if len(singleFiles) != 1 || singleFiles[0].Index != 1 || singleFiles[0].RelPath.SlashPath() != "custom/renamed.iso" || !singleFiles[0].Selected {
+	if len(singleFiles) != 1 || singleFiles[0].Index != 0 || singleFiles[0].RelPath.SlashPath() != "custom/renamed.iso" || !singleFiles[0].Selected {
 		t.Fatalf("unexpected singleFiles: %+v", singleFiles)
 	}
 
@@ -112,7 +112,7 @@ func TestBuildTorrentTaskFiles_SingleMultiPaddingDedupAndSelection(t *testing.T)
 	}
 	winFiles, err := task.BuildTorrentTaskFiles(
 		multiMeta,
-		algebraic.Some(mustSel(t, "2-3")),
+		algebraic.Some(mustSel(t, "1-2")),
 		algebraic.Some("ignored-for-multi.bin"),
 		".part",
 		pathalg.LocalPathFlavorWindows,
@@ -123,6 +123,9 @@ func TestBuildTorrentTaskFiles_SingleMultiPaddingDedupAndSelection(t *testing.T)
 	if len(winFiles) != 3 {
 		t.Fatalf("len(winFiles) = %d, want 3", len(winFiles))
 	}
+	if winFiles[0].Index != 0 || winFiles[1].Index != 1 || winFiles[2].Index != 2 {
+		t.Fatalf("expected 0-based indices [0,1,2], got %+v", winFiles)
+	}
 	if winFiles[0].Selected || winFiles[1].Selected || !winFiles[2].Selected {
 		t.Fatalf("selection mismatch (padding must stay false): %+v", winFiles)
 	}
@@ -130,7 +133,7 @@ func TestBuildTorrentTaskFiles_SingleMultiPaddingDedupAndSelection(t *testing.T)
 		t.Fatalf("Windows case-colliding paths were not deduplicated: %q vs %q", winFiles[0].RelPath.SlashPath(), winFiles[2].RelPath.SlashPath())
 	}
 
-	padOnly := algebraic.Some(mustSel(t, "2"))
+	padOnly := algebraic.Some(mustSel(t, "1"))
 	if _, err := task.BuildTorrentTaskFiles(multiMeta, padOnly, algebraic.None[string](), ".part", pathalg.LocalPathFlavorPOSIX); !errors.Is(err, option.ErrInvalidFileSelection) {
 		t.Fatalf("padding-only selection err = %v, want ErrInvalidFileSelection", err)
 	}
@@ -154,9 +157,9 @@ func TestApplyTorrentFileSelection(t *testing.T) {
 		t.Fatalf("BuildTorrentTaskFiles: %v", err)
 	}
 
-	updated, err := task.ApplyTorrentFileSelection(orig, meta, mustSel(t, "2,3"))
+	updated, err := task.ApplyTorrentFileSelection(orig, meta, mustSel(t, "1,2"))
 	if err != nil {
-		t.Fatalf("ApplyTorrentFileSelection(2,3): %v", err)
+		t.Fatalf("ApplyTorrentFileSelection(1,2): %v", err)
 	}
 	if updated[0].Selected || updated[1].Selected || !updated[2].Selected {
 		t.Fatalf("updated selection mismatch: %+v", updated)
@@ -165,7 +168,7 @@ func TestApplyTorrentFileSelection(t *testing.T) {
 		t.Fatal("ApplyTorrentFileSelection must not mutate original slice")
 	}
 
-	if _, err := task.ApplyTorrentFileSelection(orig, meta, mustSel(t, "2")); !errors.Is(err, option.ErrInvalidFileSelection) {
+	if _, err := task.ApplyTorrentFileSelection(orig, meta, mustSel(t, "1")); !errors.Is(err, option.ErrInvalidFileSelection) {
 		t.Fatalf("padding-only err = %v, want ErrInvalidFileSelection", err)
 	}
 	if _, err := task.ApplyTorrentFileSelection(orig, meta, mustSel(t, "99")); !errors.Is(err, option.ErrInvalidFileSelection) {
@@ -174,7 +177,7 @@ func TestApplyTorrentFileSelection(t *testing.T) {
 	if _, err := task.ApplyTorrentFileSelection(orig, meta, algebraic.Zero[option.FileSelection]()); !errors.Is(err, option.ErrInvalidFileSelection) {
 		t.Fatalf("zero selection err = %v, want ErrInvalidFileSelection", err)
 	}
-	if _, err := task.ApplyTorrentFileSelection(nil, meta, mustSel(t, "1")); !errors.Is(err, option.ErrInvalidFileSelection) {
+	if _, err := task.ApplyTorrentFileSelection(nil, meta, mustSel(t, "0")); !errors.Is(err, option.ErrInvalidFileSelection) {
 		t.Fatalf("empty files err = %v, want ErrInvalidFileSelection", err)
 	}
 }
