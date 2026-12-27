@@ -10,10 +10,10 @@ var ErrInvalidChecksum = errors.New("option: invalid checksum")
 
 var ErrInvalidFileSelection = errors.New("option: invalid file selection")
 
+var ErrInvalidSeedTime = errors.New("option: invalid seed time")
+
+var ErrInvalidProxyOverride = errors.New("option: invalid proxy override")
+
 var ErrInvalidOption = errors.New("option: invalid option value")
-
-var ErrOptionScope = errors.New("option: option not permitted in this scope")
-
-var ErrForbiddenPassthroughKey = errors.New("option: forbidden legacy passthrough key")
 
 var ErrNilReceiver = errors.New("option: unmarshal receiver must not be nil")

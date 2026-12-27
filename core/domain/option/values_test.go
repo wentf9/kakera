@@ -4,12 +4,17 @@ import (
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/hex"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"math"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/wentf9/kakera/core/domain/algebraic"
 	"github.com/wentf9/kakera/core/domain/option"
+	"github.com/wentf9/kakera/core/domain/redact"
 )
 
 func TestParseByteRateAndSize(t *testing.T) {
@@ -201,56 +206,345 @@ func TestChecksumTextCodec(t *testing.T) {
 	}
 }
 
-func TestParseFileSelection(t *testing.T) {
+func TestSeedTimeSemantics(t *testing.T) {
+	var zero option.SeedTime
+	if zero.IsValid() || zero.IsUnlimited() || zero.String() != "" || zero.Equal(zero) {
+		t.Fatalf("zero SeedTime must be fail-closed: %+v", zero)
+	}
+	if d, ok := zero.Duration(); ok || !d.IsZero() {
+		t.Fatalf("zero SeedTime.Duration() = (%v, %v), want (0s, false)", d, ok)
+	}
+	if _, err := zero.MarshalText(); !errors.Is(err, option.ErrInvalidSeedTime) {
+		t.Fatalf("zero SeedTime.MarshalText = %v, want ErrInvalidSeedTime", err)
+	}
+
+	unlim := option.SeedTimeUnlimited()
+	if !unlim.IsValid() || !unlim.IsUnlimited() || unlim.String() != "unlimited" || !unlim.Equal(unlim) {
+		t.Fatalf("SeedTimeUnlimited invalid: %+v", unlim)
+	}
+	if _, ok := unlim.Duration(); ok {
+		t.Fatal("SeedTimeUnlimited.Duration() must return false")
+	}
+
+	stopNow, err := option.SeedTimeDuration(algebraic.ZeroDuration())
+	if err != nil || !stopNow.IsValid() || stopNow.IsUnlimited() || stopNow.String() != "0s" {
+		t.Fatalf("SeedTimeDuration(0s) = (%+v, %v)", stopNow, err)
+	}
+	if d, ok := stopNow.Duration(); !ok || !d.IsZero() {
+		t.Fatalf("SeedTimeDuration(0s).Duration() = (%v, %v)", d, ok)
+	}
+	if unlim.Equal(stopNow) || stopNow.Equal(unlim) {
+		t.Fatal("SeedTimeUnlimited must not equal SeedTimeDuration(0s)")
+	}
+	if _, err := option.SeedTimeDuration(algebraic.FromStdDuration(-time.Second)); !errors.Is(err, option.ErrInvalidSeedTime) {
+		t.Fatalf("SeedTimeDuration(-1s) = %v, want ErrInvalidSeedTime", err)
+	}
+}
+
+func TestSeedTimeParse(t *testing.T) {
+	unlim := option.SeedTimeUnlimited()
+	stopNow, err := option.SeedTimeDuration(algebraic.ZeroDuration())
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsedUnlim, err := option.ParseSeedTime("unlimited")
+	if err != nil || !parsedUnlim.Equal(unlim) {
+		t.Fatalf("ParseSeedTime(unlimited) = (%+v, %v)", parsedUnlim, err)
+	}
+	parsedDur, err := option.ParseSeedTime("60m")
+	if err != nil || !parsedDur.IsValid() || parsedDur.IsUnlimited() || parsedDur.String() != "1h0m0s" {
+		t.Fatalf("ParseSeedTime(60m) = (%+v, %v)", parsedDur, err)
+	}
+	if d, ok := parsedDur.Duration(); !ok || d.Std() != time.Hour {
+		t.Fatalf("ParseSeedTime(60m).Duration() = (%v, %v)", d, ok)
+	}
+	if parsedZero, err := option.ParseSeedTime("0s"); err != nil || !parsedZero.Equal(stopNow) {
+		t.Fatalf("ParseSeedTime(0s) = (%+v, %v)", parsedZero, err)
+	}
+	if parsedBareZero, err := option.ParseSeedTime("0"); err != nil || !parsedBareZero.Equal(stopNow) {
+		t.Fatalf("ParseSeedTime(0) = (%+v, %v)", parsedBareZero, err)
+	}
+
+	for _, bad := range []string{"", " ", " unlimited", "unlimited ", "UNLIMITED", "10", "-1s", "-5m", " 5s", "5s ", "abc"} {
+		if st, err := option.ParseSeedTime(bad); !errors.Is(err, option.ErrInvalidSeedTime) || st.IsValid() {
+			t.Fatalf("ParseSeedTime(%q) = (%+v, %v), want ErrInvalidSeedTime", bad, st, err)
+		}
+	}
+}
+
+func TestSeedTimeTextAndJSONCodec(t *testing.T) {
+	unlim := option.SeedTimeUnlimited()
+	parsedDur, err := option.ParseSeedTime("60m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if appended, err := unlim.AppendText([]byte("p:")); err != nil || string(appended) != "p:unlimited" {
+		t.Fatalf("AppendText(unlimited) = (%q, %v)", appended, err)
+	}
+	if appendedDur, err := parsedDur.AppendText([]byte("p:")); err != nil || string(appendedDur) != "p:1h0m0s" {
+		t.Fatalf("AppendText(1h) = (%q, %v)", appendedDur, err)
+	}
+
+	raw, err := jsonv2.Marshal(parsedDur, jsonv2.Deterministic(true))
+	if err != nil || string(raw) != `"1h0m0s"` {
+		t.Fatalf("jsonv2.Marshal(SeedTime) = (%s, %v)", raw, err)
+	}
+	var dst option.SeedTime
+	if err := jsonv2.Unmarshal(raw, &dst); err != nil || !dst.Equal(parsedDur) {
+		t.Fatalf("jsonv2.Unmarshal(SeedTime) = (%+v, %v)", dst, err)
+	}
+	if err := dst.UnmarshalText([]byte("-10s")); !errors.Is(err, option.ErrInvalidSeedTime) || dst.IsValid() {
+		t.Fatalf("UnmarshalText(-10s) must reset: dst=%+v err=%v", dst, err)
+	}
+	var nilST *option.SeedTime
+	if err := nilST.UnmarshalText([]byte("unlimited")); !errors.Is(err, option.ErrNilReceiver) {
+		t.Fatalf("nil SeedTime.UnmarshalText = %v, want ErrNilReceiver", err)
+	}
+}
+
+func TestProxyOverrideSemanticsAndValidURLs(t *testing.T) {
+	var zero option.ProxyOverride
+	if zero.IsValid() || zero.IsDirect() || zero.Kind() != option.ProxyOverrideInvalid || zero.String() != "" || zero.Equal(zero) {
+		t.Fatalf("zero ProxyOverride must be fail-closed: %+v", zero)
+	}
+	if u, ok := zero.URL(); ok || u != "" {
+		t.Fatalf("zero ProxyOverride.URL() = (%q, %v)", u, ok)
+	}
+	if _, err := zero.MarshalText(); !errors.Is(err, option.ErrInvalidProxyOverride) {
+		t.Fatalf("zero ProxyOverride.MarshalText = %v, want ErrInvalidProxyOverride", err)
+	}
+	if option.ProxyOverrideInvalid.IsValid() || option.ProxyOverrideInvalid.String() != "invalid" {
+		t.Fatal("ProxyOverrideInvalid contract mismatch")
+	}
+
+	direct := option.DirectProxyOverride()
+	if !direct.IsValid() || !direct.IsDirect() || direct.Kind() != option.ProxyOverrideDirect ||
+		direct.String() != "direct" || !direct.Equal(direct) || !direct.Redacted().Equal(direct) {
+		t.Fatalf("DirectProxyOverride invalid: %+v", direct)
+	}
+	if _, ok := direct.URL(); ok {
+		t.Fatal("DirectProxyOverride.URL() must return false")
+	}
+	if parsed, err := option.ParseProxyOverride("direct"); err != nil || !parsed.Equal(direct) {
+		t.Fatalf("ParseProxyOverride(direct) = (%+v, %v)", parsed, err)
+	}
+
+	validURLs := []string{
+		"http://proxy.lan:8080",
+		"https://proxy.lan:8443/",
+		"HTTP://PROXY.LAN",
+		"http://[::1]:8080",
+		"http://[::1]",
+		"socks5://127.0.0.1:1080",
+		"socks5h://user:secret-pass@proxy.lan:1080",
+		"http://user:" + strings.Repeat("a", 300) + "@proxy.lan:8080",
+		"socks5://" + strings.Repeat("u", 255) + ":" + strings.Repeat("p", 255) + "@proxy.lan:1080",
+	}
+	for _, rawURL := range validURLs {
+		assertValidProxyOverrideRoundTrip(t, rawURL)
+	}
+}
+
+func assertValidProxyOverrideRoundTrip(t *testing.T, rawURL string) {
+	t.Helper()
+	po, err := option.ParseProxyOverride(rawURL)
+	if err != nil || !po.IsValid() || po.IsDirect() || po.Kind() != option.ProxyOverrideURL {
+		t.Fatalf("ParseProxyOverride(%q) = (%+v, %v)", rawURL, po, err)
+	}
+	if gotURL, ok := po.URL(); !ok || gotURL != rawURL {
+		t.Fatalf("URL() = (%q, %v), want %q", gotURL, ok, rawURL)
+	}
+	marshaled, err := po.MarshalText()
+	if err != nil || string(marshaled) != rawURL {
+		t.Fatalf("MarshalText(%q) = (%q, %v)", rawURL, marshaled, err)
+	}
+	var round option.ProxyOverride
+	if err := round.UnmarshalText(marshaled); err != nil || !round.Equal(po) {
+		t.Fatalf("UnmarshalText round-trip failed for %q: (%+v, %v)", rawURL, round, err)
+	}
+}
+
+func TestProxyOverrideRedactionAndInvalidInputs(t *testing.T) {
+	withCreds, err := option.ParseProxyOverride("socks5h://alice:top-secret-pw@proxy.lan:1080")
+	if err != nil {
+		t.Fatalf("ParseProxyOverride with creds: %v", err)
+	}
+	if strings.Contains(withCreds.String(), "top-secret-pw") || strings.Contains(withCreds.String(), "alice") || !strings.Contains(withCreds.String(), redact.Placeholder) {
+		t.Fatalf("ProxyOverride.String() leaked credentials: %q", withCreds.String())
+	}
+	redacted := withCreds.Redacted()
+	if !redacted.IsValid() || redacted.IsDirect() {
+		t.Fatalf("Redacted() must stay valid URL: %+v", redacted)
+	}
+	redactedText, err := redacted.MarshalText()
+	if err != nil || strings.Contains(string(redactedText), "top-secret-pw") || strings.Contains(string(redactedText), "alice") {
+		t.Fatalf("Redacted().MarshalText() leaked credentials: (%q, %v)", redactedText, err)
+	}
+
+	badWithSecret := []string{
+		"ftp://alice:mysecret@proxy.lan:21",
+		"http://alice:mysecret@proxy.lan:8080/path",
+		"http://alice:mysecret@proxy.lan:8080?x=1",
+		"http://alice:mysecret@proxy.lan:8080?",
+		"http://alice:mysecret@proxy.lan:8080#frag",
+		"http://alice:mysecret@proxy.lan:8080#",
+		"http://alice:mysecret@proxy.lan:",
+		"http://alice:mysecret@proxy.lan:0",
+		"http://alice:mysecret@proxy.lan:65536",
+		"http://alice:mysecret@:8080",
+		" http://alice:mysecret@proxy.lan:8080",
+		"http://alice:mysecret@proxy.lan:8080 ",
+		"http://alice:mysecret@proxy.lan:8080\r\n",
+		"http://alice:mysecret@proxy.lan:8080\x00",
+		"http://alice:mysecret@proxy.lan:8080\x7f",
+		"alice:mysecret@proxy.lan:8080",
+		"foo/alice:mysecret@proxy.lan",
+		" http:alice:mysecret://proxy.lan",
+		" http:alice:mysecret@proxy.lan://x",
+		"http:alice:mysecret://proxy.lan",
+		"ftp:alice:mysecret://proxy.lan",
+		"http://alice:8080/mysecret@proxy.lan:8080",
+		"http://alice:8080?mysecret@proxy.lan:8080",
+		"http://alice:8080#mysecret@proxy.lan:8080",
+		"http://alice:mysecret#x@proxy.lan:8080",
+		"http://alice:mysecret",
+		"socks5://alice:" + strings.Repeat("s", 256) + "@proxy.lan:1080",
+		"socks5h://" + strings.Repeat("u", 256) + ":mysecret@proxy.lan:1080",
+		"http://alice:mysecret@" + strings.Repeat("a", 4100) + ".lan:8080",
+	}
+	for _, bad := range badWithSecret {
+		assertProxyRejectedWithoutSecret(t, bad)
+	}
+	if po, err := option.ParseProxyOverride(" " + strings.Repeat("a", 5000)); !errors.Is(err, option.ErrInvalidProxyOverride) ||
+		po.IsValid() || !strings.Contains(err.Error(), "exceeds") || strings.Contains(err.Error(), strings.Repeat("a", 64)) {
+		t.Fatalf("oversized whitespace-padded input must fail length check first without echoing input: (%+v, %v)", po, err)
+	}
+	for _, bad := range []string{"", "DIRECT", " direct", "direct ", "http://[::1]:", "http://[::1]:99999"} {
+		if po, err := option.ParseProxyOverride(bad); !errors.Is(err, option.ErrInvalidProxyOverride) || po.IsValid() {
+			t.Fatalf("ParseProxyOverride(%q) = (%+v, %v), want ErrInvalidProxyOverride", bad, po, err)
+		}
+	}
+
+	dst := option.DirectProxyOverride()
+	if err := dst.UnmarshalText([]byte("bad-proxy")); !errors.Is(err, option.ErrInvalidProxyOverride) || dst.IsValid() {
+		t.Fatalf("UnmarshalText(bad) must reset to zero: dst=%+v err=%v", dst, err)
+	}
+	var nilPO *option.ProxyOverride
+	if err := nilPO.UnmarshalText([]byte("direct")); !errors.Is(err, option.ErrNilReceiver) {
+		t.Fatalf("nil ProxyOverride.UnmarshalText = %v, want ErrNilReceiver", err)
+	}
+}
+
+func assertProxyRejectedWithoutSecret(t *testing.T, bad string) {
+	t.Helper()
+	po, err := option.ParseProxyOverride(bad)
+	if !errors.Is(err, option.ErrInvalidProxyOverride) || po.IsValid() {
+		t.Fatalf("ParseProxyOverride(%q) = (%+v, %v), want ErrInvalidProxyOverride", redact.ProxyURL(bad), po, err)
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "alice") || strings.Contains(msg, "mysecret") || strings.Contains(msg, strings.Repeat("s", 32)) || strings.Contains(msg, strings.Repeat("u", 32)) {
+		t.Fatalf("ParseProxyOverride error leaked credentials: %v", err)
+	}
+}
+
+func TestParseFileSelectionZeroBased(t *testing.T) {
+	if option.MaxSelectableFileCount != 1<<20 || option.MaxSelectableFileIndex != (1<<20)-1 {
+		t.Fatalf("MaxSelectableFile constants mismatch: count=%d index=%d", option.MaxSelectableFileCount, option.MaxSelectableFileIndex)
+	}
 	cases := []struct {
 		in, canon string
 		count     int
 		has, not  []int
+		ranges    []option.IndexRange
 	}{
-		{"1", "1", 1, []int{1}, []int{0, 2}},
-		{"1-5,8,9", "1-5,8-9", 7, []int{1, 3, 5, 8, 9}, []int{0, 6, 7, 10}},
-		{"9,8,1-5", "1-5,8-9", 7, []int{1, 9}, []int{6}},
-		{"3-3,2,1", "1-3", 3, []int{1, 2, 3}, []int{4}},
-		{"1-10,2-4,6-12", "1-12", 12, []int{1, 12}, []int{13}},
-		{"1048576", "1048576", 1, []int{option.MaxSelectableFileIndex}, []int{1}},
+		{"0", "0", 1, []int{0}, []int{-1, 1}, []option.IndexRange{{Lo: 0, Hi: 0}}},
+		{"0-3,5", "0-3,5", 5, []int{0, 1, 3, 5}, []int{-1, 4, 6}, []option.IndexRange{{Lo: 0, Hi: 3}, {Lo: 5, Hi: 5}}},
+		{"9,8,0-5", "0-5,8-9", 8, []int{0, 1, 5, 8, 9}, []int{-1, 6, 7, 10}, []option.IndexRange{{Lo: 0, Hi: 5}, {Lo: 8, Hi: 9}}},
+		{"3-3,2,1,0", "0-3", 4, []int{0, 1, 2, 3}, []int{4}, []option.IndexRange{{Lo: 0, Hi: 3}}},
+		{"0-10,2-4,6-12", "0-12", 13, []int{0, 12}, []int{13}, []option.IndexRange{{Lo: 0, Hi: 12}}},
+		{"1048575", "1048575", 1, []int{option.MaxSelectableFileIndex}, []int{0, 1048576}, []option.IndexRange{{Lo: 1048575, Hi: 1048575}}},
 	}
 	for _, tc := range cases {
-		assertFileSelection(t, tc.in, tc.canon, tc.count, tc.has, tc.not)
+		assertFileSelection(t, tc.in, tc.canon, tc.count, tc.has, tc.not, tc.ranges)
 	}
-	bad := []string{"", ",", "0", "-1", "1-", "-", "5-3", "1,,2", "a", "1 ", " 1", "1048577", "123456789", strings.Repeat("1,", 40000) + "1"}
+	bad := []string{
+		"", ",", "-1", "0-", "-", "5-3", "1,,2", "a", "0 ", " 0",
+		"1048576", "1048577", "123456789", strings.Repeat("0,", 40000) + "0",
+	}
 	for _, in := range bad {
 		if s, err := option.ParseFileSelection(in); !errors.Is(err, option.ErrInvalidFileSelection) || s.IsValid() {
 			t.Fatalf("ParseFileSelection(%q) = (%v, %v), want ErrInvalidFileSelection", in, s, err)
 		}
 	}
+
 	var zero option.FileSelection
-	if zero.IsValid() || zero.Contains(1) || zero.Count() != 0 || zero.String() != "" || zero.Equal(zero) {
+	if zero.IsValid() || zero.Contains(0) || zero.Count() != 0 || zero.String() != "" || zero.Equal(zero) || zero.Ranges() != nil {
 		t.Fatal("zero FileSelection must be fail-closed")
 	}
 	if _, err := zero.MarshalText(); !errors.Is(err, option.ErrInvalidFileSelection) {
 		t.Fatalf("zero MarshalText = %v", err)
 	}
+}
+
+func TestFileSelectionConstructorsAndCodec(t *testing.T) {
+	fromRangesInput := []option.IndexRange{{Lo: 5, Hi: 5}, {Lo: 0, Hi: 2}, {Lo: 3, Hi: 3}}
+	selRanges, err := option.FileSelectionFromRanges(fromRangesInput)
+	if err != nil || selRanges.String() != "0-3,5" {
+		t.Fatalf("FileSelectionFromRanges = (%q, %v), want 0-3,5", selRanges.String(), err)
+	}
+	fromRangesInput[0] = option.IndexRange{Lo: 99, Hi: 99}
+	gotRanges := selRanges.Ranges()
+	gotRanges[0].Lo = 77
+	if !slices.Equal(selRanges.Ranges(), []option.IndexRange{{Lo: 0, Hi: 3}, {Lo: 5, Hi: 5}}) {
+		t.Fatalf("FileSelectionFromRanges/Ranges defensive copy broken: %+v", selRanges.Ranges())
+	}
+
+	selIndices, err := option.FileSelectionFromIndices([]int{5, 2, 0, 1, 3, 2})
+	if err != nil || !selIndices.Equal(selRanges) {
+		t.Fatalf("FileSelectionFromIndices = (%q, %v), want 0-3,5", selIndices.String(), err)
+	}
+
+	for _, badRanges := range [][]option.IndexRange{
+		nil,
+		{},
+		{{Lo: -1, Hi: 0}},
+		{{Lo: 3, Hi: 2}},
+		{{Lo: 0, Hi: option.MaxSelectableFileIndex + 1}},
+	} {
+		if s, err := option.FileSelectionFromRanges(badRanges); !errors.Is(err, option.ErrInvalidFileSelection) || s.IsValid() {
+			t.Fatalf("FileSelectionFromRanges(%+v) = (%+v, %v), want ErrInvalidFileSelection", badRanges, s, err)
+		}
+	}
+	for _, badIndices := range [][]int{nil, {}, {-1}, {option.MaxSelectableFileIndex + 1}} {
+		if s, err := option.FileSelectionFromIndices(badIndices); !errors.Is(err, option.ErrInvalidFileSelection) || s.IsValid() {
+			t.Fatalf("FileSelectionFromIndices(%+v) = (%+v, %v), want ErrInvalidFileSelection", badIndices, s, err)
+		}
+	}
+
 	var dst option.FileSelection
-	if err := dst.UnmarshalText([]byte("2,1")); err != nil || dst.String() != "1-2" {
+	if err := dst.UnmarshalText([]byte("2,0,1")); err != nil || dst.String() != "0-2" {
 		t.Fatalf("UnmarshalText = (%v, %v)", dst, err)
 	}
-	if text, err := dst.MarshalText(); err != nil || string(text) != "1-2" {
+	if text, err := dst.MarshalText(); err != nil || string(text) != "0-2" {
 		t.Fatalf("MarshalText = (%s, %v)", text, err)
 	}
 	if err := dst.UnmarshalText([]byte("x")); !errors.Is(err, option.ErrInvalidFileSelection) || dst.IsValid() {
 		t.Fatalf("UnmarshalText(x) must reset: %v", err)
 	}
 	var nilSel *option.FileSelection
-	if err := nilSel.UnmarshalText([]byte("1")); !errors.Is(err, option.ErrNilReceiver) {
+	if err := nilSel.UnmarshalText([]byte("0")); !errors.Is(err, option.ErrNilReceiver) {
 		t.Fatalf("nil UnmarshalText = %v", err)
 	}
 }
 
-func assertFileSelection(t *testing.T, in, canon string, count int, has, not []int) {
+func assertFileSelection(t *testing.T, in, canon string, count int, has, not []int, wantRanges []option.IndexRange) {
 	t.Helper()
 	s, err := option.ParseFileSelection(in)
 	if err != nil || !s.IsValid() || s.String() != canon || s.Count() != count {
 		t.Fatalf("ParseFileSelection(%q) = (%q, count=%d, %v)", in, s.String(), s.Count(), err)
+	}
+	if !slices.Equal(s.Ranges(), wantRanges) {
+		t.Fatalf("ParseFileSelection(%q).Ranges() = %+v, want %+v", in, s.Ranges(), wantRanges)
 	}
 	for _, i := range has {
 		if !s.Contains(i) {
@@ -322,7 +616,7 @@ func FuzzParseChecksum(f *testing.F) {
 }
 
 func FuzzParseFileSelection(f *testing.F) {
-	for _, seed := range []string{"1", "1-5,8,9", "9,8,1-5", "0", "5-3", "", "1,,2", "1048576"} {
+	for _, seed := range []string{"0", "0-3,5", "9,8,0-5", "1048575", "1048576", "-1", "5-3", "", "0,,2"} {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, raw string) {
@@ -337,7 +631,11 @@ func FuzzParseFileSelection(f *testing.F) {
 		if err != nil || !round.Equal(s) || round.String() != s.String() || round.Count() != s.Count() {
 			t.Fatalf("ParseFileSelection canonical round-trip failed: raw=%q canon=%q err=%v", raw, s.String(), err)
 		}
-		if s.Contains(0) || s.Contains(option.MaxSelectableFileIndex+1) {
+		fromRanges, err := option.FileSelectionFromRanges(s.Ranges())
+		if err != nil || !fromRanges.Equal(s) {
+			t.Fatalf("FileSelectionFromRanges round-trip failed for %q: %v", raw, err)
+		}
+		if s.Contains(-1) || s.Contains(option.MaxSelectableFileIndex+1) {
 			t.Fatalf("ParseFileSelection(%q) contains out-of-range index", raw)
 		}
 	})

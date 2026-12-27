@@ -1,6 +1,7 @@
 package option
 
 import (
+	"cmp"
 	"encoding"
 	"fmt"
 	"slices"
@@ -15,18 +16,20 @@ var (
 )
 
 const (
-	MaxSelectableFileIndex = 1 << 20
+	MaxSelectableFileCount = 1 << 20
+	MaxSelectableFileIndex = MaxSelectableFileCount - 1
 	maxSelectionSpecLen    = 1 << 16
 )
 
-type indexRange struct {
-	lo, hi int
+type IndexRange struct {
+	Lo int
+	Hi int
 }
 
 //kakera:opaque
 //kakera:failclosed
 type FileSelection struct {
-	ranges []indexRange
+	ranges []IndexRange
 }
 
 func ParseFileSelection(raw string) (FileSelection, error) {
@@ -36,7 +39,7 @@ func ParseFileSelection(raw string) (FileSelection, error) {
 	if len(raw) > maxSelectionSpecLen {
 		return FileSelection{}, fmt.Errorf("%w: specification exceeds %d bytes", ErrInvalidFileSelection, maxSelectionSpecLen)
 	}
-	var ranges []indexRange
+	var ranges []IndexRange
 	for part := range strings.SplitSeq(raw, ",") {
 		r, err := parseIndexRange(part)
 		if err != nil {
@@ -47,23 +50,54 @@ func ParseFileSelection(raw string) (FileSelection, error) {
 	return FileSelection{ranges: normalizeRanges(ranges)}, nil
 }
 
-func parseIndexRange(part string) (indexRange, error) {
+func FileSelectionFromRanges(ranges []IndexRange) (FileSelection, error) {
+	if len(ranges) == 0 {
+		return FileSelection{}, fmt.Errorf("%w: empty range list", ErrInvalidFileSelection)
+	}
+	cp := make([]IndexRange, len(ranges))
+	for i, r := range ranges {
+		if r.Lo < 0 || r.Lo > MaxSelectableFileIndex || r.Hi < 0 || r.Hi > MaxSelectableFileIndex {
+			return FileSelection{}, fmt.Errorf("%w: range [%d, %d] out of bounds [0, %d]", ErrInvalidFileSelection, r.Lo, r.Hi, MaxSelectableFileIndex)
+		}
+		if r.Hi < r.Lo {
+			return FileSelection{}, fmt.Errorf("%w: descending range [%d, %d]", ErrInvalidFileSelection, r.Lo, r.Hi)
+		}
+		cp[i] = r
+	}
+	return FileSelection{ranges: normalizeRanges(cp)}, nil
+}
+
+func FileSelectionFromIndices(indices []int) (FileSelection, error) {
+	if len(indices) == 0 {
+		return FileSelection{}, fmt.Errorf("%w: empty index list", ErrInvalidFileSelection)
+	}
+	ranges := make([]IndexRange, len(indices))
+	for i, idx := range indices {
+		if idx < 0 || idx > MaxSelectableFileIndex {
+			return FileSelection{}, fmt.Errorf("%w: index %d out of range [0, %d]", ErrInvalidFileSelection, idx, MaxSelectableFileIndex)
+		}
+		ranges[i] = IndexRange{Lo: idx, Hi: idx}
+	}
+	return FileSelection{ranges: normalizeRanges(ranges)}, nil
+}
+
+func parseIndexRange(part string) (IndexRange, error) {
 	loRaw, hiRaw, isRange := strings.Cut(part, "-")
 	lo, err := parseFileIndex(loRaw)
 	if err != nil {
-		return indexRange{}, err
+		return IndexRange{}, err
 	}
 	if !isRange {
-		return indexRange{lo: lo, hi: lo}, nil
+		return IndexRange{Lo: lo, Hi: lo}, nil
 	}
 	hi, err := parseFileIndex(hiRaw)
 	if err != nil {
-		return indexRange{}, err
+		return IndexRange{}, err
 	}
 	if hi < lo {
-		return indexRange{}, fmt.Errorf("%w: descending range %q", ErrInvalidFileSelection, part)
+		return IndexRange{}, fmt.Errorf("%w: descending range %q", ErrInvalidFileSelection, part)
 	}
-	return indexRange{lo: lo, hi: hi}, nil
+	return IndexRange{Lo: lo, Hi: hi}, nil
 }
 
 func parseFileIndex(raw string) (int, error) {
@@ -78,18 +112,23 @@ func parseFileIndex(raw string) (int, error) {
 		}
 		n = n*10 + int(c-'0')
 	}
-	if n < 1 || n > MaxSelectableFileIndex {
-		return 0, fmt.Errorf("%w: index %d out of range [1, %d]", ErrInvalidFileSelection, n, MaxSelectableFileIndex)
+	if n < 0 || n > MaxSelectableFileIndex {
+		return 0, fmt.Errorf("%w: index %d out of range [0, %d]", ErrInvalidFileSelection, n, MaxSelectableFileIndex)
 	}
 	return n, nil
 }
 
-func normalizeRanges(in []indexRange) []indexRange {
-	slices.SortFunc(in, func(a, b indexRange) int { return a.lo - b.lo })
-	out := make([]indexRange, 0, len(in))
+func normalizeRanges(in []IndexRange) []IndexRange {
+	slices.SortFunc(in, func(a, b IndexRange) int {
+		if c := cmp.Compare(a.Lo, b.Lo); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Hi, b.Hi)
+	})
+	out := make([]IndexRange, 0, len(in))
 	for _, r := range in {
-		if n := len(out); n > 0 && r.lo <= out[n-1].hi+1 {
-			out[n-1].hi = max(out[n-1].hi, r.hi)
+		if n := len(out); n > 0 && r.Lo <= out[n-1].Hi+1 {
+			out[n-1].Hi = max(out[n-1].Hi, r.Hi)
 			continue
 		}
 		out = append(out, r)
@@ -101,12 +140,19 @@ func (s FileSelection) IsValid() bool {
 	return len(s.ranges) > 0
 }
 
+func (s FileSelection) Ranges() []IndexRange {
+	if len(s.ranges) == 0 {
+		return nil
+	}
+	return slices.Clone(s.ranges)
+}
+
 func (s FileSelection) Contains(index int) bool {
-	i, found := slices.BinarySearchFunc(s.ranges, index, func(r indexRange, target int) int {
+	i, found := slices.BinarySearchFunc(s.ranges, index, func(r IndexRange, target int) int {
 		switch {
-		case r.hi < target:
+		case r.Hi < target:
 			return -1
-		case r.lo > target:
+		case r.Lo > target:
 			return 1
 		default:
 			return 0
@@ -118,7 +164,7 @@ func (s FileSelection) Contains(index int) bool {
 func (s FileSelection) Count() int {
 	total := 0
 	for _, r := range s.ranges {
-		total += r.hi - r.lo + 1
+		total += r.Hi - r.Lo + 1
 	}
 	return total
 }
@@ -133,10 +179,10 @@ func (s FileSelection) String() string {
 		if i > 0 {
 			b = append(b, ',')
 		}
-		b = strconv.AppendInt(b, int64(r.lo), 10)
-		if r.hi != r.lo {
+		b = strconv.AppendInt(b, int64(r.Lo), 10)
+		if r.Hi != r.Lo {
 			b = append(b, '-')
-			b = strconv.AppendInt(b, int64(r.hi), 10)
+			b = strconv.AppendInt(b, int64(r.Hi), 10)
 		}
 	}
 	return string(b)

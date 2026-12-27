@@ -2,7 +2,6 @@ package option
 
 import (
 	"fmt"
-	"maps"
 	"time"
 
 	"github.com/wentf9/kakera/core/domain/algebraic"
@@ -22,66 +21,66 @@ const (
 	DefaultConnectTimeout         = 30 * time.Second
 )
 
-func BuiltinDefaults() GlobalOptionLayer {
-	return GlobalOptionLayer{
-		MaxConnectionPerServer:  algebraic.Some(DefaultMaxConnectionPerServer),
-		Split:                   algebraic.Some(DefaultSplit),
-		MinSplitSize:            algebraic.Some(ByteSize{n: DefaultMinSplitSize}),
-		MaxDownloadLimit:        algebraic.Some(UnlimitedByteRate()),
-		MaxOverallDownloadLimit: algebraic.Some(UnlimitedByteRate()),
-		MaxUploadLimit:          algebraic.Some(UnlimitedByteRate()),
-		MaxOverallUploadLimit:   algebraic.Some(UnlimitedByteRate()),
-		MaxConcurrentDownloads:  algebraic.Some(DefaultMaxConcurrentDownloads),
-		Header:                  algebraic.Some([]string{}),
-		UserAgent:               algebraic.Some(DefaultUserAgent),
-		SeedRatio:               algebraic.Some(DefaultSeedRatio),
-		MaxTries:                algebraic.Some(DefaultMaxTries),
-		RetryWait:               algebraic.Some(algebraic.FromStdDuration(DefaultRetryWait)),
-		Timeout:                 algebraic.Some(algebraic.FromStdDuration(DefaultTimeout)),
-		ConnectTimeout:          algebraic.Some(algebraic.FromStdDuration(DefaultConnectTimeout)),
-		LowestSpeedLimit:        algebraic.Some(UnlimitedByteRate()),
-		AutoFileRenaming:        algebraic.Some(true),
-		AllowOverwrite:          algebraic.Some(false),
-		Continue:                algebraic.Some(true),
-		CheckCertificate:        algebraic.Some(true),
-		SequentialDownload:      algebraic.Some(false),
+func DefaultGlobalOptions() GlobalOptions {
+	return GlobalOptions{
+		MaxOverallDownloadLimit: UnlimitedByteRate(),
+		MaxOverallUploadLimit:   UnlimitedByteRate(),
+		MaxConcurrentDownloads:  DefaultMaxConcurrentDownloads,
+		MaxConnectionPerServer:  DefaultMaxConnectionPerServer,
+		Split:                   DefaultSplit,
+		MinSplitSize:            ByteSize{n: DefaultMinSplitSize},
+		MaxDownloadLimit:        UnlimitedByteRate(),
+		MaxUploadLimit:          UnlimitedByteRate(),
+		Header:                  []string{},
+		UserAgent:               DefaultUserAgent,
+		Referer:                 "",
+		SeedRatio:               DefaultSeedRatio,
+		SeedTime:                SeedTimeUnlimited(),
+		MaxTries:                DefaultMaxTries,
+		RetryWait:               algebraic.FromStdDuration(DefaultRetryWait),
+		Timeout:                 algebraic.FromStdDuration(DefaultTimeout),
+		ConnectTimeout:          algebraic.FromStdDuration(DefaultConnectTimeout),
+		LowestSpeedLimit:        UnlimitedByteRate(),
+		AutoFileRenaming:        true,
+		AllowOverwrite:          false,
+		Continue:                true,
+		CheckCertificate:        true,
+		SequentialDownload:      false,
 	}
 }
 
 type EffectiveTaskOptions struct {
-	Dir                    algebraic.Option[string]             `json:"dir,omitzero"`
-	Out                    algebraic.Option[string]             `json:"out,omitzero"`
-	TempDir                algebraic.Option[string]             `json:"temp-dir,omitzero"`
-	MaxConnectionPerServer int                                  `json:"max-connection-per-server"`
-	Split                  int                                  `json:"split"`
-	MinSplitSize           ByteSize                             `json:"min-split-size"`
-	MaxDownloadLimit       ByteRate                             `json:"max-download-limit"`
-	MaxUploadLimit         ByteRate                             `json:"max-upload-limit"`
-	Header                 []string                             `json:"header"`
-	AllProxy               algebraic.Option[string]             `json:"all-proxy,omitzero"`
-	UserAgent              string                               `json:"user-agent"`
-	Referer                algebraic.Option[string]             `json:"referer,omitzero"`
-	Checksum               algebraic.Option[Checksum]           `json:"checksum,omitzero"`
-	SelectFile             algebraic.Option[FileSelection]      `json:"select-file,omitzero"`
-	SeedRatio              float64                              `json:"seed-ratio"`
-	SeedTime               algebraic.Option[algebraic.Duration] `json:"seed-time,omitzero"`
-	MaxTries               int                                  `json:"max-tries"`
-	RetryWait              algebraic.Duration                   `json:"retry-wait"`
-	Timeout                algebraic.Duration                   `json:"timeout"`
-	ConnectTimeout         algebraic.Duration                   `json:"connect-timeout"`
-	LowestSpeedLimit       ByteRate                             `json:"lowest-speed-limit"`
-	AutoFileRenaming       bool                                 `json:"auto-file-renaming"`
-	AllowOverwrite         bool                                 `json:"allow-overwrite"`
-	Continue               bool                                 `json:"continue"`
-	CheckCertificate       bool                                 `json:"check-certificate"`
-	SequentialDownload     bool                                 `json:"bt-sequential"`
-	LegacyPassthrough      map[string]string                    `json:"legacy-passthrough"`
+	Dir                    algebraic.Option[string]        `json:"dir,omitzero"`
+	Out                    algebraic.Option[string]        `json:"out,omitzero"`
+	TempDir                algebraic.Option[string]        `json:"temp_dir,omitzero"`
+	ProxyOverride          algebraic.Option[ProxyOverride] `json:"proxy_override,omitzero"`
+	Checksum               algebraic.Option[Checksum]      `json:"checksum,omitzero"`
+	SelectFile             algebraic.Option[FileSelection] `json:"select_file,omitzero"`
+	MaxConnectionPerServer int                             `json:"max_connection_per_server"`
+	Split                  int                             `json:"split"`
+	MinSplitSize           ByteSize                        `json:"min_split_size"`
+	MaxDownloadLimit       ByteRate                        `json:"max_download_limit"`
+	MaxUploadLimit         ByteRate                        `json:"max_upload_limit"`
+	Header                 []string                        `json:"header"`
+	UserAgent              string                          `json:"user_agent"`
+	Referer                string                          `json:"referer"`
+	SeedRatio              float64                         `json:"seed_ratio"`
+	SeedTime               SeedTime                        `json:"seed_time"`
+	MaxTries               int                             `json:"max_tries"`
+	RetryWait              algebraic.Duration              `json:"retry_wait"`
+	Timeout                algebraic.Duration              `json:"timeout"`
+	ConnectTimeout         algebraic.Duration              `json:"connect_timeout"`
+	LowestSpeedLimit       ByteRate                        `json:"lowest_speed_limit"`
+	AutoFileRenaming       bool                            `json:"auto_file_renaming"`
+	AllowOverwrite         bool                            `json:"allow_overwrite"`
+	Continue               bool                            `json:"continue"`
+	CheckCertificate       bool                            `json:"check_certificate"`
+	SequentialDownload     bool                            `json:"bt_sequential"`
 }
 
 func (e EffectiveTaskOptions) Clone() EffectiveTaskOptions {
 	out := e
 	out.Header = cloneStrings(e.Header)
-	out.LegacyPassthrough = maps.Clone(e.LegacyPassthrough)
 	return out
 }
 
@@ -90,124 +89,63 @@ func (e EffectiveTaskOptions) Redacted() EffectiveTaskOptions {
 	if out.Header != nil {
 		out.Header = redact.HeaderSlice(out.Header)
 	}
-	if p, ok := out.AllProxy.Get(); ok {
-		out.AllProxy = algebraic.Some(redact.ProxyURL(p))
-	}
-	if r, ok := out.Referer.Get(); ok {
-		out.Referer = algebraic.Some(redact.URL(r))
-	}
-	redactPassthroughMap(out.LegacyPassthrough)
+	out.ProxyOverride = redactOptionProxy(out.ProxyOverride)
+	out.Referer = redact.URL(out.Referer)
 	return out
 }
 
-type EffectiveGlobalOptions struct {
-	MaxOverallDownloadLimit ByteRate `json:"max-overall-download-limit"`
-	MaxOverallUploadLimit   ByteRate `json:"max-overall-upload-limit"`
-	MaxConcurrentDownloads  int      `json:"max-concurrent-downloads"`
-}
-
-func (e EffectiveGlobalOptions) Redacted() EffectiveGlobalOptions {
-	return e
-}
-
-func ResolveEffectiveOptions(task, domain, globalDyn, envCli, yaml OptionLayer) (EffectiveTaskOptions, error) {
-	return ResolveEffectiveOptionsWithCategory(task, CategoryOptionLayer{}, domain, globalDyn, envCli, yaml)
-}
-
-func ResolveEffectiveOptionsWithCategory(task, category, domain, globalDyn, envCli, yaml OptionLayer) (EffectiveTaskOptions, error) {
-	if err := validateLayersWithCategory(task, category, domain, globalDyn, envCli, yaml); err != nil {
-		return EffectiveTaskOptions{}, err
+func Resolve(
+	task TaskOptions,
+	category CategoryOptions,
+	domain DomainOptions,
+	global GlobalOptions,
+) (EffectiveTaskOptions, error) {
+	if err := task.Validate(); err != nil {
+		return EffectiveTaskOptions{}, fmt.Errorf("task options: %w", err)
 	}
-	layers := []OptionLayer{task, category, domain, envCli, globalDyn, yaml, BuiltinDefaults()}
-	header, _ := fold(layers, func(l OptionLayer) algebraic.Option[[]string] { return l.Header }).Get()
+	if err := category.Validate(); err != nil {
+		return EffectiveTaskOptions{}, fmt.Errorf("category options: %w", err)
+	}
+	if err := domain.Validate(); err != nil {
+		return EffectiveTaskOptions{}, fmt.Errorf("domain options: %w", err)
+	}
+	if err := global.Validate(); err != nil {
+		return EffectiveTaskOptions{}, fmt.Errorf("global options: %w", err)
+	}
 	return EffectiveTaskOptions{
-		Dir:                    fold(layers, func(l OptionLayer) algebraic.Option[string] { return l.Dir }).ToOption(),
-		Out:                    fold(layers, func(l OptionLayer) algebraic.Option[string] { return l.Out }).ToOption(),
-		TempDir:                fold(layers, func(l OptionLayer) algebraic.Option[string] { return l.TempDir }).ToOption(),
-		MaxConnectionPerServer: mustFoldDefault(layers, func(l OptionLayer) algebraic.Option[int] { return l.MaxConnectionPerServer }),
-		Split:                  mustFoldDefault(layers, func(l OptionLayer) algebraic.Option[int] { return l.Split }),
-		MinSplitSize:           mustFoldDefault(layers, func(l OptionLayer) algebraic.Option[ByteSize] { return l.MinSplitSize }),
-		MaxDownloadLimit:       mustFoldDefault(layers, func(l OptionLayer) algebraic.Option[ByteRate] { return l.MaxDownloadLimit }),
-		MaxUploadLimit:         mustFoldDefault(layers, func(l OptionLayer) algebraic.Option[ByteRate] { return l.MaxUploadLimit }),
-		Header:                 cloneStrings(header),
-		AllProxy:               fold(layers, func(l OptionLayer) algebraic.Option[string] { return l.AllProxy }).ToOption(),
-		UserAgent:              mustFoldDefault(layers, func(l OptionLayer) algebraic.Option[string] { return l.UserAgent }),
-		Referer:                fold(layers, func(l OptionLayer) algebraic.Option[string] { return l.Referer }).ToOption(),
-		Checksum:               fold(layers, func(l OptionLayer) algebraic.Option[Checksum] { return l.Checksum }).ToOption(),
-		SelectFile:             fold(layers, func(l OptionLayer) algebraic.Option[FileSelection] { return l.SelectFile }).ToOption(),
-		SeedRatio:              mustFoldDefault(layers, func(l OptionLayer) algebraic.Option[float64] { return l.SeedRatio }),
-		SeedTime:               fold(layers, func(l OptionLayer) algebraic.Option[algebraic.Duration] { return l.SeedTime }).ToOption(),
-		MaxTries:               mustFoldDefault(layers, func(l OptionLayer) algebraic.Option[int] { return l.MaxTries }),
-		RetryWait:              mustFoldDefault(layers, func(l OptionLayer) algebraic.Option[algebraic.Duration] { return l.RetryWait }),
-		Timeout:                mustFoldDefault(layers, func(l OptionLayer) algebraic.Option[algebraic.Duration] { return l.Timeout }),
-		ConnectTimeout:         mustFoldDefault(layers, func(l OptionLayer) algebraic.Option[algebraic.Duration] { return l.ConnectTimeout }),
-		LowestSpeedLimit:       mustFoldDefault(layers, func(l OptionLayer) algebraic.Option[ByteRate] { return l.LowestSpeedLimit }),
-		AutoFileRenaming:       mustFoldDefault(layers, func(l OptionLayer) algebraic.Option[bool] { return l.AutoFileRenaming }),
-		AllowOverwrite:         mustFoldDefault(layers, func(l OptionLayer) algebraic.Option[bool] { return l.AllowOverwrite }),
-		Continue:               mustFoldDefault(layers, func(l OptionLayer) algebraic.Option[bool] { return l.Continue }),
-		CheckCertificate:       mustFoldDefault(layers, func(l OptionLayer) algebraic.Option[bool] { return l.CheckCertificate }),
-		SequentialDownload:     mustFoldDefault(layers, func(l OptionLayer) algebraic.Option[bool] { return l.SequentialDownload }),
-		LegacyPassthrough:      mergePassthrough(layers),
+		Dir:                    resolve3(task.Dir, category.Dir, domain.Dir),
+		Out:                    task.Out,
+		TempDir:                resolve3(task.TempDir, category.TempDir, domain.TempDir),
+		ProxyOverride:          resolve3(task.ProxyOverride, category.ProxyOverride, domain.ProxyOverride),
+		Checksum:               task.Checksum,
+		SelectFile:             task.SelectFile,
+		MaxConnectionPerServer: resolve4(task.MaxConnectionPerServer, category.MaxConnectionPerServer, domain.MaxConnectionPerServer, global.MaxConnectionPerServer),
+		Split:                  resolve4(task.Split, category.Split, domain.Split, global.Split),
+		MinSplitSize:           resolve4(task.MinSplitSize, category.MinSplitSize, domain.MinSplitSize, global.MinSplitSize),
+		MaxDownloadLimit:       resolve4(task.MaxDownloadLimit, category.MaxDownloadLimit, domain.MaxDownloadLimit, global.MaxDownloadLimit),
+		MaxUploadLimit:         resolve4(task.MaxUploadLimit, category.MaxUploadLimit, domain.MaxUploadLimit, global.MaxUploadLimit),
+		Header:                 cloneNonNilStrings(resolve4(task.Header, category.Header, domain.Header, global.Header)),
+		UserAgent:              resolve4(task.UserAgent, category.UserAgent, domain.UserAgent, global.UserAgent),
+		Referer:                resolve4(task.Referer, category.Referer, domain.Referer, global.Referer),
+		SeedRatio:              resolve4(task.SeedRatio, category.SeedRatio, domain.SeedRatio, global.SeedRatio),
+		SeedTime:               resolve4(task.SeedTime, category.SeedTime, domain.SeedTime, global.SeedTime),
+		MaxTries:               resolve4(task.MaxTries, category.MaxTries, domain.MaxTries, global.MaxTries),
+		RetryWait:              resolve4(task.RetryWait, category.RetryWait, domain.RetryWait, global.RetryWait),
+		Timeout:                resolve4(task.Timeout, category.Timeout, domain.Timeout, global.Timeout),
+		ConnectTimeout:         resolve4(task.ConnectTimeout, category.ConnectTimeout, domain.ConnectTimeout, global.ConnectTimeout),
+		LowestSpeedLimit:       resolve4(task.LowestSpeedLimit, category.LowestSpeedLimit, domain.LowestSpeedLimit, global.LowestSpeedLimit),
+		AutoFileRenaming:       resolve4(task.AutoFileRenaming, category.AutoFileRenaming, domain.AutoFileRenaming, global.AutoFileRenaming),
+		AllowOverwrite:         resolve4(task.AllowOverwrite, category.AllowOverwrite, domain.AllowOverwrite, global.AllowOverwrite),
+		Continue:               resolve4(task.Continue, category.Continue, domain.Continue, global.Continue),
+		CheckCertificate:       resolve4(task.CheckCertificate, category.CheckCertificate, domain.CheckCertificate, global.CheckCertificate),
+		SequentialDownload:     resolve4(task.SequentialDownload, category.SequentialDownload, domain.SequentialDownload, global.SequentialDownload),
 	}, nil
 }
 
-func ResolveEffectiveGlobalOptions(globalDyn, envCli, yaml GlobalOptionLayer) (EffectiveGlobalOptions, error) {
-	for _, nl := range []namedLayer{{"global-dynamic", globalDyn}, {"env-cli", envCli}, {"yaml", yaml}} {
-		if err := nl.layer.ValidateGlobalScope(); err != nil {
-			return EffectiveGlobalOptions{}, fmt.Errorf("%s layer: %w", nl.name, err)
-		}
-	}
-	layers := []OptionLayer{envCli, globalDyn, yaml, BuiltinDefaults()}
-	return EffectiveGlobalOptions{
-		MaxOverallDownloadLimit: mustFoldDefault(layers, func(l OptionLayer) algebraic.Option[ByteRate] { return l.MaxOverallDownloadLimit }),
-		MaxOverallUploadLimit:   mustFoldDefault(layers, func(l OptionLayer) algebraic.Option[ByteRate] { return l.MaxOverallUploadLimit }),
-		MaxConcurrentDownloads:  mustFoldDefault(layers, func(l OptionLayer) algebraic.Option[int] { return l.MaxConcurrentDownloads }),
-	}, nil
+func resolve3[T any](task, category, domain algebraic.Option[T]) algebraic.Option[T] {
+	return task.Or(category).Or(domain)
 }
 
-type namedLayer struct {
-	name  string
-	layer OptionLayer
-}
-
-func validateLayersWithCategory(task, category, domain, globalDyn, envCli, yaml OptionLayer) error {
-	if err := task.ValidateTaskScope(); err != nil {
-		return fmt.Errorf("task layer: %w", err)
-	}
-	if err := category.ValidateCategoryScope(); err != nil {
-		return fmt.Errorf("category layer: %w", err)
-	}
-	if err := domain.ValidateTaskScope(); err != nil {
-		return fmt.Errorf("domain layer: %w", err)
-	}
-	for _, nl := range []namedLayer{{"global-dynamic", globalDyn}, {"env-cli", envCli}, {"yaml", yaml}} {
-		if err := nl.layer.ValidateGlobalScope(); err != nil {
-			return fmt.Errorf("%s layer: %w", nl.name, err)
-		}
-	}
-	return nil
-}
-
-func fold[T any](layers []OptionLayer, get func(OptionLayer) algebraic.Option[T]) algebraic.FirstWins[T] {
-	acc := algebraic.UnsetFirstWins[T]()
-	for _, l := range layers {
-		acc = acc.Combine(algebraic.FirstWinsFromOption(get(l)))
-	}
-	return acc
-}
-
-func mustFoldDefault[T any](layers []OptionLayer, get func(OptionLayer) algebraic.Option[T]) T {
-	v, ok := fold(layers, get).Get()
-	if !ok {
-		panic("option: missing builtin default")
-	}
-	return v
-}
-
-func mergePassthrough(layers []OptionLayer) map[string]string {
-	out := make(map[string]string)
-	for i := len(layers) - 1; i >= 0; i-- {
-		maps.Copy(out, layers[i].LegacyPassthrough)
-	}
-	return out
+func resolve4[T any](task, category, domain algebraic.Option[T], global T) T {
+	return task.Or(category).Or(domain).OrElse(global)
 }
