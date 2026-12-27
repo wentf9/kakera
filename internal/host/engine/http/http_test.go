@@ -23,6 +23,7 @@ import (
 
 	"github.com/wentf9/kakera/core/conc"
 	"github.com/wentf9/kakera/core/domain/algebraic"
+	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/domain/secret"
 	"github.com/wentf9/kakera/core/domain/task"
 	"github.com/wentf9/kakera/core/ports"
@@ -1368,7 +1369,7 @@ func TestHTTPProxyAndSOCKS5DialerRouting(t *testing.T) {
 
 	beforeRouterCalls := router.calls.Load()
 	rc, err := f.FetchRange(context.Background(), "http://remote.invalid/data.bin", 0, 7, ports.FetchOptions{
-		ProxyURL: "socks5h://bob:s5pass@127.0.0.1:1080",
+		ProxyOverride: algebraic.Some(mustParseProxyOverride(t, "socks5h://bob:s5pass@127.0.0.1:1080")),
 	})
 	if err != nil {
 		t.Fatalf("FetchRange(per-request SOCKS5 override): %v", err)
@@ -1379,7 +1380,7 @@ func TestHTTPProxyAndSOCKS5DialerRouting(t *testing.T) {
 		t.Fatalf("SOCKS5 override body = (%q, %v), want %q", string(got), readErr, "proxied")
 	}
 	if router.calls.Load() != beforeRouterCalls {
-		t.Fatal("per-request ProxyURL must bypass global ProxyRouter")
+		t.Fatal("per-request ProxyOverride must bypass global ProxyRouter")
 	}
 	socksMu.Lock()
 	if socksCalls != 1 || socksTarget.Kind != ports.ProxyKindSOCKS5 || socksTarget.Address != "127.0.0.1:1080" || socksTarget.Username != "bob" || !socksTarget.Password.IsValid() {
@@ -1404,17 +1405,75 @@ func TestHTTPProxyAndSOCKS5DialerRouting(t *testing.T) {
 
 	noSocks := mustNewFetcher(t, hosthttp.Config{})
 	_, err = noSocks.Probe(context.Background(), []string{origin.URL + "/data.bin"}, ports.FetchOptions{
-		ProxyURL: "socks5://user:topsecret@127.0.0.1:1080",
+		ProxyOverride: algebraic.Some(mustParseProxyOverride(t, "socks5://user:topsecret@127.0.0.1:1080")),
 	})
 	if !errors.Is(err, hosthttp.ErrSOCKS5Unsupported) || strings.Contains(err.Error(), "topsecret") {
 		t.Fatalf("SOCKS5 without dialer err = %v, want redacted ErrSOCKS5Unsupported", err)
 	}
-	_, err = noSocks.Probe(context.Background(), []string{origin.URL + "/data.bin"}, ports.FetchOptions{
-		ProxyURL: "ftp://user:ftpsecret@127.0.0.1:21",
-	})
-	if !errors.Is(err, hosthttp.ErrInvalidProxy) || strings.Contains(err.Error(), "ftpsecret") {
-		t.Fatalf("invalid proxy scheme err = %v, want redacted ErrInvalidProxy", err)
+}
+
+func TestProxyOverrideDirectBypassesRouterAndInvalidFailsClosed(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	payload := []byte("direct-bypass-origin-body")
+	origin := httptest.NewServer(nethttp.HandlerFunc(func(w nethttp.ResponseWriter, r *nethttp.Request) {
+		nethttp.ServeContent(w, r, "direct.bin", time.Unix(1_700_000_000, 0).UTC(), bytes.NewReader(payload))
+	}))
+	defer origin.Close()
+
+	router := &stubProxyRouter{
+		err: errors.New("global router must not be consulted"),
 	}
+	f := mustNewFetcher(t, hosthttp.Config{ProxyRouter: router})
+
+	directOpts := ports.FetchOptions{
+		ProxyOverride: algebraic.Some(option.DirectProxyOverride()),
+	}
+	meta, err := f.Probe(context.Background(), []string{origin.URL + "/direct.bin"}, directOpts)
+	if err != nil {
+		t.Fatalf("Probe(DirectProxyOverride): %v", err)
+	}
+	if meta.ContentLength != int64(len(payload)) {
+		t.Fatalf("Probe(DirectProxyOverride) ContentLength = %d, want %d", meta.ContentLength, len(payload))
+	}
+
+	rc, err := f.FetchRange(context.Background(), origin.URL+"/direct.bin", 0, 13, directOpts)
+	if err != nil {
+		t.Fatalf("FetchRange(DirectProxyOverride): %v", err)
+	}
+	got, readErr := io.ReadAll(rc)
+	closeErr := rc.Close()
+	if readErr != nil || closeErr != nil || string(got) != "direct-bypass" {
+		t.Fatalf("FetchRange(DirectProxyOverride) = (%q, read=%v, close=%v)", string(got), readErr, closeErr)
+	}
+	if calls := router.calls.Load(); calls != 0 {
+		t.Fatalf("ProxyRouter.Route called %d times, want 0 for DirectProxyOverride", calls)
+	}
+
+	var invalidProxy option.ProxyOverride
+	invalidOpts := ports.FetchOptions{
+		ProxyOverride: algebraic.Some(invalidProxy),
+	}
+	if _, err := f.Probe(context.Background(), []string{origin.URL + "/direct.bin"}, invalidOpts); !errors.Is(err, hosthttp.ErrInvalidProxy) || !errors.Is(err, ports.ErrInvalidArgument) {
+		t.Fatalf("Probe(invalid ProxyOverride) err = %v, want ErrInvalidProxy + ports.ErrInvalidArgument", err)
+	}
+	rcBad, err := f.FetchRange(context.Background(), origin.URL+"/direct.bin", 0, 5, invalidOpts)
+	closeIfNonNil(rcBad)
+	if !errors.Is(err, hosthttp.ErrInvalidProxy) || !errors.Is(err, ports.ErrInvalidArgument) {
+		t.Fatalf("FetchRange(invalid ProxyOverride) err = %v, want ErrInvalidProxy + ports.ErrInvalidArgument", err)
+	}
+	if calls := router.calls.Load(); calls != 0 {
+		t.Fatalf("ProxyRouter.Route called %d times on invalid override, want 0", calls)
+	}
+}
+
+func mustParseProxyOverride(t *testing.T, raw string) option.ProxyOverride {
+	t.Helper()
+	po, err := option.ParseProxyOverride(raw)
+	if err != nil {
+		t.Fatalf("ParseProxyOverride(%q): %v", raw, err)
+	}
+	return po
 }
 
 func TestTransportPoolBoundedEvictionAndRedaction(t *testing.T) {

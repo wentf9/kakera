@@ -52,7 +52,6 @@ func (p HistoryCleanupPolicy) Enabled() bool {
 
 type HistoryCandidate struct {
 	ID          task.TaskID
-	GID         task.GID
 	State       task.TaskStateKind
 	CompletedAt algebraic.Option[time.Time]
 	UpdatedAt   time.Time
@@ -62,7 +61,7 @@ type HistoryCleanupConfig struct {
 	Clock          ports.Clock
 	Policy         HistoryCleanupPolicy
 	ListCandidates func(ctx context.Context, scope HistoryCleanupScope) ([]HistoryCandidate, error)
-	DeleteRecord   func(ctx context.Context, gid task.GID) error
+	DeleteRecord   func(ctx context.Context, id task.TaskID) error
 	Logger         *slog.Logger
 }
 
@@ -79,7 +78,7 @@ type HistoryCleanupController struct {
 	policy         HistoryCleanupPolicy
 	interval       time.Duration
 	listCandidates func(ctx context.Context, scope HistoryCleanupScope) ([]HistoryCandidate, error)
-	deleteRecord   func(ctx context.Context, gid task.GID) error
+	deleteRecord   func(ctx context.Context, id task.TaskID) error
 	logger         *slog.Logger
 	nursery        *conc.Nursery
 	deletedTotal   atomic.Uint64
@@ -296,13 +295,13 @@ func (c *HistoryCleanupController) runSweep(ctx context.Context) (int, error) {
 		if err := ctx.Err(); err != nil {
 			return deleted, err
 		}
-		if err := c.deleteRecord(ctx, target.GID); err != nil {
+		if err := c.deleteRecord(ctx, target.ID); err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
 			if c.logger != nil {
 				c.logger.Warn("history cleanup delete failed",
-					slog.String("gid", target.GID.String()),
+					slog.String("task_id", target.ID.String()),
 					slog.String("error", redact.Error(err)),
 				)
 			}

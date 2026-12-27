@@ -26,7 +26,7 @@ const (
 )
 
 type DiskGuardTask struct {
-	GID       task.GID
+	ID        task.TaskID
 	State     task.TaskStateKind
 	TargetDir pathalg.LocalDir
 	TempDir   algebraic.Option[pathalg.LocalDir]
@@ -49,7 +49,7 @@ type DiskSpaceGuardConfig struct {
 	FS              ports.ScopedRootFS
 	Policy          DiskSpaceGuardPolicy
 	InspectTasks    func(ctx context.Context) ([]DiskGuardTask, error)
-	PauseTask       func(ctx context.Context, gid task.GID) error
+	PauseTask       func(ctx context.Context, id task.TaskID) error
 	SubscribeEvents func(ctx context.Context) (*events.SystemSubscription, error)
 	Logger          *slog.Logger
 }
@@ -68,7 +68,7 @@ type DiskSpaceGuardController struct {
 	policy            DiskSpaceGuardPolicy
 	interval          time.Duration
 	inspectTasks      func(ctx context.Context) ([]DiskGuardTask, error)
-	pauseTask         func(ctx context.Context, gid task.GID) error
+	pauseTask         func(ctx context.Context, id task.TaskID) error
 	subscribeEvents   func(ctx context.Context) (*events.SystemSubscription, error)
 	logger            *slog.Logger
 	nursery           *conc.Nursery
@@ -269,7 +269,7 @@ func shouldTriggerDiskGuard(ev events.Event) bool {
 	case *events.TaskStateChanged:
 		return e != nil && e.IsValid() && isDiskGuardWatchedState(e.To())
 	case *events.TaskProgressUpdated, *events.TaskCompleted, *events.TaskErrored,
-		*events.TaskRemoved, *events.GlobalStatUpdated, *events.GlobalOptionsChanged:
+		*events.TaskRemoved, *events.GlobalStatUpdated, *events.GlobalConfigChanged:
 		return false
 	default:
 		return false
@@ -391,14 +391,14 @@ func (c *DiskSpaceGuardController) recordSpaceTransition(lowNow bool, minAvail u
 	}
 }
 
-func (c *DiskSpaceGuardController) pauseGuardTargets(ctx context.Context, gids []task.GID) {
-	for _, gid := range gids {
+func (c *DiskSpaceGuardController) pauseGuardTargets(ctx context.Context, ids []task.TaskID) {
+	for _, id := range ids {
 		if ctx.Err() != nil {
 			return
 		}
-		if err := c.pauseTask(ctx, gid); err != nil {
+		if err := c.pauseTask(ctx, id); err != nil {
 			if !errors.Is(err, ports.ErrNotFound) && c.logger != nil {
-				c.logger.Debug("disk guard pause skipped", slog.String("gid", gid.String()), slog.String("error", redact.Error(err)))
+				c.logger.Debug("disk guard pause skipped", slog.String("task_id", id.String()), slog.String("error", redact.Error(err)))
 			}
 			continue
 		}
@@ -440,7 +440,7 @@ func collectGuardDirs(defaults []pathalg.LocalDir, tasks []DiskGuardTask, flavor
 	return out
 }
 
-func collectGuardPauseTargets(tasks []DiskGuardTask, lowDirKeys map[string]struct{}, flavor pathalg.LocalPathFlavor) (pending, active []task.GID) {
+func collectGuardPauseTargets(tasks []DiskGuardTask, lowDirKeys map[string]struct{}, flavor pathalg.LocalPathFlavor) (pending, active []task.TaskID) {
 	for _, t := range tasks {
 		if !isDiskGuardWatchedState(t.State) {
 			continue
@@ -451,9 +451,9 @@ func collectGuardPauseTargets(tasks []DiskGuardTask, lowDirKeys map[string]struc
 			continue
 		}
 		if t.State == task.StatePending {
-			pending = append(pending, t.GID)
+			pending = append(pending, t.ID)
 		} else {
-			active = append(active, t.GID)
+			active = append(active, t.ID)
 		}
 	}
 	return pending, active

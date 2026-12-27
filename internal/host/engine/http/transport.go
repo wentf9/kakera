@@ -17,6 +17,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/wentf9/kakera/core/domain/algebraic"
+	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/domain/redact"
 	"github.com/wentf9/kakera/core/domain/secret"
 	"github.com/wentf9/kakera/core/ports"
@@ -435,10 +437,28 @@ func dialWithCustomDNS(
 	return nil, &net.DNSError{Err: "no valid addresses resolved", Name: host, IsNotFound: true}
 }
 
-func parseOverrideProxy(raw string) (ports.ProxyTarget, error) {
+func resolveOverrideProxy(opt algebraic.Option[option.ProxyOverride]) (ports.ProxyTarget, error) {
+	po, ok := opt.Get()
+	if !ok {
+		return ports.ProxyTarget{}, nil
+	}
+	if !po.IsValid() {
+		return ports.ProxyTarget{}, fmt.Errorf("%w: %w: invalid proxy override", ErrInvalidProxy, ports.ErrInvalidArgument)
+	}
+	if po.IsDirect() {
+		return ports.ProxyTarget{Kind: ports.ProxyKindDirect}, nil
+	}
+	raw, ok := po.URL()
+	if !ok {
+		return ports.ProxyTarget{}, fmt.Errorf("%w: %w: invalid proxy override", ErrInvalidProxy, ports.ErrInvalidArgument)
+	}
+	return parseOverrideProxyURL(raw)
+}
+
+func parseOverrideProxyURL(raw string) (ports.ProxyTarget, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return ports.ProxyTarget{}, nil
+		return ports.ProxyTarget{}, fmt.Errorf("%w: %w: empty proxy URL", ErrInvalidProxy, ports.ErrInvalidArgument)
 	}
 	if strings.ContainsAny(trimmed, "\x00\r\n") {
 		return ports.ProxyTarget{}, fmt.Errorf("%w: %w: proxy URL contains control characters", ErrInvalidProxy, ports.ErrInvalidArgument)

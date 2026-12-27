@@ -8,9 +8,12 @@ import (
 	nethttp "net/http"
 	"net/netip"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/wentf9/kakera/core/domain/algebraic"
+	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/domain/task"
 	"github.com/wentf9/kakera/core/ports"
 )
@@ -139,28 +142,46 @@ func TestRedirectChainCredentialStrippingEdgeCases(t *testing.T) {
 	}
 }
 
-func TestParseOverrideProxyVariants(t *testing.T) {
-	empty, err := parseOverrideProxy("   ")
-	if err != nil || empty.IsValid() {
-		t.Fatalf("empty proxy = (%+v, %v), want invalid zero target", empty, err)
+func TestResolveOverrideProxyVariants(t *testing.T) {
+	none, err := resolveOverrideProxy(algebraic.None[option.ProxyOverride]())
+	if err != nil || none.IsValid() {
+		t.Fatalf("None proxy override = (%+v, %v), want invalid zero target", none, err)
 	}
 
-	target, err := parseOverrideProxy("http://127.0.0.1:8080")
+	var zeroOverride option.ProxyOverride
+	if _, err := resolveOverrideProxy(algebraic.Some(zeroOverride)); !errors.Is(err, ErrInvalidProxy) || !errors.Is(err, ports.ErrInvalidArgument) {
+		t.Fatalf("zero ProxyOverride err = %v, want ErrInvalidProxy + ErrInvalidArgument", err)
+	}
+
+	direct, err := resolveOverrideProxy(algebraic.Some(option.DirectProxyOverride()))
+	if err != nil || !direct.IsValid() || direct.Kind != ports.ProxyKindDirect {
+		t.Fatalf("direct proxy override = (%+v, %v), want ProxyKindDirect", direct, err)
+	}
+
+	po, err := option.ParseProxyOverride("http://127.0.0.1:8080")
+	if err != nil {
+		t.Fatalf("ParseProxyOverride: %v", err)
+	}
+	target, err := resolveOverrideProxy(algebraic.Some(po))
 	if err != nil || target.Kind != ports.ProxyKindHTTP || target.Address != "127.0.0.1:8080" {
-		t.Fatalf("http proxy = (%+v, %v)", target, err)
+		t.Fatalf("http proxy override = (%+v, %v)", target, err)
 	}
 
-	target, err = parseOverrideProxy("https://alice@proxy.example")
+	if _, err := parseOverrideProxyURL("   "); !errors.Is(err, ErrInvalidProxy) || !errors.Is(err, ports.ErrInvalidArgument) {
+		t.Fatalf("empty proxy URL err = %v, want ErrInvalidProxy + ErrInvalidArgument", err)
+	}
+
+	target, err = parseOverrideProxyURL("https://alice@proxy.example")
 	if err != nil || target.Kind != ports.ProxyKindHTTPS || target.Address != "proxy.example:443" || target.Username != "alice" || target.Password.IsValid() {
 		t.Fatalf("https user-only proxy = (%+v, %v)", target, err)
 	}
 
-	target, err = parseOverrideProxy("socks5://[::1]")
+	target, err = parseOverrideProxyURL("socks5://[::1]")
 	if err != nil || target.Kind != ports.ProxyKindSOCKS5 || target.Address != "[::1]:1080" {
 		t.Fatalf("ipv6 socks5 default port = (%+v, %v)", target, err)
 	}
 
-	target, err = parseOverrideProxy("socks5h://127.0.0.1:65535/")
+	target, err = parseOverrideProxyURL("socks5h://127.0.0.1:65535/")
 	if err != nil || target.Kind != ports.ProxyKindSOCKS5 || target.Address != "127.0.0.1:65535" {
 		t.Fatalf("socks5h max valid port = (%+v, %v)", target, err)
 	}
@@ -170,7 +191,7 @@ func TestParseOverrideProxyVariants(t *testing.T) {
 		"alice:pass@127.0.0.1:8080",
 		"http://bad\nproxy:8080",
 		"http://",
-		"ftp://proxy:21",
+		"ftp://user:ftpsecret@proxy:21",
 		"http://127.0.0.1:0",
 		"http://127.0.0.1:65536",
 		"http://127.0.0.1:99999",
@@ -180,8 +201,12 @@ func TestParseOverrideProxyVariants(t *testing.T) {
 		"http://127.0.0.1:8080#frag",
 	}
 	for _, bad := range badCases {
-		if _, err := parseOverrideProxy(bad); !errors.Is(err, ErrInvalidProxy) {
-			t.Errorf("parseOverrideProxy(%q) err = %v, want ErrInvalidProxy", bad, err)
+		_, err := parseOverrideProxyURL(bad)
+		if !errors.Is(err, ErrInvalidProxy) || !errors.Is(err, ports.ErrInvalidArgument) {
+			t.Errorf("parseOverrideProxyURL(%q) err = %v, want ErrInvalidProxy + ErrInvalidArgument", bad, err)
+		}
+		if err != nil && strings.Contains(err.Error(), "ftpsecret") {
+			t.Errorf("parseOverrideProxyURL(%q) leaked password: %q", bad, err.Error())
 		}
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"go.uber.org/goleak"
@@ -80,7 +81,7 @@ func TestDiskGuard_ValidationAndZeroValue(t *testing.T) {
 	clk := newFakeScheduleClock(time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC))
 	fs := newFakeSpaceFS(pathalg.LocalPathFlavorPOSIX)
 	noopInspect := func(context.Context) ([]sys.DiskGuardTask, error) { return nil, nil }
-	noopPause := func(context.Context, task.GID) error { return nil }
+	noopPause := func(context.Context, task.TaskID) error { return nil }
 
 	var zero sys.DiskSpaceGuardController
 	if zero.Enabled() || zero.Snapshot().LowSpace {
@@ -123,22 +124,22 @@ func TestDiskGuard_PauseOrderCrossVolumeAndRecovery(t *testing.T) {
 	fs.errs["/missing"] = ports.ErrNotFound
 
 	tasks := []sys.DiskGuardTask{
-		{GID: hcGID(t, 1), State: task.StateActive, TargetDir: dl, TempDir: algebraic.Some(tmpLow)},
-		{GID: hcGID(t, 2), State: task.StatePending, TargetDir: dl, TempDir: algebraic.Some(tmpLow)},
-		{GID: hcGID(t, 3), State: task.StateResolving, TargetDir: tmpLow},
-		{GID: hcGID(t, 4), State: task.StateVerifying, TargetDir: tmpLow},
-		{GID: hcGID(t, 5), State: task.StatePending, TargetDir: tmpLow},
-		{GID: hcGID(t, 6), State: task.StateSeeding, TargetDir: tmpLow},
-		{GID: hcGID(t, 7), State: task.StateFinalizing, TargetDir: tmpLow},
-		{GID: hcGID(t, 8), State: task.StateActive, TargetDir: healthy},
+		{ID: task.TaskID(1), State: task.StateActive, TargetDir: dl, TempDir: algebraic.Some(tmpLow)},
+		{ID: task.TaskID(2), State: task.StatePending, TargetDir: dl, TempDir: algebraic.Some(tmpLow)},
+		{ID: task.TaskID(3), State: task.StateResolving, TargetDir: tmpLow},
+		{ID: task.TaskID(4), State: task.StateVerifying, TargetDir: tmpLow},
+		{ID: task.TaskID(5), State: task.StatePending, TargetDir: tmpLow},
+		{ID: task.TaskID(6), State: task.StateSeeding, TargetDir: tmpLow},
+		{ID: task.TaskID(7), State: task.StateFinalizing, TargetDir: tmpLow},
+		{ID: task.TaskID(8), State: task.StateActive, TargetDir: healthy},
 	}
 
-	var paused []task.GID
+	var paused []task.TaskID
 	ctrl, err := sys.NewDiskSpaceGuardController(sys.DiskSpaceGuardConfig{
 		Clock: clk, FS: fs,
 		Policy:       sys.DiskSpaceGuardPolicy{MinFreeBytes: 500, DefaultDirs: []pathalg.LocalDir{dl, missing}},
 		InspectTasks: func(context.Context) ([]sys.DiskGuardTask, error) { return tasks, nil },
-		PauseTask:    func(_ context.Context, gid task.GID) error { paused = append(paused, gid); return nil },
+		PauseTask:    func(_ context.Context, id task.TaskID) error { paused = append(paused, id); return nil },
 		Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if err != nil {
@@ -149,7 +150,7 @@ func TestDiskGuard_PauseOrderCrossVolumeAndRecovery(t *testing.T) {
 	if err := ctrl.CheckNow(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	want := []task.GID{hcGID(t, 2), hcGID(t, 5), hcGID(t, 1), hcGID(t, 3), hcGID(t, 4)}
+	want := []task.TaskID{task.TaskID(2), task.TaskID(5), task.TaskID(1), task.TaskID(3), task.TaskID(4)}
 	if !slices.Equal(paused, want) {
 		t.Fatalf("paused order = %v, want %v (Pending before Active/Resolving/Verifying; no Seeding/Finalizing/healthy)", paused, want)
 	}
@@ -186,7 +187,7 @@ func TestDiskGuard_EventWakeAndWindowsDedup(t *testing.T) {
 
 	var mu sync.Mutex
 	var cur []sys.DiskGuardTask
-	pausedCh := make(chan task.GID, 4)
+	pausedCh := make(chan task.TaskID, 4)
 
 	ctrl, err := sys.NewDiskSpaceGuardController(sys.DiskSpaceGuardConfig{
 		Clock: clk, FS: fs,
@@ -200,8 +201,8 @@ func TestDiskGuard_EventWakeAndWindowsDedup(t *testing.T) {
 			defer mu.Unlock()
 			return slices.Clone(cur), nil
 		},
-		PauseTask: func(_ context.Context, gid task.GID) error {
-			pausedCh <- gid
+		PauseTask: func(_ context.Context, id task.TaskID) error {
+			pausedCh <- id
 			return nil
 		},
 		SubscribeEvents: func(context.Context) (*events.SystemSubscription, error) { return bus.Subscribe() },
@@ -225,15 +226,15 @@ func TestDiskGuard_EventWakeAndWindowsDedup(t *testing.T) {
 		t.Fatalf("expected 1 deduped Windows StatSpace call, got %d (%v)", calls, fs.calls)
 	}
 
-	gid := hcGID(t, 42)
+	id := task.TaskID(42)
 	mu.Lock()
-	cur = []sys.DiskGuardTask{{GID: gid, State: task.StatePending, TargetDir: dLower}}
+	cur = []sys.DiskGuardTask{{ID: id, State: task.StatePending, TargetDir: dLower}}
 	mu.Unlock()
 	meta, err := events.NewEventMeta(1, clk.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	ev, err := events.NewTaskAdded(meta, gid, task.ProtocolHTTP)
+	ev, err := events.NewTaskAdded(meta, id, task.ProtocolHTTP)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,19 +242,19 @@ func TestDiskGuard_EventWakeAndWindowsDedup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := <-pausedCh; got != gid {
-		t.Fatalf("event wake paused %s, want %s", got, gid)
+	if got := <-pausedCh; got != id {
+		t.Fatalf("event wake paused %s, want %s", got, id)
 	}
 
-	gid2 := hcGID(t, 43)
+	id2 := task.TaskID(43)
 	mu.Lock()
-	cur = []sys.DiskGuardTask{{GID: gid2, State: task.StateActive, TargetDir: dLower}}
+	cur = []sys.DiskGuardTask{{ID: id2, State: task.StateActive, TargetDir: dLower}}
 	mu.Unlock()
 	meta2, err := events.NewEventMeta(2, clk.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	ev2, err := events.NewTaskStateChanged(meta2, gid2, task.StatePaused, task.StateActive)
+	ev2, err := events.NewTaskStateChanged(meta2, id2, task.StatePaused, task.StateActive)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,8 +262,8 @@ func TestDiskGuard_EventWakeAndWindowsDedup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := <-pausedCh; got != gid2 {
-		t.Fatalf("state-change wake paused %s, want %s", got, gid2)
+	if got := <-pausedCh; got != id2 {
+		t.Fatalf("state-change wake paused %s, want %s", got, id2)
 	}
 	if err := ctrl.Close(); err != nil {
 		t.Fatal(err)
@@ -270,4 +271,109 @@ func TestDiskGuard_EventWakeAndWindowsDedup(t *testing.T) {
 	if err := ctrl.Close(); err != nil {
 		t.Fatalf("idempotent Close: %v", err)
 	}
+}
+
+func TestDiskGuard_GlobalConfigChangedDoesNotTrigger(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	synctest.Test(t, func(t *testing.T) {
+		clk := newFakeScheduleClock(time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC))
+		fs := newFakeSpaceFS(pathalg.LocalPathFlavorPOSIX)
+		lowDir := dgDir(t, "/low", pathalg.LocalPathFlavorPOSIX)
+		fs.spaces["/low"] = ports.DiskSpaceInfo{AvailableBytes: 50}
+
+		bus, err := events.NewSystemBus(events.SystemBusConfig{DefaultSubscriberBuffer: 16})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer bus.Close()
+
+		var mu sync.Mutex
+		var cur []sys.DiskGuardTask
+		var paused []task.TaskID
+
+		ctrl, err := sys.NewDiskSpaceGuardController(sys.DiskSpaceGuardConfig{
+			Clock: clk, FS: fs,
+			Policy: sys.DiskSpaceGuardPolicy{
+				MinFreeBytes:  500,
+				CheckInterval: algebraic.FromStdDuration(time.Hour),
+				DefaultDirs:   []pathalg.LocalDir{lowDir},
+			},
+			InspectTasks: func(context.Context) ([]sys.DiskGuardTask, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				return slices.Clone(cur), nil
+			},
+			PauseTask: func(_ context.Context, id task.TaskID) error {
+				mu.Lock()
+				paused = append(paused, id)
+				mu.Unlock()
+				return nil
+			},
+			SubscribeEvents: func(context.Context) (*events.SystemSubscription, error) { return bus.Subscribe() },
+			Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := ctrl.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = ctrl.Close() }()
+
+		synctest.Wait()
+		fs.mu.Lock()
+		initialCalls := len(fs.calls)
+		fs.mu.Unlock()
+		if initialCalls != 1 {
+			t.Fatalf("initial StatSpace calls = %d, want 1", initialCalls)
+		}
+
+		id := task.TaskID(99)
+		mu.Lock()
+		cur = []sys.DiskGuardTask{{ID: id, State: task.StatePending, TargetDir: lowDir}}
+		mu.Unlock()
+
+		meta1, err := events.NewEventMeta(1, clk.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfgEv, err := events.NewGlobalConfigChanged(meta1, []string{"download.max_concurrent_downloads"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := bus.Publish(cfgEv); err != nil {
+			t.Fatal(err)
+		}
+
+		synctest.Wait()
+		fs.mu.Lock()
+		afterCfgCalls := len(fs.calls)
+		fs.mu.Unlock()
+		mu.Lock()
+		pausedAfterCfg := slices.Clone(paused)
+		mu.Unlock()
+		if afterCfgCalls != initialCalls || len(pausedAfterCfg) != 0 {
+			t.Fatalf("GlobalConfigChanged spuriously triggered disk guard: calls=%d paused=%v", afterCfgCalls, pausedAfterCfg)
+		}
+
+		meta2, err := events.NewEventMeta(2, clk.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		addEv, err := events.NewTaskAdded(meta2, id, task.ProtocolHTTP)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := bus.Publish(addEv); err != nil {
+			t.Fatal(err)
+		}
+
+		synctest.Wait()
+		mu.Lock()
+		pausedAfterAdd := slices.Clone(paused)
+		mu.Unlock()
+		if !slices.Equal(pausedAfterAdd, []task.TaskID{id}) {
+			t.Fatalf("TaskAdded paused = %v, want [%s]", pausedAfterAdd, id)
+		}
+	})
 }

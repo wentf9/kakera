@@ -40,7 +40,7 @@ func (f *Fetcher) Probe(ctx context.Context, uris []string, opts ports.FetchOpti
 	if err := ctx.Err(); err != nil {
 		return ports.ResourceMeta{}, err
 	}
-	override, err := parseOverrideProxy(opts.ProxyURL)
+	override, err := resolveOverrideProxy(opts.ProxyOverride)
 	if err != nil {
 		return ports.ResourceMeta{}, err
 	}
@@ -296,7 +296,7 @@ func (f *Fetcher) FetchRange(
 	if err := validateHTTPURI(uri); err != nil {
 		return nil, err
 	}
-	override, err := parseOverrideProxy(opts.ProxyURL)
+	override, err := resolveOverrideProxy(opts.ProxyOverride)
 	if err != nil {
 		return nil, err
 	}

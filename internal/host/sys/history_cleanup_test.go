@@ -19,20 +19,9 @@ import (
 	"github.com/wentf9/kakera/internal/host/sys"
 )
 
-func hcGID(t *testing.T, id uint64) task.GID {
-	t.Helper()
-	g, err := task.GIDFromTaskID(task.TaskID(id))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return g
-}
-
-func hcCandidate(t *testing.T, id uint64, st task.TaskStateKind, doneAt algebraic.Option[time.Time], updAt time.Time) sys.HistoryCandidate {
-	t.Helper()
+func hcCandidate(id uint64, st task.TaskStateKind, doneAt algebraic.Option[time.Time], updAt time.Time) sys.HistoryCandidate {
 	return sys.HistoryCandidate{
 		ID:          task.TaskID(id),
-		GID:         hcGID(t, id),
 		State:       st,
 		CompletedAt: doneAt,
 		UpdatedAt:   updAt,
@@ -43,7 +32,7 @@ func TestHistoryCleanup_ValidationAndZeroValue(t *testing.T) {
 	defer goleak.VerifyNone(t)
 	clk := newFakeScheduleClock(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
 	noopList := func(context.Context, sys.HistoryCleanupScope) ([]sys.HistoryCandidate, error) { return nil, nil }
-	noopDel := func(context.Context, task.GID) error { return nil }
+	noopDel := func(context.Context, task.TaskID) error { return nil }
 
 	var zero sys.HistoryCleanupController
 	if zero.Enabled() || zero.DeletedTotal() != 0 {
@@ -86,31 +75,31 @@ func TestHistoryCleanup_CountAgeCombinedAndScope(t *testing.T) {
 	clk := newFakeScheduleClock(now)
 
 	candidates := []sys.HistoryCandidate{
-		hcCandidate(t, 1, task.StateCompleted, algebraic.Some(now.Add(-10*24*time.Hour)), now),
-		hcCandidate(t, 2, task.StateCompleted, algebraic.Some(now.Add(-8*24*time.Hour)), now),
-		hcCandidate(t, 3, task.StateCompleted, algebraic.Some(now.Add(-2*24*time.Hour)), now),
-		hcCandidate(t, 4, task.StateCompleted, algebraic.Some(now.Add(-2*24*time.Hour)), now),
-		hcCandidate(t, 5, task.StateError, algebraic.None[time.Time](), now.Add(-9*24*time.Hour)),
-		hcCandidate(t, 6, task.StateRemoved, algebraic.None[time.Time](), now.Add(-1*24*time.Hour)),
-		hcCandidate(t, 7, task.StateSeeding, algebraic.Some(now.Add(-30*24*time.Hour)), now),
-		hcCandidate(t, 8, task.StateActive, algebraic.None[time.Time](), now.Add(-30*24*time.Hour)),
-		hcCandidate(t, 9, task.StatePending, algebraic.None[time.Time](), now.Add(-30*24*time.Hour)),
-		hcCandidate(t, 10, task.StatePaused, algebraic.None[time.Time](), now.Add(-30*24*time.Hour)),
-		hcCandidate(t, 11, task.StateVerifying, algebraic.Some(now.Add(-30*24*time.Hour)), now),
-		hcCandidate(t, 12, task.StateFinalizing, algebraic.None[time.Time](), now.Add(-30*24*time.Hour)),
+		hcCandidate(1, task.StateCompleted, algebraic.Some(now.Add(-10*24*time.Hour)), now),
+		hcCandidate(2, task.StateCompleted, algebraic.Some(now.Add(-8*24*time.Hour)), now),
+		hcCandidate(3, task.StateCompleted, algebraic.Some(now.Add(-2*24*time.Hour)), now),
+		hcCandidate(4, task.StateCompleted, algebraic.Some(now.Add(-2*24*time.Hour)), now),
+		hcCandidate(5, task.StateError, algebraic.None[time.Time](), now.Add(-9*24*time.Hour)),
+		hcCandidate(6, task.StateRemoved, algebraic.None[time.Time](), now.Add(-1*24*time.Hour)),
+		hcCandidate(7, task.StateSeeding, algebraic.Some(now.Add(-30*24*time.Hour)), now),
+		hcCandidate(8, task.StateActive, algebraic.None[time.Time](), now.Add(-30*24*time.Hour)),
+		hcCandidate(9, task.StatePending, algebraic.None[time.Time](), now.Add(-30*24*time.Hour)),
+		hcCandidate(10, task.StatePaused, algebraic.None[time.Time](), now.Add(-30*24*time.Hour)),
+		hcCandidate(11, task.StateVerifying, algebraic.Some(now.Add(-30*24*time.Hour)), now),
+		hcCandidate(12, task.StateFinalizing, algebraic.None[time.Time](), now.Add(-30*24*time.Hour)),
 	}
 
 	runCase := func(name string, policy sys.HistoryCleanupPolicy, want []uint64) {
 		t.Run(name, func(t *testing.T) {
-			var deleted []task.GID
+			var deleted []task.TaskID
 			ctrl, err := sys.NewHistoryCleanupController(sys.HistoryCleanupConfig{
 				Clock:  clk,
 				Policy: policy,
 				ListCandidates: func(context.Context, sys.HistoryCleanupScope) ([]sys.HistoryCandidate, error) {
 					return candidates, nil
 				},
-				DeleteRecord: func(_ context.Context, gid task.GID) error {
-					deleted = append(deleted, gid)
+				DeleteRecord: func(_ context.Context, id task.TaskID) error {
+					deleted = append(deleted, id)
 					return nil
 				},
 				Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -123,12 +112,12 @@ func TestHistoryCleanup_CountAgeCombinedAndScope(t *testing.T) {
 			if err != nil {
 				t.Fatalf("RunOnce: %v", err)
 			}
-			wantGIDs := make([]task.GID, len(want))
+			wantIDs := make([]task.TaskID, len(want))
 			for i, id := range want {
-				wantGIDs[i] = hcGID(t, id)
+				wantIDs[i] = task.TaskID(id)
 			}
-			if n != len(want) || ctrl.DeletedTotal() != uint64(len(want)) || !slices.Equal(deleted, wantGIDs) {
-				t.Fatalf("deleted=%v (n=%d total=%d), want %v", deleted, n, ctrl.DeletedTotal(), wantGIDs)
+			if n != len(want) || ctrl.DeletedTotal() != uint64(len(want)) || !slices.Equal(deleted, wantIDs) {
+				t.Fatalf("deleted=%v (n=%d total=%d), want %v", deleted, n, ctrl.DeletedTotal(), wantIDs)
 			}
 		})
 	}
@@ -146,10 +135,10 @@ func TestHistoryCleanup_FailureResilienceAndPeriodicTick(t *testing.T) {
 	clk := newFakeScheduleClock(now)
 
 	var mu sync.Mutex
-	failGID := hcGID(t, 1)
+	failID := task.TaskID(1)
 	sweepDone := make(chan int, 4)
 	callCount := 0
-	var deleted []task.GID
+	var deleted []task.TaskID
 
 	ctrl, err := sys.NewHistoryCleanupController(sys.HistoryCleanupConfig{
 		Clock: clk,
@@ -165,22 +154,22 @@ func TestHistoryCleanup_FailureResilienceAndPeriodicTick(t *testing.T) {
 			mu.Unlock()
 			if c == 1 {
 				return []sys.HistoryCandidate{
-					hcCandidate(t, 1, task.StateCompleted, algebraic.Some(now.Add(-3*time.Hour)), now),
-					hcCandidate(t, 2, task.StateCompleted, algebraic.Some(now.Add(-2*time.Hour)), now),
-					hcCandidate(t, 3, task.StateCompleted, algebraic.Some(now.Add(-1*time.Hour)), now),
+					hcCandidate(1, task.StateCompleted, algebraic.Some(now.Add(-3*time.Hour)), now),
+					hcCandidate(2, task.StateCompleted, algebraic.Some(now.Add(-2*time.Hour)), now),
+					hcCandidate(3, task.StateCompleted, algebraic.Some(now.Add(-1*time.Hour)), now),
 				}, nil
 			}
 			return []sys.HistoryCandidate{
-				hcCandidate(t, 4, task.StateCompleted, algebraic.Some(now.Add(-30*time.Minute)), now),
-				hcCandidate(t, 5, task.StateCompleted, algebraic.Some(now.Add(-10*time.Minute)), now),
+				hcCandidate(4, task.StateCompleted, algebraic.Some(now.Add(-30*time.Minute)), now),
+				hcCandidate(5, task.StateCompleted, algebraic.Some(now.Add(-10*time.Minute)), now),
 			}, nil
 		},
-		DeleteRecord: func(_ context.Context, gid task.GID) error {
-			if gid == failGID {
+		DeleteRecord: func(_ context.Context, id task.TaskID) error {
+			if id == failID {
 				return errors.New("boom https://user:secret@example.com")
 			}
 			mu.Lock()
-			deleted = append(deleted, gid)
+			deleted = append(deleted, id)
 			n := len(deleted)
 			mu.Unlock()
 			sweepDone <- n
@@ -216,7 +205,7 @@ func TestHistoryCleanup_FailureResilienceAndPeriodicTick(t *testing.T) {
 	if ctrl.DeletedTotal() != 2 {
 		t.Fatalf("DeletedTotal = %d, want 2", ctrl.DeletedTotal())
 	}
-	if !slices.Equal(deleted, []task.GID{hcGID(t, 2), hcGID(t, 4)}) {
+	if !slices.Equal(deleted, []task.TaskID{task.TaskID(2), task.TaskID(4)}) {
 		t.Fatalf("deleted = %v, want [2, 4]", deleted)
 	}
 }
@@ -230,7 +219,7 @@ func TestHistoryCleanup_DisabledStartCreatesNoTimers(t *testing.T) {
 			t.Fatal("disabled cleanup must not list candidates")
 			return nil, nil
 		},
-		DeleteRecord: func(context.Context, task.GID) error {
+		DeleteRecord: func(context.Context, task.TaskID) error {
 			t.Fatal("disabled cleanup must not delete records")
 			return nil
 		},
