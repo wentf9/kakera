@@ -23,53 +23,44 @@ func (s *Scheduler) onControl(ctrl schedCtrl) {
 		s.handlePause(c)
 	case ctrlPauseAll:
 		c.reply <- s.handlePauseAll(c)
-	case ctrlUnpause:
-		c.reply <- s.handleUnpause(c.gid)
-	case ctrlUnpauseAll:
-		c.reply <- s.handleUnpauseAll()
-	case ctrlCancel:
-		s.handleCancel(c)
+	case ctrlResume:
+		c.reply <- s.handleResume(c.id)
+	case ctrlResumeAll:
+		c.reply <- s.handleResumeAll()
 	case ctrlRemove:
 		s.handleRemove(c)
-	case ctrlRemoveWithOptions:
-		s.handleRemoveWithOptions(c)
-	case ctrlRemoveDownloadResult:
-		c.reply <- s.handleRemoveDownloadResult(c.ctx, c.gid)
-	case ctrlPurgeDownloadResult:
-		n, err := s.handlePurgeDownloadResult(c.ctx)
+	case ctrlPurgeStopped:
+		n, err := s.handlePurgeStopped(c.ctx)
 		c.reply <- int64Result{val: n, err: err}
-	case ctrlChangePosition:
-		pos, err := s.handleChangePosition(c.ctx, c.gid, c.pos, c.how)
+	case ctrlMovePosition:
+		pos, err := s.handleMovePosition(c.ctx, c.id, c.pos, c.origin)
 		if err == nil {
 			s.tryScheduleNext()
 		}
 		c.reply <- intResult{val: pos, err: err}
-	case ctrlChangeOption:
-		c.reply <- s.handleChangeOption(c.ctx, c.gid, c.layer)
+	case ctrlPatchOptions:
+		c.reply <- s.handlePatchOptions(c.ctx, c.id, c.patch)
 	case ctrlRecheck:
-		c.reply <- s.handleRecheck(c.ctx, c.gid)
+		c.reply <- s.handleRecheck(c.ctx, c.id)
 	case ctrlReannounce:
-		c.reply <- s.handleResolveReannounce(c.ctx, c.gid)
+		c.reply <- s.handleResolveReannounce(c.ctx, c.id)
 	case ctrlFinishRecording:
-		c.reply <- s.handleResolveFinishRecording(c.ctx, c.gid)
+		c.reply <- s.handleResolveFinishRecording(c.ctx, c.id)
 	case ctrlRenameTask:
-		t, err := s.handleRenameTask(c.ctx, c.gid, c.name)
+		t, err := s.handleRenameTask(c.ctx, c.id, c.name)
 		c.reply <- taskResult{task: t, err: err}
 	case ctrlMoveLocation:
 		s.handleMoveLocation(c)
 	case ctrlRenamePath:
 		s.handleRenamePath(c)
 	case ctrlSetFilePriorities:
-		c.reply <- s.handleSetFilePriorities(c.ctx, c.gid, c.priorities)
-	case ctrlChangeGlobalOption:
-		c.reply <- s.handleChangeGlobalOption(c.ctx, c.layer)
-	case ctrlUpdateStaticConfig:
-		c.reply <- s.handleUpdateStaticConfig(c.upd)
+		c.reply <- s.handleSetFilePriorities(c.ctx, c.id, c.priorities)
+	case ctrlApplyGlobalOptions:
+		c.reply <- s.handleApplyGlobalOptions(c.snap)
+	case ctrlSetDynamicDownloadLimit:
+		c.reply <- s.handleSetDynamicDownloadLimit(c.limit)
 	case ctrlUpdateURIs:
-		c.reply <- s.handleUpdateURIs(c.ctx, c.gid, c.uris)
-	case ctrlChangeURI:
-		delCnt, addCnt, err := s.handleChangeURI(c.ctx, c.gid, c.fileIndex, c.delURIs, c.addURIs, c.position)
-		c.reply <- changeURIResult{deleted: delCnt, added: addCnt, err: err}
+		c.reply <- s.handleUpdateURIs(c.ctx, c.id, c.uris)
 	case ctrlBeginShutdown:
 		c.reply <- s.handleBeginShutdown(c.ctx)
 	case ctrlFinalFlush:
@@ -135,33 +126,26 @@ func (s *Scheduler) onRequest(req schedReq) {
 	case reqPrecheckAddURIs:
 		r.reply <- s.handlePrecheckAddURIs(r.ctx, r.reqs)
 	case reqGetTask:
-		t, err := s.handleGetTask(r.ctx, r.gid)
+		t, err := s.handleGetTask(r.ctx, r.id)
 		r.reply <- taskResult{task: t, err: err}
-	case reqTellActive:
-		r.reply <- taskListResult{tasks: s.handleTellActive()}
-	case reqTellWaiting:
-		r.reply <- taskListResult{tasks: s.handleTellWaiting(r.offset, r.num)}
-	case reqTellStopped:
-		tasks, err := s.handleTellStopped(r.ctx, r.offset, r.num)
+	case reqFindByInfoHash:
+		tasks, err := s.handleFindByInfoHash(r.ctx, r.infoHash)
 		r.reply <- taskListResult{tasks: tasks, err: err}
 	case reqGlobalStat:
 		r.reply <- globalStatResult{stat: s.computeGlobalStat()}
-	case reqGetGlobalOptions:
-		r.reply <- globalOptsResult{eff: s.effGlobal, dyn: s.globalDyn.Clone()}
-	case reqGetEffectiveGlobalOptions:
-		snap, err := s.handleGetEffectiveGlobalOptions()
-		r.reply <- globalOptsSnapshotResult{snap: snap, err: err}
+	case reqGetGlobalRuntimeSnapshot:
+		r.reply <- globalRuntimeSnapshotResult{snap: s.handleGetGlobalRuntimeSnapshot()}
 	case reqGetEffectiveOptions:
-		opts, err := s.handleGetEffectiveOptions(r.ctx, r.gid)
+		opts, err := s.handleGetEffectiveOptions(r.ctx, r.id)
 		r.reply <- effectiveOptsResult{opts: opts, err: err}
 	case reqGetPeers:
-		peers, err := s.handleGetPeers(r.gid)
+		peers, err := s.handleGetPeers(r.id)
 		r.reply <- peersResult{peers: peers, err: err}
 	case reqGetServers:
-		servers, err := s.handleGetServers(r.ctx, r.gid)
+		servers, err := s.handleGetServers(r.ctx, r.id)
 		r.reply <- serversResult{servers: servers, err: err}
 	case reqGetTrackers:
-		r.reply <- s.handleGetTrackers(r.ctx, r.gid)
+		r.reply <- s.handleGetTrackers(r.ctx, r.id)
 	case reqSearchTasks:
 		res, err := s.handleSearchTasks(r.ctx, r.filter)
 		r.reply <- searchResult{res: res, err: err}
@@ -195,18 +179,12 @@ func (s *Scheduler) onDrainRequest(req schedReq) {
 		r.reply <- ErrSchedulerClosed
 	case reqGetTask:
 		r.reply <- taskResult{err: ErrSchedulerClosed}
-	case reqTellActive:
-		r.reply <- taskListResult{err: ErrSchedulerClosed}
-	case reqTellWaiting:
-		r.reply <- taskListResult{err: ErrSchedulerClosed}
-	case reqTellStopped:
+	case reqFindByInfoHash:
 		r.reply <- taskListResult{err: ErrSchedulerClosed}
 	case reqGlobalStat:
 		r.reply <- globalStatResult{err: ErrSchedulerClosed}
-	case reqGetGlobalOptions:
-		r.reply <- globalOptsResult{err: ErrSchedulerClosed}
-	case reqGetEffectiveGlobalOptions:
-		r.reply <- globalOptsSnapshotResult{err: ErrSchedulerClosed}
+	case reqGetGlobalRuntimeSnapshot:
+		r.reply <- globalRuntimeSnapshotResult{err: ErrSchedulerClosed}
 	case reqGetEffectiveOptions:
 		r.reply <- effectiveOptsResult{err: ErrSchedulerClosed}
 	case reqGetPeers:
@@ -295,7 +273,7 @@ func (s *Scheduler) applyTransitionWithRecheck(entry *taskEntry, input fsm.TaskI
 		needSchedule = true
 	}
 
-	s.publishFSMEvents(entry.task.GID, entry.task.Protocol, fsmEvents)
+	s.publishFSMEvents(entry.task.ID, entry.task.Protocol, fsmEvents)
 
 	if needSchedule && !s.bootstrapMode && !s.shuttingDown && !s.suppressSchedule {
 		s.tryScheduleNext()
@@ -311,7 +289,6 @@ func (s *Scheduler) syncTerminalMembership(entry *taskEntry, wasTerminal, nowTer
 		}
 		s.markTaskDrainEvicted(entry.task.ID)
 		delete(s.tasks, entry.task.ID)
-		delete(s.byGID, entry.task.GID)
 		return
 	}
 	if wasTerminal && !nowTerminal {
@@ -319,7 +296,6 @@ func (s *Scheduler) syncTerminalMembership(entry *taskEntry, wasTerminal, nowTer
 			s.stoppedCount--
 		}
 		s.tasks[entry.task.ID] = entry
-		s.byGID[entry.task.GID] = entry.task.ID
 	}
 }
 
@@ -361,10 +337,10 @@ func (s *Scheduler) execPersistState(entry *taskEntry, nextState fsm.TaskState) 
 	entry.task.UpdatedAt = now
 
 	if es, ok := nextState.(*fsm.ErrorState); ok {
-		entry.task.ErrorCode = es.Code()
+		entry.task.ErrorKind = es.ErrorKind()
 		entry.task.ErrorMessage = es.Message()
-	} else if kind == task.StatePending || kind == task.StateResolving || kind == task.StateVerifying {
-		entry.task.ErrorCode = 0
+	} else if kind != task.StateRemoved {
+		entry.task.ErrorKind = task.ErrorNone
 		entry.task.ErrorMessage = ""
 	}
 	if kind == task.StateResolving {
@@ -382,9 +358,12 @@ func (s *Scheduler) execPersistState(entry *taskEntry, nextState fsm.TaskState) 
 	}
 
 	if !isRunningTransferState(kind) {
-		zeroTransientMetrics(&entry.task.Progress)
-	} else if kind == task.StateSeeding {
-		entry.task.Progress.DownloadSpeed = 0
+		entry.task.Metrics = task.TaskLiveMetrics{}
+	} else {
+		entry.task.Metrics.VerifiedLength = 0
+		if kind == task.StateSeeding {
+			entry.task.Metrics.DownloadSpeed = 0
+		}
 	}
 
 	if err := s.cfg.repo.UpdateTask(s.persistCtx(), &entry.task); err != nil {
@@ -405,9 +384,6 @@ func (s *Scheduler) execResetProgress(entry *taskEntry) error {
 }
 
 func (s *Scheduler) execStartSession(entry *taskEntry) {
-	if s.cfg.offlineImport {
-		return
-	}
 	s.nextSessionGen++
 	gen := s.nextSessionGen
 	entry.activeSessionGen = gen
@@ -422,12 +398,13 @@ func (s *Scheduler) execStartSession(entry *taskEntry) {
 
 	eff, err := s.resolveTaskOptions(&entry.task)
 	if err != nil {
-		s.failEntryAsync(entry.task.ID, gen, errCodeUnknown, err)
+		s.failEntryAsync(entry.task.ID, gen, errorKindFromErr(err), err)
 		return
 	}
 	eng := s.findEngineForTask(&entry.task)
 	if eng == nil {
-		s.failEntryAsync(entry.task.ID, gen, errCodeUnknown, fmt.Errorf("%w: protocol %s", ErrUnsupportedProtocol, entry.task.Protocol))
+		startErr := fmt.Errorf("%w: protocol %s", ErrUnsupportedProtocol, entry.task.Protocol)
+		s.failEntryAsync(entry.task.ID, gen, errorKindFromErr(startErr), startErr)
 		return
 	}
 
@@ -477,13 +454,13 @@ func (s *Scheduler) execPauseSession(entry *taskEntry, force bool) {
 	if entry.dirtyProgress {
 		_ = s.flushSingleProgress(entry)
 	}
-	zeroTransientMetrics(&entry.task.Progress)
+	entry.task.Metrics = task.TaskLiveMetrics{}
 	s.cancelVerifier(entry)
 	s.stopSessionAsync(entry, true, force)
 }
 
 func (s *Scheduler) execCancelSession(entry *taskEntry, force bool) {
-	zeroTransientMetrics(&entry.task.Progress)
+	entry.task.Metrics = task.TaskLiveMetrics{}
 	s.cancelVerifier(entry)
 	s.stopSessionAsync(entry, false, force)
 }
@@ -546,7 +523,7 @@ func (s *Scheduler) spawnSessionStop(
 		var snap task.TaskProgress
 		hasSnap := false
 		if pause {
-			snap = sess.Snapshot()
+			snap, _ = sess.Snapshot()
 			if snap.Validate() == nil {
 				hasSnap = true
 			}
@@ -570,7 +547,7 @@ func (s *Scheduler) spawnSessionStop(
 
 func (s *Scheduler) cancelVerifier(entry *taskEntry) {
 	entry.activeVerifyGen = 0
-	entry.task.Progress.VerifiedLength = 0
+	entry.task.Metrics.VerifiedLength = 0
 	if entry.task.State == task.StateVerifying {
 		entry.recheckMode = recheckNone
 	}
@@ -586,7 +563,7 @@ func (s *Scheduler) execVerifyChecksum(entry *taskEntry, prep *manualRecheckPrep
 		return
 	}
 	entry.needsBootReconcile = false
-	entry.task.Progress.VerifiedLength = 0
+	entry.task.Metrics.VerifiedLength = 0
 	eff, err := s.resolveTaskOptions(&entry.task)
 	if err != nil {
 		s.nextOpGen++
@@ -694,27 +671,35 @@ func (s *Scheduler) execDispatchHook(entry *taskEntry, hook fsm.HookKind) {
 	if s.cfg.hooks == nil || !hook.IsValid() {
 		return
 	}
+	var errKind task.ErrorKind
+	var errMsg string
+	if hook == fsm.HookError {
+		errKind = entry.task.ErrorKind
+		if !errKind.IsError() {
+			errKind = task.ErrorUnknown
+		}
+		errMsg = redact.Text(entry.task.ErrorMessage)
+	}
 	ev := ports.HookEvent{
 		Hook:         hook,
 		TaskID:       entry.task.ID,
-		GID:          entry.task.GID,
 		Name:         entry.task.Name,
 		Category:     entry.task.Category,
 		Tags:         slices.Clone(entry.task.Tags),
 		TargetDir:    entry.task.TargetDir,
 		Files:        slices.Clone(entry.task.Files),
-		ErrorCode:    entry.task.ErrorCode,
-		ErrorMessage: redact.Text(entry.task.ErrorMessage),
+		ErrorKind:    errKind,
+		ErrorMessage: errMsg,
 		OccurredAt:   s.cfg.clock.Now(),
 	}.Redacted()
 	_ = s.cfg.hooks.Dispatch(s.persistCtx(), ev)
 }
 
-func (s *Scheduler) failEntryAsync(id task.TaskID, gen uint64, code int, err error) {
-	s.actor.SendControl(ctrlSessionError{id: id, gen: gen, code: code, err: err})
+func (s *Scheduler) failEntryAsync(id task.TaskID, gen uint64, kind task.ErrorKind, err error) {
+	s.actor.SendControl(ctrlSessionError{id: id, gen: gen, kind: kind, err: err})
 }
 
-func (s *Scheduler) publishFSMEvents(gid task.GID, protocol task.Protocol, fsmEvents []fsm.TaskEvent) {
+func (s *Scheduler) publishFSMEvents(id task.TaskID, protocol task.Protocol, fsmEvents []fsm.TaskEvent) {
 	for _, ev := range fsmEvents {
 		switch e := ev.(type) {
 		case *fsm.EventStateChanged:
@@ -723,23 +708,23 @@ func (s *Scheduler) publishFSMEvents(gid task.GID, protocol task.Protocol, fsmEv
 				err error
 			)
 			if protocol.IsValid() {
-				out, err = events.NewTaskStateChangedWithProtocol(s.nextMeta(), gid, e.From, e.To, protocol)
+				out, err = events.NewTaskStateChangedWithProtocol(s.nextMeta(), id, e.From, e.To, protocol)
 			} else {
-				out, err = events.NewTaskStateChanged(s.nextMeta(), gid, e.From, e.To)
+				out, err = events.NewTaskStateChanged(s.nextMeta(), id, e.From, e.To)
 			}
 			if err == nil {
 				s.publishEvent(out)
 			}
 		case *fsm.EventCompleted:
-			if out, err := events.NewTaskCompleted(s.nextMeta(), gid); err == nil {
+			if out, err := events.NewTaskCompleted(s.nextMeta(), id); err == nil {
 				s.publishEvent(out)
 			}
 		case *fsm.EventErrored:
-			if out, err := events.NewTaskErrored(s.nextMeta(), gid, e.Code, e.Message); err == nil {
+			if out, err := events.NewTaskErrored(s.nextMeta(), id, e.Kind, e.Message); err == nil {
 				s.publishEvent(out)
 			}
 		case *fsm.EventRemoved:
-			if out, err := events.NewTaskRemoved(s.nextMeta(), gid); err == nil {
+			if out, err := events.NewTaskRemoved(s.nextMeta(), id); err == nil {
 				s.publishEvent(out)
 			}
 		default:

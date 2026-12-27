@@ -947,3 +947,51 @@ func TestScheduler_HandleSessionStartedPreservesEvictedGenAcrossStopHandoff(t *t
 		}
 	})
 }
+
+func TestScheduler_ExecPersistStateClearsVerifiedLengthAndNonErrorErrorKind(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		s, repo, _ := newWhiteboxScheduler(t, nil)
+		defer func() {
+			_ = s.Shutdown(ctx)
+			_ = repo.Close()
+		}()
+
+		unit := &Scheduler{
+			cfg:        s.cfg,
+			tasks:      make(map[task.TaskID]*taskEntry),
+			taskDrains: make(map[task.TaskID]*taskDrainState),
+			runCtx:     s.runCtx,
+		}
+		entry := seedWhiteboxEntry(t, unit, repo, 6610, task.StateVerifying, 1000)
+		entry.task.Metrics.VerifiedLength = 512
+		entry.task.Metrics.DownloadSpeed = 999
+
+		if err := unit.execPersistState(entry, fsm.NewPausedState()); err != nil {
+			t.Fatalf("execPersistState(Paused): %v", err)
+		}
+		if !entry.task.Metrics.IsZero() {
+			t.Fatalf("Paused state metrics = %+v, want zero", entry.task.Metrics)
+		}
+
+		errSt, err := fsm.RestoreState(task.StateError, task.ErrorNetwork, "network failure")
+		if err != nil {
+			t.Fatalf("RestoreState(Error): %v", err)
+		}
+		if err := unit.execPersistState(entry, errSt); err != nil {
+			t.Fatalf("execPersistState(Error): %v", err)
+		}
+		if entry.task.ErrorKind != task.ErrorNetwork || entry.task.ErrorMessage != "network failure" {
+			t.Fatalf("Error state = (%v, %q), want (ErrorNetwork, network failure)", entry.task.ErrorKind, entry.task.ErrorMessage)
+		}
+
+		if err := unit.execPersistState(entry, fsm.NewPendingState()); err != nil {
+			t.Fatalf("execPersistState(Pending): %v", err)
+		}
+		if entry.task.ErrorKind != task.ErrorNone || entry.task.ErrorMessage != "" {
+			t.Fatalf("Pending state error fields = (%v, %q), want (ErrorNone, empty)", entry.task.ErrorKind, entry.task.ErrorMessage)
+		}
+	})
+}
