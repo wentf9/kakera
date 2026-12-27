@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "hash_baseline_commit": "6cc5f6e",
+  "hash_baseline_commit": "7eb4c41",
   "policies": {
     "forbid_strong_fairness": true,
     "forbid_deadlock_flag": true,
@@ -1152,8 +1152,8 @@
       ],
       "contract_surface_sha256": {
         "core/domain/fsm/effect.go": "dbe184c570d926c5ae1296822c01bf7bce26a92ed29a91d62c94b01a42d8ccee",
-        "core/domain/fsm/input.go": "7c7bfabf3175aa37445a41f33efe17db3d91a983ef4ccd3f14c2126b2b9d1838",
-        "core/domain/fsm/state.go": "6734e41f3908e43abb332bd628e385bc98a9f33703669d0f352114ac36fe1a0b",
+        "core/domain/fsm/input.go": "947901bb183f3f067399674db7eb818404ae7dd00d0daeffdde0e4842c43d542",
+        "core/domain/fsm/state.go": "127aa9304aff25c98376a665947073cfb5ce38576756552631924a47a2d354f7",
         "core/domain/fsm/transition.go": "3a6031a029b16c83d305f5d2593b362e783932ed0a70a36707cd815cd665e149",
         "core/domain/task/state.go": "d56219735bb574b8bc3dfffebb5ecf7b3e490b95dd75fe9db0609838514d18f5",
         "core/internal/scheduler/delete_files.go": "7faa5077b49c90061ecd7f6ed7471827bbe534e6a2e69abb1416fa2693d69f72",
