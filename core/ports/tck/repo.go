@@ -3,7 +3,6 @@ package tck
 import (
 	"bytes"
 	"context"
-	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -14,6 +13,12 @@ import (
 	"github.com/wentf9/kakera/core/domain/pathalg"
 	"github.com/wentf9/kakera/core/domain/task"
 	"github.com/wentf9/kakera/core/ports"
+)
+
+var (
+	_ ports.TaskStore     = (ports.TaskRepo)(nil)
+	_ ports.CategoryStore = (ports.TaskRepo)(nil)
+	_ ports.TagStore      = (ports.TaskRepo)(nil)
 )
 
 func RunTaskRepoSuite(t *testing.T, newRepo func(t *testing.T) ports.TaskRepo) {
@@ -34,7 +39,6 @@ func RunTaskRepoSuite(t *testing.T, newRepo func(t *testing.T) ports.TaskRepo) {
 		{"UpdateQueueOrderAtomic", repoUpdateQueueOrder},
 		{"BatchUpdateProgress", repoBatchUpdateProgress},
 		{"DeleteTaskAndPurgeStopped", repoDeleteAndPurge},
-		{"GlobalOptions", repoGlobalOptions},
 		{"MaxTaskIDAndClose", repoMaxTaskIDAndClose},
 		{"CategoriesCRUDAndIsolation", repoCategoriesCRUDAndIsolation},
 		{"CategoryFKCountsAndDeleteCascade", repoCategoryFKCountsAndDeleteCascade},
@@ -60,13 +64,22 @@ func openRepo(t *testing.T, newRepo func(*testing.T) ports.TaskRepo) ports.TaskR
 	return r
 }
 
-func mustGID(t *testing.T, id task.TaskID) task.GID {
+func mustSeedTime(t *testing.T, raw string) option.SeedTime {
 	t.Helper()
-	g, err := task.GIDFromTaskID(id)
+	st, err := option.ParseSeedTime(raw)
 	if err != nil {
-		t.Fatalf("tck: GIDFromTaskID(%d): %v", id, err)
+		t.Fatalf("tck: ParseSeedTime(%q): %v", raw, err)
 	}
-	return g
+	return st
+}
+
+func mustProxyOverride(t *testing.T, raw string) option.ProxyOverride {
+	t.Helper()
+	po, err := option.ParseProxyOverride(raw)
+	if err != nil {
+		t.Fatalf("tck: ParseProxyOverride(%q): %v", raw, err)
+	}
+	return po
 }
 
 func mustInfoHash(t *testing.T, raw string) task.InfoHash {
@@ -125,7 +138,6 @@ func makeSampleTask(t *testing.T, id task.TaskID, state task.TaskStateKind, queu
 	dest := mustDest(t, "dir/file.bin", pathalg.LocalPathFlavorPOSIX)
 	return &task.Task{
 		ID:         id,
-		GID:        mustGID(t, id),
 		Protocol:   task.ProtocolHTTP,
 		State:      state,
 		QueueOrder: queueOrder,
@@ -133,7 +145,7 @@ func makeSampleTask(t *testing.T, id task.TaskID, state task.TaskStateKind, queu
 		URIs:       []string{uri},
 		TargetDir:  targetDir,
 		Files: []task.TaskFile{
-			{Index: 1, RelPath: dest, Length: 4096, CompletedLength: 0, Selected: true, Priority: 1},
+			{Index: 0, RelPath: dest, Length: 4096, CompletedLength: 0, Selected: true, Priority: 1},
 		},
 		Progress:  task.TaskProgress{TotalLength: 4096},
 		CreatedAt: now,
@@ -159,9 +171,10 @@ func repoCreateGetRoundTrip(t *testing.T, newRepo func(*testing.T) ports.TaskRep
 	file1 := mustDest(t, "pack/alpha.bin", pathalg.LocalPathFlavorPOSIX)
 	file2 := mustDest(t, "pack/beta.bin", pathalg.LocalPathFlavorPOSIX)
 
+	origHeaders := []string{"X-Test: one", "Accept: */*"}
+	proxyOverride := mustProxyOverride(t, "http://u:p@127.0.0.1:8080")
 	full := &task.Task{
 		ID:              task.TaskID(1001),
-		GID:             mustGID(t, 1001),
 		Protocol:        task.ProtocolBitTorrent,
 		State:           task.StateError,
 		FinalizingPhase: task.FinalizingPhaseCopying,
@@ -172,18 +185,19 @@ func repoCreateGetRoundTrip(t *testing.T, newRepo func(*testing.T) ports.TaskRep
 		MetaBlob:        []byte("d8:announce19:http://tracker.test4:infod4:name4:testee"),
 		TempDir:         algebraic.Some(tempDir),
 		TargetDir:       targetDir,
-		Options: option.TaskOptionLayer{
+		Options: option.TaskOptions{
 			Out:                    algebraic.Some("custom.bin"),
+			ProxyOverride:          algebraic.Some(proxyOverride),
 			MaxConnectionPerServer: algebraic.Some(12),
 			Split:                  algebraic.Some(8),
 			MinSplitSize:           algebraic.Some(mustSize(t, 4<<20)),
 			MaxDownloadLimit:       algebraic.Some(option.UnlimitedByteRate()),
-			Header:                 algebraic.Some([]string{"X-Test: one", "Accept: */*"}),
+			Header:                 algebraic.Some(origHeaders),
 			UserAgent:              algebraic.Some("Kakera-tck/1.0"),
 			Checksum:               algebraic.Some(mustChecksum(t, "sha-256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")),
-			SelectFile:             algebraic.Some(mustSelection(t, "1,2")),
+			SelectFile:             algebraic.Some(mustSelection(t, "0,1")),
 			SeedRatio:              algebraic.Some(0.0),
-			SeedTime:               algebraic.Some(algebraic.ZeroDuration()),
+			SeedTime:               algebraic.Some(mustSeedTime(t, "0s")),
 			MaxTries:               algebraic.Some(0),
 			RetryWait:              algebraic.Some(algebraic.FromStdDuration(3 * time.Second)),
 			Timeout:                algebraic.Some(algebraic.FromStdDuration(45 * time.Second)),
@@ -192,14 +206,10 @@ func repoCreateGetRoundTrip(t *testing.T, newRepo func(*testing.T) ports.TaskRep
 			AutoFileRenaming:       algebraic.Some(false),
 			AllowOverwrite:         algebraic.Some(true),
 			Continue:               algebraic.Some(false),
-			LegacyPassthrough: map[string]string{
-				"enable-mmap":     "false",
-				"file-allocation": "falloc",
-			},
 		},
 		Files: []task.TaskFile{
-			{Index: 1, RelPath: file1, Length: 4096, CompletedLength: 2048, Selected: true, Priority: 2},
-			{Index: 2, RelPath: file2, Length: 4096, CompletedLength: 4096, Selected: false, Priority: 0},
+			{Index: 0, RelPath: file1, Length: 4096, CompletedLength: 2048, Selected: true, Priority: 2},
+			{Index: 1, RelPath: file2, Length: 4096, CompletedLength: 4096, Selected: false, Priority: 0},
 		},
 		Progress: task.TaskProgress{
 			TotalLength:     8192,
@@ -213,7 +223,7 @@ func repoCreateGetRoundTrip(t *testing.T, newRepo func(*testing.T) ports.TaskRep
 			LastModified:    "Mon, 15 Jun 2026 12:00:00 GMT",
 			AcceptRanges:    true,
 		},
-		ErrorCode:    3,
+		ErrorKind:    task.ErrorNotFound,
 		ErrorMessage: "remote resource not found",
 		CreatedAt:    created,
 		UpdatedAt:    updated,
@@ -226,28 +236,26 @@ func repoCreateGetRoundTrip(t *testing.T, newRepo func(*testing.T) ports.TaskRep
 	full.URIs[0] = "https://mutated.invalid/x"
 	full.MetaBlob[0] = 'X'
 	full.Progress.Bitfield[0] = 0xff
-	full.Options.LegacyPassthrough["enable-mmap"] = "true"
+	origHeaders[0] = "X-Test: mutated"
 
 	gotByID, err := repo.GetTask(ctx, task.TaskID(1001))
 	if err != nil {
 		t.Fatalf("tck: GetTask(1001): %v", err)
 	}
-	gotByGID, err := repo.GetTaskByGID(ctx, mustGID(t, 1001))
-	if err != nil {
-		t.Fatalf("tck: GetTaskByGID(1001): %v", err)
-	}
-	assertFullTaskRoundTrip(t, gotByID, ih, tempDir, targetDir, segs, created, updated, completed)
-	assertFullTaskRoundTrip(t, gotByGID, ih, tempDir, targetDir, segs, created, updated, completed)
+	assertFullTaskRoundTrip(t, gotByID, ih, tempDir, targetDir, segs, proxyOverride, created, updated, completed)
 
 	gotByID.URIs[0] = "https://alias-check.invalid/"
 	gotByID.Files[0].CompletedLength = 0
-	gotByID.Options.LegacyPassthrough["enable-mmap"] = "mutated"
+	if hdr, ok := gotByID.Options.Header.Get(); ok && len(hdr) > 0 {
+		hdr[0] = "X-Test: caller-corrupt"
+	}
 	fresh, err := repo.GetTask(ctx, task.TaskID(1001))
 	if err != nil {
 		t.Fatalf("tck: GetTask after mutation: %v", err)
 	}
+	freshHdr, _ := fresh.Options.Header.Get()
 	if fresh.URIs[0] != "https://mirror1.example.com/pack.bin" || fresh.Files[0].CompletedLength != 2048 ||
-		fresh.Options.LegacyPassthrough["enable-mmap"] != "false" {
+		!slices.Equal(freshHdr, []string{"X-Test: one", "Accept: */*"}) {
 		t.Errorf("tck: GetTask returned aliased internal state")
 	}
 
@@ -271,10 +279,11 @@ func assertFullTaskRoundTrip(
 	wantIH task.InfoHash,
 	wantTemp, wantTarget pathalg.LocalDir,
 	wantSegs interval.Set,
+	wantProxy option.ProxyOverride,
 	created, updated, completed time.Time,
 ) {
 	t.Helper()
-	if got.ID != 1001 || !got.GID.Equal(mustGID(t, 1001)) || got.Protocol != task.ProtocolBitTorrent ||
+	if got.ID != 1001 || got.Protocol != task.ProtocolBitTorrent ||
 		got.State != task.StateError || got.FinalizingPhase != task.FinalizingPhaseCopying ||
 		got.QueueOrder != 42 || got.Name != "release-pack" {
 		t.Errorf("tck: core identity/lifecycle mismatch: %+v", got)
@@ -292,8 +301,8 @@ func assertFullTaskRoundTrip(
 	if td, ok := got.TempDir.Get(); !ok || !td.Equal(wantTemp) || !got.TargetDir.Equal(wantTarget) {
 		t.Errorf("tck: dirs mismatch: temp=(%v,%v) target=%v", td, ok, got.TargetDir)
 	}
-	if got.ErrorCode != 3 || got.ErrorMessage != "remote resource not found" {
-		t.Errorf("tck: error fields = (%d, %q), want (3, %q)", got.ErrorCode, got.ErrorMessage, "remote resource not found")
+	if got.ErrorKind != task.ErrorNotFound || got.ErrorMessage != "remote resource not found" {
+		t.Errorf("tck: error fields = (%v, %q), want (%v, %q)", got.ErrorKind, got.ErrorMessage, task.ErrorNotFound, "remote resource not found")
 	}
 	if got.CreatedAt.UnixMilli() != created.UnixMilli() || got.UpdatedAt.UnixMilli() != updated.UnixMilli() {
 		t.Errorf("tck: timestamps mismatch: created=%v updated=%v", got.CreatedAt, got.UpdatedAt)
@@ -301,15 +310,18 @@ func assertFullTaskRoundTrip(
 	if comp, ok := got.CompletedAt.Get(); !ok || comp.UnixMilli() != completed.UnixMilli() {
 		t.Errorf("tck: CompletedAt = (%v, %v), want %v", comp, ok, completed)
 	}
-	assertTaskOptionsRoundTrip(t, got.Options)
+	assertTaskOptionsRoundTrip(t, got.Options, wantProxy)
 	assertTaskFilesAndProgressRoundTrip(t, got, wantSegs)
 }
 
-func assertTaskOptionsRoundTrip(t *testing.T, opts option.TaskOptionLayer) {
+func assertTaskOptionsRoundTrip(t *testing.T, opts option.TaskOptions, wantProxy option.ProxyOverride) {
 	t.Helper()
-	if opts.Referer.IsSome() || opts.AllProxy.IsSome() || opts.Dir.IsSome() {
-		t.Errorf("tck: unset options must remain None: referer=%v proxy=%v dir=%v",
-			opts.Referer.IsSome(), opts.AllProxy.IsSome(), opts.Dir.IsSome())
+	if opts.Referer.IsSome() || opts.Dir.IsSome() {
+		t.Errorf("tck: unset options must remain None: referer=%v dir=%v",
+			opts.Referer.IsSome(), opts.Dir.IsSome())
+	}
+	if po, ok := opts.ProxyOverride.Get(); !ok || !po.Equal(wantProxy) {
+		t.Errorf("tck: ProxyOverride = (%v, %v), want %v", po, ok, wantProxy)
 	}
 	if rate, ok := opts.MaxDownloadLimit.Get(); !ok || !rate.IsUnlimited() {
 		t.Errorf("tck: MaxDownloadLimit must preserve Some(0), got (%v, %v)", rate, ok)
@@ -317,8 +329,10 @@ func assertTaskOptionsRoundTrip(t *testing.T, opts option.TaskOptionLayer) {
 	if ratio, ok := opts.SeedRatio.Get(); !ok || ratio != 0.0 {
 		t.Errorf("tck: SeedRatio must preserve Some(0.0), got (%v, %v)", ratio, ok)
 	}
-	if st, ok := opts.SeedTime.Get(); !ok || !st.IsZero() {
-		t.Errorf("tck: SeedTime must preserve Some(0s), got (%v, %v)", st, ok)
+	if st, ok := opts.SeedTime.Get(); !ok {
+		t.Errorf("tck: SeedTime must preserve Some(0s), got None")
+	} else if dur, hasDur := st.Duration(); !hasDur || !dur.IsZero() {
+		t.Errorf("tck: SeedTime must preserve Some(0s), got %v", st)
 	}
 	if tries, ok := opts.MaxTries.Get(); !ok || tries != 0 {
 		t.Errorf("tck: MaxTries must preserve Some(0), got (%v, %v)", tries, ok)
@@ -329,17 +343,13 @@ func assertTaskOptionsRoundTrip(t *testing.T, opts option.TaskOptionLayer) {
 	if hdr, ok := opts.Header.Get(); !ok || !slices.Equal(hdr, []string{"X-Test: one", "Accept: */*"}) {
 		t.Errorf("tck: Header mismatch: (%v, %v)", hdr, ok)
 	}
-	wantLP := map[string]string{"enable-mmap": "false", "file-allocation": "falloc"}
-	if !maps.Equal(opts.LegacyPassthrough, wantLP) {
-		t.Errorf("tck: LegacyPassthrough = %v, want %v", opts.LegacyPassthrough, wantLP)
-	}
 }
 
 func assertTaskFilesAndProgressRoundTrip(t *testing.T, got *task.Task, wantSegs interval.Set) {
 	t.Helper()
-	if len(got.Files) != 2 || got.Files[0].Index != 1 || got.Files[0].RelPath.SlashPath() != "pack/alpha.bin" ||
+	if len(got.Files) != 2 || got.Files[0].Index != 0 || got.Files[0].RelPath.SlashPath() != "pack/alpha.bin" ||
 		got.Files[0].CompletedLength != 2048 || !got.Files[0].Selected || got.Files[0].Priority != 2 ||
-		got.Files[1].Index != 2 || got.Files[1].RelPath.SlashPath() != "pack/beta.bin" || got.Files[1].Selected {
+		got.Files[1].Index != 1 || got.Files[1].RelPath.SlashPath() != "pack/beta.bin" || got.Files[1].Selected {
 		t.Errorf("tck: Files mismatch: %+v", got.Files)
 	}
 	p := got.Progress
@@ -361,12 +371,7 @@ func repoDuplicateAndNotFound(t *testing.T, newRepo func(*testing.T) ports.TaskR
 	}
 
 	dupID := makeSampleTask(t, 10, task.StatePending, 2, "https://example.com/b")
-	dupID.GID = mustGID(t, 99)
 	expectIs(t, "CreateTask(duplicate ID)", repo.CreateTask(ctx, dupID), ports.ErrDuplicateTask)
-
-	dupGID := makeSampleTask(t, 11, task.StatePending, 3, "https://example.com/c")
-	dupGID.GID = t1.GID
-	expectIs(t, "CreateTask(duplicate GID)", repo.CreateTask(ctx, dupGID), ports.ErrDuplicateTask)
 
 	expectIs(t, "CreateTask(nil)", repo.CreateTask(ctx, nil), ports.ErrInvalidArgument)
 	var invalid task.Task
@@ -374,8 +379,6 @@ func repoDuplicateAndNotFound(t *testing.T, newRepo func(*testing.T) ports.TaskR
 
 	_, err := repo.GetTask(ctx, task.TaskID(999))
 	expectIs(t, "GetTask(missing)", err, ports.ErrNotFound)
-	_, err = repo.GetTaskByGID(ctx, mustGID(t, 999))
-	expectIs(t, "GetTaskByGID(missing)", err, ports.ErrNotFound)
 }
 
 func repoFindByInfoHashAndURI(t *testing.T, newRepo func(*testing.T) ports.TaskRepo) {

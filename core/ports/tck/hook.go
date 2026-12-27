@@ -64,18 +64,13 @@ func sampleHookEvent(t *testing.T, flavor pathalg.LocalPathFlavor, errMsg string
 	}
 	dir := mustDir(t, rawDir, flavor)
 	dest := mustDest(t, "archive.bin", flavor)
-	gid, err := task.GIDFromTaskID(701)
-	if err != nil {
-		t.Fatalf("tck: GIDFromTaskID: %v", err)
-	}
 	return ports.HookEvent{
 		Hook:         fsm.HookError,
 		TaskID:       701,
-		GID:          gid,
 		Name:         "archive.bin",
 		TargetDir:    dir,
-		Files:        []task.TaskFile{{Index: 1, RelPath: dest, Length: 128, CompletedLength: 64, Selected: true}},
-		ErrorCode:    3,
+		Files:        []task.TaskFile{{Index: 0, RelPath: dest, Length: 128, CompletedLength: 64, Selected: true}},
+		ErrorKind:    task.ErrorNotFound,
 		ErrorMessage: errMsg,
 		OccurredAt:   time.Date(2026, time.June, 1, 12, 0, 0, 0, time.UTC),
 	}

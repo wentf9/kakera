@@ -94,7 +94,7 @@ func sessionCallbacksConcurrent(t *testing.T, f SessionCallbacksFactory) {
 					c.Callbacks.OnProgress(task.TaskProgress{
 						TotalLength:     4096,
 						CompletedLength: int64((workerIdx*16 + i) % 4096),
-					})
+					}, task.TaskLiveMetrics{})
 					c.Callbacks.OnStateHint(task.StateActive)
 				}
 				return nil

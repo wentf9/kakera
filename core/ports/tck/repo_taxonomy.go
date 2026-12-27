@@ -47,20 +47,19 @@ func repoCategoriesCRUDAndIsolation(t *testing.T, newRepo func(*testing.T) ports
 	catAnime := mustCategory(t, "anime")
 	catTV := mustCategory(t, "tv")
 	origHeaders := []string{"X-Cat: orig"}
-	origPass := map[string]string{"enable-mmap": "true"}
 
 	input := &task.Category{
 		Name: catMovies,
-		Options: option.CategoryOptionLayer{
+		Options: option.CategoryOptions{
 			Dir:                algebraic.Some("movies/4k"),
 			TempDir:            algebraic.Some("/downloads/tmp"),
+			ProxyOverride:      algebraic.Some(option.DirectProxyOverride()),
 			MaxDownloadLimit:   algebraic.Some(option.UnlimitedByteRate()),
 			MaxUploadLimit:     algebraic.Some(mustRate(t, 512<<10)),
 			SeedRatio:          algebraic.Some(0.0),
-			SeedTime:           algebraic.Some(algebraic.ZeroDuration()),
+			SeedTime:           algebraic.Some(mustSeedTime(t, "0s")),
 			SequentialDownload: algebraic.Some(false),
 			Header:             algebraic.Some(origHeaders),
-			LegacyPassthrough:  origPass,
 		},
 		CreatedAt: t0,
 		UpdatedAt: t0,
@@ -69,7 +68,6 @@ func repoCategoriesCRUDAndIsolation(t *testing.T, newRepo func(*testing.T) ports
 		t.Fatalf("tck: CreateCategory(movies/4k): %v", err)
 	}
 	origHeaders[0] = "X-Cat: mutated"
-	origPass["enable-mmap"] = "false"
 
 	expectIs(t, "CreateCategory(duplicate)", repo.CreateCategory(ctx, input), ports.ErrCategoryExists)
 	assertCategoryValidationRejections(t, ctx, repo, catMovies)
@@ -94,7 +92,7 @@ func repoCategoriesCRUDAndIsolation(t *testing.T, newRepo func(*testing.T) ports
 
 	upd := &task.Category{
 		Name:      catMovies,
-		Options:   option.CategoryOptionLayer{SeedRatio: algebraic.Some(2.0)},
+		Options:   option.CategoryOptions{SeedRatio: algebraic.Some(2.0)},
 		CreatedAt: t1.Add(time.Hour),
 		UpdatedAt: t1,
 	}
@@ -120,30 +118,32 @@ func assertCategoryTriStateAndIsolation(
 	wantTime time.Time,
 ) {
 	t.Helper()
+	st, hasST := got.Options.SeedTime.Get()
+	stDur, hasSTDur := st.Duration()
+	po, hasPO := got.Options.ProxyOverride.Get()
 	if !got.Name.Equal(name) || got.Options.Dir.OrElse("") != "movies/4k" ||
 		got.Options.TempDir.OrElse("") != "/downloads/tmp" ||
+		!hasPO || !po.IsDirect() ||
 		!got.Options.MaxDownloadLimit.OrElse(mustRate(t, 1)).IsUnlimited() ||
 		got.Options.MaxUploadLimit.OrElse(option.UnlimitedByteRate()).BytesPerSec() != 512<<10 ||
 		got.Options.SeedRatio.OrElse(-1) != 0.0 ||
-		got.Options.SeedTime.OrElse(algebraic.FromStdDuration(time.Second)).Std() != 0 ||
+		!hasST || !hasSTDur || !stDur.IsZero() ||
 		got.Options.SequentialDownload.OrElse(true) ||
 		got.Options.Referer.IsSome() ||
 		!got.CreatedAt.Equal(wantTime) || !got.UpdatedAt.Equal(wantTime) {
 		t.Fatalf("tck: GetCategory tri-state mismatch: %+v", got)
 	}
 	hdrs, ok := got.Options.Header.Get()
-	if !ok || !slices.Equal(hdrs, []string{"X-Cat: orig"}) || got.Options.LegacyPassthrough["enable-mmap"] != "true" {
-		t.Fatalf("tck: CreateCategory aliased caller input: hdr=%v pass=%v", hdrs, got.Options.LegacyPassthrough)
+	if !ok || !slices.Equal(hdrs, []string{"X-Cat: orig"}) {
+		t.Fatalf("tck: CreateCategory aliased caller input: hdr=%v", hdrs)
 	}
 	hdrs[0] = "X-Cat: caller-corrupt"
-	got.Options.LegacyPassthrough["enable-mmap"] = "caller-corrupt"
 	reloaded, err := repo.GetCategory(ctx, name)
 	if err != nil {
 		t.Fatalf("tck: reload GetCategory: %v", err)
 	}
-	if h2, _ := reloaded.Options.Header.Get(); !slices.Equal(h2, []string{"X-Cat: orig"}) ||
-		reloaded.Options.LegacyPassthrough["enable-mmap"] != "true" {
-		t.Fatalf("tck: GetCategory leaked internal storage: hdr=%v pass=%v", h2, reloaded.Options.LegacyPassthrough)
+	if h2, _ := reloaded.Options.Header.Get(); !slices.Equal(h2, []string{"X-Cat: orig"}) {
+		t.Fatalf("tck: GetCategory leaked internal storage: hdr=%v", h2)
 	}
 }
 
@@ -152,19 +152,17 @@ func assertCategoryValidationRejections(t *testing.T, ctx context.Context, repo 
 	expectIs(t, "CreateCategory(nil)", repo.CreateCategory(ctx, nil), ports.ErrInvalidArgument)
 	expectIs(t, "CreateCategory(zero)", repo.CreateCategory(ctx, &task.Category{}), ports.ErrInvalidArgument)
 
-	badLayers := []option.CategoryOptionLayer{
-		{MaxOverallDownloadLimit: algebraic.Some(mustRate(t, 1<<20))},
-		{MaxOverallUploadLimit: algebraic.Some(mustRate(t, 1<<20))},
-		{MaxConcurrentDownloads: algebraic.Some(4)},
-		{Out: algebraic.Some("file.bin")},
-		{Checksum: algebraic.Some(mustChecksum(t, "md5=0123456789abcdef0123456789abcdef"))},
-		{SelectFile: algebraic.Some(mustSelection(t, "1"))},
+	badOpts := []option.CategoryOptions{
 		{SeedRatio: algebraic.Some(-1.0)},
+		{MaxConnectionPerServer: algebraic.Some(0)},
+		{Split: algebraic.Some(0)},
+		{SeedTime: algebraic.Some(algebraic.Zero[option.SeedTime]())},
+		{ProxyOverride: algebraic.Some(algebraic.Zero[option.ProxyOverride]())},
 	}
-	badName := mustCategory(t, "invalid-scope")
-	for _, layer := range badLayers {
-		expectIs(t, "CreateCategory(bad scope/value)", repo.CreateCategory(ctx, &task.Category{Name: badName, Options: layer}), ports.ErrInvalidArgument)
-		expectIs(t, "UpdateCategory(bad scope/value)", repo.UpdateCategory(ctx, &task.Category{Name: existing, Options: layer}), ports.ErrInvalidArgument)
+	badName := mustCategory(t, "invalid-opts")
+	for _, opts := range badOpts {
+		expectIs(t, "CreateCategory(bad opts)", repo.CreateCategory(ctx, &task.Category{Name: badName, Options: opts}), ports.ErrInvalidArgument)
+		expectIs(t, "UpdateCategory(bad opts)", repo.UpdateCategory(ctx, &task.Category{Name: existing, Options: opts}), ports.ErrInvalidArgument)
 	}
 
 	missing := mustCategory(t, "does-not-exist")

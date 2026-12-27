@@ -20,34 +20,9 @@ import (
 	"github.com/wentf9/kakera/core/ports/tck"
 )
 
-type memRepoFull struct {
-	*memRepo
-	globalOpt option.GlobalOptionLayer
-}
-
-func newMemRepoFull() *memRepoFull {
-	return &memRepoFull{memRepo: newMemRepo()}
-}
-
-func (r *memRepoFull) GetGlobalOptions(_ context.Context) (option.GlobalOptionLayer, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.globalOpt.Clone(), nil
-}
-
-func (r *memRepoFull) SaveGlobalOptions(_ context.Context, opts option.GlobalOptionLayer, _ time.Time) error {
-	if err := opts.ValidateGlobalScope(); err != nil {
-		return err
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.globalOpt = opts.Clone()
-	return nil
-}
-
 func TestTCK_TaskRepoSuite(t *testing.T) {
 	tck.RunTaskRepoSuite(t, func(*testing.T) ports.TaskRepo {
-		return newMemRepoFull()
+		return newMemRepo()
 	})
 }
 
@@ -481,13 +456,13 @@ func (memEngine) Start(ctx context.Context, tk *task.Task, _ option.EffectiveTas
 		switch sess.uri {
 		case "https://tck.test/complete":
 			_ = cb.OnMetadataResolved(childCtx, ports.ResolvedMetadata{Name: "done.bin", TotalLength: 1024, AcceptRanges: true})
-			cb.OnProgress(task.TaskProgress{TotalLength: 1024, CompletedLength: 1024})
+			cb.OnProgress(task.TaskProgress{TotalLength: 1024, CompletedLength: 1024}, task.TaskLiveMetrics{})
 			cb.OnCompleted()
 		case "https://tck.test/fatal":
-			cb.OnError(3, ports.ErrFatalRemote)
+			cb.OnError(task.ErrorNotFound, ports.ErrFatalRemote)
 		default:
 			_ = cb.OnMetadataResolved(childCtx, ports.ResolvedMetadata{Name: "long.bin", TotalLength: 4096, AcceptRanges: true})
-			cb.OnProgress(task.TaskProgress{TotalLength: 4096, CompletedLength: 512})
+			cb.OnProgress(task.TaskProgress{TotalLength: 4096, CompletedLength: 512}, task.TaskLiveMetrics{Connections: 1})
 			<-childCtx.Done()
 		}
 		return nil
@@ -510,8 +485,8 @@ func (s *memSession) UpdateOptions(_ ports.SessionUpdate) error {
 	s.updated.Add(1)
 	return nil
 }
-func (s *memSession) Snapshot() task.TaskProgress {
-	return task.TaskProgress{TotalLength: 1024, CompletedLength: 512}
+func (s *memSession) Snapshot() (task.TaskProgress, task.TaskLiveMetrics) {
+	return task.TaskProgress{TotalLength: 1024, CompletedLength: 512}, task.TaskLiveMetrics{}
 }
 func (s *memSession) Peers() []ports.PeerInfo { return nil }
 
@@ -521,17 +496,12 @@ func makeEngineTask(t *testing.T, id task.TaskID, uri string) (*task.Task, optio
 	if err != nil {
 		t.Fatalf("ParseLocalDirFor: %v", err)
 	}
-	gid, err := task.GIDFromTaskID(id)
+	opts, err := option.Resolve(option.TaskOptions{}, option.CategoryOptions{}, option.DomainOptions{}, option.DefaultGlobalOptions())
 	if err != nil {
-		t.Fatalf("GIDFromTaskID: %v", err)
-	}
-	opts, err := option.ResolveEffectiveOptions(option.OptionLayer{}, option.OptionLayer{}, option.OptionLayer{}, option.OptionLayer{}, option.OptionLayer{})
-	if err != nil {
-		t.Fatalf("ResolveEffectiveOptions: %v", err)
+		t.Fatalf("Resolve: %v", err)
 	}
 	return &task.Task{
 		ID:        id,
-		GID:       gid,
 		Protocol:  task.ProtocolHTTP,
 		State:     task.StateActive,
 		URIs:      []string{uri},
@@ -656,10 +626,10 @@ func (c *memSessionCallbacks) OnMetadataResolved(ctx context.Context, meta ports
 	return nil
 }
 
-func (c *memSessionCallbacks) OnProgress(task.TaskProgress)   {}
-func (c *memSessionCallbacks) OnStateHint(task.TaskStateKind) {}
-func (c *memSessionCallbacks) OnCompleted()                   {}
-func (c *memSessionCallbacks) OnError(int, error)             {}
+func (c *memSessionCallbacks) OnProgress(task.TaskProgress, task.TaskLiveMetrics) {}
+func (c *memSessionCallbacks) OnStateHint(task.TaskStateKind)                     {}
+func (c *memSessionCallbacks) OnCompleted()                                       {}
+func (c *memSessionCallbacks) OnError(task.ErrorKind, error)                      {}
 
 func TestTCK_SessionCallbacksSuite(t *testing.T) {
 	tck.RunSessionCallbacksSuite(t, tck.SessionCallbacksFactory{
@@ -715,12 +685,12 @@ func (e *memOptionalAndLimitedEngine) Start(
 	if err := nursery.Go(func(childCtx context.Context) error {
 		if lim != nil {
 			if err := lim.WaitN(childCtx, 1024); err != nil {
-				cb.OnError(1, err)
+				cb.OnError(task.ErrorUnknown, err)
 				return nil
 			}
 		}
 		_ = cb.OnMetadataResolved(childCtx, ports.ResolvedMetadata{Name: "done.bin", TotalLength: 1024, AcceptRanges: true})
-		cb.OnProgress(task.TaskProgress{TotalLength: 1024, CompletedLength: 1024})
+		cb.OnProgress(task.TaskProgress{TotalLength: 1024, CompletedLength: 1024}, task.TaskLiveMetrics{})
 		cb.OnCompleted()
 		return nil
 	}); err != nil {

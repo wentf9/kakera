@@ -64,9 +64,10 @@ type recordedCallbacks struct {
 	lastMeta     ports.ResolvedMetadata
 	progressCnt  int
 	lastProgress task.TaskProgress
+	lastMetrics  task.TaskLiveMetrics
 	stateHints   []task.TaskStateKind
 	completed    bool
-	errCode      int
+	errKind      task.ErrorKind
 	errVal       error
 
 	metaCh     chan struct{}
@@ -103,10 +104,11 @@ func (r *recordedCallbacks) OnMetadataResolved(ctx context.Context, meta ports.R
 	return nil
 }
 
-func (r *recordedCallbacks) OnProgress(snapshot task.TaskProgress) {
+func (r *recordedCallbacks) OnProgress(progress task.TaskProgress, metrics task.TaskLiveMetrics) {
 	r.mu.Lock()
 	r.progressCnt++
-	r.lastProgress = snapshot.Clone()
+	r.lastProgress = progress.Clone()
+	r.lastMetrics = metrics.Clone()
 	r.mu.Unlock()
 	r.progOnce.Do(func() { close(r.progressCh) })
 }
@@ -124,9 +126,9 @@ func (r *recordedCallbacks) OnCompleted() {
 	r.doneOnce.Do(func() { close(r.doneCh) })
 }
 
-func (r *recordedCallbacks) OnError(code int, err error) {
+func (r *recordedCallbacks) OnError(kind task.ErrorKind, err error) {
 	r.mu.Lock()
-	r.errCode = code
+	r.errKind = kind
 	r.errVal = err
 	r.mu.Unlock()
 	r.errOnce.Do(func() { close(r.errCh) })
@@ -198,9 +200,10 @@ func engineStartCompletes(t *testing.T, f ProtocolEngineFactory) {
 
 	cb.mu.Lock()
 	metaCnt := cb.metaCount
+	metaFiles := len(cb.lastMeta.Files)
 	progCnt := cb.progressCnt
 	completed := cb.completed
-	errCode := cb.errCode
+	errKind := cb.errKind
 	errVal := cb.errVal
 	cb.mu.Unlock()
 
@@ -213,11 +216,19 @@ func engineStartCompletes(t *testing.T, f ProtocolEngineFactory) {
 	if !completed {
 		t.Error("tck: OnCompleted was not recorded")
 	}
-	if errCode != 0 || errVal != nil {
-		t.Errorf("tck: unexpected OnError(%d, %v) on completing task", errCode, errVal)
+	if errKind != task.ErrorNone || errVal != nil {
+		t.Errorf("tck: unexpected OnError(%v, %v) on completing task", errKind, errVal)
 	}
-	if snap := sess.Snapshot(); snap.Validate() != nil {
-		t.Errorf("tck: Session.Snapshot() invalid: %v", snap.Validate())
+	snap, metrics := sess.Snapshot()
+	if err := snap.Validate(); err != nil {
+		t.Errorf("tck: Session.Snapshot() progress invalid: %v", err)
+	}
+	fileCount := metaFiles
+	if fileCount == 0 {
+		fileCount = len(tk.Files)
+	}
+	if err := metrics.Validate(fileCount, task.StateCompleted); err != nil {
+		t.Errorf("tck: Session.Snapshot() metrics invalid: %v", err)
 	}
 	_ = sess.Peers()
 
@@ -253,8 +264,8 @@ func engineUpdateOptionsAndPause(t *testing.T, f ProtocolEngineFactory) {
 	}
 
 	cb.mu.Lock()
-	if cb.errVal != nil || cb.errCode != 0 {
-		t.Errorf("tck: UpdateOptions disrupted active session with OnError(%d, %v)", cb.errCode, cb.errVal)
+	if cb.errVal != nil || cb.errKind != task.ErrorNone {
+		t.Errorf("tck: UpdateOptions disrupted active session with OnError(%v, %v)", cb.errKind, cb.errVal)
 	}
 	cb.mu.Unlock()
 
@@ -303,13 +314,13 @@ func engineFatalError(t *testing.T, f ProtocolEngineFactory) {
 	await(t, c.Pacer, cb.errCh, "ProtocolEngine OnError")
 
 	cb.mu.Lock()
-	code := cb.errCode
+	kind := cb.errKind
 	errVal := cb.errVal
 	completed := cb.completed
 	cb.mu.Unlock()
 
-	if code <= 0 {
-		t.Errorf("tck: OnError code = %d, want > 0", code)
+	if !kind.IsError() {
+		t.Errorf("tck: OnError kind = %v, want valid concrete ErrorKind", kind)
 	}
 	if errVal == nil {
 		t.Error("tck: OnError err = nil, want non-nil error")

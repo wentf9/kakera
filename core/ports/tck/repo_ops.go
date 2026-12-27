@@ -3,13 +3,11 @@ package tck
 import (
 	"bytes"
 	"context"
-	"maps"
 	"testing"
 	"time"
 
 	"github.com/wentf9/kakera/core/domain/algebraic"
 	"github.com/wentf9/kakera/core/domain/interval"
-	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/domain/pathalg"
 	"github.com/wentf9/kakera/core/domain/task"
 	"github.com/wentf9/kakera/core/ports"
@@ -30,7 +28,7 @@ func repoListTasks(t *testing.T, newRepo func(*testing.T) ports.TaskRepo) {
 	t5.UpdatedAt = base.Add(10 * time.Second)
 
 	t6 := makeSampleTask(t, 202, task.StateError, 2, "https://example.com/202")
-	t6.ErrorCode = 2
+	t6.ErrorKind = task.ErrorTimeout
 	t6.CompletedAt = algebraic.Some(base.Add(30 * time.Second))
 	t6.UpdatedAt = base.Add(30 * time.Second)
 
@@ -137,7 +135,7 @@ func repoCountByState(t *testing.T, newRepo func(*testing.T) ports.TaskRepo) {
 	for _, s := range seed {
 		tk := makeSampleTask(t, s.id, s.state, int64(s.id), "https://example.com/"+s.id.String())
 		if s.state == task.StateError {
-			tk.ErrorCode = 1
+			tk.ErrorKind = task.ErrorUnknown
 		}
 		if err := repo.CreateTask(ctx, tk); err != nil {
 			t.Fatalf("tck: CreateTask(%d): %v", s.id, err)
@@ -191,8 +189,8 @@ func repoUpdateTaskAndPhase(t *testing.T, newRepo func(*testing.T) ports.TaskRep
 	updated.URIs = []string{"https://mirror.example.com/u1-new"}
 	updated.Options.MaxDownloadLimit = algebraic.Some(mustRate(t, 2<<20))
 	updated.Files = []task.TaskFile{
-		{Index: 1, RelPath: updFile1, Length: 4096, CompletedLength: 2048, Selected: true, Priority: 3},
-		{Index: 2, RelPath: updFile2, Length: 4096, CompletedLength: 2048, Selected: false, Priority: 1},
+		{Index: 0, RelPath: updFile1, Length: 4096, CompletedLength: 2048, Selected: true, Priority: 2},
+		{Index: 1, RelPath: updFile2, Length: 4096, CompletedLength: 2048, Selected: false, Priority: 1},
 	}
 	updated.Progress = task.TaskProgress{
 		TotalLength:     8192,
@@ -218,7 +216,7 @@ func repoUpdateTaskAndPhase(t *testing.T, newRepo func(*testing.T) ports.TaskRep
 		t.Errorf("tck: UpdateTask did not persist metadata changes: %+v", got)
 	}
 	if len(got.Files) != 2 || !got.Files[0].RelPath.Equal(updFile1) || got.Files[0].CompletedLength != 2048 ||
-		got.Files[0].Priority != 3 || !got.Files[1].RelPath.Equal(updFile2) || got.Files[1].Selected {
+		got.Files[0].Priority != 2 || !got.Files[1].RelPath.Equal(updFile2) || got.Files[1].Selected {
 		t.Errorf("tck: UpdateTask did not atomically replace Files: %+v", got.Files)
 	}
 	if got.Progress.TotalLength != 8192 || got.Progress.CompletedLength != 4096 || got.Progress.UploadedLength != 256 ||
@@ -227,10 +225,6 @@ func repoUpdateTaskAndPhase(t *testing.T, newRepo func(*testing.T) ports.TaskRep
 		got.Progress.LastModified != "Wed, 17 Jun 2026 00:00:00 GMT" || !got.Progress.AcceptRanges {
 		t.Errorf("tck: UpdateTask did not atomically replace Progress: %+v", got.Progress)
 	}
-
-	conflict := t2.Clone()
-	conflict.GID = t1.GID
-	expectIs(t, "UpdateTask(GID conflict)", repo.UpdateTask(ctx, &conflict), ports.ErrDuplicateTask)
 
 	missing := makeSampleTask(t, 999, task.StatePending, 9, "https://example.com/missing")
 	expectIs(t, "UpdateTask(missing)", repo.UpdateTask(ctx, missing), ports.ErrNotFound)
@@ -427,8 +421,6 @@ func repoDeleteAndPurge(t *testing.T, newRepo func(*testing.T) ports.TaskRepo) {
 	}
 	_, err := repo.GetTask(ctx, 600)
 	expectIs(t, "GetTask(deleted)", err, ports.ErrNotFound)
-	_, err = repo.GetTaskByGID(ctx, delTarget.GID)
-	expectIs(t, "GetTaskByGID(deleted)", err, ports.ErrNotFound)
 	if byIH, ierr := repo.FindByInfoHash(ctx, ih); ierr != nil || len(byIH) != 0 {
 		t.Errorf("tck: FindByInfoHash after DeleteTask = (%d, %v), want (0, nil)", len(byIH), ierr)
 	}
@@ -441,7 +433,7 @@ func repoDeleteAndPurge(t *testing.T, newRepo func(*testing.T) ports.TaskRepo) {
 		nextID++
 		tk := makeSampleTask(t, nextID, st, int64(nextID), "https://example.com/s/"+st.String())
 		if st == task.StateError {
-			tk.ErrorCode = 4
+			tk.ErrorKind = task.ErrorNotFound
 		}
 		if err := repo.CreateTask(ctx, tk); err != nil {
 			t.Fatalf("tck: CreateTask(%v): %v", st, err)
@@ -469,76 +461,6 @@ func repoDeleteAndPurge(t *testing.T, newRepo func(*testing.T) ports.TaskRepo) {
 	n2, err := repo.PurgeStopped(ctx)
 	if err != nil || n2 != 0 {
 		t.Errorf("tck: second PurgeStopped = (%d, %v), want (0, nil)", n2, err)
-	}
-}
-
-func repoGlobalOptions(t *testing.T, newRepo func(*testing.T) ports.TaskRepo) {
-	ctx := context.Background()
-	repo := openRepo(t, newRepo)
-	now := repoBaseTime()
-
-	initial, err := repo.GetGlobalOptions(ctx)
-	if err != nil {
-		t.Fatalf("tck: GetGlobalOptions(empty): %v", err)
-	}
-	if !initial.IsEmpty() {
-		t.Errorf("tck: initial GlobalOptions must be empty, got set keys %v", initial.SetKeys())
-	}
-
-	first := option.GlobalOptionLayer{
-		Dir:                     algebraic.Some("/srv/downloads"),
-		MaxConcurrentDownloads:  algebraic.Some(10),
-		MaxOverallDownloadLimit: algebraic.Some(option.UnlimitedByteRate()),
-		AutoFileRenaming:        algebraic.Some(false),
-		RetryWait:               algebraic.Some(algebraic.FromStdDuration(7 * time.Second)),
-		LegacyPassthrough: map[string]string{
-			"enable-mmap": "false",
-		},
-	}
-	if err := repo.SaveGlobalOptions(ctx, first, now); err != nil {
-		t.Fatalf("tck: SaveGlobalOptions(first): %v", err)
-	}
-	got1, err := repo.GetGlobalOptions(ctx)
-	if err != nil {
-		t.Fatalf("tck: GetGlobalOptions(first): %v", err)
-	}
-	if got1.TempDir.IsSome() || got1.UserAgent.IsSome() {
-		t.Errorf("tck: unset global options must stay None")
-	}
-	if lim, ok := got1.MaxOverallDownloadLimit.Get(); !ok || !lim.IsUnlimited() {
-		t.Errorf("tck: MaxOverallDownloadLimit must preserve Some(0), got (%v, %v)", lim, ok)
-	}
-	if mc, ok := got1.MaxConcurrentDownloads.Get(); !ok || mc != 10 {
-		t.Errorf("tck: MaxConcurrentDownloads = (%d, %v), want (10, true)", mc, ok)
-	}
-	if !maps.Equal(got1.LegacyPassthrough, map[string]string{"enable-mmap": "false"}) {
-		t.Errorf("tck: global LegacyPassthrough = %v", got1.LegacyPassthrough)
-	}
-
-	second := option.GlobalOptionLayer{
-		MaxConcurrentDownloads: algebraic.Some(3),
-	}
-	if err := repo.SaveGlobalOptions(ctx, second, now.Add(time.Minute)); err != nil {
-		t.Fatalf("tck: SaveGlobalOptions(second): %v", err)
-	}
-	got2, err := repo.GetGlobalOptions(ctx)
-	if err != nil {
-		t.Fatalf("tck: GetGlobalOptions(second): %v", err)
-	}
-	if got2.Dir.IsSome() || got2.MaxOverallDownloadLimit.IsSome() || len(got2.LegacyPassthrough) != 0 {
-		t.Errorf("tck: SaveGlobalOptions must overwrite previous keys, got keys=%v lp=%v", got2.SetKeys(), got2.LegacyPassthrough)
-	}
-	if mc, ok := got2.MaxConcurrentDownloads.Get(); !ok || mc != 3 {
-		t.Errorf("tck: overwritten MaxConcurrentDownloads = (%d, %v), want (3, true)", mc, ok)
-	}
-
-	badTaskOnly := option.GlobalOptionLayer{Out: algebraic.Some("bad.bin")}
-	if err := repo.SaveGlobalOptions(ctx, badTaskOnly, now); err == nil {
-		t.Error("tck: SaveGlobalOptions must reject task-only option Out")
-	}
-	badSecret := option.GlobalOptionLayer{LegacyPassthrough: map[string]string{"rpc-secret": "topsecret"}}
-	if err := repo.SaveGlobalOptions(ctx, badSecret, now); err == nil {
-		t.Error("tck: SaveGlobalOptions must reject forbidden credential passthrough key")
 	}
 }
 

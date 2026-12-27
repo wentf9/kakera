@@ -564,11 +564,6 @@ func (r *memRepo) CreateTask(_ context.Context, t *task.Task) error {
 	if _, exists := r.tasks[t.ID]; exists {
 		return ports.ErrDuplicateTask
 	}
-	for _, existing := range r.tasks {
-		if existing.GID.Equal(t.GID) {
-			return ports.ErrDuplicateTask
-		}
-	}
 	if cat, ok := t.Category.Get(); ok {
 		if _, exists := r.categories[cat]; !exists {
 			return ports.ErrNotFound
@@ -589,18 +584,6 @@ func (r *memRepo) GetTask(_ context.Context, id task.TaskID) (*task.Task, error)
 	}
 	cp := tk.Clone()
 	return &cp, nil
-}
-
-func (r *memRepo) GetTaskByGID(_ context.Context, gid task.GID) (*task.Task, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, tk := range r.tasks {
-		if tk.GID.Equal(gid) {
-			cp := tk.Clone()
-			return &cp, nil
-		}
-	}
-	return nil, ports.ErrNotFound
 }
 
 func (r *memRepo) FindByInfoHash(_ context.Context, ih task.InfoHash) ([]*task.Task, error) {
@@ -690,11 +673,6 @@ func (r *memRepo) UpdateTask(_ context.Context, t *task.Task) error {
 	defer r.mu.Unlock()
 	if _, ok := r.tasks[t.ID]; !ok {
 		return ports.ErrNotFound
-	}
-	for id, existing := range r.tasks {
-		if id != t.ID && existing.GID.Equal(t.GID) {
-			return ports.ErrDuplicateTask
-		}
 	}
 	if cat, ok := t.Category.Get(); ok {
 		if _, exists := r.categories[cat]; !exists {
@@ -941,6 +919,7 @@ func (r *memRepo) DeleteTag(_ context.Context, name task.TagName) (int64, error)
 
 func memPrepareTask(t *task.Task) task.Task {
 	cp := t.Clone()
+	cp.Metrics = task.TaskLiveMetrics{}
 	if len(cp.Tags) == 0 {
 		cp.Tags = nil
 	} else {
