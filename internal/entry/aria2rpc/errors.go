@@ -6,16 +6,16 @@ import (
 	"strings"
 
 	"github.com/wentf9/kakera/core/domain/redact"
+	"github.com/wentf9/kakera/core/domain/task"
 	"github.com/wentf9/kakera/core/engine"
+	"github.com/wentf9/kakera/internal/entry/compat"
 )
 
 var (
-	ErrInvalidConfig        = errors.New("aria2rpc: invalid config")
-	ErrServerInvalid        = errors.New("aria2rpc: server not initialized")
-	ErrServerAlreadyStarted = errors.New("aria2rpc: server already started")
-	ErrServerNotStarted     = errors.New("aria2rpc: server not started")
-	ErrServerClosed         = errors.New("aria2rpc: server closed")
-	ErrUnauthorized         = errors.New("aria2rpc: unauthorized")
+	ErrInvalidConfig  = errors.New("aria2rpc: invalid config")
+	ErrHandlerInvalid = errors.New("aria2rpc: handler not initialized")
+	ErrHandlerClosed  = errors.New("aria2rpc: handler closed")
+	ErrUnauthorized   = errors.New("aria2rpc: unauthorized")
 )
 
 const (
@@ -52,6 +52,43 @@ type rpcError struct {
 	Message string `json:"message"`
 }
 
+func aria2CodeForErrorKind(k task.ErrorKind) int {
+	switch k {
+	case task.ErrorNone:
+		return 0
+	case task.ErrorUnknown:
+		return CodeAria2Unknown
+	case task.ErrorTimeout:
+		return CodeAria2Timeout
+	case task.ErrorNotFound:
+		return CodeAria2NotFound
+	case task.ErrorNetwork:
+		return CodeAria2NetworkProblem
+	case task.ErrorSourceChanged:
+		return CodeAria2SourceChanged
+	case task.ErrorInsufficientSpace:
+		return CodeAria2InsufficientSpace
+	case task.ErrorFileConflict:
+		return CodeAria2FileConflict
+	case task.ErrorDiskIO:
+		return CodeAria2InvalidPath
+	case task.ErrorRemoteFatal:
+		return CodeAria2RemoteFatal
+	case task.ErrorAuthFailed:
+		return CodeAria2LinkExpired
+	case task.ErrorProtocol:
+		return CodeAria2InvalidURI
+	case task.ErrorInvalidInput:
+		return CodeAria2InvalidOption
+	case task.ErrorChecksumMismatch:
+		return CodeAria2ChecksumMismatch
+	case task.ErrorCanceled:
+		return CodeAria2Unknown
+	default:
+		return CodeAria2Unknown
+	}
+}
+
 func MapEngineError(err error) (code int, message string) {
 	if err == nil {
 		return 0, ""
@@ -71,6 +108,9 @@ func MapEngineError(err error) (code int, message string) {
 	if c, msg, ok := mapTaskAndOptionEngineSentinel(err); ok {
 		return c, msg
 	}
+	if c, msg, ok := mapCompatConfigSentinel(err); ok {
+		return c, msg
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return CodeAria2Timeout, formatRedactedErr("request timed out", err)
 	}
@@ -84,8 +124,8 @@ func mapSpecificEngineSentinel(err error) (int, string, bool) {
 	switch {
 	case errors.Is(err, engine.ErrInvalidChecksum):
 		return CodeAria2InvalidOption, formatRedactedErr("invalid checksum", err), true
-	case errors.Is(err, engine.ErrInvalidGID):
-		return CodeAria2InvalidOption, formatRedactedErr("invalid gid", err), true
+	case errors.Is(err, engine.ErrInvalidTaskID):
+		return CodeAria2InvalidOption, formatRedactedErr("invalid task id", err), true
 	case errors.Is(err, engine.ErrNotInterruptible):
 		return CodeAria2NotInterruptible, formatRedactedErr("operation not interruptible", err), true
 	case errors.Is(err, engine.ErrInsufficientSpace):
@@ -134,6 +174,25 @@ func mapTaskAndOptionEngineSentinel(err error) (int, string, bool) {
 		return CodeAria2InvalidOption, formatRedactedErr("invalid config", err), true
 	case errors.Is(err, engine.ErrInvalidOption):
 		return CodeAria2InvalidOption, formatRedactedErr("invalid option", err), true
+	default:
+		return 0, "", false
+	}
+}
+
+func mapCompatConfigSentinel(err error) (int, string, bool) {
+	switch {
+	case errors.Is(err, compat.ErrConfigBridgeClosed):
+		return CodeAria2EngineClosed, formatRedactedErr("config bridge closed", err), true
+	case errors.Is(err, compat.ErrConfigForbidden):
+		return CodeAria2Unauthorized, formatRedactedErr("forbidden", err), true
+	case errors.Is(err, compat.ErrConfigLocked):
+		return CodeAria2IllegalState, formatRedactedErr("config locked", err), true
+	case errors.Is(err, compat.ErrConfigReadOnly):
+		return CodeAria2InvalidOption, formatRedactedErr("config field is read-only", err), true
+	case errors.Is(err, compat.ErrConfigInvalid):
+		return CodeAria2InvalidOption, formatRedactedErr("invalid config", err), true
+	case errors.Is(err, compat.ErrConfigInvalidPath):
+		return CodeAria2InvalidPath, formatRedactedErr("invalid path", err), true
 	default:
 		return 0, "", false
 	}
