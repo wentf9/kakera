@@ -15,7 +15,7 @@ import (
 	"github.com/wentf9/kakera/core/ports"
 )
 
-type RemoveOptions struct{ Force, Purge, DeleteFiles bool }
+type RemoveOptions struct{ Force, Purge, DeleteFiles, OnlyIfStopped bool }
 
 type RemoveResult struct{ DeletedFiles, Warnings []string }
 
@@ -33,20 +33,19 @@ type pendingFileDelete struct {
 	inFlight bool
 	waiters  []pendingFileDeleteWaiter
 }
-type ctrlRemoveWithOptions struct {
+type ctrlRemove struct {
 	ctx   context.Context
-	gid   task.GID
+	id    task.TaskID
 	opts  RemoveOptions
 	reply chan removeResult
 }
 type ctrlFileDeleteDone struct {
 	id  task.TaskID
-	gid task.GID
 	res RemoveResult
 }
 
-func (ctrlRemoveWithOptions) isSchedCtrl() {}
-func (ctrlFileDeleteDone) isSchedCtrl()    {}
+func (ctrlRemove) isSchedCtrl()         {}
+func (ctrlFileDeleteDone) isSchedCtrl() {}
 
 type destSet = map[pathalg.LocalRootedDest]struct{}
 type deleteRootBatch struct {
@@ -59,15 +58,15 @@ type fileDeletePlan struct {
 	cleaner      ports.TaskArtifactCleaner
 }
 
-func (s *Scheduler) RemoveWithOptions(ctx context.Context, gid task.GID, opts RemoveOptions) (RemoveResult, error) {
+func (s *Scheduler) Remove(ctx context.Context, id task.TaskID, opts RemoveOptions) (RemoveResult, error) {
 	if err := s.checkOpen(ctx); err != nil {
 		return RemoveResult{}, err
 	}
-	if !gid.IsValid() {
-		return RemoveResult{}, fmt.Errorf("%w: invalid gid", ErrNotFound)
+	if !id.IsValid() {
+		return RemoveResult{}, fmt.Errorf("%w: invalid task id", ErrNotFound)
 	}
 	reply := make(chan removeResult, 1)
-	if !s.actor.SendControl(ctrlRemoveWithOptions{ctx: ctx, gid: gid, opts: opts, reply: reply}) {
+	if !s.actor.SendControl(ctrlRemove{ctx: ctx, id: id, opts: opts, reply: reply}) {
 		return RemoveResult{}, ErrSchedulerClosed
 	}
 	select {
@@ -80,34 +79,38 @@ func (s *Scheduler) RemoveWithOptions(ctx context.Context, gid task.GID, opts Re
 	}
 }
 
-func (s *Scheduler) handleRemoveWithOptions(c ctrlRemoveWithOptions) {
+func (s *Scheduler) handleRemove(c ctrlRemove) {
 	if s.shuttingDown {
 		sendRemoveResult(c.reply, removeResult{err: ErrSchedulerClosed})
-	} else if entry, err := s.lookupOrLoadEntry(c.ctx, c.gid); err != nil {
+	} else if entry, err := s.lookupOrLoadEntry(c.ctx, c.id); err != nil {
 		sendRemoveResult(c.reply, removeResult{err: err})
-	} else if err := s.rejectIfPendingFileMove(entry.task.ID, entry.task.GID); err != nil {
+	} else if err := s.rejectIfPendingFileMove(entry.task.ID); err != nil {
 		sendRemoveResult(c.reply, removeResult{err: err})
+	} else if c.opts.OnlyIfStopped && !entry.task.State.IsTerminal() {
+		sendRemoveResult(c.reply, removeResult{
+			err: fmt.Errorf("%w: task %s in state %s is not stopped", ErrIllegalState, entry.task.ID, entry.task.State),
+		})
 	} else if s.canDeferFinalizingControl(entry) {
 		entry.deferredControls = append(entry.deferredControls, deferredControl{
 			kind: deferredRemove, force: c.opts.Force, ctx: c.ctx,
-			hasRemoveOpts: true, removeOpts: c.opts, removeReply: c.reply,
+			removeOpts: c.opts, removeReply: c.reply,
 		})
 	} else {
-		s.executeRemoveWithOptions(entry, c.ctx, c.opts, c.reply)
+		s.executeRemove(entry, c.ctx, c.opts, c.reply)
 	}
 }
 
-func (s *Scheduler) dispatchDeferredRemoveWithOptions(entry *taskEntry, d deferredControl) {
+func (s *Scheduler) dispatchDeferredRemove(entry *taskEntry, d deferredControl) {
 	if s.shuttingDown {
 		sendRemoveResult(d.removeReply, removeResult{err: ErrSchedulerClosed})
 	} else if d.ctx != nil && d.ctx.Err() != nil {
 		sendRemoveResult(d.removeReply, removeResult{err: d.ctx.Err()})
 	} else {
-		s.executeRemoveWithOptions(entry, d.ctx, d.removeOpts, d.removeReply)
+		s.executeRemove(entry, d.ctx, d.removeOpts, d.removeReply)
 	}
 }
 
-func (s *Scheduler) executeRemoveWithOptions(entry *taskEntry, ctx context.Context, opts RemoveOptions, reply chan removeResult) {
+func (s *Scheduler) executeRemove(entry *taskEntry, ctx context.Context, opts RemoveOptions, reply chan removeResult) {
 	pre := entry.task.Clone()
 	if opts.DeleteFiles {
 		if ex, ok := s.pendingFileDeletes[pre.ID]; ok {
@@ -125,7 +128,7 @@ func (s *Scheduler) executeRemoveWithOptions(entry *taskEntry, ctx context.Conte
 			return
 		}
 	} else if !opts.Purge && entry.task.State == task.StateRemoved && !opts.DeleteFiles {
-		sendRemoveResult(reply, removeResult{err: fmt.Errorf("%w: task %s is already removed", ErrIllegalState, entry.task.GID)})
+		sendRemoveResult(reply, removeResult{err: fmt.Errorf("%w: task %s is already removed", ErrIllegalState, entry.task.ID)})
 		return
 	}
 	if !opts.DeleteFiles {
@@ -134,7 +137,7 @@ func (s *Scheduler) executeRemoveWithOptions(entry *taskEntry, ctx context.Conte
 			if ctx == nil || ctx.Err() != nil {
 				ctx = s.persistCtx()
 			}
-			err = s.purgeTaskRecord(ctx, pre.ID, pre.GID, false)
+			err = s.purgeTaskRecord(ctx, pre.ID, false)
 		}
 		sendRemoveResult(reply, removeResult{err: err})
 		return
@@ -181,10 +184,10 @@ func (s *Scheduler) launchFileDelete(p *pendingFileDelete) {
 	}
 	p.inFlight = true
 	s.pendingFileDeletes[p.task.ID] = p
-	id, gid := p.task.ID, p.task.GID
+	id := p.task.ID
 	if err := s.workerNursery.Go(func(_ context.Context) error {
 		res := executeFileDeletePlan(s.runCtx, s.cfg.fs, plan)
-		s.actor.SendControl(ctrlFileDeleteDone{id: id, gid: gid, res: res})
+		s.actor.SendControl(ctrlFileDeleteDone{id: id, res: res})
 		return nil
 	}); err != nil {
 		delete(s.pendingFileDeletes, id)
@@ -204,7 +207,7 @@ func (s *Scheduler) handleFileDeleteDone(c ctrlFileDeleteDone) {
 	}
 	purgeErr := ErrSchedulerClosed
 	if !s.shuttingDown {
-		purgeErr = s.purgeTaskRecord(s.persistCtx(), c.id, c.gid, true)
+		purgeErr = s.purgeTaskRecord(s.persistCtx(), c.id, true)
 	}
 	for _, w := range p.waiters {
 		var err error
@@ -215,7 +218,7 @@ func (s *Scheduler) handleFileDeleteDone(c ctrlFileDeleteDone) {
 	}
 }
 
-func (s *Scheduler) purgeTaskRecord(ctx context.Context, id task.TaskID, gid task.GID, ignoreNotFound bool) error {
+func (s *Scheduler) purgeTaskRecord(ctx context.Context, id task.TaskID, ignoreNotFound bool) error {
 	if err := s.cfg.repo.DeleteTask(ctx, id); err != nil {
 		if ignoreNotFound && errors.Is(err, ports.ErrNotFound) {
 			return nil
@@ -223,7 +226,6 @@ func (s *Scheduler) purgeTaskRecord(ctx context.Context, id task.TaskID, gid tas
 		return mapRepoErr(err)
 	}
 	delete(s.tasks, id)
-	delete(s.byGID, gid)
 	if s.stoppedCount > 0 {
 		s.stoppedCount--
 	}
@@ -256,11 +258,11 @@ func (s *Scheduler) buildFileDeletePlan(t *task.Task) (fileDeletePlan, error) {
 			continue
 		}
 		if workDir.IsValid() {
-			s.appendDeleteWorkParts(&plan.work.files, t.GID, tf, workDir, protParts, wF, flavor)
+			s.appendDeleteWorkParts(&plan.work.files, t.ID, tf, workDir, protParts, wF, flavor)
 			collectParentSubdirs(&plan.work.dirs, wD, tf.RelPath)
 		}
 		if t.TargetDir.IsValid() {
-			appendDeleteTargetFiles(&dst.files, t.GID, tf, t.TargetDir, delTarget, protTargets, tF, flavor)
+			appendDeleteTargetFiles(&dst.files, t.ID, tf, t.TargetDir, delTarget, protTargets, tF, flavor)
 			collectParentSubdirs(&dst.dirs, tD, tf.RelPath)
 		}
 	}
@@ -270,7 +272,7 @@ func (s *Scheduler) buildFileDeletePlan(t *task.Task) (fileDeletePlan, error) {
 }
 
 func (s *Scheduler) appendDeleteWorkParts(
-	dst *[]pathalg.LocalRootedDest, gid task.GID, tf task.TaskFile, workDir pathalg.LocalDir,
+	dst *[]pathalg.LocalRootedDest, id task.TaskID, tf task.TaskFile, workDir pathalg.LocalDir,
 	prot map[partPathKey]struct{}, seen destSet, flavor pathalg.LocalPathFlavor,
 ) {
 	if p, err := tf.RelPath.WithSuffix(s.cfg.partSuffix); err == nil {
@@ -278,8 +280,8 @@ func (s *Scheduler) appendDeleteWorkParts(
 			appendUniqueDest(dst, seen, p)
 		}
 	}
-	if gid.IsValid() {
-		if sp, err := step0PartDestFor(gid, tf.Index, tf.RelPath, s.cfg.partSuffix); err == nil {
+	if id.IsValid() {
+		if sp, err := step0PartDestFor(id, tf.Index, tf.RelPath, s.cfg.partSuffix); err == nil {
 			if _, ok := prot[makePartPathKey(workDir, sp, flavor)]; !ok {
 				appendUniqueDest(dst, seen, sp)
 			}
@@ -288,11 +290,11 @@ func (s *Scheduler) appendDeleteWorkParts(
 }
 
 func appendDeleteTargetFiles(
-	dst *[]pathalg.LocalRootedDest, gid task.GID, tf task.TaskFile, targetDir pathalg.LocalDir,
+	dst *[]pathalg.LocalRootedDest, id task.TaskID, tf task.TaskFile, targetDir pathalg.LocalDir,
 	delTarget bool, prot map[targetSlotKey]struct{}, seen destSet, flavor pathalg.LocalPathFlavor,
 ) {
-	if gid.IsValid() {
-		if st, err := stagingDestFor(gid, tf.Index, tf.RelPath); err == nil {
+	if id.IsValid() {
+		if st, err := stagingDestFor(id, tf.Index, tf.RelPath); err == nil {
 			appendUniqueDest(dst, seen, st)
 		}
 	}

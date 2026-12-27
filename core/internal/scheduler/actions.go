@@ -3,12 +3,8 @@ package scheduler
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
-	"net/url"
-	"path"
 	"slices"
-	"strings"
 
 	"github.com/wentf9/kakera/core/domain/algebraic"
 	"github.com/wentf9/kakera/core/domain/fsm"
@@ -28,7 +24,7 @@ func (s *Scheduler) handleAddURI(ctx context.Context, req AddURIRequest) (*task.
 	if err != nil {
 		return nil, err
 	}
-	if err := req.Options.ValidateTaskScope(); err != nil {
+	if err := req.Options.Validate(); err != nil {
 		return nil, mapOptionErr(err)
 	}
 	normTags, err := s.validateAndNormalizeTaskTaxonomy(req.Category, req.Tags)
@@ -45,12 +41,15 @@ func (s *Scheduler) handleAddURI(ctx context.Context, req AddURIRequest) (*task.
 		}
 	}
 
-	eff, err := s.resolveOptionsForTaskLayers(req.Options, req.Category, req.URIs)
+	catOpts, domOpts, err := s.resolveCategoryAndDomainOptions(req.Category, req.URIs)
 	if err != nil {
 		return nil, err
 	}
-	targetDir, tempDir, err := s.resolveTaskDirs(eff)
+	eff, err := option.Resolve(req.Options, catOpts, domOpts, s.globalOpts)
 	if err != nil {
+		return nil, mapOptionErr(err)
+	}
+	if _, _, err := s.resolveTaskDirs(eff); err != nil {
 		return nil, err
 	}
 	if outRaw, ok := eff.Out.Get(); ok {
@@ -67,49 +66,49 @@ func (s *Scheduler) handleAddURI(ctx context.Context, req AddURIRequest) (*task.
 		return dupTask, nil
 	}
 
-	return s.createAndScheduleTask(ctx, req, proto, eff, targetDir, tempDir)
+	return s.createAndScheduleTask(ctx, req, proto, catOpts, domOpts)
 }
 
 func (s *Scheduler) createAndScheduleTask(
 	ctx context.Context,
 	req AddURIRequest,
 	proto task.Protocol,
-	eff option.EffectiveTaskOptions,
-	targetDir pathalg.LocalDir,
-	tempDir algebraic.Option[pathalg.LocalDir],
+	catOpts option.CategoryOptions,
+	domOpts option.DomainOptions,
 ) (*task.Task, error) {
 	now := s.cfg.clock.Now()
 	id, err := s.idGen.Next(now, s.cfg.entropy)
 	if err != nil {
 		return nil, fmt.Errorf("scheduler: generate task id: %w", err)
 	}
-	gid, err := task.GIDFromTaskID(id)
-	if err != nil {
-		return nil, fmt.Errorf("scheduler: derive gid: %w", err)
-	}
 
 	qOrder := s.nextQueueOrder
 	s.nextQueueOrder++
-	initKind, initFSM := initialTaskState(req.Paused)
+	_, initFSM := initialTaskState(req.Paused)
 
-	newTask := task.Task{
-		ID:              id,
-		GID:             gid,
-		Protocol:        proto,
-		State:           initKind,
-		FinalizingPhase: task.FinalizingPhaseNone,
-		QueueOrder:      qOrder,
-		Name:            deriveInitialTaskName(req, eff, s.cfg.flavor, s.cfg.partSuffix),
-		URIs:            slices.Clone(req.URIs),
-		InfoHash:        req.InfoHash,
-		MetaBlob:        slices.Clone(req.MetaBlob),
-		TempDir:         tempDir,
-		TargetDir:       targetDir,
-		Options:         req.Options.Clone(),
-		Category:        req.Category,
-		Tags:            slices.Clone(req.Tags),
-		CreatedAt:       now,
-		UpdatedAt:       now,
+	newTask, err := task.BuildInitialURITask(task.InitialURITaskSpec{
+		ID:               id,
+		Protocol:         proto,
+		QueueOrder:       qOrder,
+		Name:             req.Name,
+		URIs:             req.URIs,
+		InfoHash:         req.InfoHash,
+		MetaBlob:         req.MetaBlob,
+		Options:          req.Options,
+		Category:         req.Category,
+		CategoryOptions:  catOpts,
+		DomainOptions:    domOpts,
+		GlobalOptions:    s.globalOpts,
+		Tags:             req.Tags,
+		DefaultTargetDir: s.cfg.defaultTargetDir,
+		DefaultTempDir:   s.cfg.defaultTempDir,
+		Flavor:           s.cfg.flavor,
+		PartSuffix:       s.cfg.partSuffix,
+		Paused:           req.Paused,
+		Now:              now,
+	})
+	if err != nil {
+		return nil, mapTaskErr(err)
 	}
 
 	if err := s.cfg.repo.CreateTask(ctx, &newTask); err != nil {
@@ -121,13 +120,12 @@ func (s *Scheduler) createAndScheduleTask(
 		fsmState: initFSM,
 	}
 	s.tasks[id] = entry
-	s.byGID[gid] = id
 
 	if pos, hasPos := req.Position.Get(); hasPos {
-		_, _ = s.handleChangePosition(ctx, gid, pos, PositionSet)
+		_, _ = s.handleMovePosition(ctx, id, pos, QueueStart)
 	}
 
-	if ev, evErr := events.NewTaskAdded(s.nextMeta(), gid, newTask.Protocol); evErr == nil {
+	if ev, evErr := events.NewTaskAdded(s.nextMeta(), id, newTask.Protocol); evErr == nil {
 		s.publishEvent(ev)
 	}
 
@@ -144,12 +142,9 @@ func (s *Scheduler) validateURIsAndSelectProtocol(uris []string) (task.Protocol,
 		return task.ProtocolInvalid, fmt.Errorf("%w: at least one URI is required", ErrInvalidURI)
 	}
 	for i, u := range uris {
-		if err := validateRawURI(u); err != nil {
+		if err := task.ValidateRawURI(u); err != nil {
 			return task.ProtocolInvalid, fmt.Errorf("%w: uris[%d]: %w", ErrInvalidURI, i, err)
 		}
-	}
-	if s.cfg.offlineImport && len(s.cfg.engines) == 0 {
-		return selectOfflineProtocolForURIs(uris)
 	}
 	var selected ports.ProtocolEngine
 	for _, eng := range s.cfg.engines {
@@ -167,16 +162,6 @@ func (s *Scheduler) validateURIsAndSelectProtocol(uris []string) (task.Protocol,
 		}
 	}
 	return selected.Protocol(), nil
-}
-
-func validateRawURI(raw string) error {
-	if raw == "" || strings.TrimSpace(raw) != raw {
-		return errors.New("empty or untrimmed uri")
-	}
-	if strings.ContainsAny(raw, "\x00\r\n") {
-		return errors.New("uri contains control character")
-	}
-	return nil
 }
 
 func (s *Scheduler) checkDuplicates(
@@ -199,7 +184,7 @@ func (s *Scheduler) checkDuplicates(
 	if s.cfg.duplicatePolicy == DuplicateSkip {
 		return existing, nil
 	}
-	return nil, fmt.Errorf("%w: active task %s already matches source", ErrDuplicateTask, existing.GID)
+	return nil, fmt.Errorf("%w: active task %s already matches source", ErrDuplicateTask, existing.ID)
 }
 
 func (s *Scheduler) findActiveDuplicate(
@@ -237,7 +222,7 @@ func (s *Scheduler) canDeferFinalizingControl(entry *taskEntry) bool {
 		return false
 	}
 	return entry.activeFinalizeGen != 0 ||
-		(s.tasks[entry.task.ID] == entry && entry.needsBootReconcile && !s.cfg.offlineImport)
+		(s.tasks[entry.task.ID] == entry && entry.needsBootReconcile)
 }
 
 func (s *Scheduler) handlePause(c ctrlPause) {
@@ -245,7 +230,7 @@ func (s *Scheduler) handlePause(c ctrlPause) {
 		c.reply <- ErrSchedulerClosed
 		return
 	}
-	entry, err := s.lookupOrLoadEntry(c.ctx, c.gid)
+	entry, err := s.lookupOrLoadEntry(c.ctx, c.id)
 	if err != nil {
 		c.reply <- err
 		return
@@ -263,104 +248,24 @@ func (s *Scheduler) handlePause(c ctrlPause) {
 	c.reply <- s.applyTransition(entry, &fsm.InputPause{Force: c.force})
 }
 
-func (s *Scheduler) handleUnpause(gid task.GID) error {
+func (s *Scheduler) handleResume(id task.TaskID) error {
 	if s.shuttingDown {
 		return ErrSchedulerClosed
 	}
-	entry, err := s.lookupOrLoadEntry(s.persistCtx(), gid)
+	entry, err := s.lookupOrLoadEntry(s.persistCtx(), id)
 	if err != nil {
 		return err
 	}
 	if _, deleting := s.pendingFileDeletes[entry.task.ID]; deleting {
-		return fmt.Errorf("%w: task %s is pending file deletion", ErrIllegalState, entry.task.GID)
+		return fmt.Errorf("%w: task %s is pending file deletion", ErrIllegalState, entry.task.ID)
 	}
-	if err := s.rejectIfPendingFileMove(entry.task.ID, entry.task.GID); err != nil {
+	if err := s.rejectIfPendingFileMove(entry.task.ID); err != nil {
 		return err
 	}
 	return s.applyTransition(entry, &fsm.InputUnpause{})
 }
 
-func (s *Scheduler) handleCancel(c ctrlCancel) {
-	if s.shuttingDown {
-		c.reply <- ErrSchedulerClosed
-		return
-	}
-	entry, err := s.lookupOrLoadEntry(c.ctx, c.gid)
-	if err != nil {
-		c.reply <- err
-		return
-	}
-	if err := s.rejectIfPendingFileMove(entry.task.ID, entry.task.GID); err != nil {
-		c.reply <- err
-		return
-	}
-	if entry.task.State.IsTerminal() {
-		c.reply <- fmt.Errorf("%w: cannot cancel terminal task in state %s", ErrIllegalState, entry.task.State)
-		return
-	}
-	if s.canDeferFinalizingControl(entry) {
-		entry.deferredControls = append(entry.deferredControls, deferredControl{
-			kind:  deferredCancel,
-			ctx:   c.ctx,
-			reply: c.reply,
-		})
-		return
-	}
-	c.reply <- s.applyTransition(entry, &fsm.InputRemove{Force: false})
-}
-
-func (s *Scheduler) handleRemove(c ctrlRemove) {
-	if s.shuttingDown {
-		c.reply <- ErrSchedulerClosed
-		return
-	}
-	entry, err := s.lookupOrLoadEntry(c.ctx, c.gid)
-	if err != nil {
-		c.reply <- err
-		return
-	}
-	if err := s.rejectIfPendingFileMove(entry.task.ID, entry.task.GID); err != nil {
-		c.reply <- err
-		return
-	}
-	if s.canDeferFinalizingControl(entry) {
-		entry.deferredControls = append(entry.deferredControls, deferredControl{
-			kind:  deferredRemove,
-			force: c.force,
-			ctx:   c.ctx,
-			reply: c.reply,
-		})
-		return
-	}
-	c.reply <- s.applyTransition(entry, &fsm.InputRemove{Force: c.force})
-}
-
-func (s *Scheduler) handleRemoveDownloadResult(ctx context.Context, gid task.GID) error {
-	if s.shuttingDown {
-		return ErrSchedulerClosed
-	}
-	entry, err := s.lookupOrLoadEntry(ctx, gid)
-	if err != nil {
-		return err
-	}
-	if err := s.rejectIfPendingFileMove(entry.task.ID, entry.task.GID); err != nil {
-		return err
-	}
-	if !entry.task.State.IsTerminal() {
-		return fmt.Errorf("%w: task %s in state %s is not stopped", ErrIllegalState, gid, entry.task.State)
-	}
-	if err := s.cfg.repo.DeleteTask(ctx, entry.task.ID); err != nil {
-		return mapRepoErr(err)
-	}
-	delete(s.tasks, entry.task.ID)
-	delete(s.byGID, entry.task.GID)
-	if s.stoppedCount > 0 {
-		s.stoppedCount--
-	}
-	return nil
-}
-
-func (s *Scheduler) handlePurgeDownloadResult(ctx context.Context) (int64, error) {
+func (s *Scheduler) handlePurgeStopped(ctx context.Context) (int64, error) {
 	if s.shuttingDown {
 		return 0, ErrSchedulerClosed
 	}
@@ -375,16 +280,16 @@ func (s *Scheduler) handlePurgeDownloadResult(ctx context.Context) (int64, error
 	return removed, nil
 }
 
-func (s *Scheduler) handleChangePosition(ctx context.Context, gid task.GID, pos int, how PositionHow) (int, error) {
+func (s *Scheduler) handleMovePosition(ctx context.Context, id task.TaskID, pos int, origin QueueMoveOrigin) (int, error) {
 	if s.shuttingDown {
 		return 0, ErrSchedulerClosed
 	}
-	entry, err := s.lookupOrLoadEntry(ctx, gid)
+	entry, err := s.lookupOrLoadEntry(ctx, id)
 	if err != nil {
 		return 0, err
 	}
 	if !isWaitingReportState(entry.task.State) {
-		return 0, fmt.Errorf("%w: changePosition requires pending or paused state, got %s", ErrIllegalState, entry.task.State)
+		return 0, fmt.Errorf("%w: movePosition requires pending or paused state, got %s", ErrIllegalState, entry.task.State)
 	}
 
 	waiting := s.sortedWaitingEntries()
@@ -392,7 +297,7 @@ func (s *Scheduler) handleChangePosition(ctx context.Context, gid task.GID, pos 
 	if curIdx < 0 {
 		return 0, ErrNotFound
 	}
-	targetIdx, err := computeTargetPosition(curIdx, len(waiting), pos, how)
+	targetIdx, err := computeTargetPosition(curIdx, len(waiting), pos, origin)
 	if err != nil {
 		return 0, err
 	}
@@ -427,18 +332,18 @@ func (s *Scheduler) handleChangePosition(ctx context.Context, gid task.GID, pos 
 	return targetIdx, nil
 }
 
-func (s *Scheduler) handleUpdateURIs(ctx context.Context, gid task.GID, uris []string) error {
+func (s *Scheduler) handleUpdateURIs(ctx context.Context, id task.TaskID, uris []string) error {
 	if s.shuttingDown {
 		return ErrSchedulerClosed
 	}
-	entry, err := s.lookupOrLoadEntry(ctx, gid)
+	entry, err := s.lookupOrLoadEntry(ctx, id)
 	if err != nil {
 		return err
 	}
 	if _, deleting := s.pendingFileDeletes[entry.task.ID]; deleting {
-		return fmt.Errorf("%w: task %s is pending file deletion", ErrIllegalState, entry.task.GID)
+		return fmt.Errorf("%w: task %s is pending file deletion", ErrIllegalState, entry.task.ID)
 	}
-	if err := s.rejectIfPendingFileMove(entry.task.ID, entry.task.GID); err != nil {
+	if err := s.rejectIfPendingFileMove(entry.task.ID); err != nil {
 		return err
 	}
 	if entry.task.State == task.StateFinalizing {
@@ -448,22 +353,15 @@ func (s *Scheduler) handleUpdateURIs(ctx context.Context, gid task.GID, uris []s
 		return fmt.Errorf("%w: cannot update URIs in state %s", ErrIllegalState, entry.task.State)
 	}
 	eng := s.findEngineForTask(&entry.task)
-	useOffline := eng == nil && s.cfg.offlineImport && len(s.cfg.engines) == 0
-	if eng == nil && !useOffline {
+	if eng == nil {
 		return fmt.Errorf("%w: protocol %s", ErrUnsupportedProtocol, entry.task.Protocol)
 	}
 	if len(uris) == 0 {
 		return fmt.Errorf("%w: at least one URI is required", ErrInvalidURI)
 	}
 	for i, u := range uris {
-		if err := validateRawURI(u); err != nil {
+		if err := task.ValidateRawURI(u); err != nil {
 			return fmt.Errorf("%w: uris[%d]: %w", ErrInvalidURI, i, err)
-		}
-		if useOffline {
-			if !offlineProtocolCanHandle(entry.task.Protocol, u) {
-				return fmt.Errorf("%w: uris[%d] is incompatible with protocol %s", ErrInvalidURI, i, entry.task.Protocol)
-			}
-			continue
 		}
 		if !eng.CanHandle(u) {
 			return fmt.Errorf("%w: uris[%d] is incompatible with protocol %s", ErrInvalidURI, i, eng.Protocol())
@@ -555,36 +453,15 @@ func (s *Scheduler) resolveTaskOptions(t *task.Task) (option.EffectiveTaskOption
 
 func (s *Scheduler) resolveTaskDirs(eff option.EffectiveTaskOptions) (pathalg.LocalDir, algebraic.Option[pathalg.LocalDir], error) {
 	var zeroDir pathalg.LocalDir
-	var targetDir pathalg.LocalDir
-	if rawDir, ok := eff.Dir.Get(); ok {
-		parsed, err := pathalg.ParseLocalDirFor(rawDir, s.cfg.flavor)
-		if err != nil {
-			return zeroDir, algebraic.None[pathalg.LocalDir](), mapPathErr(err)
-		}
-		targetDir = parsed
-	} else if s.cfg.defaultTargetDir.IsValid() {
-		targetDir = s.cfg.defaultTargetDir
-	} else {
-		return zeroDir, algebraic.None[pathalg.LocalDir](), fmt.Errorf("%w: target directory is not configured", ErrInvalidPath)
+	dirs, err := task.ResolveTaskDirs(eff, s.cfg.defaultTargetDir, s.cfg.defaultTempDir, s.cfg.flavor)
+	if err != nil {
+		return zeroDir, algebraic.None[pathalg.LocalDir](), mapPathErr(err)
 	}
-
-	tempDir := s.cfg.defaultTempDir
-	if rawTemp, ok := eff.TempDir.Get(); ok {
-		parsed, err := pathalg.ParseLocalDirFor(rawTemp, s.cfg.flavor)
-		if err != nil {
-			return zeroDir, algebraic.None[pathalg.LocalDir](), mapPathErr(err)
-		}
-		tempDir = algebraic.Some(parsed)
-	}
-	return targetDir, tempDir, nil
+	return dirs.TargetDir, dirs.TempDir, nil
 }
 
 func (s *Scheduler) validateOutputPath(rawOut string) error {
-	dest, err := pathalg.ParseLocalRootedDestFor(rawOut, s.cfg.flavor)
-	if err != nil {
-		return mapPathErr(err)
-	}
-	if _, err := dest.WithSuffix(s.cfg.partSuffix); err != nil {
+	if _, err := task.ValidateOutputPath(rawOut, s.cfg.partSuffix, s.cfg.flavor); err != nil {
 		return mapPathErr(err)
 	}
 	return nil
@@ -620,23 +497,23 @@ func shouldSeedTask(t *task.Task, eff option.EffectiveTaskOptions) bool {
 	if t.Protocol != task.ProtocolBitTorrent {
 		return false
 	}
-	if st, ok := eff.SeedTime.Get(); ok && st.Std() == 0 {
+	if dur, ok := eff.SeedTime.Duration(); ok && dur.Std() == 0 {
 		return false
 	}
 	return true
 }
 
-func computeTargetPosition(curIdx, total, pos int, how PositionHow) (int, error) {
+func computeTargetPosition(curIdx, total, pos int, origin QueueMoveOrigin) (int, error) {
 	var target int
-	switch how {
-	case PositionSet:
+	switch origin {
+	case QueueStart:
 		target = pos
-	case PositionCur:
+	case QueueCurrent:
 		target = curIdx + pos
-	case PositionEnd:
+	case QueueEnd:
 		target = (total - 1) + pos
 	default:
-		return 0, fmt.Errorf("%w: invalid position mode %v", ErrInvalidOption, how)
+		return 0, fmt.Errorf("%w: invalid queue move origin %v", ErrInvalidOption, origin)
 	}
 	if target < 0 {
 		return 0, nil
@@ -657,38 +534,4 @@ func moveEntry(entries []*taskEntry, from, to int) []*taskEntry {
 	}
 	out[to] = item
 	return out
-}
-
-func deriveInitialTaskName(
-	req AddURIRequest,
-	eff option.EffectiveTaskOptions,
-	flavor pathalg.LocalPathFlavor,
-	partSuffix string,
-) string {
-	if req.Name != "" {
-		return req.Name
-	}
-	if rawOut, ok := eff.Out.Get(); ok {
-		if dest, err := pathalg.ParseLocalRootedDestFor(rawOut, flavor); err == nil {
-			return dest.Base()
-		}
-	}
-	if len(req.URIs) > 0 {
-		if base := urlPathBase(req.URIs[0]); base != "" {
-			return pathalg.SanitizeFileNameWithMaxBytesFor(base, pathalg.MaxComponentBytes-len(partSuffix), flavor)
-		}
-	}
-	return ""
-}
-
-func urlPathBase(rawURI string) string {
-	u, err := url.Parse(rawURI)
-	if err != nil || u.Path == "" || u.Path == "/" {
-		return ""
-	}
-	base := path.Base(u.Path)
-	if base == "." || base == "/" {
-		return ""
-	}
-	return base
 }
