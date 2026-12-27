@@ -46,8 +46,8 @@ type EnqueueTorrentRequest struct {
 }
 
 type TaskEnqueuer interface {
-	AddURI(ctx context.Context, req EnqueueURIRequest) (task.GID, error)
-	AddTorrent(ctx context.Context, req EnqueueTorrentRequest) (task.GID, error)
+	AddURI(ctx context.Context, req EnqueueURIRequest) (task.TaskID, error)
+	AddTorrent(ctx context.Context, req EnqueueTorrentRequest) (task.TaskID, error)
 	EnsureCategory(ctx context.Context, name task.CategoryName) error
 }
 

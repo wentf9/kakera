@@ -23,7 +23,7 @@ func (d *Dispatcher) runShellHook(ctx context.Context, scriptPath string, shellT
 	selectedCount, firstFilePath := resolveShellHookFiles(ev)
 	fileCount := strconv.Itoa(selectedCount)
 
-	cmd := exec.CommandContext(runCtx, scriptPath, ev.GID.String(), fileCount, firstFilePath)
+	cmd := exec.CommandContext(runCtx, scriptPath, ev.TaskID.String(), fileCount, firstFilePath)
 	cmd.Env = d.buildShellEnv(ev, fileCount, firstFilePath)
 	cmd.WaitDelay = defaultShellWaitDelay
 
@@ -34,7 +34,7 @@ func (d *Dispatcher) runShellHook(ctx context.Context, scriptPath string, shellT
 	if err := cmd.Run(); err != nil {
 		attrs := []any{
 			slog.String("hook", ev.Hook.String()),
-			slog.String("gid", ev.GID.String()),
+			slog.String("task_id", ev.TaskID.String()),
 			slog.String("script", redact.Text(scriptPath)),
 			slog.String("err", redact.Text(err.Error())),
 		}
@@ -71,14 +71,14 @@ func (d *Dispatcher) buildShellEnv(ev ports.HookEvent, fileCount, firstFilePath 
 	}
 	env = append(env,
 		"KAKERA_HOOK="+ev.Hook.String(),
-		"KAKERA_GID="+ev.GID.String(),
+		"KAKERA_TASK_ID="+ev.TaskID.String(),
 		"KAKERA_TASK_NAME="+sanitizeEnvValue(redact.Text(ev.Name)),
 		"KAKERA_CATEGORY="+catVal,
 		"KAKERA_TAGS="+tagsVal,
 		"KAKERA_TARGET_DIR="+sanitizeEnvValue(redact.Text(ev.TargetDir.Raw())),
 		"KAKERA_FILE_COUNT="+fileCount,
 		"KAKERA_FIRST_FILE="+sanitizeEnvValue(redact.Text(firstFilePath)),
-		"KAKERA_ERROR_CODE="+strconv.Itoa(ev.ErrorCode),
+		"KAKERA_ERROR_KIND="+ev.ErrorKind.String(),
 		"KAKERA_ERROR_MESSAGE="+sanitizeEnvValue(ev.ErrorMessage),
 	)
 	return env

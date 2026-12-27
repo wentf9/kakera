@@ -266,7 +266,7 @@ type RSSRefreshSummary struct {
 	ItemsEpisodeDup int
 	ItemsFiltered   int
 	ItemsError      int
-	TaskGIDs        []task.GID
+	TaskIDs         []task.TaskID
 	Error           string
 	RefreshedAt     time.Time
 }
@@ -335,7 +335,7 @@ type RSSSeenItemRecord struct {
 	PublishedAt         time.Time
 	Status              RSSItemStatus
 	RuleID              string
-	TaskGID             string
+	TaskID              task.TaskID
 	ErrorMessage        string
 	SeenAt              time.Time
 }
@@ -358,7 +358,7 @@ type RSSRuleEpisodeRecord struct {
 	RuleID     string
 	EpisodeKey string
 	Title      string
-	TaskGID    string
+	TaskID     task.TaskID
 	InfoHash   string
 	CreatedAt  time.Time
 }

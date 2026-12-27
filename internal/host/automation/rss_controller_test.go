@@ -567,7 +567,7 @@ func TestRSSController_ConditionalGETBackfillAndBackoff(t *testing.T) {
 	mode.Store(3)
 	clk.Advance(time.Minute)
 	recSum, err := ctrl.RefreshFeed(ctx, feed.ID)
-	if err != nil || recSum.ItemsEnqueued != 1 || len(recSum.TaskGIDs) != 1 {
+	if err != nil || recSum.ItemsEnqueued != 1 || len(recSum.TaskIDs) != 1 {
 		t.Fatalf("expected 1 new enqueue after recovery, got (%+v, %v)", recSum, err)
 	}
 	gotFeed, err := ctrl.GetFeed(ctx, feed.ID)
@@ -1261,15 +1261,14 @@ func TestRSSController_PartialPollDurabilityOnCancel(t *testing.T) {
 
 	pollCtx, cancel := context.WithCancel(ctx)
 	var calls atomic.Int32
-	enq.addURIFn = func(_ context.Context, _ automation.EnqueueURIRequest) (task.GID, error) {
+	enq.addURIFn = func(_ context.Context, _ automation.EnqueueURIRequest) (task.TaskID, error) {
 		if calls.Add(1) == 2 {
 			cancel()
-			var zeroGID task.GID
-			return zeroGID, context.Canceled
+			return 0, context.Canceled
 		}
 		enq.mu.Lock()
 		defer enq.mu.Unlock()
-		return enq.allocGIDLocked(), nil
+		return enq.allocTaskIDLocked(), nil
 	}
 	if _, err := ctrl.RefreshFeed(pollCtx, feed.ID); !errors.Is(err, context.Canceled) {
 		t.Fatalf("RefreshFeed(canceled) err = %v, want context.Canceled", err)
@@ -1373,5 +1372,64 @@ func TestRSSController_PatchFeedURLResetErrorAndTestRuleSemaphore(t *testing.T) 
 	})
 	if err != nil || res.MatchedItems != 1 || maxObserved.Load() != 1 {
 		t.Fatalf("TestRule after semaphore release = (%+v, %v), maxObserved=%d", res, err, maxObserved.Load())
+	}
+}
+
+func TestRSSController_InvalidZeroTaskIDFailsClosed(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	clk := newManualWatchClock(time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC))
+	st := newFakeRSSStore()
+	enq := newFakeTaskEnqueuer()
+	httpProv := newFakeHTTPProvider()
+	blob, _ := buildValidTestTorrent(t, "zero-id.bin", []byte("rss-zero-id-torrent"))
+	httpProv.fetchTorrentFn = func(_ context.Context, _ string, _ string, _ int64, _ time.Duration) ([]byte, error) {
+		return blob, nil
+	}
+	enq.addURIFn = func(_ context.Context, _ automation.EnqueueURIRequest) (task.TaskID, error) {
+		return 0, nil
+	}
+	enq.addTorrentFn = func(_ context.Context, _ automation.EnqueueTorrentRequest) (task.TaskID, error) {
+		return 0, nil
+	}
+
+	ctrl := newTestRSSController(t, clk, st, enq, httpProv, nil, 2)
+	defer func() { _ = ctrl.Close() }()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `<rss version="2.0"><channel>
+			<item><title>Show S01E01</title><guid>z1</guid><link>magnet:?xt=urn:btih:`+testHashHexA+`</link></item>
+			<item><title>Show S01E02</title><guid>z2</guid><enclosure url="https://tracker.example/ep2.torrent" type="application/x-bittorrent" length="1024"/></item>
+		</channel></rss>`)
+	}))
+	defer srv.Close()
+
+	ctx := context.Background()
+	feed, err := ctrl.CreateFeed(ctx, automation.CreateRSSFeedInput{Name: "ZeroIDFeed", URL: srv.URL + "/rss", Backfill: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule, err := ctrl.CreateRule(ctx, automation.CreateRSSRuleInput{Name: "ZeroIDRule", IncludeRegex: "Show", SmartEpisode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sum, err := ctrl.RefreshFeed(ctx, feed.ID)
+	if err != nil {
+		t.Fatalf("RefreshFeed: %v", err)
+	}
+	if sum.ItemsEnqueued != 0 || sum.ItemsError != 2 || len(sum.TaskIDs) != 0 {
+		t.Fatalf("zero TaskID must fail closed as error, got summary=%+v", sum)
+	}
+	seen := st.SeenSnapshot()
+	if len(seen) != 2 {
+		t.Fatalf("expected 2 seen items, got %d", len(seen))
+	}
+	for _, item := range seen {
+		if item.Status != automation.RSSItemStatusError || item.TaskID != 0 {
+			t.Fatalf("unexpected seen record for invalid TaskID: %+v", item)
+		}
+	}
+	if epExists, err := st.HasRSSRuleEpisode(ctx, rule.ID, "S01E01"); err != nil || epExists {
+		t.Fatalf("failed zero-TaskID item must not record episode S01E01: (%v, %v)", epExists, err)
 	}
 }

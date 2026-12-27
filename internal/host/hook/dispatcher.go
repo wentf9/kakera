@@ -527,7 +527,7 @@ func (d *Dispatcher) processItem(ctx context.Context, item dispatchItem) {
 			if err != nil {
 				d.logger.Warn("hook: failed to encode webhook payload",
 					slog.String("hook", item.ev.Hook.String()),
-					slog.String("gid", item.ev.GID.String()),
+					slog.String("task_id", item.ev.TaskID.String()),
 					slog.String("err", redact.Text(err.Error())),
 				)
 				return

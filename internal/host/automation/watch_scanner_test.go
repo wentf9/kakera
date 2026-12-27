@@ -228,10 +228,10 @@ type fakeTaskEnqueuer struct {
 	ensured          []string
 	uriReqs          []automation.EnqueueURIRequest
 	torrentReqs      []automation.EnqueueTorrentRequest
-	addURIFn         func(ctx context.Context, req automation.EnqueueURIRequest) (task.GID, error)
-	addTorrentFn     func(ctx context.Context, req automation.EnqueueTorrentRequest) (task.GID, error)
+	addURIFn         func(ctx context.Context, req automation.EnqueueURIRequest) (task.TaskID, error)
+	addTorrentFn     func(ctx context.Context, req automation.EnqueueTorrentRequest) (task.TaskID, error)
 	ensureCategoryFn func(ctx context.Context, name task.CategoryName) error
-	enqueuedCh       chan task.GID
+	enqueuedCh       chan task.TaskID
 }
 
 func newFakeTaskEnqueuer(existingCategories ...string) *fakeTaskEnqueuer {
@@ -241,17 +241,13 @@ func newFakeTaskEnqueuer(existingCategories ...string) *fakeTaskEnqueuer {
 	}
 	return &fakeTaskEnqueuer{
 		categories: cats,
-		enqueuedCh: make(chan task.GID, 32),
+		enqueuedCh: make(chan task.TaskID, 32),
 	}
 }
 
-func (e *fakeTaskEnqueuer) allocGIDLocked() task.GID {
+func (e *fakeTaskEnqueuer) allocTaskIDLocked() task.TaskID {
 	e.nextID++
-	gid, err := task.GIDFromTaskID(task.TaskID(e.nextID))
-	if err != nil {
-		panic(err)
-	}
-	return gid
+	return task.TaskID(e.nextID)
 }
 
 func (e *fakeTaskEnqueuer) EnsureCategory(ctx context.Context, name task.CategoryName) error {
@@ -268,8 +264,7 @@ func (e *fakeTaskEnqueuer) EnsureCategory(ctx context.Context, name task.Categor
 	return nil
 }
 
-func (e *fakeTaskEnqueuer) AddURI(ctx context.Context, req automation.EnqueueURIRequest) (task.GID, error) {
-	var zeroGID task.GID
+func (e *fakeTaskEnqueuer) AddURI(ctx context.Context, req automation.EnqueueURIRequest) (task.TaskID, error) {
 	e.mu.Lock()
 	fn := e.addURIFn
 	e.mu.Unlock()
@@ -279,19 +274,18 @@ func (e *fakeTaskEnqueuer) AddURI(ctx context.Context, req automation.EnqueueURI
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if cat, ok := req.Category.Get(); ok && !e.categories[cat.String()] {
-		return zeroGID, fmt.Errorf("%w: %s", automation.ErrCategoryNotFound, cat.String())
+		return 0, fmt.Errorf("%w: %s", automation.ErrCategoryNotFound, cat.String())
 	}
 	e.uriReqs = append(e.uriReqs, req)
-	gid := e.allocGIDLocked()
+	id := e.allocTaskIDLocked()
 	select {
-	case e.enqueuedCh <- gid:
+	case e.enqueuedCh <- id:
 	default:
 	}
-	return gid, nil
+	return id, nil
 }
 
-func (e *fakeTaskEnqueuer) AddTorrent(ctx context.Context, req automation.EnqueueTorrentRequest) (task.GID, error) {
-	var zeroGID task.GID
+func (e *fakeTaskEnqueuer) AddTorrent(ctx context.Context, req automation.EnqueueTorrentRequest) (task.TaskID, error) {
 	e.mu.Lock()
 	fn := e.addTorrentFn
 	e.mu.Unlock()
@@ -301,15 +295,15 @@ func (e *fakeTaskEnqueuer) AddTorrent(ctx context.Context, req automation.Enqueu
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if cat, ok := req.Category.Get(); ok && !e.categories[cat.String()] {
-		return zeroGID, fmt.Errorf("%w: %s", automation.ErrCategoryNotFound, cat.String())
+		return 0, fmt.Errorf("%w: %s", automation.ErrCategoryNotFound, cat.String())
 	}
 	e.torrentReqs = append(e.torrentReqs, req)
-	gid := e.allocGIDLocked()
+	id := e.allocTaskIDLocked()
 	select {
-	case e.enqueuedCh <- gid:
+	case e.enqueuedCh <- id:
 	default:
 	}
-	return gid, nil
+	return id, nil
 }
 
 func mustLocalDir(t *testing.T, raw string) pathalg.LocalDir {
@@ -551,8 +545,8 @@ func TestWatchController_SettleDebounceAndGrowingFileReset(t *testing.T) {
 	if err != nil || sum5.PendingSettle != 0 || sum5.EnqueuedFiles != 1 || sum5.EnqueuedTasks != 1 {
 		t.Fatalf("scan5 (2s after growth) = (%+v, %v), want Enqueued=1", sum5, err)
 	}
-	if len(sum5.TaskGIDs) != 1 || len(sum5.Dirs[0].TaskGIDs) != 1 || !sum5.TaskGIDs[0].Equal(sum5.Dirs[0].TaskGIDs[0]) {
-		t.Fatalf("scan5 TaskGIDs = %v (dir=%v), want 1 matching GID", sum5.TaskGIDs, sum5.Dirs[0].TaskGIDs)
+	if len(sum5.TaskIDs) != 1 || len(sum5.Dirs[0].TaskIDs) != 1 || sum5.TaskIDs[0] != sum5.Dirs[0].TaskIDs[0] {
+		t.Fatalf("scan5 TaskIDs = %v (dir=%v), want 1 matching TaskID", sum5.TaskIDs, sum5.Dirs[0].TaskIDs)
 	}
 	assertFileExists(t, filepath.Join(root, "growing.torrent.added"))
 	assertFileNotExists(t, filepath.Join(root, "growing.torrent"))
@@ -680,8 +674,8 @@ func TestWatchController_RecursiveDepthCapAndDeterministicOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sum.ScannedFiles != 5 || sum.EnqueuedFiles != 5 || len(sum.TaskGIDs) != 5 || len(sum.Dirs[0].TaskGIDs) != 5 {
-		t.Fatalf("recursive depth cap scan = %+v, want 5 files & 5 TaskGIDs (depths 0..4)", sum)
+	if sum.ScannedFiles != 5 || sum.EnqueuedFiles != 5 || len(sum.TaskIDs) != 5 || len(sum.Dirs[0].TaskIDs) != 5 {
+		t.Fatalf("recursive depth cap scan = %+v, want 5 files & 5 TaskIDs (depths 0..4)", sum)
 	}
 	assertFileExists(t, filepath.Join(root, "d1/d2/d3/d4/d5/5_too_deep.torrent"))
 	recs := st.Records()
@@ -990,26 +984,25 @@ func TestWatchController_DuplicateIdempotencyCrashRecoveryAndPartialMultiURI(t *
 	writeFileAt(t, root, "dups.magnet", []byte(magContent), t0)
 
 	enq := newFakeTaskEnqueuer()
-	var zeroGID task.GID
-	enq.addTorrentFn = func(_ context.Context, _ automation.EnqueueTorrentRequest) (task.GID, error) {
-		return zeroGID, automation.ErrDuplicateTask
+	enq.addTorrentFn = func(_ context.Context, _ automation.EnqueueTorrentRequest) (task.TaskID, error) {
+		return 0, automation.ErrDuplicateTask
 	}
-	enq.addURIFn = func(_ context.Context, req automation.EnqueueURIRequest) (task.GID, error) {
+	enq.addURIFn = func(_ context.Context, req automation.EnqueueURIRequest) (task.TaskID, error) {
 		uri := req.URIs[0]
 		switch {
 		case strings.HasPrefix(uri, "magnet:"):
 			if !req.InfoHash.IsSome() {
 				t.Errorf("expected magnet InfoHash populated on EnqueueURIRequest")
 			}
-			return zeroGID, automation.ErrDuplicateTask
+			return 0, automation.ErrDuplicateTask
 		case strings.Contains(uri, "dup.bin"):
-			return zeroGID, automation.ErrDuplicateTask
+			return 0, automation.ErrDuplicateTask
 		case strings.Contains(uri, "fail.bin"):
-			return zeroGID, fmt.Errorf("remote rejected %s", uri)
+			return 0, fmt.Errorf("remote rejected %s", uri)
 		default:
 			enq.mu.Lock()
 			defer enq.mu.Unlock()
-			return enq.allocGIDLocked(), nil
+			return enq.allocTaskIDLocked(), nil
 		}
 	}
 
@@ -1030,8 +1023,8 @@ func TestWatchController_DuplicateIdempotencyCrashRecoveryAndPartialMultiURI(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sum.DuplicateFiles != 3 || sum.PartialFiles != 1 || sum.EnqueuedTasks != 1 || sum.ErrorFiles != 0 || len(sum.TaskGIDs) != 1 {
-		t.Fatalf("unexpected summary: %+v, want Duplicate=3 Partial=1 EnqueuedTasks=1 TaskGIDs=1", sum)
+	if sum.DuplicateFiles != 3 || sum.PartialFiles != 1 || sum.EnqueuedTasks != 1 || sum.ErrorFiles != 0 || len(sum.TaskIDs) != 1 {
+		t.Fatalf("unexpected summary: %+v, want Duplicate=3 Partial=1 EnqueuedTasks=1 TaskIDs=1", sum)
 	}
 	assertFileExists(t, filepath.Join(root, "crash.torrent.added"))
 	assertFileExists(t, filepath.Join(root, "dup.torrent.added"))
@@ -1046,7 +1039,7 @@ func TestWatchController_DuplicateIdempotencyCrashRecoveryAndPartialMultiURI(t *
 		}
 	}
 	if partialRec == nil || partialRec.Status != automation.WatchResultStatusPartial ||
-		partialRec.EnqueuedCount != 1 || partialRec.DuplicateCount != 1 || partialRec.ErrorCount != 1 || len(partialRec.TaskGIDs) != 1 {
+		partialRec.EnqueuedCount != 1 || partialRec.DuplicateCount != 1 || partialRec.ErrorCount != 1 || len(partialRec.TaskIDs) != 1 {
 		t.Fatalf("unexpected partial history record: %+v", partialRec)
 	}
 	if strings.Contains(partialRec.ErrorMessage, "topsecret99") {
@@ -1352,10 +1345,9 @@ func TestWatchController_NonRecursiveDisabledDirAndContextAbort(t *testing.T) {
 		writeFileAt(t, root, "cancel.torrent", blob, t0)
 
 		ctx, cancel := context.WithCancel(context.Background())
-		var zeroGID task.GID
-		enq.addTorrentFn = func(_ context.Context, _ automation.EnqueueTorrentRequest) (task.GID, error) {
+		enq.addTorrentFn = func(_ context.Context, _ automation.EnqueueTorrentRequest) (task.TaskID, error) {
 			cancel()
-			return zeroGID, context.Canceled
+			return 0, context.Canceled
 		}
 
 		ctrl, err := automation.NewWatchController(automation.WatchControllerConfig{
@@ -1380,4 +1372,52 @@ func TestWatchController_NonRecursiveDisabledDirAndContextAbort(t *testing.T) {
 			t.Fatalf("canceled enqueue must not record failed history, got %+v", st.Records())
 		}
 	})
+}
+
+func TestWatchController_InvalidZeroTaskIDFailsClosed(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	t0 := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	clk := newManualWatchClock(t0)
+	root := t.TempDir()
+	st := newFakeWatchStore()
+	enq := newFakeTaskEnqueuer()
+	blob, _ := buildValidTestTorrent(t, "bad-id.bin", []byte("zero-task-id-payload"))
+	writeFileAt(t, root, "bad.torrent", blob, t0)
+	writeFileAt(t, root, "bad.urls", []byte("https://example.com/one.bin\n"), t0)
+
+	enq.addTorrentFn = func(_ context.Context, _ automation.EnqueueTorrentRequest) (task.TaskID, error) {
+		return 0, nil
+	}
+	enq.addURIFn = func(_ context.Context, _ automation.EnqueueURIRequest) (task.TaskID, error) {
+		return 0, nil
+	}
+
+	ctrl, err := automation.NewWatchController(automation.WatchControllerConfig{
+		Enabled: true, SettleDelay: algebraic.ZeroDuration(),
+		Clock: clk, FS: newRealWatchFSAdapter(), Enqueuer: enq, Store: st,
+		Dirs: []automation.WatchDirConfig{{
+			ID: "inv", Dir: mustLocalDir(t, root), Enabled: true,
+			OnSuccess: automation.WatchOnSuccessRename, OnError: automation.WatchOnErrorRename,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ctrl.Close() }()
+
+	sum, err := ctrl.ScanNow(context.Background(), "")
+	if err != nil {
+		t.Fatalf("ScanNow: %v", err)
+	}
+	if sum.ErrorFiles != 2 || sum.EnqueuedFiles != 0 || sum.EnqueuedTasks != 0 || len(sum.TaskIDs) != 0 {
+		t.Fatalf("zero TaskID must fail closed as error, got summary=%+v", sum)
+	}
+	assertFileExists(t, filepath.Join(root, "bad.torrent.failed"))
+	assertFileExists(t, filepath.Join(root, "bad.urls.failed"))
+	for _, rec := range st.Records() {
+		if rec.Status != automation.WatchResultStatusError || len(rec.TaskIDs) != 0 {
+			t.Fatalf("unexpected history record for invalid TaskID: %+v", rec)
+		}
+	}
 }

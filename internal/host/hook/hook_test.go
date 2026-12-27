@@ -81,7 +81,7 @@ func (c *recordingClock) Sleeps() []time.Duration {
 	return slices.Clone(c.sleeps)
 }
 
-func makeTestHookEvent(t *testing.T, kind fsm.HookKind, errCode int, errMsg string) ports.HookEvent {
+func makeTestHookEvent(t *testing.T, kind fsm.HookKind, errKind task.ErrorKind, errMsg string) ports.HookEvent {
 	t.Helper()
 	flavor := osfs.HostLocalPathFlavor()
 	dirRaw := "/downloads/movies"
@@ -100,21 +100,16 @@ func makeTestHookEvent(t *testing.T, kind fsm.HookKind, errCode int, errMsg stri
 	if err != nil {
 		t.Fatalf("ParseLocalRootedDestFor(2): %v", err)
 	}
-	gid, err := task.ParseGID("0123456789abcdef")
-	if err != nil {
-		t.Fatalf("ParseGID: %v", err)
-	}
 	return ports.HookEvent{
 		Hook:      kind,
 		TaskID:    task.TaskID(987654321),
-		GID:       gid,
 		Name:      "archive.tar.gz",
 		TargetDir: dir,
 		Files: []task.TaskFile{
-			{Index: 1, RelPath: rel1, Length: 4096, CompletedLength: 4096, Selected: true},
-			{Index: 2, RelPath: rel2, Length: 512, CompletedLength: 512, Selected: true},
+			{Index: 0, RelPath: rel1, Length: 4096, CompletedLength: 4096, Selected: true},
+			{Index: 1, RelPath: rel2, Length: 512, CompletedLength: 512, Selected: true},
 		},
-		ErrorCode:    errCode,
+		ErrorKind:    errKind,
 		ErrorMessage: errMsg,
 		OccurredAt:   time.Date(2026, 12, 13, 14, 30, 0, 0, time.UTC),
 	}
@@ -127,7 +122,7 @@ func TestDispatcher_ConfigAndFailClosed(t *testing.T) {
 	if nilDisp.IsValid() {
 		t.Fatal("nil Dispatcher must be invalid")
 	}
-	ev := makeTestHookEvent(t, fsm.HookComplete, 0, "")
+	ev := makeTestHookEvent(t, fsm.HookComplete, task.ErrorNone, "")
 	if err := nilDisp.Dispatch(context.Background(), ev); !errors.Is(err, hook.ErrInvalidDispatcher) {
 		t.Fatalf("nil Dispatch = %v, want ErrInvalidDispatcher", err)
 	}
@@ -199,11 +194,18 @@ func TestDispatcher_ConfigAndFailClosed(t *testing.T) {
 	if err := d.Dispatch(context.Background(), ports.HookEvent{}); !errors.Is(err, ports.ErrInvalidArgument) {
 		t.Fatalf("Dispatch(invalid event) = %v, want ErrInvalidArgument", err)
 	}
+	if err := d.Dispatch(context.Background(), makeTestHookEvent(t, fsm.HookError, task.ErrorNone, "missing kind")); !errors.Is(err, ports.ErrInvalidArgument) {
+		t.Fatalf("Dispatch(HookError, ErrorNone) = %v, want ErrInvalidArgument", err)
+	}
+	if err := d.Dispatch(context.Background(), makeTestHookEvent(t, fsm.HookComplete, task.ErrorTimeout, "spurious kind")); !errors.Is(err, ports.ErrInvalidArgument) {
+		t.Fatalf("Dispatch(HookComplete, ErrorTimeout) = %v, want ErrInvalidArgument", err)
+	}
 }
 
 func TestDispatcher_ShellHook_ArgsEnvAndRedaction(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
+	t.Setenv("KAKERA_SECRET", "top-secret-api-token-abc")
 	t.Setenv("KAKERA_RPC_SECRET", "top-secret-rpc-token-xyz")
 	t.Setenv("HTTP_PROXY", "http://alice:proxy-pass-999@127.0.0.1:8080")
 
@@ -223,7 +225,7 @@ func TestDispatcher_ShellHook_ArgsEnvAndRedaction(t *testing.T) {
 	}
 	defer func() { _ = d.Close() }()
 
-	ev := makeTestHookEvent(t, fsm.HookError, 24, "fetch https://bob:mysecretpass@cdn.example.com/file?passkey=ptpass123 failed")
+	ev := makeTestHookEvent(t, fsm.HookError, task.ErrorNotFound, "fetch https://bob:mysecretpass@cdn.example.com/file?passkey=ptpass123 failed")
 	ev.Name = "download https://user:namepass@host.test/a?token=nametok"
 
 	if err := d.Dispatch(context.Background(), ev); err != nil {
@@ -239,8 +241,8 @@ func TestDispatcher_ShellHook_ArgsEnvAndRedaction(t *testing.T) {
 	}
 	got := parseKeyValueLines(string(rawOut))
 
-	if got["ARG1"] != ev.GID.String() {
-		t.Fatalf("ARG1 = %q, want %q", got["ARG1"], ev.GID.String())
+	if got["ARG1"] != ev.TaskID.String() {
+		t.Fatalf("ARG1 = %q, want %q", got["ARG1"], ev.TaskID.String())
 	}
 	if got["ARG2"] != "2" {
 		t.Fatalf("ARG2 = %q, want 2", got["ARG2"])
@@ -252,8 +254,8 @@ func TestDispatcher_ShellHook_ArgsEnvAndRedaction(t *testing.T) {
 	if got["KAKERA_HOOK"] != "on-download-error" {
 		t.Fatalf("KAKERA_HOOK = %q, want on-download-error", got["KAKERA_HOOK"])
 	}
-	if got["KAKERA_GID"] != ev.GID.String() {
-		t.Fatalf("KAKERA_GID = %q, want %q", got["KAKERA_GID"], ev.GID.String())
+	if got["KAKERA_TASK_ID"] != ev.TaskID.String() {
+		t.Fatalf("KAKERA_TASK_ID = %q, want %q", got["KAKERA_TASK_ID"], ev.TaskID.String())
 	}
 	if got["KAKERA_TARGET_DIR"] != ev.TargetDir.Raw() {
 		t.Fatalf("KAKERA_TARGET_DIR = %q, want %q", got["KAKERA_TARGET_DIR"], ev.TargetDir.Raw())
@@ -264,12 +266,15 @@ func TestDispatcher_ShellHook_ArgsEnvAndRedaction(t *testing.T) {
 	if got["KAKERA_FIRST_FILE"] != wantFirstFile {
 		t.Fatalf("KAKERA_FIRST_FILE = %q, want %q", got["KAKERA_FIRST_FILE"], wantFirstFile)
 	}
-	if got["KAKERA_ERROR_CODE"] != "24" {
-		t.Fatalf("KAKERA_ERROR_CODE = %q, want 24", got["KAKERA_ERROR_CODE"])
+	if got["KAKERA_ERROR_KIND"] != "not_found" {
+		t.Fatalf("KAKERA_ERROR_KIND = %q, want not_found", got["KAKERA_ERROR_KIND"])
+	}
+	if got["HAS_KAKERA_GID"] != "0" || got["HAS_KAKERA_ERROR_CODE"] != "0" {
+		t.Fatalf("legacy env vars must be absent: HAS_KAKERA_GID=%q HAS_KAKERA_ERROR_CODE=%q", got["HAS_KAKERA_GID"], got["HAS_KAKERA_ERROR_CODE"])
 	}
 
 	outStr := string(rawOut)
-	for _, secretStr := range []string{"top-secret-rpc-token-xyz", "proxy-pass-999", "mysecretpass", "ptpass123", "namepass", "nametok"} {
+	for _, secretStr := range []string{"top-secret-api-token-abc", "top-secret-rpc-token-xyz", "proxy-pass-999", "mysecretpass", "ptpass123", "namepass", "nametok"} {
 		if strings.Contains(outStr, secretStr) {
 			t.Fatalf("shell hook environment/output leaked secret %q:\n%s", secretStr, outStr)
 		}
@@ -277,8 +282,8 @@ func TestDispatcher_ShellHook_ArgsEnvAndRedaction(t *testing.T) {
 	if !strings.Contains(got["KAKERA_ERROR_MESSAGE"], "[REDACTED]") {
 		t.Fatalf("KAKERA_ERROR_MESSAGE = %q, expected [REDACTED]", got["KAKERA_ERROR_MESSAGE"])
 	}
-	if got["LEAK_RPC_SECRET"] != "" || got["LEAK_HTTP_PROXY"] != "" {
-		t.Fatalf("parent secret env vars leaked: rpc=%q proxy=%q", got["LEAK_RPC_SECRET"], got["LEAK_HTTP_PROXY"])
+	if got["LEAK_SECRET"] != "" || got["LEAK_RPC_SECRET"] != "" || got["LEAK_HTTP_PROXY"] != "" {
+		t.Fatalf("parent secret env vars leaked: secret=%q rpc=%q proxy=%q", got["LEAK_SECRET"], got["LEAK_RPC_SECRET"], got["LEAK_HTTP_PROXY"])
 	}
 }
 
@@ -301,7 +306,7 @@ func TestDispatcher_ShellHook_SelectedFilesFilteringAndFallback(t *testing.T) {
 	}
 	defer func() { _ = d.Close() }()
 
-	ev := makeTestHookEvent(t, fsm.HookBtComplete, 0, "")
+	ev := makeTestHookEvent(t, fsm.HookBtComplete, task.ErrorNone, "")
 	ev.Files[0].Selected = false
 	ev.Files[1].Selected = true
 
@@ -325,7 +330,7 @@ func TestDispatcher_ShellHook_SelectedFilesFilteringAndFallback(t *testing.T) {
 		t.Fatalf("selected first file = (ARG3=%q, ENV=%q), want %q", got["ARG3"], got["KAKERA_FIRST_FILE"], wantSelected)
 	}
 
-	evNone := makeTestHookEvent(t, fsm.HookBtComplete, 0, "")
+	evNone := makeTestHookEvent(t, fsm.HookBtComplete, task.ErrorNone, "")
 	evNone.Files[0].Selected = false
 	evNone.Files[1].Selected = false
 
@@ -373,7 +378,7 @@ func TestDispatcher_ShellHook_TimeoutAndErrorLog(t *testing.T) {
 	defer func() { _ = d.Close() }()
 
 	start := time.Now()
-	if err := d.Dispatch(context.Background(), makeTestHookEvent(t, fsm.HookStart, 0, "")); err != nil {
+	if err := d.Dispatch(context.Background(), makeTestHookEvent(t, fsm.HookStart, task.ErrorNone, "")); err != nil {
 		t.Fatalf("Dispatch: %v", err)
 	}
 	if err := d.Flush(context.Background()); err != nil {
@@ -438,14 +443,14 @@ func TestDispatcher_Webhook_DeliveryHMACAndEventFilter(t *testing.T) {
 		t.Fatalf("NewDispatcher: %v", err)
 	}
 
-	if err := d.Dispatch(context.Background(), makeTestHookEvent(t, fsm.HookStart, 0, "")); err != nil {
+	if err := d.Dispatch(context.Background(), makeTestHookEvent(t, fsm.HookStart, task.ErrorNone, "")); err != nil {
 		t.Fatalf("Dispatch(HookStart): %v", err)
 	}
-	completeEv := makeTestHookEvent(t, fsm.HookComplete, 0, "done https://u:pass999@tracker.test/announce?passkey=pk777")
+	completeEv := makeTestHookEvent(t, fsm.HookComplete, task.ErrorNone, "done https://u:pass999@tracker.test/announce?passkey=pk777")
 	if err := d.Dispatch(context.Background(), completeEv); err != nil {
 		t.Fatalf("Dispatch(HookComplete): %v", err)
 	}
-	btEv := makeTestHookEvent(t, fsm.HookBtComplete, 0, "")
+	btEv := makeTestHookEvent(t, fsm.HookBtComplete, task.ErrorNone, "")
 	if err := d.Dispatch(context.Background(), btEv); err != nil {
 		t.Fatalf("Dispatch(HookBtComplete): %v", err)
 	}
@@ -510,21 +515,32 @@ func verifyDeliveredWebhookReq(t *testing.T, req capturedWebhookReq, rawKey stri
 	}
 
 	var decoded struct {
-		Hook         string `json:"hook"`
-		GID          string `json:"gid"`
-		TaskID       int64  `json:"task_id"`
-		Name         string `json:"name"`
-		TargetDir    string `json:"target_dir"`
-		Files        []any  `json:"files"`
-		ErrorCode    int    `json:"error_code"`
+		Hook      string   `json:"hook"`
+		TaskID    string   `json:"task_id"`
+		Name      string   `json:"name"`
+		Category  string   `json:"category,omitempty"`
+		Tags      []string `json:"tags"`
+		TargetDir string   `json:"target_dir"`
+		Files     []struct {
+			Index           int    `json:"index"`
+			Path            string `json:"path"`
+			RelPath         string `json:"rel_path"`
+			Length          int64  `json:"length"`
+			CompletedLength int64  `json:"completed_length"`
+			Selected        bool   `json:"selected"`
+		} `json:"files"`
+		ErrorKind    string `json:"error_kind"`
 		ErrorMessage string `json:"error_message"`
 		OccurredAt   string `json:"occurred_at"`
 	}
-	if err := jsonv2.Unmarshal(req.body, &decoded); err != nil {
+	if err := jsonv2.Unmarshal(req.body, &decoded, jsonv2.RejectUnknownMembers(true)); err != nil {
 		t.Fatalf("unmarshal webhook JSON: %v", err)
 	}
-	if decoded.GID != expected.GID.String() || decoded.TaskID != int64(expected.TaskID) || len(decoded.Files) != 2 {
+	if decoded.TaskID != expected.TaskID.String() || decoded.ErrorKind != expected.ErrorKind.String() || len(decoded.Files) != 2 {
 		t.Fatalf("unexpected decoded webhook payload: %+v", decoded)
+	}
+	if decoded.Files[0].Index != 0 || decoded.Files[1].Index != 1 {
+		t.Fatalf("webhook file indexes = [%d, %d], want [0, 1]", decoded.Files[0].Index, decoded.Files[1].Index)
 	}
 	if decoded.OccurredAt == "" {
 		t.Fatal("webhook payload missing occurred_at")
@@ -569,7 +585,7 @@ func TestDispatcher_QueueBackpressureContextCancel(t *testing.T) {
 	}
 	defer func() { _ = d.Close() }()
 
-	ev := makeTestHookEvent(t, fsm.HookComplete, 0, "")
+	ev := makeTestHookEvent(t, fsm.HookComplete, task.ErrorNone, "")
 	if err := d.Dispatch(context.Background(), ev); err != nil {
 		t.Fatalf("Dispatch(1): %v", err)
 	}
@@ -629,7 +645,7 @@ func TestDispatcher_Webhook_RetryBackoffAndNonRetryable4xx(t *testing.T) {
 	}
 	defer func() { _ = d.Close() }()
 
-	if err := d.Dispatch(context.Background(), makeTestHookEvent(t, fsm.HookComplete, 0, "")); err != nil {
+	if err := d.Dispatch(context.Background(), makeTestHookEvent(t, fsm.HookComplete, task.ErrorNone, "")); err != nil {
 		t.Fatalf("Dispatch: %v", err)
 	}
 	if err := d.Flush(context.Background()); err != nil {
@@ -671,7 +687,7 @@ func TestDispatcher_Webhook_RetryBackoffAndNonRetryable4xx(t *testing.T) {
 	}
 	defer func() { _ = d2.Close() }()
 
-	if err := d2.Dispatch(context.Background(), makeTestHookEvent(t, fsm.HookPause, 0, "")); err != nil {
+	if err := d2.Dispatch(context.Background(), makeTestHookEvent(t, fsm.HookPause, task.ErrorNone, "")); err != nil {
 		t.Fatalf("Dispatch(400): %v", err)
 	}
 	if err := d2.Flush(context.Background()); err != nil {
@@ -720,7 +736,7 @@ func TestDispatcher_Webhook_ZeroMaxRetriesDisablesRetriesAndNoneDefaults(t *test
 	}
 	defer func() { _ = dZero.Close() }()
 
-	if err := dZero.Dispatch(context.Background(), makeTestHookEvent(t, fsm.HookComplete, 0, "")); err != nil {
+	if err := dZero.Dispatch(context.Background(), makeTestHookEvent(t, fsm.HookComplete, task.ErrorNone, "")); err != nil {
 		t.Fatalf("Dispatch(Some(0)): %v", err)
 	}
 	if err := dZero.Flush(context.Background()); err != nil {
@@ -757,7 +773,7 @@ func TestDispatcher_Webhook_ZeroMaxRetriesDisablesRetriesAndNoneDefaults(t *test
 	}
 	defer func() { _ = dDefault.Close() }()
 
-	if err := dDefault.Dispatch(context.Background(), makeTestHookEvent(t, fsm.HookComplete, 0, "")); err != nil {
+	if err := dDefault.Dispatch(context.Background(), makeTestHookEvent(t, fsm.HookComplete, task.ErrorNone, "")); err != nil {
 		t.Fatalf("Dispatch(None): %v", err)
 	}
 	if err := dDefault.Flush(context.Background()); err != nil {
@@ -804,7 +820,7 @@ func TestDispatcher_FlushBarrierAndClose(t *testing.T) {
 		t.Fatalf("NewDispatcher: %v", err)
 	}
 
-	if err := d.Dispatch(context.Background(), makeTestHookEvent(t, fsm.HookComplete, 0, "")); err != nil {
+	if err := d.Dispatch(context.Background(), makeTestHookEvent(t, fsm.HookComplete, task.ErrorNone, "")); err != nil {
 		t.Fatalf("Dispatch: %v", err)
 	}
 	<-started
@@ -852,7 +868,7 @@ func TestDispatcher_FlushBarrierAndClose(t *testing.T) {
 	if d.IsValid() {
 		t.Fatal("Dispatcher must be invalid after Close")
 	}
-	if err := d.Dispatch(context.Background(), makeTestHookEvent(t, fsm.HookStop, 0, "")); !errors.Is(err, hook.ErrDispatcherClosed) {
+	if err := d.Dispatch(context.Background(), makeTestHookEvent(t, fsm.HookStop, task.ErrorNone, "")); !errors.Is(err, hook.ErrDispatcherClosed) {
 		t.Fatalf("Dispatch after Close = %v, want ErrDispatcherClosed", err)
 	}
 	if err := d.Flush(context.Background()); !errors.Is(err, hook.ErrDispatcherClosed) {
@@ -871,15 +887,18 @@ func writeShellCaptureScript(t *testing.T, dir, outFile string) string {
 			`  echo ARG2=%~2`,
 			`  echo ARG3=%~3`,
 			`  echo KAKERA_HOOK=%KAKERA_HOOK%`,
-			`  echo KAKERA_GID=%KAKERA_GID%`,
+			`  echo KAKERA_TASK_ID=%KAKERA_TASK_ID%`,
 			`  echo KAKERA_TASK_NAME=%KAKERA_TASK_NAME%`,
 			`  echo KAKERA_CATEGORY=%KAKERA_CATEGORY%`,
 			`  echo KAKERA_TAGS=%KAKERA_TAGS%`,
 			`  echo KAKERA_TARGET_DIR=%KAKERA_TARGET_DIR%`,
 			`  echo KAKERA_FILE_COUNT=%KAKERA_FILE_COUNT%`,
 			`  echo KAKERA_FIRST_FILE=%KAKERA_FIRST_FILE%`,
-			`  echo KAKERA_ERROR_CODE=%KAKERA_ERROR_CODE%`,
+			`  echo KAKERA_ERROR_KIND=%KAKERA_ERROR_KIND%`,
 			`  echo KAKERA_ERROR_MESSAGE=%KAKERA_ERROR_MESSAGE%`,
+			`  if defined KAKERA_GID (echo HAS_KAKERA_GID=1) else (echo HAS_KAKERA_GID=0)`,
+			`  if defined KAKERA_ERROR_CODE (echo HAS_KAKERA_ERROR_CODE=1) else (echo HAS_KAKERA_ERROR_CODE=0)`,
+			`  echo LEAK_SECRET=%KAKERA_SECRET%`,
 			`  echo LEAK_RPC_SECRET=%KAKERA_RPC_SECRET%`,
 			`  echo LEAK_HTTP_PROXY=%HTTP_PROXY%`,
 			`)`,
@@ -897,15 +916,18 @@ func writeShellCaptureScript(t *testing.T, dir, outFile string) string {
 		`printf 'ARG2=%s\n' "$2"`,
 		`printf 'ARG3=%s\n' "$3"`,
 		`printf 'KAKERA_HOOK=%s\n' "$KAKERA_HOOK"`,
-		`printf 'KAKERA_GID=%s\n' "$KAKERA_GID"`,
+		`printf 'KAKERA_TASK_ID=%s\n' "$KAKERA_TASK_ID"`,
 		`printf 'KAKERA_TASK_NAME=%s\n' "$KAKERA_TASK_NAME"`,
 		`printf 'KAKERA_CATEGORY=%s\n' "$KAKERA_CATEGORY"`,
 		`printf 'KAKERA_TAGS=%s\n' "$KAKERA_TAGS"`,
 		`printf 'KAKERA_TARGET_DIR=%s\n' "$KAKERA_TARGET_DIR"`,
 		`printf 'KAKERA_FILE_COUNT=%s\n' "$KAKERA_FILE_COUNT"`,
 		`printf 'KAKERA_FIRST_FILE=%s\n' "$KAKERA_FIRST_FILE"`,
-		`printf 'KAKERA_ERROR_CODE=%s\n' "$KAKERA_ERROR_CODE"`,
+		`printf 'KAKERA_ERROR_KIND=%s\n' "$KAKERA_ERROR_KIND"`,
 		`printf 'KAKERA_ERROR_MESSAGE=%s\n' "$KAKERA_ERROR_MESSAGE"`,
+		`if [ "${KAKERA_GID+set}" = "set" ]; then printf 'HAS_KAKERA_GID=1\n'; else printf 'HAS_KAKERA_GID=0\n'; fi`,
+		`if [ "${KAKERA_ERROR_CODE+set}" = "set" ]; then printf 'HAS_KAKERA_ERROR_CODE=1\n'; else printf 'HAS_KAKERA_ERROR_CODE=0\n'; fi`,
+		`printf 'LEAK_SECRET=%s\n' "$KAKERA_SECRET"`,
 		`printf 'LEAK_RPC_SECRET=%s\n' "$KAKERA_RPC_SECRET"`,
 		`printf 'LEAK_HTTP_PROXY=%s\n' "$HTTP_PROXY"`,
 	}, "\n") + "\n"
@@ -1102,7 +1124,7 @@ func TestDispatcher_UpdateTargets_SwitchTargetsTimeoutAndSecret(t *testing.T) {
 	if d.WebhookSecretsClearedForTest() {
 		t.Fatal("expected active webhook secret to be valid before Close")
 	}
-	mustDispatchAndFlush(t, d, "v1", makeTestHookEvent(t, fsm.HookComplete, 0, ""))
+	mustDispatchAndFlush(t, d, "v1", makeTestHookEvent(t, fsm.HookComplete, task.ErrorNone, ""))
 	if _, err := os.Stat(outA); err != nil {
 		t.Fatalf("expected scriptA output: %v", err)
 	}
@@ -1122,8 +1144,8 @@ func TestDispatcher_UpdateTargets_SwitchTargetsTimeoutAndSecret(t *testing.T) {
 		t.Fatalf("UpdateTargets(v2): %v", err)
 	}
 	mustDispatchAndFlush(t, d, "v2",
-		makeTestHookEvent(t, fsm.HookComplete, 0, ""),
-		makeTestHookEvent(t, fsm.HookError, 1, "boom"),
+		makeTestHookEvent(t, fsm.HookComplete, task.ErrorNone, ""),
+		makeTestHookEvent(t, fsm.HookError, task.ErrorUnknown, "boom"),
 	)
 	if _, err := os.Stat(outB); err != nil {
 		t.Fatalf("expected scriptB output: %v", err)
@@ -1140,7 +1162,7 @@ func TestDispatcher_UpdateTargets_SwitchTargetsTimeoutAndSecret(t *testing.T) {
 		t.Fatal("expected WebhookSecretsClearedForTest() == true for unsigned webhook")
 	}
 	start := time.Now()
-	mustDispatchAndFlush(t, d, "unsigned", makeTestHookEvent(t, fsm.HookStart, 0, ""))
+	mustDispatchAndFlush(t, d, "unsigned", makeTestHookEvent(t, fsm.HookStart, task.ErrorNone, ""))
 	if elapsed := time.Since(start); elapsed > 3*time.Second {
 		t.Fatalf("updated shell timeout took too long: %s", elapsed)
 	}
@@ -1224,7 +1246,7 @@ func TestDispatcher_UpdateTargets_FailClosedAndZeroSideEffects(t *testing.T) {
 		}
 	}
 
-	if err := d.Dispatch(context.Background(), makeTestHookEvent(t, fsm.HookComplete, 0, "")); err != nil {
+	if err := d.Dispatch(context.Background(), makeTestHookEvent(t, fsm.HookComplete, task.ErrorNone, "")); err != nil {
 		t.Fatalf("Dispatch after invalid updates: %v", err)
 	}
 	if err := d.Flush(context.Background()); err != nil {
@@ -1286,7 +1308,7 @@ func TestDispatcher_UpdateTargets_CallerAliasing(t *testing.T) {
 
 	ctx := context.Background()
 	for _, kind := range []fsm.HookKind{fsm.HookComplete, fsm.HookStart, fsm.HookStop} {
-		if err := d.Dispatch(ctx, makeTestHookEvent(t, kind, 0, "")); err != nil {
+		if err := d.Dispatch(ctx, makeTestHookEvent(t, kind, task.ErrorNone, "")); err != nil {
 			t.Fatalf("Dispatch(%s): %v", kind, err)
 		}
 	}
@@ -1347,14 +1369,14 @@ func TestDispatcher_UpdateTargets_QueuedAndRetryRetainsSnapshot(t *testing.T) {
 	defer func() { _ = d.Close() }()
 
 	ctx := context.Background()
-	ev1 := makeTestHookEvent(t, fsm.HookComplete, 0, "")
+	ev1 := makeTestHookEvent(t, fsm.HookComplete, task.ErrorNone, "")
 	ev1.Name = "ev1"
 	if err := d.Dispatch(ctx, ev1); err != nil {
 		t.Fatalf("Dispatch(ev1): %v", err)
 	}
 	<-clk.entered
 
-	ev2 := makeTestHookEvent(t, fsm.HookComplete, 0, "")
+	ev2 := makeTestHookEvent(t, fsm.HookComplete, task.ErrorNone, "")
 	ev2.Name = "ev2"
 	if err := d.Dispatch(ctx, ev2); err != nil {
 		t.Fatalf("Dispatch(ev2): %v", err)
@@ -1366,7 +1388,7 @@ func TestDispatcher_UpdateTargets_QueuedAndRetryRetainsSnapshot(t *testing.T) {
 		t.Fatalf("UpdateTargets(v2): %v", err)
 	}
 
-	ev3 := makeTestHookEvent(t, fsm.HookComplete, 0, "")
+	ev3 := makeTestHookEvent(t, fsm.HookComplete, task.ErrorNone, "")
 	ev3.Name = "ev3"
 	if err := d.Dispatch(ctx, ev3); err != nil {
 		t.Fatalf("Dispatch(ev3): %v", err)
@@ -1438,14 +1460,14 @@ func TestDispatcher_UpdateTargets_ClearToNilPreservesQueued(t *testing.T) {
 	defer func() { _ = d.Close() }()
 
 	ctx := context.Background()
-	ev1 := makeTestHookEvent(t, fsm.HookComplete, 0, "")
+	ev1 := makeTestHookEvent(t, fsm.HookComplete, task.ErrorNone, "")
 	ev1.Name = "ev1"
 	if err := d.Dispatch(ctx, ev1); err != nil {
 		t.Fatalf("Dispatch(ev1): %v", err)
 	}
 	<-started
 
-	ev2 := makeTestHookEvent(t, fsm.HookComplete, 0, "")
+	ev2 := makeTestHookEvent(t, fsm.HookComplete, task.ErrorNone, "")
 	ev2.Name = "ev2"
 	if err := d.Dispatch(ctx, ev2); err != nil {
 		t.Fatalf("Dispatch(ev2): %v", err)
@@ -1458,7 +1480,7 @@ func TestDispatcher_UpdateTargets_ClearToNilPreservesQueued(t *testing.T) {
 		t.Fatal("expected WebhookSecretsClearedForTest() == true after clearing targets")
 	}
 
-	ev3 := makeTestHookEvent(t, fsm.HookComplete, 0, "")
+	ev3 := makeTestHookEvent(t, fsm.HookComplete, task.ErrorNone, "")
 	ev3.Name = "ev3"
 	if err := d.Dispatch(ctx, ev3); err != nil {
 		t.Fatalf("Dispatch(ev3): %v", err)
@@ -1583,7 +1605,7 @@ func TestDispatcher_UpdateTargets_ConcurrentDispatchFlushClose(t *testing.T) {
 
 	targetA := hook.WebhookTarget{URL: srv.URL + "/a", Secret: secret.New("key-a"), RetryPolicy: hook.NoRetries()}
 	targetB := hook.WebhookTarget{URL: srv.URL + "/b", Secret: secret.None(), RetryPolicy: hook.NoRetries()}
-	ev := makeTestHookEvent(t, fsm.HookComplete, 0, "")
+	ev := makeTestHookEvent(t, fsm.HookComplete, task.ErrorNone, "")
 
 	d, err := hook.NewDispatcher(hook.Config{
 		Clock:      newRecordingClock(),
@@ -1648,10 +1670,10 @@ func assertShellHookTaxonomyEnv(t *testing.T) {
 	}
 	defer func() { _ = d.Close() }()
 
-	evWith := makeTestHookEvent(t, fsm.HookComplete, 0, "")
+	evWith := makeTestHookEvent(t, fsm.HookComplete, task.ErrorNone, "")
 	evWith.Category = algebraic.Some(cat)
 	evWith.Tags = []task.TagName{t4k, tHDR}
-	evEmpty := makeTestHookEvent(t, fsm.HookStart, 0, "")
+	evEmpty := makeTestHookEvent(t, fsm.HookStart, task.ErrorNone, "")
 
 	if err := d.Dispatch(context.Background(), evWith); err != nil {
 		t.Fatal(err)
@@ -1717,10 +1739,10 @@ func assertWebhookHookTaxonomyJSON(t *testing.T) {
 	t4k, _ := task.ParseTagName("4k")
 	tHDR, _ := task.ParseTagName("hdr")
 
-	evWith := makeTestHookEvent(t, fsm.HookComplete, 0, "")
+	evWith := makeTestHookEvent(t, fsm.HookComplete, task.ErrorNone, "")
 	evWith.Category = algebraic.Some(cat)
 	evWith.Tags = []task.TagName{t4k, tHDR}
-	evEmpty := makeTestHookEvent(t, fsm.HookStart, 0, "")
+	evEmpty := makeTestHookEvent(t, fsm.HookStart, task.ErrorNone, "")
 
 	if err := d.Dispatch(context.Background(), evWith); err != nil {
 		t.Fatal(err)
@@ -1753,5 +1775,90 @@ func assertWebhookHookTaxonomyJSON(t *testing.T) {
 	emptyTags, ok := empty["tags"].([]any)
 	if !ok || len(emptyTags) != 0 {
 		t.Fatalf("empty webhook tags = %#v, want non-nil empty []", empty["tags"])
+	}
+}
+
+func TestDispatcher_Webhook_LargeTaskIDPrecisionAndErrorKindContract(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	var (
+		mu   sync.Mutex
+		body []byte
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		body = b
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	d, err := hook.NewDispatcher(hook.Config{
+		Clock:      newRecordingClock(),
+		HTTPClient: srv.Client(),
+		Webhooks:   []hook.WebhookTarget{{URL: srv.URL, RetryPolicy: hook.NoRetries()}},
+		Workers:    1,
+	})
+	if err != nil {
+		t.Fatalf("NewDispatcher: %v", err)
+	}
+	defer func() { _ = d.Close() }()
+
+	ev := makeTestHookEvent(t, fsm.HookError, task.ErrorTimeout, "dial timed out")
+	ev.TaskID = task.TaskID((1 << 55) + 0x1234)
+
+	if err := d.Dispatch(context.Background(), ev); err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+	if err := d.Flush(context.Background()); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+
+	mu.Lock()
+	raw := slices.Clone(body)
+	mu.Unlock()
+
+	var rawMap map[string]any
+	if err := jsonv2.Unmarshal(raw, &rawMap); err != nil {
+		t.Fatalf("unmarshal raw webhook map: %v", err)
+	}
+	if _, hasGID := rawMap["gid"]; hasGID {
+		t.Fatalf("webhook payload must not contain legacy gid key: %s", string(raw))
+	}
+	if _, hasCode := rawMap["error_code"]; hasCode {
+		t.Fatalf("webhook payload must not contain legacy error_code key: %s", string(raw))
+	}
+
+	var decoded struct {
+		Hook      string   `json:"hook"`
+		TaskID    string   `json:"task_id"`
+		Name      string   `json:"name"`
+		Category  string   `json:"category,omitempty"`
+		Tags      []string `json:"tags"`
+		TargetDir string   `json:"target_dir"`
+		Files     []struct {
+			Index           int    `json:"index"`
+			Path            string `json:"path"`
+			RelPath         string `json:"rel_path"`
+			Length          int64  `json:"length"`
+			CompletedLength int64  `json:"completed_length"`
+			Selected        bool   `json:"selected"`
+		} `json:"files"`
+		ErrorKind    string `json:"error_kind"`
+		ErrorMessage string `json:"error_message"`
+		OccurredAt   string `json:"occurred_at"`
+	}
+	if err := jsonv2.Unmarshal(raw, &decoded, jsonv2.RejectUnknownMembers(true)); err != nil {
+		t.Fatalf("strict unmarshal webhook JSON: %v (raw=%s)", err, string(raw))
+	}
+	if decoded.TaskID != "0080000000001234" {
+		t.Fatalf("webhook task_id = %q, want %q", decoded.TaskID, "0080000000001234")
+	}
+	if decoded.ErrorKind != "timeout" {
+		t.Fatalf("webhook error_kind = %q, want %q", decoded.ErrorKind, "timeout")
+	}
+	if len(decoded.Files) != 2 || decoded.Files[0].Index != 0 || decoded.Files[1].Index != 1 {
+		t.Fatalf("webhook files = %+v, want 0-based indexes [0, 1]", decoded.Files)
 	}
 }

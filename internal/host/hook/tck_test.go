@@ -21,14 +21,26 @@ import (
 	"github.com/wentf9/kakera/internal/host/sys"
 )
 
+type tckWebhookFilePayload struct {
+	Index           int    `json:"index"`
+	Path            string `json:"path"`
+	RelPath         string `json:"rel_path"`
+	Length          int64  `json:"length"`
+	CompletedLength int64  `json:"completed_length"`
+	Selected        bool   `json:"selected"`
+}
+
 type tckWebhookPayload struct {
-	Hook         string    `json:"hook"`
-	GID          string    `json:"gid"`
-	TaskID       int64     `json:"task_id"`
-	Name         string    `json:"name"`
-	ErrorCode    int       `json:"error_code"`
-	ErrorMessage string    `json:"error_message"`
-	OccurredAt   time.Time `json:"occurred_at"`
+	Hook         string                  `json:"hook"`
+	TaskID       string                  `json:"task_id"`
+	Name         string                  `json:"name"`
+	Category     string                  `json:"category,omitempty"`
+	Tags         []string                `json:"tags"`
+	TargetDir    string                  `json:"target_dir"`
+	Files        []tckWebhookFilePayload `json:"files"`
+	ErrorKind    string                  `json:"error_kind"`
+	ErrorMessage string                  `json:"error_message"`
+	OccurredAt   time.Time               `json:"occurred_at"`
 }
 
 func TestHookDispatcher_TCK(t *testing.T) {
@@ -68,17 +80,25 @@ func newHostHookDispatcherTCKCase(t *testing.T) tck.HookDispatcherCase {
 			return
 		}
 		var payload tckWebhookPayload
-		if err := jsonv2.Unmarshal(body, &payload); err != nil {
+		if err := jsonv2.Unmarshal(body, &payload, jsonv2.RejectUnknownMembers(true)); err != nil {
 			mu.Lock()
 			reqErrs = append(reqErrs, fmt.Errorf("decode webhook payload: %w", err))
 			mu.Unlock()
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		gid, gidErr := task.ParseGID(payload.GID)
-		if gidErr != nil {
+		taskID, idErr := task.ParseTaskID(payload.TaskID)
+		if idErr != nil {
 			mu.Lock()
-			reqErrs = append(reqErrs, fmt.Errorf("parse webhook gid %q: %w", payload.GID, gidErr))
+			reqErrs = append(reqErrs, fmt.Errorf("parse webhook task_id %q: %w", payload.TaskID, idErr))
+			mu.Unlock()
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		errKind, errKindErr := task.ParseErrorKind(payload.ErrorKind)
+		if errKindErr != nil {
+			mu.Lock()
+			reqErrs = append(reqErrs, fmt.Errorf("parse webhook error_kind %q: %w", payload.ErrorKind, errKindErr))
 			mu.Unlock()
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -93,10 +113,9 @@ func newHostHookDispatcherTCKCase(t *testing.T) tck.HookDispatcherCase {
 		}
 		ev := ports.HookEvent{
 			Hook:         hookKind,
-			TaskID:       task.TaskID(payload.TaskID),
-			GID:          gid,
+			TaskID:       taskID,
 			Name:         payload.Name,
-			ErrorCode:    payload.ErrorCode,
+			ErrorKind:    errKind,
 			ErrorMessage: payload.ErrorMessage,
 			OccurredAt:   payload.OccurredAt,
 		}

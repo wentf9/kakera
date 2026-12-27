@@ -15,7 +15,7 @@ import (
 
 type rssEnqueueResult struct {
 	status       RSSItemStatus
-	taskGID      task.GID
+	taskID       task.TaskID
 	infoHash     string
 	errorMessage string
 }
@@ -135,7 +135,7 @@ func (c *RSSController) seedFeedItems(
 	seenRecords := make([]RSSSeenItemRecord, 0, len(fetched.items))
 	for _, item := range fetched.items {
 		ep := ParseEpisode(item.Title)
-		seenRecords = append(seenRecords, buildRSSSeenItemRecord(feed.ID, item, ep.PrimaryKey(), RSSItemStatusSeeded, "", "", "", now))
+		seenRecords = append(seenRecords, buildRSSSeenItemRecord(feed.ID, item, ep.PrimaryKey(), RSSItemStatusSeeded, "", 0, "", now))
 	}
 	if len(seenRecords) > 0 {
 		if _, err := c.store.InsertRSSSeenItems(ctx, seenRecords); err != nil {
@@ -270,7 +270,7 @@ func (c *RSSController) recordUnmatchedItem(
 		summary.ItemsFiltered++
 		c.itemsFilteredTotal.Add(1)
 	}
-	*seenBatch = append(*seenBatch, buildRSSSeenItemRecord(feedID, item, dec.Episode.PrimaryKey(), status, ruleID, "", "", now))
+	*seenBatch = append(*seenBatch, buildRSSSeenItemRecord(feedID, item, dec.Episode.PrimaryKey(), status, ruleID, 0, "", now))
 }
 
 func (c *RSSController) enqueueMatchedItem(
@@ -342,14 +342,14 @@ func (c *RSSController) enqueueRSSTorrent(
 		ensureRes.infoHash = ihStr
 		return ensureRes, nil
 	}
-	gid, err := c.enqueuer.AddTorrent(ctx, EnqueueTorrentRequest{
+	taskID, err := c.enqueuer.AddTorrent(ctx, EnqueueTorrentRequest{
 		MetaBlob: blob,
 		Category: catOpt,
 		Tags:     tags,
 		SaveDir:  rule.SaveDir,
 		Paused:   rule.Paused,
 	})
-	return classifyRSSEnqueueCall(ctx, gid, ihStr, err)
+	return classifyRSSEnqueueCall(ctx, taskID, ihStr, err)
 }
 
 func (c *RSSController) enqueueRSSURI(
@@ -377,8 +377,8 @@ func (c *RSSController) enqueueRSSURI(
 	if ih.IsValid() {
 		req.InfoHash = algebraic.Some(ih)
 	}
-	gid, err := c.enqueuer.AddURI(ctx, req)
-	return classifyRSSEnqueueCall(ctx, gid, ih.String(), err)
+	taskID, err := c.enqueuer.AddURI(ctx, req)
+	return classifyRSSEnqueueCall(ctx, taskID, ih.String(), err)
 }
 
 func (c *RSSController) maybeEnsureRSSCategory(
@@ -399,9 +399,12 @@ func (c *RSSController) maybeEnsureRSSCategory(
 	return rssEnqueueResult{}, false, nil
 }
 
-func classifyRSSEnqueueCall(ctx context.Context, gid task.GID, ihStr string, err error) (rssEnqueueResult, error) {
+func classifyRSSEnqueueCall(ctx context.Context, taskID task.TaskID, ihStr string, err error) (rssEnqueueResult, error) {
 	if err == nil {
-		return rssEnqueueResult{status: RSSItemStatusEnqueued, taskGID: gid, infoHash: ihStr}, nil
+		if !taskID.IsValid() {
+			return rssEnqueueResult{status: RSSItemStatusError, infoHash: ihStr, errorMessage: "enqueuer returned invalid task id"}, nil
+		}
+		return rssEnqueueResult{status: RSSItemStatusEnqueued, taskID: taskID, infoHash: ihStr}, nil
 	}
 	if errors.Is(err, ErrDuplicateTask) || errors.Is(err, ports.ErrDuplicateTask) {
 		return rssEnqueueResult{status: RSSItemStatusDuplicate, infoHash: ihStr}, nil
@@ -430,13 +433,13 @@ func (c *RSSController) applyEnqueueResult(
 			itemCopy.InfoHash = parsed
 		}
 	}
-	rec := buildRSSSeenItemRecord(feedID, itemCopy, dec.Episode.PrimaryKey(), res.status, rule.ID, res.taskGID.String(), res.errorMessage, now)
+	rec := buildRSSSeenItemRecord(feedID, itemCopy, dec.Episode.PrimaryKey(), res.status, rule.ID, res.taskID, res.errorMessage, now)
 
 	switch res.status {
 	case RSSItemStatusEnqueued:
 		evalState.commitEnqueued(dec.MatchedRule, dec.Episode, rec.InfoHash, rec.LinkHash)
 		summary.ItemsEnqueued++
-		summary.TaskGIDs = append(summary.TaskGIDs, res.taskGID)
+		summary.TaskIDs = append(summary.TaskIDs, res.taskID)
 		c.itemsEnqueuedTotal.Add(1)
 		return c.persistEnqueuedItem(ctx, rule, item, dec.Episode, rec, now)
 	case RSSItemStatusDuplicate:
@@ -474,7 +477,7 @@ func (c *RSSController) persistEnqueuedItem(
 				RuleID:     rule.ID,
 				EpisodeKey: epKey,
 				Title:      stripNULBytes(item.Title),
-				TaskGID:    rec.TaskGID,
+				TaskID:     rec.TaskID,
 				InfoHash:   rec.InfoHash,
 				CreatedAt:  now,
 			})
@@ -600,7 +603,7 @@ func buildRSSSeenItemRecord(
 	episodeKey string,
 	status RSSItemStatus,
 	ruleID string,
-	taskGID string,
+	taskID task.TaskID,
 	errMsg string,
 	seenAt time.Time,
 ) RSSSeenItemRecord {
@@ -611,6 +614,9 @@ func buildRSSSeenItemRecord(
 	pubAt := item.PublishedAt
 	if !pubAt.IsZero() && pubAt.UTC().UnixMilli() < 0 {
 		pubAt = time.Time{}
+	}
+	if !taskID.IsValid() {
+		taskID = 0
 	}
 	return RSSSeenItemRecord{
 		FeedID:              feedID,
@@ -625,7 +631,7 @@ func buildRSSSeenItemRecord(
 		PublishedAt:         pubAt,
 		Status:              status,
 		RuleID:              strings.TrimSpace(stripASCIIControlChars(ruleID)),
-		TaskGID:             strings.TrimSpace(stripASCIIControlChars(taskGID)),
+		TaskID:              taskID,
 		ErrorMessage:        stripNULBytes(redact.Text(errMsg)),
 		SeenAt:              seenAt.UTC(),
 	}

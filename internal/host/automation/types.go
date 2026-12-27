@@ -590,7 +590,7 @@ type WatchHistoryRecord struct {
 	EnqueuedCount  int
 	DuplicateCount int
 	ErrorCount     int
-	TaskGIDs       []task.GID
+	TaskIDs        []task.TaskID
 	Category       string
 	ErrorMessage   string
 	ProcessedAt    time.Time
@@ -660,7 +660,7 @@ type WatchDirScanSummary struct {
 	PartialFiles   int
 	ErrorFiles     int
 	EnqueuedTasks  int
-	TaskGIDs       []task.GID
+	TaskIDs        []task.TaskID
 	ErrorMessage   string
 }
 
@@ -675,6 +675,6 @@ type WatchScanSummary struct {
 	PartialFiles   int
 	ErrorFiles     int
 	EnqueuedTasks  int
-	TaskGIDs       []task.GID
+	TaskIDs        []task.TaskID
 	Dirs           []WatchDirScanSummary
 }

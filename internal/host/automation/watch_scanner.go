@@ -631,13 +631,16 @@ func (c *WatchController) enqueueTorrentCandidate(
 	targetCat algebraic.Option[task.CategoryName],
 	catRaw string,
 ) (watchProcessOutcome, error) {
-	gid, err := c.enqueuer.AddTorrent(ctx, EnqueueTorrentRequest{
+	taskID, err := c.enqueuer.AddTorrent(ctx, EnqueueTorrentRequest{
 		MetaBlob: parsed.MetaBlob, Category: targetCat,
 		Tags: slices.Clone(dir.cfg.Tags), SaveDir: dir.cfg.SaveDir, Paused: dir.cfg.Paused,
 	})
 	if err == nil {
+		if !taskID.IsValid() {
+			return watchProcessOutcome{status: WatchResultStatusError, errorCount: 1, category: catRaw, errorMessage: "enqueuer returned invalid task id"}, nil
+		}
 		return watchProcessOutcome{
-			status: WatchResultStatusEnqueued, enqueuedCount: 1, taskGIDs: []task.GID{gid},
+			status: WatchResultStatusEnqueued, enqueuedCount: 1, taskIDs: []task.TaskID{taskID},
 			category: catRaw, useOnSuccess: true,
 		}, nil
 	}
@@ -658,7 +661,7 @@ func (c *WatchController) enqueueURICandidate(
 	catRaw string,
 ) (watchProcessOutcome, error) {
 	var enqueued, duplicates, errCount int
-	var gids []task.GID
+	var taskIDs []task.TaskID
 	var errLines []string
 	for i, uri := range parsed.URIs {
 		if err := ctx.Err(); err != nil {
@@ -671,10 +674,17 @@ func (c *WatchController) enqueueURICandidate(
 		if ih, ok := task.ParseMagnetInfoHash(uri); ok {
 			req.InfoHash = algebraic.Some(ih)
 		}
-		gid, err := c.enqueuer.AddURI(ctx, req)
+		taskID, err := c.enqueuer.AddURI(ctx, req)
 		if err == nil {
+			if !taskID.IsValid() {
+				errCount++
+				if len(errLines) < maxWatchEntryErrorLines {
+					errLines = append(errLines, fmt.Sprintf("entry %d: enqueuer returned invalid task id", i+1))
+				}
+				continue
+			}
 			enqueued++
-			gids = append(gids, gid)
+			taskIDs = append(taskIDs, taskID)
 			continue
 		}
 		if errors.Is(err, ErrDuplicateTask) {
@@ -689,7 +699,7 @@ func (c *WatchController) enqueueURICandidate(
 			errLines = append(errLines, fmt.Sprintf("entry %d: %s", i+1, redact.Error(err)))
 		}
 	}
-	return classifyURIOutcome(enqueued, duplicates, errCount, gids, catRaw, errLines), nil
+	return classifyURIOutcome(enqueued, duplicates, errCount, taskIDs, catRaw, errLines), nil
 }
 
 func (c *WatchController) finalizeProcessedCandidate(
@@ -706,7 +716,7 @@ func (c *WatchController) finalizeProcessedCandidate(
 		FileSize: readRes.size, FileModTime: readRes.modTime, Kind: cand.kind,
 		Status: outcome.status, EnqueuedCount: outcome.enqueuedCount,
 		DuplicateCount: outcome.duplicateCount, ErrorCount: outcome.errorCount,
-		TaskGIDs: outcome.taskGIDs, Category: outcome.category,
+		TaskIDs: outcome.taskIDs, Category: outcome.category,
 		ErrorMessage: outcome.errorMessage, ProcessedAt: c.clock.Now(),
 	}
 	if err := c.store.InsertWatchHistory(ctx, rec); err != nil && ctx.Err() == nil {
@@ -728,7 +738,7 @@ func (c *WatchController) finalizeProcessedCandidate(
 		delete(dir.pending, cand.relPath)
 	}
 	sum.EnqueuedTasks += outcome.enqueuedCount
-	sum.TaskGIDs = append(sum.TaskGIDs, outcome.taskGIDs...)
+	sum.TaskIDs = append(sum.TaskIDs, outcome.taskIDs...)
 	c.recordOutcomeCounters(outcome.status, sum)
 }
 

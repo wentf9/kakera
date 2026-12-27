@@ -77,7 +77,7 @@ type watchProcessOutcome struct {
 	enqueuedCount  int
 	duplicateCount int
 	errorCount     int
-	taskGIDs       []task.GID
+	taskIDs        []task.TaskID
 	category       string
 	errorMessage   string
 	useOnSuccess   bool
@@ -362,10 +362,10 @@ func resolveNonCollidingDest(root ports.RootHandle, baseDst pathalg.LocalRootedD
 	return zeroDest, fmt.Errorf("%w: unable to allocate unique destination for %q", ErrConflict, baseDst.SlashPath())
 }
 
-func classifyURIOutcome(enqueued, duplicates, errCount int, gids []task.GID, catRaw string, errLines []string) watchProcessOutcome {
+func classifyURIOutcome(enqueued, duplicates, errCount int, taskIDs []task.TaskID, catRaw string, errLines []string) watchProcessOutcome {
 	out := watchProcessOutcome{
 		enqueuedCount: enqueued, duplicateCount: duplicates, errorCount: errCount,
-		taskGIDs: gids, category: catRaw,
+		taskIDs: taskIDs, category: catRaw,
 	}
 	if errCount > 0 {
 		out.errorMessage = formatEntryErrors(errLines, errCount)
@@ -718,5 +718,5 @@ func accumulateDirSummary(summary *WatchScanSummary, dirSum WatchDirScanSummary)
 	summary.PartialFiles += dirSum.PartialFiles
 	summary.ErrorFiles += dirSum.ErrorFiles
 	summary.EnqueuedTasks += dirSum.EnqueuedTasks
-	summary.TaskGIDs = append(summary.TaskGIDs, dirSum.TaskGIDs...)
+	summary.TaskIDs = append(summary.TaskIDs, dirSum.TaskIDs...)
 }

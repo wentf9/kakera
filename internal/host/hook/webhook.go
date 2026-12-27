@@ -37,14 +37,13 @@ type webhookFilePayload struct {
 
 type webhookPayload struct {
 	Hook         string               `json:"hook"`
-	GID          string               `json:"gid"`
-	TaskID       int64                `json:"task_id"`
+	TaskID       string               `json:"task_id"`
 	Name         string               `json:"name"`
 	Category     string               `json:"category,omitempty"`
 	Tags         []string             `json:"tags"`
 	TargetDir    string               `json:"target_dir"`
 	Files        []webhookFilePayload `json:"files"`
-	ErrorCode    int                  `json:"error_code"`
+	ErrorKind    string               `json:"error_kind"`
 	ErrorMessage string               `json:"error_message"`
 	OccurredAt   time.Time            `json:"occurred_at"`
 }
@@ -72,14 +71,13 @@ func encodeWebhookPayload(ev ports.HookEvent) ([]byte, error) {
 	}
 	payload := webhookPayload{
 		Hook:         safe.Hook.String(),
-		GID:          safe.GID.String(),
-		TaskID:       int64(safe.TaskID),
+		TaskID:       safe.TaskID.String(),
 		Name:         redact.Text(safe.Name),
 		Category:     category,
 		Tags:         tags,
 		TargetDir:    redact.Text(safe.TargetDir.Raw()),
 		Files:        files,
-		ErrorCode:    safe.ErrorCode,
+		ErrorKind:    safe.ErrorKind.String(),
 		ErrorMessage: safe.ErrorMessage,
 		OccurredAt:   safe.OccurredAt.UTC(),
 	}
@@ -118,7 +116,7 @@ func (d *Dispatcher) deliverWebhook(ctx context.Context, target *compiledWebhook
 
 	attrs := []any{
 		slog.String("hook", ev.Hook.String()),
-		slog.String("gid", ev.GID.String()),
+		slog.String("task_id", ev.TaskID.String()),
 		slog.String("url", target.redactedURL),
 		slog.Int("attempts", attemptsMade),
 	}
