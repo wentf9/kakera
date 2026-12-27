@@ -2,85 +2,75 @@ package aria2rpc
 
 import (
 	"fmt"
-	"net/http"
-	"strings"
-	"sync/atomic"
 
-	"github.com/wentf9/kakera/core/domain/secret"
+	"github.com/wentf9/kakera/internal/entry/compat"
 )
 
 type RuntimeUpdate struct {
-	CORSAllowOrigin       string
-	DisableIPv6           bool
-	ReadOnlyGlobalOptions map[string]string
+	CORSAllowOrigin string
+	DisableIPv6     bool
 }
 
-type serverRuntimeConfig struct {
-	corsAllowOrigin       string
-	disableIPv6           bool
-	readOnlyGlobalOptions map[string]string
+type handlerRuntimeConfig struct {
+	corsAllowOrigin string
+	disableIPv6     bool
 }
 
 func normalizeCORSAllowOrigin(raw string) (string, error) {
-	corsOrigin := strings.TrimSpace(raw)
-	if strings.ContainsAny(corsOrigin, "\r\n\x00") {
-		return "", fmt.Errorf("%w: CORSAllowOrigin contains control characters", ErrInvalidConfig)
+	corsOrigin, err := compat.ValidateCORSAllowOrigin(raw)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrInvalidConfig, err)
 	}
 	return corsOrigin, nil
 }
 
-func (s *Server) runtimeConfig() serverRuntimeConfig {
-	if cfg := s.runtimeCfg.Load(); cfg != nil {
+func (h *Handler) runtimeConfig() handlerRuntimeConfig {
+	if cfg := h.runtimeCfg.Load(); cfg != nil {
 		return *cfg
 	}
-	return serverRuntimeConfig{}
+	return handlerRuntimeConfig{}
 }
 
-func (s *Server) corsOrigin() string {
-	return s.runtimeConfig().corsAllowOrigin
+func (h *Handler) corsOrigin() string {
+	return h.runtimeConfig().corsAllowOrigin
 }
 
-func (s *Server) UpdateRuntime(upd RuntimeUpdate) error {
-	if !s.IsValid() {
-		return ErrServerInvalid
+func (h *Handler) UpdateRuntime(upd RuntimeUpdate) error {
+	if !h.IsValid() {
+		return ErrHandlerInvalid
 	}
 	corsOrigin, err := normalizeCORSAllowOrigin(upd.CORSAllowOrigin)
 	if err != nil {
 		return err
 	}
-	readOnlyOpts, err := sanitizeReadOnlyGlobalOptions(upd.ReadOnlyGlobalOptions)
-	if err != nil {
-		return err
+	next := &handlerRuntimeConfig{
+		corsAllowOrigin: corsOrigin,
+		disableIPv6:     upd.DisableIPv6,
 	}
-	next := &serverRuntimeConfig{
-		corsAllowOrigin:       corsOrigin,
-		disableIPv6:           upd.DisableIPv6,
-		readOnlyGlobalOptions: readOnlyOpts,
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return ErrHandlerClosed
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return ErrServerClosed
-	}
-	s.runtimeCfg.Store(next)
+	h.runtimeCfg.Store(next)
 	return nil
 }
 
-func (s *Server) currentSecret() (hasSecret bool, box secret.Box) {
-	s.secretMu.RLock()
-	hasSecret, box = s.hasSecret, s.secret
-	s.secretMu.RUnlock()
-	return hasSecret, box
+func (h *Handler) currentCreds() (authRequired bool, creds compat.Credentials) {
+	h.credsMu.RLock()
+	authRequired, creds = h.authRequired, h.creds
+	h.credsMu.RUnlock()
+	return authRequired, creds
 }
 
-// verifySecretWithHook runs onAuthSuccess under secretMu.RLock to prevent UpdateSecret interleaving; callback must be lock-free.
-func (s *Server) verifySecretWithHook(candidate string, onAuthSuccess func()) (hasSecret, matched bool) {
-	s.secretMu.RLock()
-	defer s.secretMu.RUnlock()
-	if !s.hasSecret {
+// verifySecretWithHook runs onAuthSuccess under credsMu.RLock to prevent UpdateCredentials interleaving; callback must be lock-free.
+func (h *Handler) verifySecretWithHook(candidate string, onAuthSuccess func()) (authRequired, matched bool) {
+	h.credsMu.RLock()
+	defer h.credsMu.RUnlock()
+	if !h.authRequired {
 		return false, false
 	}
-	if !s.secret.EqualString(candidate) {
+	if !h.creds.AuthRequired() || !h.creds.VerifySecret(candidate) {
 		return true, false
 	}
 	if onAuthSuccess != nil {
@@ -89,81 +79,43 @@ func (s *Server) verifySecretWithHook(candidate string, onAuthSuccess func()) (h
 	return true, true
 }
 
-func (s *Server) UpdateSecret(next secret.Box) error {
-	if !s.IsValid() {
-		return ErrServerInvalid
+func (h *Handler) UpdateCredentials(next compat.Credentials) error {
+	if !h.IsValid() {
+		return ErrHandlerInvalid
 	}
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return ErrServerClosed
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return ErrHandlerClosed
 	}
-	s.secretMu.Lock()
-	old := s.secret
-	if old.IsValid() == next.IsValid() && (!old.IsValid() || old.Equal(next)) {
-		s.secretMu.Unlock()
-		s.mu.Unlock()
+	h.credsMu.Lock()
+	defer h.credsMu.Unlock()
+	nextReq := next.AuthRequired()
+	if h.authRequired == nextReq && h.creds.Equal(next) {
 		return nil
 	}
-	s.secret = next
-	s.hasSecret = next.IsValid()
-	authed := !next.IsValid()
-	for c := range s.activeWS {
+	h.creds = next
+	h.authRequired = nextReq
+	authed := !nextReq
+	for c := range h.activeWS {
 		c.authed.Store(authed)
-	}
-	addr := s.boundNetAddr
-	s.secretMu.Unlock()
-	s.mu.Unlock()
-
-	if !next.IsValid() && addr != nil {
-		s.warnIfNonLoopbackUnauthenticated(addr, false)
 	}
 	return nil
 }
 
-func (s *Server) SetNativeAPI(h http.Handler) {
-	if !s.IsValid() {
-		return
+func (h *Handler) UpdateAllowShutdown(allow bool) error {
+	if !h.IsValid() {
+		return ErrHandlerInvalid
 	}
-	s.setSubHandler(&s.nativeAPI, h)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return ErrHandlerClosed
+	}
+	h.allowShutdown.Store(allow)
+	return nil
 }
 
-func (s *Server) SetWebUI(h http.Handler) {
-	if !s.IsValid() {
-		return
-	}
-	s.setSubHandler(&s.webUI, h)
-}
-
-func (s *Server) setSubHandler(slot *atomic.Pointer[http.Handler], h http.Handler) {
-	if !s.IsValid() {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if h == nil {
-		slot.Store(nil)
-		return
-	}
-	if s.closed {
-		return
-	}
-	hp := h
-	slot.Store(&hp)
-}
-
-func (s *Server) handleNativeAPI(w http.ResponseWriter, r *http.Request) {
-	if hp := s.nativeAPI.Load(); hp != nil && *hp != nil {
-		(*hp).ServeHTTP(w, r)
-		return
-	}
-	http.NotFound(w, r)
-}
-
-func (s *Server) handleWebUI(w http.ResponseWriter, r *http.Request) {
-	if hp := s.webUI.Load(); hp != nil && *hp != nil {
-		(*hp).ServeHTTP(w, r)
-		return
-	}
-	http.NotFound(w, r)
+func (h *Handler) allowShutdownEnabled() bool {
+	return h != nil && h.allowShutdown.Load()
 }
