@@ -13,7 +13,7 @@ on:
         default: ''
       dry_run:
         type: boolean
-        description: 'Verify 9-platform archives, checksums, and container smoke without publishing release or provenance'
+        description: 'Verify 9-platform archives, checksums, and multi-arch container build without publishing release, images, or provenance'
         required: false
         default: true
 
@@ -260,3 +260,158 @@ jobs:
         if: needs.build-release.outputs.dry_run == 'true'
         shell: bash
         run: echo "::notice::Dry run enabled — verified 9 release archives, checksums.txt, and non-root container smoke without publishing."
+
+  publish-container:
+    name: Publish Multi-Arch Container (GHCR & Docker Hub)
+    needs: [build-release, container-smoke]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Resolve container registries and SemVer tags
+        id: targets
+        shell: bash
+        env:
+          TAG: ${{ needs.build-release.outputs.tag }}
+          IS_PRERELEASE: ${{ needs.build-release.outputs.is_prerelease }}
+          DRY_RUN: ${{ needs.build-release.outputs.dry_run }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          repo_lower="$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          repo_name="${repo_lower##*/}"
+          ghcr_image="ghcr.io/${repo_lower}"
+          images="${ghcr_image}"
+
+          dockerhub_user_clean="$(printf '%s' "${DOCKERHUB_USERNAME}" | tr -d '[:space:]')"
+          dockerhub_token_clean="$(printf '%s' "${DOCKERHUB_TOKEN}" | tr -d '[:space:]')"
+          dockerhub_enabled="false"
+          dockerhub_image=""
+          if [ -n "${dockerhub_user_clean}" ] && [ -n "${dockerhub_token_clean}" ]; then
+            dockerhub_user_lower="$(printf '%s' "${dockerhub_user_clean}" | tr '[:upper:]' '[:lower:]')"
+            dockerhub_image="docker.io/${dockerhub_user_lower}/${repo_name}"
+            dockerhub_enabled="true"
+            images="$(printf '%s\n%s' "${images}" "${dockerhub_image}")"
+          elif [ -n "${dockerhub_user_clean}" ] || [ -n "${dockerhub_token_clean}" ]; then
+            echo "::error::Both DOCKERHUB_USERNAME and DOCKERHUB_TOKEN must be configured together for Docker Hub publishing." >&2
+            exit 1
+          elif [ "${DRY_RUN}" != "true" ]; then
+            echo "::warning::DOCKERHUB_USERNAME and DOCKERHUB_TOKEN are not configured; publishing container image to GHCR only."
+          fi
+
+          push="false"
+          if [ "${DRY_RUN}" != "true" ]; then
+            push="true"
+          fi
+
+          ver="${TAG#v}"
+          tags="$(printf 'type=raw,value=%s\ntype=raw,value=%s' "${ver}" "${TAG}")"
+          if [ "${IS_PRERELEASE}" != "true" ]; then
+            IFS='.' read -r major minor _ <<< "${ver}"
+            tags="$(printf '%s\ntype=raw,value=%s.%s' "${tags}" "${major}" "${minor}")"
+            if [ "${major}" != "0" ]; then
+              tags="$(printf '%s\ntype=raw,value=%s' "${tags}" "${major}")"
+            fi
+            tags="$(printf '%s\ntype=raw,value=latest' "${tags}")"
+          fi
+
+          eof_marker="$(dd if=/dev/urandom bs=15 count=1 status=none | base64)"
+          {
+            echo "ghcr_image=${ghcr_image}"
+            echo "dockerhub_enabled=${dockerhub_enabled}"
+            echo "dockerhub_image=${dockerhub_image}"
+            echo "push=${push}"
+            echo "images<<${eof_marker}"
+            printf '%s\n' "${images}"
+            echo "${eof_marker}"
+            echo "tags<<${eof_marker}"
+            printf '%s\n' "${tags}"
+            echo "${eof_marker}"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Container targets (push=${push}, dockerhub=${dockerhub_enabled}):"
+          printf '%s\n' "${images}"
+          echo "Tag rules:"
+          printf '%s\n' "${tags}"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        if: steps.targets.outputs.push == 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Log in to Docker Hub
+        if: steps.targets.outputs.push == 'true' && steps.targets.outputs.dockerhub_enabled == 'true'
+        uses: docker/login-action@v4
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Extract container metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ steps.targets.outputs.images }}
+          flavor: latest=false
+          tags: ${{ steps.targets.outputs.tags }}
+          labels: |
+            org.opencontainers.image.title=Kakera
+            org.opencontainers.image.description=Pure-Go high-concurrency Aria2-compatible download engine
+            org.opencontainers.image.version=${{ needs.build-release.outputs.tag }}
+
+      - name: Build and push multi-arch container image
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64,linux/arm64,linux/arm/v7
+          push: ${{ steps.targets.outputs.push == 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          annotations: ${{ steps.meta.outputs.annotations }}
+          build-args: |
+            VERSION=${{ needs.build-release.outputs.tag }}
+            COMMIT=${{ needs.build-release.outputs.commit }}
+            DATE=${{ needs.build-release.outputs.build_date }}
+          provenance: ${{ steps.targets.outputs.push == 'true' && 'mode=max' || 'false' }}
+          sbom: ${{ steps.targets.outputs.push == 'true' }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Attest container SLSA Build Provenance (GHCR)
+        if: steps.targets.outputs.push == 'true'
+        uses: actions/attest@v4
+        with:
+          subject-name: ${{ steps.targets.outputs.ghcr_image }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Attest container SLSA Build Provenance (Docker Hub)
+        if: steps.targets.outputs.push == 'true' && steps.targets.outputs.dockerhub_enabled == 'true'
+        uses: actions/attest@v4
+        with:
+          subject-name: ${{ steps.targets.outputs.dockerhub_image }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Dry-run notice
+        if: steps.targets.outputs.push != 'true'
+        shell: bash
+        run: echo "::notice::Dry run enabled — verified multi-arch (linux/amd64,linux/arm64,linux/arm/v7) container build without pushing to GHCR or Docker Hub."
