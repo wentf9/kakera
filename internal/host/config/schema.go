@@ -25,7 +25,6 @@ const (
 	DefaultListenAddr          = "127.0.0.1"
 	DefaultListenPort          = 6800
 	DefaultCORSAllowOrigin     = "*"
-	DefaultAllowOriginAll      = true
 	DefaultDBName              = "kakera.db"
 	DefaultPartSuffix          = ".part"
 	DefaultDiskBufferBudget    = 64 * miB
@@ -85,8 +84,11 @@ const (
 	DefaultWebhookMaxRetries    = hook.DefaultWebhookMaxRetries
 	DefaultWebhookRetryBaseWait = hook.DefaultWebhookRetryBaseWait
 
-	DefaultWebUIEnabled   = true
-	DefaultCompatUsername = "admin"
+	DefaultWebUIEnabled                 = true
+	DefaultCompatUsername               = "admin"
+	DefaultCompatAria2PathPrefix        = "/compat/aria2"
+	DefaultCompatQBittorrentPathPrefix  = "/compat/qbittorrent"
+	DefaultCompatTransmissionPathPrefix = "/compat/transmission"
 
 	MaxConfigFileBytes = 1 * miB
 )
@@ -112,9 +114,8 @@ type YAMLConfig struct {
 type YAMLServerConfig struct {
 	ListenAddr      string  `yaml:"listen_addr,omitempty"`
 	ListenPort      *int    `yaml:"listen_port,omitempty"`
-	RPCSecret       string  `yaml:"rpc_secret,omitempty"`
+	Secret          string  `yaml:"secret,omitempty"`
 	CORSAllowOrigin *string `yaml:"cors_allow_origin,omitempty"`
-	AllowOriginAll  *bool   `yaml:"allow_origin_all,omitempty"`
 	TLSCert         string  `yaml:"tls_cert,omitempty"`
 	TLSKey          string  `yaml:"tls_key,omitempty"`
 }
@@ -256,8 +257,16 @@ type YAMLAPIConfig struct {
 }
 
 type YAMLCompatConfig struct {
+	Aria2        YAMLCompatAria2Config    `yaml:"aria2,omitempty"`
 	QBittorrent  YAMLCompatProtocolConfig `yaml:"qbittorrent,omitempty"`
 	Transmission YAMLCompatProtocolConfig `yaml:"transmission,omitempty"`
+}
+
+type YAMLCompatAria2Config struct {
+	Enabled       *bool  `yaml:"enabled,omitempty"`
+	PathPrefix    string `yaml:"path_prefix,omitempty"`
+	Secret        string `yaml:"secret,omitempty"`
+	AllowShutdown *bool  `yaml:"allow_shutdown,omitempty"`
 }
 
 type YAMLCompatProtocolConfig struct {
@@ -343,63 +352,54 @@ type YAMLSFTPConfig struct {
 }
 
 type YAMLDownloadConfig struct {
-	Dir                     *string               `yaml:"dir,omitempty"`
-	Out                     *string               `yaml:"out,omitempty"`
-	TempDir                 *string               `yaml:"temp_dir,omitempty"`
-	MaxConnectionPerServer  *int                  `yaml:"max_connection_per_server,omitempty"`
-	Split                   *int                  `yaml:"split,omitempty"`
-	MinSplitSize            *option.ByteSize      `yaml:"min_split_size,omitempty"`
-	MaxDownloadLimit        *option.ByteRate      `yaml:"max_download_limit,omitempty"`
-	MaxOverallDownloadLimit *option.ByteRate      `yaml:"max_overall_download_limit,omitempty"`
-	MaxUploadLimit          *option.ByteRate      `yaml:"max_upload_limit,omitempty"`
-	MaxOverallUploadLimit   *option.ByteRate      `yaml:"max_overall_upload_limit,omitempty"`
-	MaxConcurrentDownloads  *int                  `yaml:"max_concurrent_downloads,omitempty"`
-	Header                  *[]string             `yaml:"header,omitempty"`
-	AllProxy                *string               `yaml:"all_proxy,omitempty"`
-	UserAgent               *string               `yaml:"user_agent,omitempty"`
-	Referer                 *string               `yaml:"referer,omitempty"`
-	Checksum                *option.Checksum      `yaml:"checksum,omitempty"`
-	SelectFile              *option.FileSelection `yaml:"select_file,omitempty"`
-	SeedRatio               *float64              `yaml:"seed_ratio,omitempty"`
-	SeedTime                *algebraic.Duration   `yaml:"seed_time,omitempty"`
-	MaxTries                *int                  `yaml:"max_tries,omitempty"`
-	RetryWait               *algebraic.Duration   `yaml:"retry_wait,omitempty"`
-	Timeout                 *algebraic.Duration   `yaml:"timeout,omitempty"`
-	ConnectTimeout          *algebraic.Duration   `yaml:"connect_timeout,omitempty"`
-	LowestSpeedLimit        *option.ByteRate      `yaml:"lowest_speed_limit,omitempty"`
-	AutoFileRenaming        *bool                 `yaml:"auto_file_renaming,omitempty"`
-	AllowOverwrite          *bool                 `yaml:"allow_overwrite,omitempty"`
-	Continue                *bool                 `yaml:"continue,omitempty"`
-	CheckCertificate        *bool                 `yaml:"check_certificate,omitempty"`
-	BTSequential            *bool                 `yaml:"bt_sequential,omitempty"`
-	LegacyPassthrough       map[string]string     `yaml:"legacy_passthrough,omitempty"`
+	MaxConnectionPerServer  *int                `yaml:"max_connection_per_server,omitempty"`
+	Split                   *int                `yaml:"split,omitempty"`
+	MinSplitSize            *option.ByteSize    `yaml:"min_split_size,omitempty"`
+	MaxDownloadLimit        *option.ByteRate    `yaml:"max_download_limit,omitempty"`
+	MaxOverallDownloadLimit *option.ByteRate    `yaml:"max_overall_download_limit,omitempty"`
+	MaxUploadLimit          *option.ByteRate    `yaml:"max_upload_limit,omitempty"`
+	MaxOverallUploadLimit   *option.ByteRate    `yaml:"max_overall_upload_limit,omitempty"`
+	MaxConcurrentDownloads  *int                `yaml:"max_concurrent_downloads,omitempty"`
+	Header                  *[]string           `yaml:"header,omitempty"`
+	UserAgent               *string             `yaml:"user_agent,omitempty"`
+	Referer                 *string             `yaml:"referer,omitempty"`
+	SeedRatio               *float64            `yaml:"seed_ratio,omitempty"`
+	SeedTime                *option.SeedTime    `yaml:"seed_time,omitempty"`
+	MaxTries                *int                `yaml:"max_tries,omitempty"`
+	RetryWait               *algebraic.Duration `yaml:"retry_wait,omitempty"`
+	Timeout                 *algebraic.Duration `yaml:"timeout,omitempty"`
+	ConnectTimeout          *algebraic.Duration `yaml:"connect_timeout,omitempty"`
+	LowestSpeedLimit        *option.ByteRate    `yaml:"lowest_speed_limit,omitempty"`
+	AutoFileRenaming        *bool               `yaml:"auto_file_renaming,omitempty"`
+	AllowOverwrite          *bool               `yaml:"allow_overwrite,omitempty"`
+	Continue                *bool               `yaml:"continue,omitempty"`
+	CheckCertificate        *bool               `yaml:"check_certificate,omitempty"`
+	BTSequential            *bool               `yaml:"bt_sequential,omitempty"`
 }
 
 type Config struct {
-	Server      ServerConfig
-	Storage     StorageConfig
-	Log         LogConfig
-	Proxy       ProxyConfig
-	Schedule    ScheduleConfig
-	Network     NetworkConfig
-	BT          BitTorrentConfig
-	Hooks       HooksConfig
-	WebUI       WebUIConfig
-	API         APIConfig
-	Compat      CompatConfig
-	Automation  AutomationConfig
-	Streaming   StreamingConfig
-	ExtProto    ExtProtoConfig
-	YAMLLayer   option.GlobalOptionLayer
-	EnvCLILayer option.GlobalOptionLayer
+	Server     ServerConfig
+	Storage    StorageConfig
+	Log        LogConfig
+	Proxy      ProxyConfig
+	Schedule   ScheduleConfig
+	Network    NetworkConfig
+	BT         BitTorrentConfig
+	Hooks      HooksConfig
+	WebUI      WebUIConfig
+	API        APIConfig
+	Compat     CompatConfig
+	Automation AutomationConfig
+	Streaming  StreamingConfig
+	ExtProto   ExtProtoConfig
+	Download   option.GlobalOptions
 }
 
 type ServerConfig struct {
 	ListenAddr      string
 	ListenPort      int
-	RPCSecret       secret.Box
+	Secret          secret.Box
 	CORSAllowOrigin string
-	AllowOriginAll  bool
 	TLSCert         string
 	TLSKey          string
 }
@@ -578,7 +578,6 @@ func DefaultConfig() *Config {
 			ListenAddr:      DefaultListenAddr,
 			ListenPort:      DefaultListenPort,
 			CORSAllowOrigin: DefaultCORSAllowOrigin,
-			AllowOriginAll:  DefaultAllowOriginAll,
 		},
 		Storage: StorageConfig{
 			DBName:                 DefaultDBName,
@@ -654,16 +653,29 @@ func DefaultConfig() *Config {
 			EnablePprof:   DefaultAPIEnablePprof,
 		},
 		Compat: CompatConfig{
+			Aria2: CompatAria2Config{
+				PathPrefix: DefaultCompatAria2PathPrefix,
+			},
 			QBittorrent: CompatProtocolConfig{
-				Username: DefaultCompatUsername,
+				PathPrefix: DefaultCompatQBittorrentPathPrefix,
+				Username:   DefaultCompatUsername,
 			},
 			Transmission: CompatProtocolConfig{
-				Username: DefaultCompatUsername,
+				PathPrefix: DefaultCompatTransmissionPathPrefix,
+				Username:   DefaultCompatUsername,
 			},
 		},
 		Automation: defaultAutomationConfig(),
 		Streaming:  defaultStreamingConfig(),
+		Download:   option.DefaultGlobalOptions(),
 	}
+}
+
+func (c *Config) GlobalOptions() option.GlobalOptions {
+	if c == nil {
+		return option.DefaultGlobalOptions()
+	}
+	return c.Download.Clone()
 }
 
 func (c *Config) Validate() error {

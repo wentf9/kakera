@@ -3,7 +3,6 @@ package config
 import (
 	"encoding/json/jsontext"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -153,53 +152,6 @@ func normalizeStreamingLanguages(field string, items []string) ([]string, error)
 	return out, nil
 }
 
-func applyYAMLStreaming(dst *StreamingConfig, src *YAMLStreamingConfig) error {
-	if src.DASHEnabled != nil {
-		dst.DASHEnabled = *src.DASHEnabled
-	}
-	if src.TrackSelection != "" {
-		val, err := normalizeStreamingTrackSelection("streaming.track_selection", src.TrackSelection)
-		if err != nil {
-			return err
-		}
-		dst.TrackSelection = val
-	}
-	if len(src.AudioLanguages) > 0 {
-		langs, err := normalizeStreamingLanguages("streaming.audio_languages", src.AudioLanguages)
-		if err != nil {
-			return err
-		}
-		dst.AudioLanguages = langs
-	}
-	if len(src.SubtitleLanguages) > 0 {
-		langs, err := normalizeStreamingLanguages("streaming.subtitle_languages", src.SubtitleLanguages)
-		if err != nil {
-			return err
-		}
-		dst.SubtitleLanguages = langs
-	}
-	if src.HLSLiveMaxDuration != nil {
-		dst.HLSLiveMaxDuration = *src.HLSLiveMaxDuration
-	}
-	if src.HLSLiveMaxBytes != "" {
-		if hasControlChars(src.HLSLiveMaxBytes) {
-			return fmt.Errorf("%w: streaming.hls_live_max_bytes must not contain control characters", ErrInvalidConfig)
-		}
-		sz, err := option.ParseByteSize(strings.TrimSpace(src.HLSLiveMaxBytes))
-		if err != nil {
-			return fmt.Errorf("%w: streaming.hls_live_max_bytes: %w", ErrInvalidConfig, err)
-		}
-		dst.HLSLiveMaxBytes = sz
-	}
-	if src.HLSLiveStallTimeout != nil {
-		dst.HLSLiveStallTimeout = *src.HLSLiveStallTimeout
-	}
-	if src.HLSLiveFromStart != nil {
-		dst.HLSLiveFromStart = *src.HLSLiveFromStart
-	}
-	return nil
-}
-
 func populateYAMLStreaming(b *yamlSparseBuilder, s *YAMLStreamingConfig) {
 	addYAMLPtr(b, "streaming.dash_enabled", s.DASHEnabled)
 	b.addStr("streaming.track_selection", s.TrackSelection)
@@ -271,98 +223,6 @@ func applyStreamingKey(dst *StreamingConfig, spec FieldSpec, raw jsontext.Value)
 	default:
 		return fmt.Errorf("%w: unhandled key %q", ErrInvalidConfig, spec.Key)
 	}
-}
-
-func applyStreamingEnv(dst *StreamingConfig, env ports.EnvPort) error {
-	if err := applyStreamingBoolEnv(dst, env); err != nil {
-		return err
-	}
-	if v, ok, err := lookupClean(env, EnvStreamingTrackSelection); err != nil {
-		return err
-	} else if ok {
-		val, normErr := normalizeStreamingTrackSelection(EnvStreamingTrackSelection, v)
-		if normErr != nil {
-			return normErr
-		}
-		dst.TrackSelection = val
-	}
-	if err := applyStreamingLangsEnv(dst, env); err != nil {
-		return err
-	}
-	if v, ok, err := lookupClean(env, EnvStreamingHLSLiveMaxDuration); err != nil {
-		return err
-	} else if ok {
-		d, parseErr := algebraic.ParseDuration(v)
-		if parseErr != nil {
-			return envParseErr(EnvStreamingHLSLiveMaxDuration, v, parseErr)
-		}
-		dst.HLSLiveMaxDuration = d
-	}
-	if v, ok, err := lookupClean(env, EnvStreamingHLSLiveMaxBytes); err != nil {
-		return err
-	} else if ok {
-		if hasControlChars(v) {
-			return fmt.Errorf("%w: %s must not contain control characters", ErrInvalidConfig, EnvStreamingHLSLiveMaxBytes)
-		}
-		sz, parseErr := option.ParseByteSize(v)
-		if parseErr != nil {
-			return envParseErr(EnvStreamingHLSLiveMaxBytes, v, parseErr)
-		}
-		dst.HLSLiveMaxBytes = sz
-	}
-	if v, ok, err := lookupClean(env, EnvStreamingHLSLiveStallTimeout); err != nil {
-		return err
-	} else if ok {
-		d, parseErr := algebraic.ParseDuration(v)
-		if parseErr != nil {
-			return envParseErr(EnvStreamingHLSLiveStallTimeout, v, parseErr)
-		}
-		dst.HLSLiveStallTimeout = d
-	}
-	return nil
-}
-
-func applyStreamingBoolEnv(dst *StreamingConfig, env ports.EnvPort) error {
-	for _, b := range []struct {
-		key string
-		dst *bool
-	}{
-		{EnvStreamingDASHEnabled, &dst.DASHEnabled},
-		{EnvStreamingHLSLiveFromStart, &dst.HLSLiveFromStart},
-	} {
-		if v, ok, err := lookupClean(env, b.key); err != nil {
-			return err
-		} else if ok {
-			parsed, parseErr := strconv.ParseBool(v)
-			if parseErr != nil {
-				return envParseErr(b.key, v, parseErr)
-			}
-			*b.dst = parsed
-		}
-	}
-	return nil
-}
-
-func applyStreamingLangsEnv(dst *StreamingConfig, env ports.EnvPort) error {
-	for _, item := range []struct {
-		envKey string
-		dst    *[]string
-	}{
-		{EnvStreamingAudioLanguages, &dst.AudioLanguages},
-		{EnvStreamingSubtitleLanguages, &dst.SubtitleLanguages},
-	} {
-		if v, ok := env.LookupEnv(item.envKey); ok {
-			if hasControlChars(v) {
-				return fmt.Errorf("%w: %s must not contain control characters", ErrInvalidConfig, item.envKey)
-			}
-			langs, err := normalizeStreamingLanguages(item.envKey, splitCommaList(v))
-			if err != nil {
-				return err
-			}
-			*item.dst = langs
-		}
-	}
-	return nil
 }
 
 func parseStreamingEnvSparse(layer *SparseLayer, env ports.EnvPort) error {
