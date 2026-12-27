@@ -74,14 +74,9 @@ func makeHostTask(t *testing.T, id task.TaskID, state task.TaskStateKind, order 
 	if err != nil {
 		t.Fatalf("ParseLocalRootedDestFor: %v", err)
 	}
-	gid, err := task.GIDFromTaskID(id)
-	if err != nil {
-		t.Fatalf("GIDFromTaskID(%d): %v", id, err)
-	}
 	now := time.Date(2026, time.June, 15, 12, 0, 0, 0, time.UTC).Add(time.Duration(id) * time.Second)
 	return &task.Task{
 		ID:         id,
-		GID:        gid,
 		Protocol:   task.ProtocolHTTP,
 		State:      state,
 		QueueOrder: order,
@@ -89,7 +84,7 @@ func makeHostTask(t *testing.T, id task.TaskID, state task.TaskStateKind, order 
 		URIs:       []string{fmt.Sprintf("https://example.com/file-%d.bin", id)},
 		TargetDir:  targetDir,
 		Files: []task.TaskFile{
-			{Index: 1, RelPath: rel, Length: 1 << 20, CompletedLength: 0, Selected: true, Priority: 1},
+			{Index: 0, RelPath: rel, Length: 1 << 20, CompletedLength: 0, Selected: true, Priority: 1},
 		},
 		Progress:  task.TaskProgress{TotalLength: 1 << 20},
 		CreatedAt: now,
@@ -149,15 +144,27 @@ func TestPRAGMAsAndReadOnlyPoolIsolation(t *testing.T) {
 			rBusy, rQueryOnly, rFK, rTemp, rCache)
 	}
 
-	if _, err := st.reader.ExecContext(ctx, `DELETE FROM global_options`); err == nil {
+	if _, err := st.reader.ExecContext(ctx, `DELETE FROM runtime_config`); err == nil {
 		t.Fatal("expected reader pool to reject write statement")
 	}
+	assertCanonicalSchemaObjects(t, ctx, st)
+}
 
+func assertCanonicalSchemaObjects(t *testing.T, ctx context.Context, st *Store) {
+	t.Helper()
+	var legacyGlobalCount int
+	if err := st.reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='global_options'`).Scan(&legacyGlobalCount); err != nil || legacyGlobalCount != 0 {
+		t.Fatalf("legacy global_options table must not exist: count=%d err=%v", legacyGlobalCount, err)
+	}
+	var userVer int
+	if err := st.reader.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&userVer); err != nil || userVer != 100 {
+		t.Fatalf("PRAGMA user_version = %d (err=%v), want 100", userVer, err)
+	}
 	var migVersion int
 	if err := st.reader.QueryRowContext(ctx, `SELECT version FROM schema_migrations WHERE version = 1`).Scan(&migVersion); err != nil || migVersion != 1 {
 		t.Fatalf("schema_migrations version 1 missing: version=%d err=%v", migVersion, err)
 	}
-	for _, idx := range []string{"idx_tasks_state_order", "idx_tasks_info_hash", "idx_tasks_completed"} {
+	for _, idx := range []string{"idx_tasks_state_order", "idx_tasks_info_hash", "idx_tasks_completed", "idx_tasks_category"} {
 		var name string
 		if err := st.reader.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type='index' AND name = ?`, idx).Scan(&name); err != nil || name != idx {
 			t.Fatalf("expected index %q to exist: name=%q err=%v", idx, name, err)
@@ -236,14 +243,6 @@ func TestPersistenceAcrossCloseReopenAndCheckpointTruncate(t *testing.T) {
 	if err := store1.CreateTask(ctx, tk); err != nil {
 		t.Fatalf("CreateTask: %v", err)
 	}
-	globalOpts := option.GlobalOptionLayer{
-		MaxConcurrentDownloads:  algebraic.Some(8),
-		MaxOverallDownloadLimit: algebraic.Some(option.UnlimitedByteRate()),
-		LegacyPassthrough:       map[string]string{"enable-mmap": "false"},
-	}
-	if err := store1.SaveGlobalOptions(ctx, globalOpts, tk.UpdatedAt); err != nil {
-		t.Fatalf("SaveGlobalOptions: %v", err)
-	}
 	if err := store1.CheckpointTruncate(ctx); err != nil {
 		t.Fatalf("CheckpointTruncate: %v", err)
 	}
@@ -268,7 +267,7 @@ func TestPersistenceAcrossCloseReopenAndCheckpointTruncate(t *testing.T) {
 		t.Fatalf("CheckpointTruncate on closed store = %v, want ErrStoreClosed", err)
 	}
 
-	verifyPersistedStoreAfterReopen(t, ctx, dir, segs, tk.UpdatedAt)
+	verifyPersistedStoreAfterReopen(t, ctx, dir, segs)
 }
 
 func TestWriterSynchronousFullDurabilityOnOpenAndReopen(t *testing.T) {
@@ -334,7 +333,6 @@ func verifyPersistedStoreAfterReopen(
 	ctx context.Context,
 	dir pathalg.LocalDir,
 	wantSegs interval.Set,
-	updatedAt time.Time,
 ) {
 	t.Helper()
 	store2, err := Open(ctx, Config{FS: osfs.NewScopedFS(), Dir: dir})
@@ -357,31 +355,6 @@ func verifyPersistedStoreAfterReopen(
 	}
 	if rate, ok := got.Options.MaxDownloadLimit.Get(); !ok || !rate.IsUnlimited() {
 		t.Fatalf("MaxDownloadLimit Some(0) lost across reopen: (%v, %v)", rate, ok)
-	}
-	gotGlobal, err := store2.GetGlobalOptions(ctx)
-	if err != nil {
-		t.Fatalf("GetGlobalOptions after reopen: %v", err)
-	}
-	if mc, ok := gotGlobal.MaxConcurrentDownloads.Get(); !ok || mc != 8 {
-		t.Fatalf("global MaxConcurrentDownloads = (%d, %v), want (8, true)", mc, ok)
-	}
-	if lim, ok := gotGlobal.MaxOverallDownloadLimit.Get(); !ok || !lim.IsUnlimited() {
-		t.Fatalf("global MaxOverallDownloadLimit Some(0) lost: (%v, %v)", lim, ok)
-	}
-
-	var keyCount int
-	if err := store2.reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM global_options`).Scan(&keyCount); err != nil {
-		t.Fatalf("count global_options: %v", err)
-	}
-	if keyCount != 3 {
-		t.Fatalf("global_options row count = %d, want 3", keyCount)
-	}
-	if err := store2.SaveGlobalOptions(ctx, option.GlobalOptionLayer{}, updatedAt.Add(time.Minute)); err != nil {
-		t.Fatalf("SaveGlobalOptions(empty): %v", err)
-	}
-	cleared, err := store2.GetGlobalOptions(ctx)
-	if err != nil || !cleared.IsEmpty() {
-		t.Fatalf("GetGlobalOptions after clear = (empty=%v, err=%v), want (true, nil)", cleared.IsEmpty(), err)
 	}
 }
 
@@ -658,11 +631,11 @@ func recordAtomicMax(dst *atomic.Int64, val int64) {
 
 func runStressColdWriter(ctx context.Context, st *Store, baseTime time.Time, writerDone *atomic.Bool) error {
 	for iter := 0; !writerDone.Load() || iter < 5; iter++ {
-		opts := option.GlobalOptionLayer{
-			MaxConcurrentDownloads: algebraic.Some((iter % 10) + 1),
+		cfg := map[string]string{
+			"download.max_concurrent_downloads": fmt.Sprintf("%d", (iter%10)+1),
 		}
-		if err := st.SaveGlobalOptions(ctx, opts, baseTime.Add(time.Duration(iter)*time.Second)); err != nil {
-			return fmt.Errorf("cold writer SaveGlobalOptions iter %d: %w", iter, err)
+		if err := st.SaveRuntimeConfig(ctx, cfg, baseTime.Add(time.Duration(iter)*time.Second)); err != nil {
+			return fmt.Errorf("cold writer SaveRuntimeConfig iter %d: %w", iter, err)
 		}
 	}
 	return nil
@@ -764,13 +737,8 @@ func BenchmarkBatchUpdateProgress50(b *testing.B) {
 	}
 	for i := range numTasks {
 		id := task.TaskID(2000 + i)
-		gid, gErr := task.GIDFromTaskID(id)
-		if gErr != nil {
-			b.Fatalf("GIDFromTaskID: %v", gErr)
-		}
 		tk := &task.Task{
 			ID:         id,
-			GID:        gid,
 			Protocol:   task.ProtocolHTTP,
 			State:      task.StateActive,
 			QueueOrder: int64(i + 1),
@@ -805,6 +773,126 @@ func BenchmarkBatchUpdateProgress50(b *testing.B) {
 		}
 		if err := st.BatchUpdateProgress(ctx, updates); err != nil {
 			b.Fatalf("BatchUpdateProgress: %v", err)
+		}
+	}
+}
+
+func TestSQLiteTaskOptionsAndErrorKindRoundTrip(t *testing.T) {
+	withLeakCheck(t)
+	ctx := context.Background()
+	st := openTestStore(t, filepath.Join(t.TempDir(), "contract-state"), "")
+
+	sel, err := option.ParseFileSelection("0,2")
+	if err != nil {
+		t.Fatalf("ParseFileSelection: %v", err)
+	}
+	seedDur, err := option.SeedTimeDuration(algebraic.FromStdDuration(15 * time.Minute))
+	if err != nil {
+		t.Fatalf("SeedTimeDuration: %v", err)
+	}
+	proxyURL, err := option.ParseProxyOverride("http://127.0.0.1:8080")
+	if err != nil {
+		t.Fatalf("ParseProxyOverride: %v", err)
+	}
+
+	tk := makeHostTask(t, 501, task.StateError, 1)
+	tk.ErrorKind = task.ErrorTimeout
+	tk.ErrorMessage = "dial timed out"
+	tk.Options = option.TaskOptions{
+		SelectFile:    algebraic.Some(sel),
+		SeedTime:      algebraic.Some(seedDur),
+		ProxyOverride: algebraic.Some(option.DirectProxyOverride()),
+	}
+	if err := st.CreateTask(ctx, tk); err != nil {
+		t.Fatalf("CreateTask(501): %v", err)
+	}
+	got, err := st.GetTask(ctx, 501)
+	if err != nil {
+		t.Fatalf("GetTask(501): %v", err)
+	}
+	gotSel, ok := got.Options.SelectFile.Get()
+	if !ok || got.ErrorKind != task.ErrorTimeout || !gotSel.Contains(0) || gotSel.Contains(1) || !gotSel.Contains(2) {
+		t.Fatalf("task 501 round-trip mismatch: errKind=%s sel=(%v,%v)", got.ErrorKind, gotSel, ok)
+	}
+	if stOpt, ok := got.Options.SeedTime.Get(); !ok || !stOpt.Equal(seedDur) {
+		t.Fatalf("task 501 SeedTime mismatch: (%v, %v)", stOpt, ok)
+	}
+	if po, ok := got.Options.ProxyOverride.Get(); !ok || !po.IsDirect() {
+		t.Fatalf("task 501 ProxyOverride mismatch: (%v, %v)", po, ok)
+	}
+
+	tk2 := makeHostTask(t, 502, task.StateActive, 2)
+	tk2.Options = option.TaskOptions{
+		SeedTime:      algebraic.Some(option.SeedTimeUnlimited()),
+		ProxyOverride: algebraic.Some(proxyURL),
+	}
+	if err := st.CreateTask(ctx, tk2); err != nil {
+		t.Fatalf("CreateTask(502): %v", err)
+	}
+	got2, err := st.GetTask(ctx, 502)
+	if err != nil {
+		t.Fatalf("GetTask(502): %v", err)
+	}
+	if stOpt, ok := got2.Options.SeedTime.Get(); !ok || !stOpt.IsUnlimited() {
+		t.Fatalf("task 502 SeedTime mismatch: (%v, %v)", stOpt, ok)
+	}
+	if po, ok := got2.Options.ProxyOverride.Get(); !ok || !po.Equal(proxyURL) {
+		t.Fatalf("task 502 ProxyOverride mismatch: (%v, %v)", po, ok)
+	}
+}
+
+func TestSQLiteTaskFileCheckConstraintsAndCorruptedReadFailClosed(t *testing.T) {
+	withLeakCheck(t)
+	ctx := context.Background()
+	st := openTestStore(t, filepath.Join(t.TempDir(), "constraints-state"), "")
+
+	tk1 := makeHostTask(t, 601, task.StateError, 1)
+	tk1.ErrorKind = task.ErrorTimeout
+	tk2 := makeHostTask(t, 602, task.StateActive, 2)
+	for _, tk := range []*task.Task{tk1, tk2} {
+		if err := st.CreateTask(ctx, tk); err != nil {
+			t.Fatalf("CreateTask(%d): %v", tk.ID, err)
+		}
+	}
+
+	// CHECK (file_index >= 0) and CHECK (priority >= -1 AND priority <= 2).
+	if _, err := st.writer.ExecContext(ctx, insertTaskFileQ, int64(601), -1, "bad.bin", 10, 0, 1, 0); err == nil {
+		t.Fatal("expected CHECK (file_index >= 0) to reject file_index=-1")
+	}
+	for i, prio := range []int{-1, 0, 1, 2} {
+		if _, err := st.writer.ExecContext(ctx, insertTaskFileQ, int64(601), i+10, fmt.Sprintf("p%d.bin", i), 10, 0, 1, prio); err != nil {
+			t.Fatalf("expected valid priority %d to succeed: %v", prio, err)
+		}
+	}
+	for _, badPrio := range []int{-2, 3} {
+		if _, err := st.writer.ExecContext(ctx, insertTaskFileQ, int64(601), 99, "badprio.bin", 10, 0, 1, badPrio); err == nil {
+			t.Fatalf("expected CHECK (priority >= -1 AND priority <= 2) to reject priority=%d", badPrio)
+		}
+	}
+
+	// Corrupted error_kind fails closed on read.
+	if _, err := st.writer.ExecContext(ctx, `UPDATE tasks SET error_kind = 'bogus_kind' WHERE id = 601`); err != nil {
+		t.Fatalf("corrupt error_kind: %v", err)
+	}
+	if _, err := st.GetTask(ctx, 601); !errors.Is(err, task.ErrInvalidErrorKind) {
+		t.Fatalf("GetTask(corrupted error_kind) = %v, want ErrInvalidErrorKind", err)
+	}
+	if _, err := st.writer.ExecContext(ctx, `UPDATE tasks SET error_kind = 'timeout' WHERE id = 601`); err != nil {
+		t.Fatalf("restore error_kind: %v", err)
+	}
+
+	// Corrupted/legacy/cross-scope options_json fails closed with RejectUnknownMembers(true).
+	for _, badJSON := range []string{
+		`{"max-download-limit":"1M"}`,
+		`{"legacy-passthrough":{"k":"v"}}`,
+		`{"max_concurrent_downloads":4}`,
+		`{"unknown_future_key":true}`,
+	} {
+		if _, err := st.writer.ExecContext(ctx, `UPDATE tasks SET options_json = ? WHERE id = 602`, badJSON); err != nil {
+			t.Fatalf("corrupt options_json %s: %v", badJSON, err)
+		}
+		if _, err := st.GetTask(ctx, 602); err == nil {
+			t.Fatalf("GetTask(options_json=%s) succeeded, want fail-closed error", badJSON)
 		}
 	}
 }

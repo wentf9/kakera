@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
-	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -14,51 +12,9 @@ import (
 	"time"
 
 	"github.com/wentf9/kakera/core/conc"
-	"github.com/wentf9/kakera/core/osfs"
+	"github.com/wentf9/kakera/core/domain/task"
 	"github.com/wentf9/kakera/core/ports"
 )
-
-func seedV4Database(t *testing.T, ctx context.Context, statePath string, v1At, v2At, v3At, v4At int64) {
-	t.Helper()
-	dbPath := filepath.Join(statePath, DefaultDBName)
-	writer, err := openWriterPool(ctx, dbPath, osfs.HostLocalPathFlavor())
-	if err != nil {
-		t.Fatalf("openWriterPool: %v", err)
-	}
-	defer func() {
-		if cErr := writer.Close(); cErr != nil {
-			t.Errorf("close v4 writer: %v", cErr)
-		}
-	}()
-	if _, err := writer.ExecContext(ctx, createSchemaMigrationsQ); err != nil {
-		t.Fatalf("create schema_migrations: %v", err)
-	}
-	migs := []struct {
-		ver  int
-		path string
-		at   int64
-	}{
-		{1, "migrations/001_init.sql", v1At},
-		{2, "migrations/002_runtime_config.sql", v2At},
-		{3, "migrations/003_bt_anti_leech_bans.sql", v3At},
-		{4, "migrations/004_categories_tags.sql", v4At},
-	}
-	for _, m := range migs {
-		raw, err := fs.ReadFile(migrationsFS, m.path)
-		if err != nil {
-			t.Fatalf("read %s: %v", m.path, err)
-		}
-		if _, err := writer.ExecContext(ctx, string(raw)); err != nil {
-			t.Fatalf("exec %s: %v", m.path, err)
-		}
-		if _, err := writer.ExecContext(ctx, insertAppliedMigrationQ, m.ver, m.at); err != nil {
-			t.Fatalf("record migration %d: %v", m.ver, err)
-		}
-	}
-	if _, err := writer.ExecContext(ctx, insertCategoryQ, "anime", `{}`, v4At, v4At); err != nil {
-		t.Fatalf("seed v4 category: %v", err)
-	}
-}
 
 func makeSampleRSSFeed(id, name string, now time.Time) RSSFeedRecord {
 	return RSSFeedRecord{
@@ -105,39 +61,27 @@ func makeSampleRSSRule(id, name string, priority int, now time.Time) RSSRuleReco
 	}
 }
 
-func TestAutomationMigrationUpgradeFromV4AndIdempotency(t *testing.T) {
+func TestAutomationSchemaAndIdempotency(t *testing.T) {
 	withLeakCheck(t)
 	ctx := context.Background()
 	statePath := t.TempDir()
-	const (
-		v1At = int64(1_700_000_000_000)
-		v2At = int64(1_710_000_000_000)
-		v3At = int64(1_720_000_000_000)
-		v4At = int64(1_730_000_000_000)
-	)
-	seedV4Database(t, ctx, statePath, v1At, v2At, v3At, v4At)
 
 	st1 := openTestStore(t, statePath, "")
 	versions := readMigrationVersions(t, ctx, st1.reader)
-	if len(versions) != 5 || versions[1] != v1At || versions[2] != v2At || versions[3] != v3At || versions[4] != v4At || versions[5] <= 0 {
-		t.Fatalf("schema_migrations after v4->v5 upgrade = %v", versions)
+	if len(versions) != 1 || versions[1] <= 0 {
+		t.Fatalf("schema_migrations on fresh DB = %v, want {1:>0}", versions)
 	}
-	v5At := versions[5]
+	v1At := versions[1]
 
 	assertAutomationSchemaAndReadOnly(t, ctx, st1)
-
-	cat, err := st1.GetCategory(ctx, mustCategoryName(t, "anime"))
-	if err != nil || cat.Name.String() != "anime" {
-		t.Fatalf("pre-existing v4 category lost after upgrade: (%v, %v)", cat, err)
-	}
 	if err := st1.Close(); err != nil {
-		t.Fatalf("Close after upgrade: %v", err)
+		t.Fatalf("Close: %v", err)
 	}
 
 	st2 := openTestStore(t, statePath, "")
 	versions2 := readMigrationVersions(t, ctx, st2.reader)
-	if !maps.Equal(versions2, map[int]int64{1: v1At, 2: v2At, 3: v3At, 4: v4At, 5: v5At}) {
-		t.Fatalf("schema_migrations after reopen = %v", versions2)
+	if len(versions2) != 1 || versions2[1] != v1At {
+		t.Fatalf("schema_migrations after reopen = %v, want {1:%d}", versions2, v1At)
 	}
 }
 
@@ -177,12 +121,12 @@ func assertAutomationSchemaAndReadOnly(t *testing.T, ctx context.Context, st *St
 			"episode_key:TEXT:nn=1:pk=0", "title:TEXT:nn=1:pk=0",
 			"download_url_redacted:TEXT:nn=1:pk=0", "size_bytes:INTEGER:nn=1:pk=0",
 			"published_at:INTEGER:nn=1:pk=0", "status:TEXT:nn=1:pk=0",
-			"rule_id:TEXT:nn=1:pk=0", "task_gid:TEXT:nn=1:pk=0",
+			"rule_id:TEXT:nn=1:pk=0", "task_id:INTEGER:nn=1:pk=0",
 			"error_message:TEXT:nn=1:pk=0", "seen_at:INTEGER:nn=1:pk=0",
 		},
 		"rss_rule_episodes": {
 			"rule_id:TEXT:nn=1:pk=1", "episode_key:TEXT:nn=1:pk=2",
-			"title:TEXT:nn=1:pk=0", "task_gid:TEXT:nn=1:pk=0",
+			"title:TEXT:nn=1:pk=0", "task_id:INTEGER:nn=1:pk=0",
 			"info_hash:TEXT:nn=1:pk=0", "created_at:INTEGER:nn=1:pk=0",
 		},
 		"watch_history": {
@@ -191,7 +135,7 @@ func assertAutomationSchemaAndReadOnly(t *testing.T, ctx context.Context, st *St
 			"file_mtime_ms:INTEGER:nn=1:pk=0", "kind:TEXT:nn=1:pk=0",
 			"status:TEXT:nn=1:pk=0", "enqueued_count:INTEGER:nn=1:pk=0",
 			"duplicate_count:INTEGER:nn=1:pk=0", "error_count:INTEGER:nn=1:pk=0",
-			"task_gids_json:TEXT:nn=1:pk=0", "category:TEXT:nn=1:pk=0",
+			"task_ids_json:TEXT:nn=1:pk=0", "category:TEXT:nn=1:pk=0",
 			"error_message:TEXT:nn=1:pk=0", "processed_at:INTEGER:nn=1:pk=0",
 		},
 	}
@@ -469,7 +413,7 @@ func TestRSSSeenItemsDedupPaginationCascadeAndPartialIndex(t *testing.T) {
 		{
 			FeedID: "feed-1", ItemKey: "k-enq", GUID: "guid-1", LinkHash: "lh-enq", InfoHash: "ih-enq",
 			EpisodeKey: "S01E01", Title: "Show 100%_Special S01E01", DownloadURLRedacted: "https://ex.test/1?passkey=[REDACTED]",
-			SizeBytes: 1 << 30, PublishedAt: base.Add(-time.Hour), Status: "enqueued", RuleID: "rule-1", TaskGID: "gid001",
+			SizeBytes: 1 << 30, PublishedAt: base.Add(-time.Hour), Status: "enqueued", RuleID: "rule-1", TaskID: task.TaskID(1),
 			SeenAt: base.Add(1 * time.Minute),
 		},
 		{
@@ -505,7 +449,7 @@ func TestRSSSeenItemsDedupPaginationCascadeAndPartialIndex(t *testing.T) {
 		items[0],
 		{
 			FeedID: "feed-2", ItemKey: "k-new", Title: "Brand New", Status: "enqueued",
-			RuleID: "rule-2", TaskGID: "gid002", SeenAt: base.Add(7 * time.Minute),
+			RuleID: "rule-2", TaskID: task.TaskID(2), SeenAt: base.Add(7 * time.Minute),
 		},
 	}
 	dupBatch[0].Status = "error"
@@ -660,9 +604,9 @@ func TestRSSRuleEpisodesDedupResetAndCascade(t *testing.T) {
 	}
 
 	recs := []RSSRuleEpisodeRecord{
-		{RuleID: "rule-1", EpisodeKey: "S01E01", Title: "Ep 1", TaskGID: "g1", InfoHash: "ih1", CreatedAt: base},
-		{RuleID: "rule-1", EpisodeKey: "S01E02", Title: "Ep 2", TaskGID: "g2", InfoHash: "ih2", CreatedAt: base.Add(time.Minute)},
-		{RuleID: "rule-2", EpisodeKey: "S01E01", Title: "Other Show Ep 1", TaskGID: "g3", InfoHash: "ih3", CreatedAt: base},
+		{RuleID: "rule-1", EpisodeKey: "S01E01", Title: "Ep 1", TaskID: task.TaskID(1), InfoHash: "ih1", CreatedAt: base},
+		{RuleID: "rule-1", EpisodeKey: "S01E02", Title: "Ep 2", TaskID: task.TaskID(2), InfoHash: "ih2", CreatedAt: base.Add(time.Minute)},
+		{RuleID: "rule-2", EpisodeKey: "S01E01", Title: "Other Show Ep 1", TaskID: task.TaskID(3), InfoHash: "ih3", CreatedAt: base},
 	}
 	n, err := st.RecordRSSRuleEpisodes(ctx, recs)
 	if err != nil || n != 3 {
@@ -741,29 +685,29 @@ func TestWatchHistoryDedupAndPagination(t *testing.T) {
 		{
 			WatchID: "w1", RelPath: "anime/ep01.torrent", ContentSHA256: "sha-1",
 			FileSize: 4096, FileMtimeMs: base.UnixMilli(), Kind: "torrent", Status: "enqueued",
-			EnqueuedCount: 1, TaskGIDsJSON: `["gid1"]`, Category: "anime", ProcessedAt: base.Add(1 * time.Minute),
+			EnqueuedCount: 1, TaskIDsJSON: `["0000000000000001"]`, Category: "anime", ProcessedAt: base.Add(1 * time.Minute),
 		},
 		{
 			WatchID: "w1", RelPath: "batch.magnet", ContentSHA256: "sha-2",
 			FileSize: 512, FileMtimeMs: base.UnixMilli(), Kind: "magnet", Status: "duplicate",
-			DuplicateCount: 2, TaskGIDsJSON: `[]`, ProcessedAt: base.Add(2 * time.Minute),
+			DuplicateCount: 2, TaskIDsJSON: `[]`, ProcessedAt: base.Add(2 * time.Minute),
 		},
 		{
 			WatchID: "w1", RelPath: "links.urls", ContentSHA256: "sha-3",
 			FileSize: 1024, FileMtimeMs: base.UnixMilli(), Kind: "urls", Status: "partial",
-			EnqueuedCount: 2, ErrorCount: 1, TaskGIDsJSON: `["gid2","gid3"]`, ErrorMessage: "line 3 invalid",
+			EnqueuedCount: 2, ErrorCount: 1, TaskIDsJSON: `["0000000000000002","0000000000000003"]`, ErrorMessage: "line 3 invalid",
 			ProcessedAt: base.Add(3 * time.Minute),
 		},
 		{
 			WatchID: "w2", RelPath: "oversized.torrent", ContentSHA256: "",
 			FileSize: 50 << 20, FileMtimeMs: base.UnixMilli(), Kind: "torrent", Status: "error",
-			ErrorCount: 1, TaskGIDsJSON: `[]`, ErrorMessage: "exceeds max_file_size",
+			ErrorCount: 1, TaskIDsJSON: `[]`, ErrorMessage: "exceeds max_file_size",
 			ProcessedAt: base.Add(4 * time.Minute),
 		},
 		{
 			WatchID: "w2", RelPath: "bad.torrent", ContentSHA256: "sha-err",
 			FileSize: 128, FileMtimeMs: base.UnixMilli(), Kind: "torrent", Status: "error",
-			ErrorCount: 1, TaskGIDsJSON: `[]`, ErrorMessage: "invalid bencode",
+			ErrorCount: 1, TaskIDsJSON: `[]`, ErrorMessage: "invalid bencode",
 			ProcessedAt: base.Add(5 * time.Minute),
 		},
 	}
@@ -823,7 +767,7 @@ func assertWatchHistorySpacedRelPaths(t *testing.T, ctx context.Context, st *Sto
 		id, err := st.InsertWatchHistory(ctx, WatchHistoryRecord{
 			WatchID: "w-space", RelPath: tc.relPath, ContentSHA256: tc.sha,
 			Kind: "torrent", Status: "enqueued", EnqueuedCount: 1,
-			TaskGIDsJSON: `["gid-s"]`, ProcessedAt: base.Add(time.Duration(10+i) * time.Minute),
+			TaskIDsJSON: `["000000000000000a"]`, ProcessedAt: base.Add(time.Duration(10+i) * time.Minute),
 		})
 		if err != nil || id <= 0 {
 			t.Fatalf("InsertWatchHistory(%q) = (%d, %v)", tc.relPath, id, err)
@@ -874,7 +818,7 @@ func TestPruneAutomationHistoryBoundariesAndEpisodeRetention(t *testing.T) {
 	} {
 		if _, err := st.InsertWatchHistory(ctx, WatchHistoryRecord{
 			WatchID: "w1", RelPath: ts.path, ContentSHA256: "sha-" + ts.path,
-			Kind: "torrent", Status: "enqueued", TaskGIDsJSON: `[]`, ProcessedAt: ts.at,
+			Kind: "torrent", Status: "enqueued", TaskIDsJSON: `[]`, ProcessedAt: ts.at,
 		}); err != nil {
 			t.Fatalf("InsertWatchHistory(%s): %v", ts.path, err)
 		}
@@ -962,14 +906,40 @@ func assertAutomationValidationErrors(t *testing.T, ctx context.Context, st *Sto
 		t.Fatalf("InsertRSSSeenItems(bogus status) = %v, want ErrInvalidArgument", err)
 	}
 	if _, err := st.InsertWatchHistory(ctx, WatchHistoryRecord{
-		WatchID: "w1", RelPath: "a.torrent", ContentSHA256: "", Kind: "torrent", Status: "enqueued", TaskGIDsJSON: `[]`, ProcessedAt: now,
+		WatchID: "w1", RelPath: "a.torrent", ContentSHA256: "", Kind: "torrent", Status: "enqueued", TaskIDsJSON: `[]`, ProcessedAt: now,
 	}); !errors.Is(err, ports.ErrInvalidArgument) {
 		t.Fatalf("InsertWatchHistory(empty sha on enqueued) = %v, want ErrInvalidArgument", err)
 	}
 	if _, err := st.InsertWatchHistory(ctx, WatchHistoryRecord{
-		WatchID: "w1", RelPath: "a.torrent", ContentSHA256: "abc", Kind: "rar", Status: "enqueued", TaskGIDsJSON: `[]`, ProcessedAt: now,
+		WatchID: "w1", RelPath: "a.torrent", ContentSHA256: "abc", Kind: "rar", Status: "enqueued", TaskIDsJSON: `[]`, ProcessedAt: now,
 	}); !errors.Is(err, ports.ErrInvalidArgument) {
 		t.Fatalf("InsertWatchHistory(bad kind) = %v, want ErrInvalidArgument", err)
+	}
+	if _, err := st.InsertRSSSeenItems(ctx, []RSSSeenItemRecord{
+		{FeedID: "f1", ItemKey: "k-neg-tid", Status: "enqueued", TaskID: task.TaskID(-1), SeenAt: now},
+	}); !errors.Is(err, ports.ErrInvalidArgument) {
+		t.Fatalf("InsertRSSSeenItems(negative task_id) = %v, want ErrInvalidArgument", err)
+	}
+	if _, err := st.RecordRSSRuleEpisodes(ctx, []RSSRuleEpisodeRecord{
+		{RuleID: "r1", EpisodeKey: "S01E01", TaskID: task.TaskID(-1), CreatedAt: now},
+	}); !errors.Is(err, ports.ErrInvalidArgument) {
+		t.Fatalf("RecordRSSRuleEpisodes(negative task_id) = %v, want ErrInvalidArgument", err)
+	}
+	for _, badTaskIDs := range []string{
+		`null`,
+		`[null]`,
+		`[123]`,
+		`["gid1"]`,
+		`["0000000000000000"]`,
+		`["000000000000000A"]`,
+		`["8000000000000000"]`,
+	} {
+		if _, err := st.InsertWatchHistory(ctx, WatchHistoryRecord{
+			WatchID: "w1", RelPath: "a.torrent", ContentSHA256: "abc", Kind: "torrent", Status: "enqueued",
+			TaskIDsJSON: badTaskIDs, ProcessedAt: now,
+		}); !errors.Is(err, ports.ErrInvalidArgument) {
+			t.Fatalf("InsertWatchHistory(bad task_ids_json=%s) = %v, want ErrInvalidArgument", badTaskIDs, err)
+		}
 	}
 	if _, _, err := st.ListRSSSeenItems(ctx, RSSSeenItemFilter{Limit: -1}); !errors.Is(err, ports.ErrInvalidArgument) {
 		t.Fatalf("ListRSSSeenItems(limit=-1) = %v, want ErrInvalidArgument", err)

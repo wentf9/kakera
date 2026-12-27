@@ -3,11 +3,13 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/wentf9/kakera/core/domain/task"
 	"github.com/wentf9/kakera/core/ports"
 )
 
@@ -29,22 +31,22 @@ const (
 
 	insertRSSSeenItemQ = `INSERT INTO rss_seen_items (
 		feed_id, item_key, guid, link_hash, info_hash, episode_key, title, download_url_redacted,
-		size_bytes, published_at, status, rule_id, task_gid, error_message, seen_at
+		size_bytes, published_at, status, rule_id, task_id, error_message, seen_at
 	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(feed_id, item_key) DO NOTHING`
 
 	selectRSSSeenCols = `SELECT
 		id, feed_id, item_key, guid, link_hash, info_hash, episode_key, title, download_url_redacted,
-		size_bytes, published_at, status, rule_id, task_gid, error_message, seen_at
+		size_bytes, published_at, status, rule_id, task_id, error_message, seen_at
 	FROM rss_seen_items`
 
 	hasRSSRuleEpisodeQ = `SELECT 1 FROM rss_rule_episodes WHERE rule_id = ? AND episode_key = ? LIMIT 1`
 
-	listRSSRuleEpisodesQ = `SELECT rule_id, episode_key, title, task_gid, info_hash, created_at
+	listRSSRuleEpisodesQ = `SELECT rule_id, episode_key, title, task_id, info_hash, created_at
 	FROM rss_rule_episodes WHERE rule_id = ? ORDER BY created_at DESC, episode_key ASC`
 
 	insertRSSRuleEpisodeQ = `INSERT INTO rss_rule_episodes (
-		rule_id, episode_key, title, task_gid, info_hash, created_at
+		rule_id, episode_key, title, task_id, info_hash, created_at
 	) VALUES (?, ?, ?, ?, ?, ?)
 	ON CONFLICT(rule_id, episode_key) DO NOTHING`
 
@@ -56,12 +58,12 @@ const (
 
 	insertWatchHistoryQ = `INSERT INTO watch_history (
 		watch_id, rel_path, content_sha256, file_size, file_mtime_ms, kind, status,
-		enqueued_count, duplicate_count, error_count, task_gids_json, category, error_message, processed_at
+		enqueued_count, duplicate_count, error_count, task_ids_json, category, error_message, processed_at
 	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
 	selectWatchHistoryCols = `SELECT
 		id, watch_id, rel_path, content_sha256, file_size, file_mtime_ms, kind, status,
-		enqueued_count, duplicate_count, error_count, task_gids_json, category, error_message, processed_at
+		enqueued_count, duplicate_count, error_count, task_ids_json, category, error_message, processed_at
 	FROM watch_history`
 
 	pruneRSSSeenItemsQ = `DELETE FROM rss_seen_items WHERE seen_at < ?`
@@ -82,7 +84,7 @@ type RSSSeenItemRecord struct {
 	PublishedAt         time.Time
 	Status              string
 	RuleID              string
-	TaskGID             string
+	TaskID              task.TaskID
 	ErrorMessage        string
 	SeenAt              time.Time
 }
@@ -100,7 +102,7 @@ type RSSRuleEpisodeRecord struct {
 	RuleID     string
 	EpisodeKey string
 	Title      string
-	TaskGID    string
+	TaskID     task.TaskID
 	InfoHash   string
 	CreatedAt  time.Time
 }
@@ -117,7 +119,7 @@ type WatchHistoryRecord struct {
 	EnqueuedCount  int
 	DuplicateCount int
 	ErrorCount     int
-	TaskGIDsJSON   string
+	TaskIDsJSON    string
 	Category       string
 	ErrorMessage   string
 	ProcessedAt    time.Time
@@ -211,7 +213,7 @@ func (s *Store) InsertRSSSeenItems(ctx context.Context, items []RSSSeenItemRecor
 			res, execErr := stmt.ExecContext(ctx,
 				item.FeedID, item.ItemKey, item.GUID, item.LinkHash, item.InfoHash, item.EpisodeKey,
 				item.Title, item.DownloadURLRedacted, item.SizeBytes, encodeZeroableTimeMs(item.PublishedAt),
-				item.Status, item.RuleID, item.TaskGID, item.ErrorMessage, item.SeenAt.UTC().UnixMilli(),
+				item.Status, item.RuleID, int64(item.TaskID), item.ErrorMessage, item.SeenAt.UTC().UnixMilli(),
 			)
 			if execErr != nil {
 				if isForeignKeyConstraintErr(execErr) {
@@ -299,10 +301,14 @@ func (s *Store) ListRSSRuleEpisodes(ctx context.Context, ruleID string) ([]RSSRu
 		defer func() { _ = rows.Close() }()
 		for rows.Next() {
 			var rec RSSRuleEpisodeRecord
-			var createdMs int64
-			if scanErr := rows.Scan(&rec.RuleID, &rec.EpisodeKey, &rec.Title, &rec.TaskGID, &rec.InfoHash, &createdMs); scanErr != nil {
+			var rawTaskID, createdMs int64
+			if scanErr := rows.Scan(&rec.RuleID, &rec.EpisodeKey, &rec.Title, &rawTaskID, &rec.InfoHash, &createdMs); scanErr != nil {
 				return fmt.Errorf("sqlite: scan rss_rule_episode: %w", scanErr)
 			}
+			if rawTaskID < 0 {
+				return fmt.Errorf("sqlite: invalid rss_rule_episodes task_id %d", rawTaskID)
+			}
+			rec.TaskID = task.TaskID(rawTaskID)
 			rec.CreatedAt = time.UnixMilli(createdMs).UTC()
 			out = append(out, rec)
 		}
@@ -337,7 +343,7 @@ func (s *Store) RecordRSSRuleEpisodes(ctx context.Context, records []RSSRuleEpis
 		}
 		defer func() { _ = stmt.Close() }()
 		for i, rec := range records {
-			res, execErr := stmt.ExecContext(ctx, rec.RuleID, rec.EpisodeKey, rec.Title, rec.TaskGID, rec.InfoHash, rec.CreatedAt.UTC().UnixMilli())
+			res, execErr := stmt.ExecContext(ctx, rec.RuleID, rec.EpisodeKey, rec.Title, int64(rec.TaskID), rec.InfoHash, rec.CreatedAt.UTC().UnixMilli())
 			if execErr != nil {
 				if isForeignKeyConstraintErr(execErr) {
 					return fmt.Errorf("%w: rss_rule %s", ports.ErrNotFound, rec.RuleID)
@@ -416,7 +422,7 @@ func (s *Store) InsertWatchHistory(ctx context.Context, rec WatchHistoryRecord) 
 	err := s.withWriteTx(ctx, func(tx *sql.Tx) error {
 		res, execErr := tx.ExecContext(ctx, insertWatchHistoryQ,
 			rec.WatchID, rec.RelPath, rec.ContentSHA256, rec.FileSize, rec.FileMtimeMs, rec.Kind,
-			rec.Status, rec.EnqueuedCount, rec.DuplicateCount, rec.ErrorCount, rec.TaskGIDsJSON,
+			rec.Status, rec.EnqueuedCount, rec.DuplicateCount, rec.ErrorCount, rec.TaskIDsJSON,
 			rec.Category, rec.ErrorMessage, rec.ProcessedAt.UTC().UnixMilli(),
 		)
 		if execErr != nil {
@@ -515,14 +521,18 @@ func execRowsAffected(ctx context.Context, tx *sql.Tx, label, query string, args
 
 func scanRSSSeenItemRow(scanner rowScanner) (RSSSeenItemRecord, error) {
 	var rec RSSSeenItemRecord
-	var publishedMs, seenMs int64
+	var publishedMs, rawTaskID, seenMs int64
 	if err := scanner.Scan(
 		&rec.ID, &rec.FeedID, &rec.ItemKey, &rec.GUID, &rec.LinkHash, &rec.InfoHash, &rec.EpisodeKey,
 		&rec.Title, &rec.DownloadURLRedacted, &rec.SizeBytes, &publishedMs,
-		&rec.Status, &rec.RuleID, &rec.TaskGID, &rec.ErrorMessage, &seenMs,
+		&rec.Status, &rec.RuleID, &rawTaskID, &rec.ErrorMessage, &seenMs,
 	); err != nil {
 		return RSSSeenItemRecord{}, err
 	}
+	if rawTaskID < 0 {
+		return RSSSeenItemRecord{}, fmt.Errorf("invalid rss_seen_items task_id %d", rawTaskID)
+	}
+	rec.TaskID = task.TaskID(rawTaskID)
 	rec.PublishedAt = decodeZeroableTimeMs(publishedMs)
 	rec.SeenAt = time.UnixMilli(seenMs).UTC()
 	return rec, nil
@@ -534,8 +544,11 @@ func scanWatchHistoryRow(scanner rowScanner) (WatchHistoryRecord, error) {
 	if err := scanner.Scan(
 		&rec.ID, &rec.WatchID, &rec.RelPath, &rec.ContentSHA256, &rec.FileSize, &rec.FileMtimeMs,
 		&rec.Kind, &rec.Status, &rec.EnqueuedCount, &rec.DuplicateCount, &rec.ErrorCount,
-		&rec.TaskGIDsJSON, &rec.Category, &rec.ErrorMessage, &processedMs,
+		&rec.TaskIDsJSON, &rec.Category, &rec.ErrorMessage, &processedMs,
 	); err != nil {
+		return WatchHistoryRecord{}, err
+	}
+	if err := validateTaskIDsJSON(rec.TaskIDsJSON, "watch_history task_ids_json"); err != nil {
 		return WatchHistoryRecord{}, err
 	}
 	rec.ProcessedAt = time.UnixMilli(processedMs).UTC()
@@ -622,7 +635,7 @@ func validateRSSSeenItemRecord(rec RSSSeenItemRecord) error {
 		validateOptionalNoControl(rec.DownloadURLRedacted, "rss_seen_items download_url_redacted"),
 		validateOptionalNonNegativeTime(rec.PublishedAt, "rss_seen_items published_at"),
 		validateOptionalTrimmedNoControl(rec.RuleID, "rss_seen_items rule_id"),
-		validateOptionalTrimmedNoControl(rec.TaskGID, "rss_seen_items task_gid"),
+		validateOptionalTaskID(rec.TaskID, "rss_seen_items task_id"),
 		validateFreeTextNoNUL(rec.ErrorMessage, "rss_seen_items error_message"),
 		validatePositiveTime(rec.SeenAt, "rss_seen_items seen_at"),
 	); err != nil {
@@ -659,7 +672,7 @@ func validateRSSRuleEpisodeRecord(rec RSSRuleEpisodeRecord) error {
 		validateRequiredIdent(rec.RuleID, "rss_rule_episodes rule_id"),
 		validateRequiredIdent(rec.EpisodeKey, "rss_rule_episodes episode_key"),
 		validateFreeTextNoNUL(rec.Title, "rss_rule_episodes title"),
-		validateOptionalTrimmedNoControl(rec.TaskGID, "rss_rule_episodes task_gid"),
+		validateOptionalTaskID(rec.TaskID, "rss_rule_episodes task_id"),
 		validateOptionalTrimmedNoControl(rec.InfoHash, "rss_rule_episodes info_hash"),
 		validatePositiveTime(rec.CreatedAt, "rss_rule_episodes created_at"),
 	)
@@ -669,7 +682,7 @@ func validateWatchHistoryRecord(rec WatchHistoryRecord) error {
 	if err := firstErr(
 		validateRequiredIdent(rec.WatchID, "watch_history watch_id"),
 		validateRequiredPath(rec.RelPath, "watch_history rel_path"),
-		validateJSONArray(rec.TaskGIDsJSON, "watch_history task_gids_json"),
+		validateTaskIDsJSON(rec.TaskIDsJSON, "watch_history task_ids_json"),
 		validateOptionalNoControl(rec.Category, "watch_history category"),
 		validateFreeTextNoNUL(rec.ErrorMessage, "watch_history error_message"),
 		validatePositiveTime(rec.ProcessedAt, "watch_history processed_at"),
@@ -741,6 +754,29 @@ func validateOptionalNonNegativeTime(t time.Time, field string) error {
 	}
 	if t.UTC().UnixMilli() < 0 {
 		return fmt.Errorf("%w: %s must be zero or a non-negative unix millisecond timestamp", ports.ErrInvalidArgument, field)
+	}
+	return nil
+}
+
+func validateOptionalTaskID(id task.TaskID, field string) error {
+	if id < 0 {
+		return fmt.Errorf("%w: %s must be non-negative", ports.ErrInvalidArgument, field)
+	}
+	return nil
+}
+
+func validateTaskIDsJSON(raw, field string) error {
+	if err := validateJSONArray(raw, field); err != nil {
+		return err
+	}
+	var ids []string
+	if err := jsonv2.Unmarshal([]byte(raw), &ids); err != nil {
+		return fmt.Errorf("%w: %s must be a JSON array of task IDs", ports.ErrInvalidArgument, field)
+	}
+	for i, id := range ids {
+		if _, err := task.ParseTaskID(id); err != nil {
+			return fmt.Errorf("%w: %s[%d]: %w", ports.ErrInvalidArgument, field, i, err)
+		}
 	}
 	return nil
 }

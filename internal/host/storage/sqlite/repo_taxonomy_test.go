@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
-	"maps"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -15,7 +13,6 @@ import (
 	"github.com/wentf9/kakera/core/domain/algebraic"
 	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/domain/task"
-	"github.com/wentf9/kakera/core/osfs"
 	"github.com/wentf9/kakera/core/ports"
 )
 
@@ -37,98 +34,27 @@ func mustTagName(t *testing.T, raw string) task.TagName {
 	return name
 }
 
-func seedV3DatabaseWithTask(t *testing.T, ctx context.Context, statePath string, v1At, v2At, v3At int64) task.TaskID {
-	t.Helper()
-	dbPath := filepath.Join(statePath, DefaultDBName)
-	writer, err := openWriterPool(ctx, dbPath, osfs.HostLocalPathFlavor())
-	if err != nil {
-		t.Fatalf("openWriterPool: %v", err)
-	}
-	defer func() {
-		if cErr := writer.Close(); cErr != nil {
-			t.Errorf("close v3 writer: %v", cErr)
-		}
-	}()
-	if _, err := writer.ExecContext(ctx, createSchemaMigrationsQ); err != nil {
-		t.Fatalf("create schema_migrations: %v", err)
-	}
-	migs := []struct {
-		ver  int
-		path string
-		at   int64
-	}{
-		{1, "migrations/001_init.sql", v1At},
-		{2, "migrations/002_runtime_config.sql", v2At},
-		{3, "migrations/003_bt_anti_leech_bans.sql", v3At},
-	}
-	for _, m := range migs {
-		raw, err := fs.ReadFile(migrationsFS, m.path)
-		if err != nil {
-			t.Fatalf("read %s: %v", m.path, err)
-		}
-		if _, err := writer.ExecContext(ctx, string(raw)); err != nil {
-			t.Fatalf("exec %s: %v", m.path, err)
-		}
-		if _, err := writer.ExecContext(ctx, insertAppliedMigrationQ, m.ver, m.at); err != nil {
-			t.Fatalf("record migration %d: %v", m.ver, err)
-		}
-	}
-
-	pre := makeHostTask(t, 77, task.StatePaused, 5)
-	if _, err := writer.ExecContext(ctx,
-		`INSERT INTO tasks (id, gid, protocol, state, finalizing_phase, queue_order, name, uris_json, temp_dir, target_dir, options_json, error_code, error_message, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, '', ?, ?, ?, '', ?, '{}', 0, '', ?, ?)`,
-		int64(pre.ID), pre.GID.String(), pre.Protocol.String(), pre.State.String(), pre.QueueOrder,
-		pre.Name, `["https://example.com/file-77.bin"]`, pre.TargetDir.Raw(),
-		pre.CreatedAt.UnixMilli(), pre.UpdatedAt.UnixMilli(),
-	); err != nil {
-		t.Fatalf("seed v3 task: %v", err)
-	}
-	if _, err := writer.ExecContext(ctx,
-		`INSERT INTO task_progress (task_id, total_length, updated_at) VALUES (?, ?, ?)`,
-		int64(pre.ID), pre.Progress.TotalLength, pre.UpdatedAt.UnixMilli(),
-	); err != nil {
-		t.Fatalf("seed v3 task_progress: %v", err)
-	}
-	return pre.ID
-}
-
-func TestTaxonomyMigrationUpgradeFromV3AndIdempotency(t *testing.T) {
+func TestTaxonomySchemaAndIdempotency(t *testing.T) {
 	withLeakCheck(t)
 	ctx := context.Background()
 	statePath := t.TempDir()
-	const (
-		v1At = int64(1_700_000_000_000)
-		v2At = int64(1_710_000_000_000)
-		v3At = int64(1_720_000_000_000)
-	)
-	preID := seedV3DatabaseWithTask(t, ctx, statePath, v1At, v2At, v3At)
 
 	st1 := openTestStore(t, statePath, "")
 	versions := readMigrationVersions(t, ctx, st1.reader)
-	if len(versions) != 5 || versions[1] != v1At || versions[2] != v2At || versions[3] != v3At || versions[4] <= 0 || versions[5] <= 0 {
-		t.Fatalf("schema_migrations after v3->v5 upgrade = %v, want {1:%d, 2:%d, 3:%d, 4:>0, 5:>0}", versions, v1At, v2At, v3At)
+	if len(versions) != 1 || versions[1] <= 0 {
+		t.Fatalf("schema_migrations on fresh DB = %v, want {1:>0}", versions)
 	}
-	v4At := versions[4]
-	v5At := versions[5]
+	v1At := versions[1]
 
 	assertTaxonomySchemaAndReadOnly(t, ctx, st1)
-
-	got, err := st1.GetTask(ctx, preID)
-	if err != nil {
-		t.Fatalf("GetTask(pre-existing v3 task): %v", err)
-	}
-	if got.Category.IsSome() || len(got.Tags) != 0 || got.Name != "file-77.bin" {
-		t.Fatalf("pre-existing task corrupted after upgrade: cat=%v tags=%v name=%q", got.Category, got.Tags, got.Name)
-	}
 	if err := st1.Close(); err != nil {
-		t.Fatalf("Close after upgrade: %v", err)
+		t.Fatalf("Close: %v", err)
 	}
 
 	st2 := openTestStore(t, statePath, "")
 	versions2 := readMigrationVersions(t, ctx, st2.reader)
-	if !maps.Equal(versions2, map[int]int64{1: v1At, 2: v2At, 3: v3At, 4: v4At, 5: v5At}) {
-		t.Fatalf("schema_migrations after reopen = %v", versions2)
+	if len(versions2) != 1 || versions2[1] != v1At {
+		t.Fatalf("schema_migrations after reopen = %v, want {1:%d}", versions2, v1At)
 	}
 }
 
@@ -184,7 +110,7 @@ func TestSQLiteCategoryCRUDAndDeleteSetNull(t *testing.T) {
 
 	catMovies := &task.Category{
 		Name: movies,
-		Options: option.CategoryOptionLayer{
+		Options: option.CategoryOptions{
 			Dir:                algebraic.Some("movies/4k"),
 			MaxDownloadLimit:   algebraic.Some(rate5M),
 			MaxUploadLimit:     algebraic.Some(option.UnlimitedByteRate()),
@@ -228,7 +154,7 @@ func TestSQLiteCategoryCRUDAndDeleteSetNull(t *testing.T) {
 
 	updated := &task.Category{
 		Name:      movies,
-		Options:   option.CategoryOptionLayer{SeedRatio: algebraic.Some(2.5)},
+		Options:   option.CategoryOptions{SeedRatio: algebraic.Some(2.5)},
 		CreatedAt: t1.Add(time.Hour),
 		UpdatedAt: t1,
 	}
@@ -293,12 +219,12 @@ func assertCategoryInvalidInputs(t *testing.T, ctx context.Context, st *Store, v
 	if err := st.CreateCategory(ctx, &task.Category{}); !errors.Is(err, ports.ErrInvalidArgument) {
 		t.Fatalf("CreateCategory(zero) = %v, want ErrInvalidArgument", err)
 	}
-	badScope := &task.Category{
-		Name:    mustCategoryName(t, "badscope"),
-		Options: option.CategoryOptionLayer{Out: algebraic.Some("x.bin")},
+	badOpts := &task.Category{
+		Name:    mustCategoryName(t, "badopts"),
+		Options: option.CategoryOptions{SeedRatio: algebraic.Some(-1.0)},
 	}
-	if err := st.CreateCategory(ctx, badScope); !errors.Is(err, ports.ErrInvalidArgument) {
-		t.Fatalf("CreateCategory(task-only Out) = %v, want ErrInvalidArgument", err)
+	if err := st.CreateCategory(ctx, badOpts); !errors.Is(err, ports.ErrInvalidArgument) {
+		t.Fatalf("CreateCategory(negative SeedRatio) = %v, want ErrInvalidArgument", err)
 	}
 	if _, err := st.GetCategory(ctx, algebraic.Zero[task.CategoryName]()); !errors.Is(err, ports.ErrInvalidArgument) {
 		t.Fatalf("GetCategory(zero) = %v, want ErrInvalidArgument", err)
@@ -306,12 +232,12 @@ func assertCategoryInvalidInputs(t *testing.T, ctx context.Context, st *Store, v
 	if err := st.UpdateCategory(ctx, nil); !errors.Is(err, ports.ErrInvalidArgument) {
 		t.Fatalf("UpdateCategory(nil) = %v, want ErrInvalidArgument", err)
 	}
-	badUpdScope := &task.Category{
+	badUpdOpts := &task.Category{
 		Name:    validName,
-		Options: option.CategoryOptionLayer{MaxConcurrentDownloads: algebraic.Some(4)},
+		Options: option.CategoryOptions{MaxTries: algebraic.Some(-1)},
 	}
-	if err := st.UpdateCategory(ctx, badUpdScope); !errors.Is(err, ports.ErrInvalidArgument) {
-		t.Fatalf("UpdateCategory(global-only option) = %v, want ErrInvalidArgument", err)
+	if err := st.UpdateCategory(ctx, badUpdOpts); !errors.Is(err, ports.ErrInvalidArgument) {
+		t.Fatalf("UpdateCategory(negative MaxTries) = %v, want ErrInvalidArgument", err)
 	}
 	if err := st.UpdateCategory(ctx, &task.Category{Name: mustCategoryName(t, "missing")}); !errors.Is(err, ports.ErrNotFound) {
 		t.Fatalf("UpdateCategory(missing) = %v, want ErrNotFound", err)
@@ -334,10 +260,11 @@ func TestSQLiteCategoryReadFailsClosedOnCorruptedOptions(t *testing.T) {
 		optsJSON string
 		wantErr  error
 	}{
-		{"task_only_out", `{"out":"evil.bin"}`, option.ErrOptionScope},
-		{"global_only_concurrent", `{"max-concurrent-downloads":4}`, option.ErrOptionScope},
-		{"forbidden_passthrough", `{"legacy-passthrough":{"rpc-secret":"leak"}}`, option.ErrForbiddenPassthroughKey},
-		{"invalid_seed_ratio", `{"seed-ratio":-1}`, option.ErrInvalidOption},
+		{"task_only_out", `{"out":"evil.bin"}`, nil},
+		{"global_only_concurrent", `{"max_concurrent_downloads":4}`, nil},
+		{"legacy_kebab_key", `{"seed-ratio":1.5}`, nil},
+		{"legacy_passthrough", `{"legacy-passthrough":{"rpc-secret":"leak"}}`, nil},
+		{"invalid_seed_ratio", `{"seed_ratio":-1}`, option.ErrInvalidOption},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -348,11 +275,13 @@ func TestSQLiteCategoryReadFailsClosedOnCorruptedOptions(t *testing.T) {
 			t.Cleanup(func() {
 				_, _ = st.writer.ExecContext(ctx, deleteCategoryQ, catName.String())
 			})
-			if _, err := st.GetCategory(ctx, catName); !errors.Is(err, tc.wantErr) {
-				t.Fatalf("GetCategory(%s) = %v, want %v", tc.name, err, tc.wantErr)
+			_, getErr := st.GetCategory(ctx, catName)
+			if getErr == nil || (tc.wantErr != nil && !errors.Is(getErr, tc.wantErr)) {
+				t.Fatalf("GetCategory(%s) = %v, want error (%v)", tc.name, getErr, tc.wantErr)
 			}
-			if _, err := st.ListCategories(ctx); !errors.Is(err, tc.wantErr) {
-				t.Fatalf("ListCategories(%s) = %v, want %v", tc.name, err, tc.wantErr)
+			_, listErr := st.ListCategories(ctx)
+			if listErr == nil || (tc.wantErr != nil && !errors.Is(listErr, tc.wantErr)) {
+				t.Fatalf("ListCategories(%s) = %v, want error (%v)", tc.name, listErr, tc.wantErr)
 			}
 		})
 	}
@@ -550,12 +479,6 @@ func assertTaskTaxonomyHydrated(
 		t.Fatalf("GetTask: %v", err)
 	}
 	check("GetTask", g1)
-
-	g2, err := st.GetTaskByGID(ctx, tk.GID)
-	if err != nil {
-		t.Fatalf("GetTaskByGID: %v", err)
-	}
-	check("GetTaskByGID", g2)
 
 	byIH, err := st.FindByInfoHash(ctx, ih)
 	if err != nil || len(byIH) != 1 {

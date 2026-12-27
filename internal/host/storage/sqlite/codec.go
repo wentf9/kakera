@@ -20,7 +20,6 @@ import (
 
 type scannedTaskRow struct {
 	id              int64
-	gid             string
 	protocol        string
 	state           string
 	finalizingPhase string
@@ -33,7 +32,7 @@ type scannedTaskRow struct {
 	targetDir       string
 	optionsJSON     string
 	category        sql.NullString
-	errorCode       int
+	errorKind       string
 	errorMessage    string
 	createdAtMs     int64
 	updatedAtMs     int64
@@ -60,7 +59,6 @@ func scanTaskRow(scanner rowScanner) (scannedTaskRow, error) {
 	var r scannedTaskRow
 	err := scanner.Scan(
 		&r.id,
-		&r.gid,
 		&r.protocol,
 		&r.state,
 		&r.finalizingPhase,
@@ -73,7 +71,7 @@ func scanTaskRow(scanner rowScanner) (scannedTaskRow, error) {
 		&r.targetDir,
 		&r.optionsJSON,
 		&r.category,
-		&r.errorCode,
+		&r.errorKind,
 		&r.errorMessage,
 		&r.createdAtMs,
 		&r.updatedAtMs,
@@ -94,9 +92,9 @@ func scanTaskRow(scanner rowScanner) (scannedTaskRow, error) {
 }
 
 func decodeTaskRow(r scannedTaskRow, flavor pathalg.LocalPathFlavor) (*task.Task, error) {
-	gid, err := task.ParseGID(r.gid)
+	id, err := task.TaskIDFromInt64(r.id)
 	if err != nil {
-		return nil, fmt.Errorf("sqlite: decode task %d gid: %w", r.id, err)
+		return nil, fmt.Errorf("sqlite: decode task %d id: %w", r.id, err)
 	}
 	proto, err := task.ParseProtocol(r.protocol)
 	if err != nil {
@@ -130,6 +128,10 @@ func decodeTaskRow(r scannedTaskRow, flavor pathalg.LocalPathFlavor) (*task.Task
 	if err != nil {
 		return nil, fmt.Errorf("sqlite: decode task %d category: %w", r.id, err)
 	}
+	errKind, err := task.ParseErrorKind(r.errorKind)
+	if err != nil {
+		return nil, fmt.Errorf("sqlite: decode task %d error_kind: %w", r.id, err)
+	}
 	segs, err := interval.UnmarshalBinary(r.segmentsBlob)
 	if err != nil {
 		return nil, fmt.Errorf("sqlite: decode task %d segments: %w", r.id, err)
@@ -142,8 +144,7 @@ func decodeTaskRow(r scannedTaskRow, flavor pathalg.LocalPathFlavor) (*task.Task
 	}
 
 	return &task.Task{
-		ID:              task.TaskID(r.id),
-		GID:             gid,
+		ID:              id,
 		Protocol:        proto,
 		State:           state,
 		FinalizingPhase: phase,
@@ -168,7 +169,7 @@ func decodeTaskRow(r scannedTaskRow, flavor pathalg.LocalPathFlavor) (*task.Task
 			LastModified:    r.lastModified,
 			AcceptRanges:    r.acceptRanges != 0,
 		},
-		ErrorCode:    r.errorCode,
+		ErrorKind:    errKind,
 		ErrorMessage: r.errorMessage,
 		CreatedAt:    time.UnixMilli(r.createdAtMs).UTC(),
 		UpdatedAt:    time.UnixMilli(updatedMs).UTC(),
@@ -225,24 +226,46 @@ func unmarshalURIs(raw string) ([]string, error) {
 	return uris, nil
 }
 
-func marshalOptionLayer(layer option.OptionLayer) ([]byte, error) {
-	if len(layer.LegacyPassthrough) == 0 {
-		layer.LegacyPassthrough = nil
-	}
-	raw, err := jsonv2.Marshal(layer, jsonv2.Deterministic(true))
+func marshalTaskOptions(opts option.TaskOptions) ([]byte, error) {
+	raw, err := jsonv2.Marshal(opts, jsonv2.Deterministic(true))
 	if err != nil {
-		return nil, fmt.Errorf("sqlite: marshal option layer: %w", err)
+		return nil, fmt.Errorf("sqlite: marshal task options: %w", err)
 	}
 	return raw, nil
 }
 
-func unmarshalTaskOptions(raw string) (option.TaskOptionLayer, error) {
-	if raw == "" || raw == "{}" {
-		return option.TaskOptionLayer{}, nil
+func marshalCategoryOptions(opts option.CategoryOptions) ([]byte, error) {
+	raw, err := jsonv2.Marshal(opts, jsonv2.Deterministic(true))
+	if err != nil {
+		return nil, fmt.Errorf("sqlite: marshal category options: %w", err)
 	}
-	var opts option.TaskOptionLayer
-	if err := jsonv2.Unmarshal([]byte(raw), &opts); err != nil {
-		return option.TaskOptionLayer{}, err
+	return raw, nil
+}
+
+func unmarshalTaskOptions(raw string) (option.TaskOptions, error) {
+	if raw == "" || raw == "{}" {
+		return option.TaskOptions{}, nil
+	}
+	var opts option.TaskOptions
+	if err := jsonv2.Unmarshal([]byte(raw), &opts, jsonv2.RejectUnknownMembers(true)); err != nil {
+		return option.TaskOptions{}, err
+	}
+	if err := opts.Validate(); err != nil {
+		return option.TaskOptions{}, err
+	}
+	return opts, nil
+}
+
+func unmarshalCategoryOptions(raw string) (option.CategoryOptions, error) {
+	if raw == "" || raw == "{}" {
+		return option.CategoryOptions{}, nil
+	}
+	var opts option.CategoryOptions
+	if err := jsonv2.Unmarshal([]byte(raw), &opts, jsonv2.RejectUnknownMembers(true)); err != nil {
+		return option.CategoryOptions{}, err
+	}
+	if err := opts.Validate(); err != nil {
+		return option.CategoryOptions{}, err
 	}
 	return opts, nil
 }

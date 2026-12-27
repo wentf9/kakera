@@ -10,18 +10,20 @@ import (
 	"github.com/wentf9/kakera/core/ports"
 )
 
+var _ ports.TaskStore = (*Store)(nil)
+
 const (
 	insertTaskQ = `INSERT INTO tasks (
-		id, gid, protocol, state, finalizing_phase, queue_order,
+		id, protocol, state, finalizing_phase, queue_order,
 		name, uris_json, info_hash, meta_blob, temp_dir, target_dir,
-		options_json, category, error_code, error_message,
+		options_json, category, error_kind, error_message,
 		created_at, updated_at, completed_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
 	updateTaskQ = `UPDATE tasks SET
-		gid = ?, protocol = ?, state = ?, finalizing_phase = ?, queue_order = ?,
+		protocol = ?, state = ?, finalizing_phase = ?, queue_order = ?,
 		name = ?, uris_json = ?, info_hash = ?, meta_blob = ?, temp_dir = ?, target_dir = ?,
-		options_json = ?, category = ?, error_code = ?, error_message = ?,
+		options_json = ?, category = ?, error_kind = ?, error_message = ?,
 		created_at = ?, updated_at = ?, completed_at = ?
 	WHERE id = ?`
 
@@ -88,7 +90,6 @@ func (s *Store) CreateTask(ctx context.Context, t *task.Task) error {
 	return s.withWriteTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, insertTaskQ,
 			int64(t.ID),
-			t.GID.String(),
 			t.Protocol.String(),
 			t.State.String(),
 			t.FinalizingPhase.String(),
@@ -101,7 +102,7 @@ func (s *Store) CreateTask(ctx context.Context, t *task.Task) error {
 			t.TargetDir.Raw(),
 			optionsJSON,
 			encodeCategory(t.Category),
-			t.ErrorCode,
+			t.ErrorKind.String(),
 			t.ErrorMessage,
 			t.CreatedAt.UnixMilli(),
 			t.UpdatedAt.UnixMilli(),
@@ -132,7 +133,6 @@ func (s *Store) UpdateTask(ctx context.Context, t *task.Task) error {
 	}
 	return s.withWriteTx(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, updateTaskQ,
-			t.GID.String(),
 			t.Protocol.String(),
 			t.State.String(),
 			t.FinalizingPhase.String(),
@@ -145,7 +145,7 @@ func (s *Store) UpdateTask(ctx context.Context, t *task.Task) error {
 			t.TargetDir.Raw(),
 			optionsJSON,
 			encodeCategory(t.Category),
-			t.ErrorCode,
+			t.ErrorKind.String(),
 			t.ErrorMessage,
 			t.CreatedAt.UnixMilli(),
 			t.UpdatedAt.UnixMilli(),
@@ -317,7 +317,7 @@ func encodeTaskJSONFields(t *task.Task) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	optsBytes, err := marshalOptionLayer(t.Options)
+	optsBytes, err := marshalTaskOptions(t.Options)
 	if err != nil {
 		return "", "", err
 	}

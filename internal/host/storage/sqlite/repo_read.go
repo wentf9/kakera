@@ -13,9 +13,9 @@ import (
 
 const (
 	selectTaskJoinCols = `SELECT
-		t.id, t.gid, t.protocol, t.state, t.finalizing_phase, t.queue_order,
+		t.id, t.protocol, t.state, t.finalizing_phase, t.queue_order,
 		t.name, t.uris_json, t.info_hash, t.meta_blob, t.temp_dir, t.target_dir,
-		t.options_json, t.category, t.error_code, t.error_message,
+		t.options_json, t.category, t.error_kind, t.error_message,
 		t.created_at, t.updated_at, t.completed_at,
 		p.total_length, p.completed_length, p.uploaded_length,
 		p.segments_blob, p.bitfield_blob, p.piece_length, p.num_pieces,
@@ -24,7 +24,6 @@ const (
 	JOIN task_progress p ON p.task_id = t.id`
 
 	selectTaskByIDQ       = selectTaskJoinCols + ` WHERE t.id = ?`
-	selectTaskByGIDQ      = selectTaskJoinCols + ` WHERE t.gid = ?`
 	selectTasksByIHQ      = selectTaskJoinCols + ` WHERE t.info_hash = ? ORDER BY t.id ASC`
 	selectTasksByURIQ     = selectTaskJoinCols + ` WHERE EXISTS (SELECT 1 FROM json_each(t.uris_json) WHERE json_each.type = 'text' AND json_each.value = ?) ORDER BY t.id ASC`
 	selectTaskFilesByIDQ  = `SELECT file_index, rel_path, length, completed_length, selected, priority FROM task_files WHERE task_id = ? ORDER BY file_index ASC`
@@ -43,25 +42,6 @@ func (s *Store) GetTask(ctx context.Context, id task.TaskID) (*task.Task, error)
 	var out *task.Task
 	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
 		tk, qErr := querySingleTask(ctx, tx, selectTaskByIDQ, int64(id), s.flavor)
-		if qErr != nil {
-			return qErr
-		}
-		out = tk
-		return nil
-	})
-	return out, err
-}
-
-func (s *Store) GetTaskByGID(ctx context.Context, gid task.GID) (*task.Task, error) {
-	if err := s.beginOp(ctx); err != nil {
-		return nil, err
-	}
-	if !gid.IsValid() {
-		return nil, fmt.Errorf("%w: invalid gid", ports.ErrInvalidArgument)
-	}
-	var out *task.Task
-	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
-		tk, qErr := querySingleTask(ctx, tx, selectTaskByGIDQ, gid.String(), s.flavor)
 		if qErr != nil {
 			return qErr
 		}
@@ -367,15 +347,19 @@ func loadTaskFilesChunk(
 		if parseErr != nil {
 			return fmt.Errorf("sqlite: decode task_file rel_path for task %d: %w", rawTaskID, parseErr)
 		}
+		tf := task.TaskFile{
+			Index:           fileIndex,
+			RelPath:         relPath,
+			Length:          length,
+			CompletedLength: completedLength,
+			Selected:        selectedInt != 0,
+			Priority:        priority,
+		}
+		if valErr := tf.Validate(); valErr != nil {
+			return fmt.Errorf("sqlite: validate task_file %d for task %d: %w", fileIndex, rawTaskID, valErr)
+		}
 		if owner := byID[task.TaskID(rawTaskID)]; owner != nil {
-			owner.Files = append(owner.Files, task.TaskFile{
-				Index:           fileIndex,
-				RelPath:         relPath,
-				Length:          length,
-				CompletedLength: completedLength,
-				Selected:        selectedInt != 0,
-				Priority:        priority,
-			})
+			owner.Files = append(owner.Files, tf)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -396,12 +380,16 @@ func scanTaskFile(rows *sql.Rows, flavor pathalg.LocalPathFlavor) (task.TaskFile
 	if err != nil {
 		return task.TaskFile{}, err
 	}
-	return task.TaskFile{
+	tf := task.TaskFile{
 		Index:           fileIndex,
 		RelPath:         relPath,
 		Length:          length,
 		CompletedLength: completedLength,
 		Selected:        selectedInt != 0,
 		Priority:        priority,
-	}, nil
+	}
+	if err := tf.Validate(); err != nil {
+		return task.TaskFile{}, err
+	}
+	return tf, nil
 }

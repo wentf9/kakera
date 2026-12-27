@@ -11,6 +11,11 @@ import (
 	"github.com/wentf9/kakera/core/ports"
 )
 
+var (
+	_ ports.CategoryStore = (*Store)(nil)
+	_ ports.TagStore      = (*Store)(nil)
+)
+
 const (
 	insertCategoryQ        = `INSERT INTO categories (name, options_json, created_at, updated_at) VALUES (?, ?, ?, ?)`
 	selectCategoryQ        = `SELECT name, options_json, created_at, updated_at FROM categories WHERE name = ?`
@@ -38,7 +43,7 @@ func (s *Store) CreateCategory(ctx context.Context, cat *task.Category) error {
 	if err := cat.Validate(); err != nil {
 		return fmt.Errorf("%w: %w", ports.ErrInvalidArgument, err)
 	}
-	optsBytes, err := marshalOptionLayer(cat.Options)
+	optsBytes, err := marshalCategoryOptions(cat.Options)
 	if err != nil {
 		return err
 	}
@@ -105,7 +110,7 @@ func (s *Store) UpdateCategory(ctx context.Context, cat *task.Category) error {
 	if err := cat.Validate(); err != nil {
 		return fmt.Errorf("%w: %w", ports.ErrInvalidArgument, err)
 	}
-	optsBytes, err := marshalOptionLayer(cat.Options)
+	optsBytes, err := marshalCategoryOptions(cat.Options)
 	if err != nil {
 		return err
 	}
@@ -261,12 +266,9 @@ func scanCategoryRow(scanner rowScanner) (*task.Category, error) {
 	if err != nil {
 		return nil, fmt.Errorf("sqlite: decode category name %q: %w", rawName, err)
 	}
-	opts, err := unmarshalTaskOptions(optsJSON)
+	opts, err := unmarshalCategoryOptions(optsJSON)
 	if err != nil {
 		return nil, fmt.Errorf("sqlite: decode category %q options: %w", rawName, err)
-	}
-	if err := opts.ValidateCategoryScope(); err != nil {
-		return nil, fmt.Errorf("sqlite: validate category %q options: %w", rawName, err)
 	}
 	return &task.Category{
 		Name:      name,

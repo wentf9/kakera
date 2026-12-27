@@ -5,8 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"io/fs"
-	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,52 +13,8 @@ import (
 	"time"
 
 	"github.com/wentf9/kakera/core/conc"
-	"github.com/wentf9/kakera/core/osfs"
 	"github.com/wentf9/kakera/core/ports"
 )
-
-func seedV2Database(t *testing.T, ctx context.Context, statePath string, v1AppliedAt, v2AppliedAt int64) {
-	t.Helper()
-	dbPath := filepath.Join(statePath, DefaultDBName)
-	raw001, err := fs.ReadFile(migrationsFS, "migrations/001_init.sql")
-	if err != nil {
-		t.Fatalf("read embedded 001_init.sql: %v", err)
-	}
-	raw002, err := fs.ReadFile(migrationsFS, "migrations/002_runtime_config.sql")
-	if err != nil {
-		t.Fatalf("read embedded 002_runtime_config.sql: %v", err)
-	}
-	writer, err := openWriterPool(ctx, dbPath, osfs.HostLocalPathFlavor())
-	if err != nil {
-		t.Fatalf("openWriterPool: %v", err)
-	}
-	defer func() {
-		if cErr := writer.Close(); cErr != nil {
-			t.Errorf("close v2 writer: %v", cErr)
-		}
-	}()
-	if _, err := writer.ExecContext(ctx, createSchemaMigrationsQ); err != nil {
-		t.Fatalf("create schema_migrations: %v", err)
-	}
-	if _, err := writer.ExecContext(ctx, string(raw001)); err != nil {
-		t.Fatalf("apply 001_init.sql: %v", err)
-	}
-	if _, err := writer.ExecContext(ctx, insertAppliedMigrationQ, 1, v1AppliedAt); err != nil {
-		t.Fatalf("record migration 1: %v", err)
-	}
-	if _, err := writer.ExecContext(ctx, string(raw002)); err != nil {
-		t.Fatalf("apply 002_runtime_config.sql: %v", err)
-	}
-	if _, err := writer.ExecContext(ctx, insertAppliedMigrationQ, 2, v2AppliedAt); err != nil {
-		t.Fatalf("record migration 2: %v", err)
-	}
-	if _, err := writer.ExecContext(ctx, insertGlobalOptionQ, "max-concurrent-downloads", "7", v2AppliedAt); err != nil {
-		t.Fatalf("seed global_options: %v", err)
-	}
-	if _, err := writer.ExecContext(ctx, insertRuntimeConfigQ, "log.level", `"warn"`, v2AppliedAt); err != nil {
-		t.Fatalf("seed runtime_config: %v", err)
-	}
-}
 
 func readBTAntiLeechRowCount(t *testing.T, ctx context.Context, db *sql.DB) int {
 	t.Helper()
@@ -86,25 +40,17 @@ func makeValidBanRecord(prefix string, bannedAt, expiresAt time.Time) BTAntiLeec
 	}
 }
 
-func TestBTAntiLeechBansMigrationV2ToV3AndIdempotency(t *testing.T) {
+func TestBTAntiLeechBansSchemaAndIdempotency(t *testing.T) {
 	withLeakCheck(t)
 	ctx := context.Background()
 	statePath := t.TempDir()
-	const (
-		v1AppliedAt = int64(1_700_000_000_000)
-		v2AppliedAt = int64(1_710_000_000_000)
-	)
-
-	seedV2Database(t, ctx, statePath, v1AppliedAt, v2AppliedAt)
 
 	st1 := openTestStore(t, statePath, "")
 	versions := readMigrationVersions(t, ctx, st1.reader)
-	if len(versions) != 5 || versions[1] != v1AppliedAt || versions[2] != v2AppliedAt || versions[3] <= 0 || versions[4] <= 0 || versions[5] <= 0 {
-		t.Fatalf("schema_migrations after v2->v5 upgrade = %v, want {1:%d, 2:%d, 3:>0, 4:>0, 5:>0}", versions, v1AppliedAt, v2AppliedAt)
+	if len(versions) != 1 || versions[1] <= 0 {
+		t.Fatalf("schema_migrations on fresh DB = %v, want {1:>0}", versions)
 	}
-	v3AppliedAt := versions[3]
-	v4AppliedAt := versions[4]
-	v5AppliedAt := versions[5]
+	v1AppliedAt := versions[1]
 
 	cols := readTableColumns(t, ctx, st1.reader, "bt_anti_leech_bans")
 	wantCols := []string{
@@ -159,26 +105,14 @@ func TestBTAntiLeechBansMigrationV2ToV3AndIdempotency(t *testing.T) {
 	if _, err := st1.reader.ExecContext(ctx, `DELETE FROM bt_anti_leech_bans`); err == nil {
 		t.Fatal("expected reader pool to reject write to bt_anti_leech_bans")
 	}
-
-	opts, err := st1.GetGlobalOptions(ctx)
-	if err != nil {
-		t.Fatalf("GetGlobalOptions after upgrade: %v", err)
-	}
-	if mc, ok := opts.MaxConcurrentDownloads.Get(); !ok || mc != 7 {
-		t.Fatalf("MaxConcurrentDownloads after upgrade = (%d, %v), want (7, true)", mc, ok)
-	}
-	rtCfg, err := st1.GetRuntimeConfig(ctx)
-	if err != nil || !maps.Equal(rtCfg, map[string]string{"log.level": `"warn"`}) {
-		t.Fatalf("GetRuntimeConfig after upgrade = (%v, %v), want {log.level:\"warn\"}", rtCfg, err)
-	}
 	if err := st1.Close(); err != nil {
-		t.Fatalf("Close after upgrade: %v", err)
+		t.Fatalf("Close: %v", err)
 	}
 
 	st2 := openTestStore(t, statePath, "")
 	versions2 := readMigrationVersions(t, ctx, st2.reader)
-	if !maps.Equal(versions2, map[int]int64{1: v1AppliedAt, 2: v2AppliedAt, 3: v3AppliedAt, 4: v4AppliedAt, 5: v5AppliedAt}) {
-		t.Fatalf("schema_migrations after reopen = %v, want {1:%d, 2:%d, 3:%d, 4:%d, 5:%d}", versions2, v1AppliedAt, v2AppliedAt, v3AppliedAt, v4AppliedAt, v5AppliedAt)
+	if len(versions2) != 1 || versions2[1] != v1AppliedAt {
+		t.Fatalf("schema_migrations after reopen = %v, want {1:%d}", versions2, v1AppliedAt)
 	}
 }
 
