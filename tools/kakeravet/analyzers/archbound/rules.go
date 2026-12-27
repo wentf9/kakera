@@ -197,27 +197,29 @@ func isCoreClassImportAllowed(src, dst vetutil.PackageClass) bool {
 
 func isRootOrToolClassImportAllowed(src, dst vetutil.PackageClass) bool {
 	switch src {
+	case vetutil.ClassRootLeaf:
+		return dst == vetutil.ClassCoreDomain || dst == vetutil.ClassRootLeaf
 	case vetutil.ClassEntry:
 		return slices.Contains([]vetutil.PackageClass{
 			vetutil.ClassCoreDomain, vetutil.ClassCoreConc, vetutil.ClassCoreEvents,
-			vetutil.ClassCoreEngine, vetutil.ClassEntry,
+			vetutil.ClassCoreEngine, vetutil.ClassRootLeaf, vetutil.ClassEntry,
 		}, dst)
 	case vetutil.ClassHost:
 		return slices.Contains([]vetutil.PackageClass{
 			vetutil.ClassCoreDomain, vetutil.ClassCoreConc, vetutil.ClassCoreEvents,
-			vetutil.ClassCorePorts, vetutil.ClassCoreOSFS, vetutil.ClassHost,
+			vetutil.ClassCorePorts, vetutil.ClassCoreOSFS, vetutil.ClassRootLeaf, vetutil.ClassHost,
 		}, dst)
 	case vetutil.ClassCmd:
 		return slices.Contains([]vetutil.PackageClass{
 			vetutil.ClassCoreDomain, vetutil.ClassCoreConc, vetutil.ClassCoreEvents,
 			vetutil.ClassCorePorts, vetutil.ClassCoreOSFS, vetutil.ClassCoreEngine,
-			vetutil.ClassHost, vetutil.ClassEntry, vetutil.ClassCmd,
+			vetutil.ClassRootLeaf, vetutil.ClassHost, vetutil.ClassEntry, vetutil.ClassCmd,
 		}, dst)
 	case vetutil.ClassTest:
 		return slices.Contains([]vetutil.PackageClass{
 			vetutil.ClassCoreDomain, vetutil.ClassCoreConc, vetutil.ClassCoreEvents,
 			vetutil.ClassCorePorts, vetutil.ClassCoreTCK, vetutil.ClassCoreOSFS,
-			vetutil.ClassCoreEngine, vetutil.ClassHost, vetutil.ClassEntry, vetutil.ClassTest,
+			vetutil.ClassCoreEngine, vetutil.ClassRootLeaf, vetutil.ClassHost, vetutil.ClassEntry, vetutil.ClassTest,
 		}, dst)
 	case vetutil.ClassTool, vetutil.ClassScript:
 		return dst == src

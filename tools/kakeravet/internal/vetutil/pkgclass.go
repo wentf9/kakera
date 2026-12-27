@@ -30,6 +30,7 @@ const (
 	ClassCoreFoundation
 	ClassCoreKernel
 	ClassCoreSim
+	ClassRootLeaf
 	ClassHost
 	ClassEntry
 	ClassCmd
@@ -66,6 +67,8 @@ func (c PackageClass) String() string {
 		return "core/internal/kernel"
 	case ClassCoreSim:
 		return "core/internal/sim"
+	case ClassRootLeaf:
+		return "internal/leaf"
 	case ClassHost:
 		return "internal/host"
 	case ClassEntry:
@@ -259,6 +262,8 @@ func classifyCoreSubpath(subpath string) PackageClass {
 
 func classifyRootSubpath(subpath string) PackageClass {
 	switch subpath {
+	case "internal/routeprefix":
+		return ClassRootLeaf
 	case "internal/host/config",
 		"internal/host/storage/sqlite",
 		"internal/host/disk",

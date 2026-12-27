@@ -90,6 +90,11 @@ func checkCoreSimStdlib(isTest bool, impPath string) (string, bool) {
 
 func checkRootOrToolStdlibImport(src vetutil.PkgInfo, isTest bool, impPath string) (string, bool) {
 	switch src.Class {
+	case vetutil.ClassRootLeaf:
+		if isRootLeafAllowedStdlib(impPath) {
+			return "", true
+		}
+		return fmt.Sprintf("internal/leaf package %s is forbidden from importing non-allowlisted stdlib %q", src.Subpath, impPath), false
 	case vetutil.ClassEntry:
 		return checkEntryStdlibImport(src.Subpath, isTest, impPath)
 	case vetutil.ClassHost:
@@ -285,5 +290,11 @@ func isTermStyleAllowedStdlib(impPath string) bool {
 	return slices.Contains([]string{
 		"bytes", "errors", "fmt", "hash", "hash/fnv", "io",
 		"slices", "strings", "unicode", "unicode/utf8",
+	}, impPath)
+}
+
+func isRootLeafAllowedStdlib(impPath string) bool {
+	return slices.Contains([]string{
+		"errors", "fmt", "slices", "strings", "unicode/utf8",
 	}, impPath)
 }

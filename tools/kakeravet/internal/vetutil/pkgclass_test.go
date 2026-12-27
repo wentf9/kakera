@@ -114,6 +114,13 @@ func TestClassifyPackageAndWhitelists(t *testing.T) {
 			wantRepo: true, wantCore: true, wantExtTest: true,
 		},
 
+		{name: "root_leaf_routeprefix", pkgPath: root + "/internal/routeprefix", wantClass: vetutil.ClassRootLeaf, wantSubpath: "internal/routeprefix", wantRepo: true},
+		{
+			name: "root_leaf_routeprefix_ext_test", pkgPath: root + "/internal/routeprefix_test",
+			wantClass: vetutil.ClassRootLeaf, wantSubpath: "internal/routeprefix",
+			wantRepo: true, wantExtTest: true,
+		},
+
 		{name: "host_config", pkgPath: root + "/internal/host/config", wantClass: vetutil.ClassHost, wantSubpath: "internal/host/config", wantRepo: true, wantAllowSecret: true},
 		{name: "host_sqlite", pkgPath: root + "/internal/host/storage/sqlite", wantClass: vetutil.ClassHost, wantSubpath: "internal/host/storage/sqlite", wantRepo: true},
 		{name: "host_disk", pkgPath: root + "/internal/host/disk", wantClass: vetutil.ClassHost, wantSubpath: "internal/host/disk", wantRepo: true},
@@ -206,6 +213,8 @@ func TestClassifyPackageAndWhitelists(t *testing.T) {
 		},
 		{name: "unregistered_entry_rogue", pkgPath: root + "/internal/entry/rogue", wantClass: vetutil.ClassUnknown, wantSubpath: "internal/entry/rogue", wantRepo: true},
 		{name: "unregistered_entry_compat_subpkg", pkgPath: root + "/internal/entry/compat/subpkg", wantClass: vetutil.ClassUnknown, wantSubpath: "internal/entry/compat/subpkg", wantRepo: true},
+		{name: "unregistered_routeprefix_subpkg", pkgPath: root + "/internal/routeprefix/subpkg", wantClass: vetutil.ClassUnknown, wantSubpath: "internal/routeprefix/subpkg", wantRepo: true},
+		{name: "unregistered_routeprefix_prefix_spoof", pkgPath: root + "/internal/routeprefixx", wantClass: vetutil.ClassUnknown, wantSubpath: "internal/routeprefixx", wantRepo: true},
 		{name: "unregistered_termstyle_prefix_spoof", pkgPath: root + "/internal/termstylex", wantClass: vetutil.ClassUnknown, wantSubpath: "internal/termstylex", wantRepo: true},
 		{name: "unregistered_tool_prefix_spoof", pkgPath: root + "/tools/kakeravetx", wantClass: vetutil.ClassUnknown, wantSubpath: "tools/kakeravetx", wantRepo: true},
 		{name: "unregistered_scripts_prefix_spoof", pkgPath: root + "/scriptsx/ci", wantClass: vetutil.ClassUnknown, wantSubpath: "scriptsx/ci", wantRepo: true},
@@ -300,11 +309,14 @@ func TestPkgClassHelpers(t *testing.T) {
 		t.Fatal("IsTestPackage mismatch")
 	}
 
-	if !vetutil.ClassCoreDomain.IsCore() || !vetutil.ClassCoreSim.IsCore() || vetutil.ClassHost.IsCore() || vetutil.ClassUnknown.IsCore() {
+	if !vetutil.ClassCoreDomain.IsCore() || !vetutil.ClassCoreSim.IsCore() || vetutil.ClassRootLeaf.IsCore() || vetutil.ClassHost.IsCore() || vetutil.ClassUnknown.IsCore() {
 		t.Fatal("PackageClass.IsCore mismatch")
 	}
-	if !vetutil.ClassCoreDomain.IsRepo() || !vetutil.ClassScript.IsRepo() || vetutil.ClassStdlib.IsRepo() || vetutil.ClassUnknown.IsRepo() {
+	if !vetutil.ClassCoreDomain.IsRepo() || !vetutil.ClassRootLeaf.IsRepo() || !vetutil.ClassScript.IsRepo() || vetutil.ClassStdlib.IsRepo() || vetutil.ClassUnknown.IsRepo() {
 		t.Fatal("PackageClass.IsRepo mismatch")
+	}
+	if got := vetutil.ClassRootLeaf.String(); got != "internal/leaf" {
+		t.Fatalf("ClassRootLeaf.String() = %q, want %q", got, "internal/leaf")
 	}
 }
 
