@@ -185,7 +185,7 @@ func materializeRecursiveFiles(
 			return nil, err
 		}
 		files[i] = transferFileItem{
-			Index:        i + 1,
+			Index:        i,
 			RelPath:      dest,
 			PartDest:     partDest,
 			RemoteKey:    e.RemoteKey,

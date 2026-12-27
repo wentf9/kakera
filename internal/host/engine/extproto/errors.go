@@ -1,21 +1,14 @@
 package extproto
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"time"
 
-	"github.com/wentf9/kakera/core/domain/fsm"
 	"github.com/wentf9/kakera/core/domain/redact"
+	"github.com/wentf9/kakera/core/domain/task"
 	"github.com/wentf9/kakera/core/ports"
-)
-
-const (
-	aria2ErrUnknown           = fsm.ErrorCodeUnknown
-	aria2ErrNotFound          = 3
-	aria2ErrInsufficientSpace = 9
-	aria2ErrAuthFailed        = 24
-	aria2ErrOptionProcessing  = 28
 )
 
 var (
@@ -157,19 +150,31 @@ func classifySentinel(err error) error {
 	}
 }
 
-func errorCodeForExtProto(err error) int {
+func errorKindForExtProto(err error) task.ErrorKind {
 	switch {
 	case err == nil:
-		return 0
+		return task.ErrorUnknown
 	case errors.Is(err, ErrRemoteNotFound), errors.Is(err, ErrEmptyDirectory):
-		return aria2ErrNotFound
+		return task.ErrorNotFound
 	case errors.Is(err, ports.ErrInsufficientSpace):
-		return aria2ErrInsufficientSpace
+		return task.ErrorInsufficientSpace
 	case errors.Is(err, ErrAuthFailed), errors.Is(err, ports.ErrLinkExpired), errors.Is(err, ErrHostKeyRejected):
-		return aria2ErrAuthFailed
-	case errors.Is(err, ErrUnsupportedURI), errors.Is(err, ports.ErrInvalidArgument), errors.Is(err, ErrRecursiveLimitExceeded):
-		return aria2ErrOptionProcessing
+		return task.ErrorAuthFailed
+	case errors.Is(err, ErrUnsupportedURI), errors.Is(err, ports.ErrInvalidArgument),
+		errors.Is(err, ErrRecursiveLimitExceeded), errors.Is(err, ErrInvalidConfig):
+		return task.ErrorInvalidInput
+	case errors.Is(err, ports.ErrSourceChanged):
+		return task.ErrorSourceChanged
+	case errors.Is(err, ports.ErrUnsupportedRange), errors.Is(err, ErrProtocol), errors.Is(err, ErrTruncatedTransfer):
+		return task.ErrorProtocol
+	case errors.Is(err, context.DeadlineExceeded):
+		return task.ErrorTimeout
+	case isTransientTransferErr(err):
+		return task.ErrorNetwork
+	case errors.Is(err, ports.ErrPathEscape), errors.Is(err, ports.ErrReadOnly),
+		errors.Is(err, ports.ErrAlreadyExists), errors.Is(err, ports.ErrSinkClosed):
+		return task.ErrorDiskIO
 	default:
-		return aria2ErrUnknown
+		return task.ErrorUnknown
 	}
 }

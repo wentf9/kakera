@@ -72,12 +72,11 @@ func makeTestPayload(size int, seed byte) []byte {
 }
 
 func defaultTestOpts() option.EffectiveTaskOptions {
-	eff, err := option.ResolveEffectiveOptions(
-		option.TaskOptionLayer{},
-		option.TaskOptionLayer{},
-		option.GlobalOptionLayer{},
-		option.GlobalOptionLayer{},
-		option.GlobalOptionLayer{},
+	eff, err := option.Resolve(
+		option.TaskOptions{},
+		option.CategoryOptions{},
+		option.DomainOptions{},
+		option.DefaultGlobalOptions(),
 	)
 	if err != nil {
 		panic(err)
@@ -87,15 +86,9 @@ func defaultTestOpts() option.EffectiveTaskOptions {
 
 func makeExtTask(t *testing.T, proto task.Protocol, dir pathalg.LocalDir, uri string) *task.Task {
 	t.Helper()
-	id := task.TaskID(2001)
-	gid, err := task.GIDFromTaskID(id)
-	if err != nil {
-		t.Fatalf("GIDFromTaskID: %v", err)
-	}
 	now := time.Now().UTC()
 	return &task.Task{
-		ID:              id,
-		GID:             gid,
+		ID:              task.TaskID(2001),
 		Protocol:        proto,
 		State:           task.StateResolving,
 		FinalizingPhase: task.FinalizingPhaseNone,
@@ -175,9 +168,10 @@ type testCallbacks struct {
 	mu           sync.Mutex
 	metas        []ports.ResolvedMetadata
 	progresses   []task.TaskProgress
+	metrics      []task.TaskLiveMetrics
 	stateHints   []task.TaskStateKind
 	completedCnt int
-	errCode      int
+	errKind      task.ErrorKind
 	errVal       error
 	doneCh       chan struct{}
 	errCh        chan error
@@ -199,9 +193,10 @@ func (c *testCallbacks) OnMetadataResolved(_ context.Context, meta ports.Resolve
 	return nil
 }
 
-func (c *testCallbacks) OnProgress(snap task.TaskProgress) {
+func (c *testCallbacks) OnProgress(snap task.TaskProgress, metrics task.TaskLiveMetrics) {
 	c.mu.Lock()
 	c.progresses = append(c.progresses, snap.Clone())
+	c.metrics = append(c.metrics, metrics.Clone())
 	c.mu.Unlock()
 }
 
@@ -218,9 +213,9 @@ func (c *testCallbacks) OnCompleted() {
 	c.doneOnce.Do(func() { close(c.doneCh) })
 }
 
-func (c *testCallbacks) OnError(code int, err error) {
+func (c *testCallbacks) OnError(kind task.ErrorKind, err error) {
 	c.mu.Lock()
-	c.errCode = code
+	c.errKind = kind
 	c.errVal = err
 	c.mu.Unlock()
 	c.errOnce.Do(func() {
@@ -253,7 +248,7 @@ func (c *testCallbacks) waitDone(t *testing.T, timeout time.Duration) ports.Reso
 	return c.metas[len(c.metas)-1].Clone()
 }
 
-func (c *testCallbacks) waitError(t *testing.T, timeout time.Duration) (int, error) {
+func (c *testCallbacks) waitError(t *testing.T, timeout time.Duration) (task.ErrorKind, error) {
 	t.Helper()
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
@@ -266,7 +261,7 @@ func (c *testCallbacks) waitError(t *testing.T, timeout time.Duration) (int, err
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.errCode, c.errVal
+	return c.errKind, c.errVal
 }
 
 func TestFTP_PASVResumeAndExplicitFTPS(t *testing.T) {
@@ -315,7 +310,7 @@ func TestFTP_PASVResumeAndExplicitFTPS(t *testing.T) {
 	resumeAt := int64(50000)
 	dest, priorProg := seedPartialFile(t, base.FS, resumeDir, "archive.bin", payload[:resumeAt], int64(len(payload)))
 	resumeTask := makeExtTask(t, task.ProtocolFTP, resumeDir, "ftp://"+ftpSrv.Addr()+"/pub/archive.bin")
-	resumeTask.Files = []task.TaskFile{{Index: 1, RelPath: dest, Length: int64(len(payload)), Selected: true}}
+	resumeTask.Files = []task.TaskFile{{Index: 0, RelPath: dest, Length: int64(len(payload)), Selected: true}}
 	resumeTask.Progress = priorProg
 
 	cbRes := newTestCallbacks()
@@ -388,9 +383,9 @@ func TestFTPS_ExplicitAndImplicitTLSAndAuthRedaction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start(bad auth): %v", err)
 	}
-	code, authErr := cbBad.waitError(t, 10*time.Second)
-	if code != 24 || !errors.Is(authErr, ErrAuthFailed) {
-		t.Fatalf("FTP bad auth = (%d, %v), want (24, ErrAuthFailed)", code, authErr)
+	kind, authErr := cbBad.waitError(t, 10*time.Second)
+	if kind != task.ErrorAuthFailed || !errors.Is(authErr, ErrAuthFailed) {
+		t.Fatalf("FTP bad auth = (%v, %v), want (ErrorAuthFailed, ErrAuthFailed)", kind, authErr)
 	}
 	if strings.Contains(authErr.Error(), "WRONG_SUPER_SECRET_PW") {
 		t.Fatalf("raw password leaked in FTP error: %s", authErr.Error())
@@ -463,7 +458,7 @@ func TestWebDAV_BasicAuthHeadPropfindAndRangeResume(t *testing.T) {
 	resumeAt := int64(40000)
 	dest, priorProg := seedPartialFile(t, base.FS, dir, "report.bin", payload[:resumeAt], int64(len(payload)))
 	tk := makeExtTask(t, task.ProtocolWebDAV, dir, "webdav://"+davSrv.HostPort()+"/docs/report.bin")
-	tk.Files = []task.TaskFile{{Index: 1, RelPath: dest, Length: int64(len(payload)), Selected: true}}
+	tk.Files = []task.TaskFile{{Index: 0, RelPath: dest, Length: int64(len(payload)), Selected: true}}
 	tk.Progress = priorProg
 
 	cb := newTestCallbacks()
@@ -582,7 +577,7 @@ func TestS3_AWSv4SignatureVerificationRangeResumeAndWipe(t *testing.T) {
 	dest, priorProg := seedPartialFile(t, base.FS, resumeDir, "bundle.tar.gz", payload[:resumeAt], int64(len(payload)))
 	priorProg.ETag = meta.ETag
 	resTask := makeExtTask(t, task.ProtocolS3, resumeDir, "s3://releases/v2/bundle.tar.gz")
-	resTask.Files = []task.TaskFile{{Index: 1, RelPath: dest, Length: int64(len(payload)), Selected: true}}
+	resTask.Files = []task.TaskFile{{Index: 0, RelPath: dest, Length: int64(len(payload)), Selected: true}}
 	resTask.Progress = priorProg
 
 	cbRes := newTestCallbacks()
@@ -618,9 +613,9 @@ func TestS3_AWSv4SignatureVerificationRangeResumeAndWipe(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start(bad S3): %v", err)
 	}
-	code, authErr := cbBad.waitError(t, 10*time.Second)
-	if code != 24 || !errors.Is(authErr, ErrAuthFailed) {
-		t.Fatalf("S3 bad sig = (%d, %v), want (24, ErrAuthFailed)", code, authErr)
+	kind, authErr := cbBad.waitError(t, 10*time.Second)
+	if kind != task.ErrorAuthFailed || !errors.Is(authErr, ErrAuthFailed) {
+		t.Fatalf("S3 bad sig = (%v, %v), want (ErrorAuthFailed, ErrAuthFailed)", kind, authErr)
 	}
 	_ = badSess.Cancel(context.Background())
 	_ = badEng.Close()
@@ -672,9 +667,9 @@ func TestSFTP_HostKeyFailClosedPasswordAndKeyAuthAndResume(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start(host key mismatch): %v", err)
 	}
-	code, hkErr := cbMismatch.waitError(t, 10*time.Second)
-	if code != 24 || !errors.Is(hkErr, ErrHostKeyRejected) {
-		t.Fatalf("host key mismatch = (%d, %v), want (24, ErrHostKeyRejected)", code, hkErr)
+	kind, hkErr := cbMismatch.waitError(t, 10*time.Second)
+	if kind != task.ErrorAuthFailed || !errors.Is(hkErr, ErrHostKeyRejected) {
+		t.Fatalf("host key mismatch = (%v, %v), want (ErrorAuthFailed, ErrHostKeyRejected)", kind, hkErr)
 	}
 	_ = mSess.Cancel(context.Background())
 	_ = mismatchEng.Close()
@@ -697,7 +692,7 @@ func TestSFTP_HostKeyFailClosedPasswordAndKeyAuthAndResume(t *testing.T) {
 	resumeAt := int64(49152)
 	dest, priorProg := seedPartialFile(t, base.FS, dir, "backup.zst", payload[:resumeAt], int64(len(payload)))
 	resTask := makeExtTask(t, task.ProtocolSFTP, dir, "sftp://"+sftpSrv.Addr()+"/srv/backup.zst")
-	resTask.Files = []task.TaskFile{{Index: 1, RelPath: dest, Length: int64(len(payload)), Selected: true}}
+	resTask.Files = []task.TaskFile{{Index: 0, RelPath: dest, Length: int64(len(payload)), Selected: true}}
 	resTask.Progress = priorProg
 
 	cbRes := newTestCallbacks()
@@ -1129,9 +1124,9 @@ func TestSFTP_KnownHostsAndFailClosedCallbacks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start(failclosed): %v", err)
 	}
-	code, rejErr := fcCB.waitError(t, 10*time.Second)
-	if code != 24 || !errors.Is(rejErr, ErrHostKeyRejected) {
-		t.Fatalf("FailClosedHostKeyCallback SFTP = (%d, %v), want (24, ErrHostKeyRejected)", code, rejErr)
+	kind, rejErr := fcCB.waitError(t, 10*time.Second)
+	if kind != task.ErrorAuthFailed || !errors.Is(rejErr, ErrHostKeyRejected) {
+		t.Fatalf("FailClosedHostKeyCallback SFTP = (%v, %v), want (ErrorAuthFailed, ErrHostKeyRejected)", kind, rejErr)
 	}
 	_ = fcSess.Cancel(context.Background())
 }

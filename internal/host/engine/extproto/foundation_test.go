@@ -115,12 +115,7 @@ func testFoundationWorkersAndBackoff(t *testing.T) {
 		}
 	}
 
-	if code := errorCodeForExtProto(ErrRecursiveLimitExceeded); code != aria2ErrOptionProcessing {
-		t.Fatalf("errorCode(ErrRecursiveLimitExceeded) = %d, want %d", code, aria2ErrOptionProcessing)
-	}
-	if code := errorCodeForExtProto(ErrEmptyDirectory); code != aria2ErrNotFound {
-		t.Fatalf("errorCode(ErrEmptyDirectory) = %d, want %d", code, aria2ErrNotFound)
-	}
+	assertExtProtoErrorKindTable(t)
 	trErr := newTransientTransferErr("GET https://user:secretpass@example.com/a", errors.New("boom"), 7*time.Second)
 	if !isTransientTransferErr(trErr) || transientRetryAfter(trErr) != 7*time.Second || strings.Contains(trErr.Error(), "secretpass") {
 		t.Fatalf("unexpected transient error: %v (retryAfter=%v)", trErr, transientRetryAfter(trErr))
@@ -480,8 +475,8 @@ func TestFoundation_FileSinkPoolPerFileDurabilityIsolationAndRefCount(t *testing
 	const lenA = 64 * kiB
 	const lenB = 64 * kiB
 	files := []transferFileItem{
-		{Index: 1, RelPath: destA, PartDest: partA, Length: lenA, Selected: true, VirtualStart: 0},
-		{Index: 2, RelPath: destB, PartDest: partB, Length: lenB, Selected: true, VirtualStart: lenA},
+		{Index: 0, RelPath: destA, PartDest: partA, Length: lenA, Selected: true, VirtualStart: 0},
+		{Index: 1, RelPath: destB, PartDest: partB, Length: lenB, Selected: true, VirtualStart: lenA},
 	}
 
 	sess := &Session{
@@ -529,25 +524,34 @@ func TestFoundation_FileSinkPoolPerFileDurabilityIsolationAndRefCount(t *testing
 		t.Fatalf("second release(A) err=%v openCount=%d", err, pool.openCount())
 	}
 
-	snapAfterA := sess.Snapshot()
-	if snapAfterA.CompletedLength != lenA || len(snapAfterA.FileCompletedLengths) != 2 ||
-		snapAfterA.FileCompletedLengths[0] != lenA || snapAfterA.FileCompletedLengths[1] != 0 {
-		t.Fatalf("Sync on A leaked into B durable state: %+v", snapAfterA)
+	snapAfterA, metricsAfterA := sess.Snapshot()
+	if snapAfterA.CompletedLength != lenA || len(metricsAfterA.FileCompletedLengths) != 2 ||
+		metricsAfterA.FileCompletedLengths[0] != lenA || metricsAfterA.FileCompletedLengths[1] != 0 {
+		t.Fatalf("Sync on A leaked into B durable state: snap=%+v metrics=%+v", snapAfterA, metricsAfterA)
 	}
 
 	if err := pool.syncDirty(ctx); !errors.Is(err, syncFailB) {
 		t.Fatalf("syncDirty(B fail) = %v, want %v", err, syncFailB)
 	}
-	if snap := sess.Snapshot(); snap.FileCompletedLengths[1] != 0 || snap.CompletedLength != lenA {
-		t.Fatalf("File B promoted despite Sync failure: %+v", snap)
+	if snap, metrics := sess.Snapshot(); metrics.FileCompletedLengths[1] != 0 || snap.CompletedLength != lenA {
+		t.Fatalf("File B promoted despite Sync failure: snap=%+v metrics=%+v", snap, metrics)
 	}
 
 	ctrlSF.setSyncErr(partB.SlashPath(), nil)
 	if err := pool.syncDirty(ctx); err != nil {
 		t.Fatalf("syncDirty(B ok): %v", err)
 	}
-	if snap := sess.Snapshot(); snap.CompletedLength != lenA+lenB || snap.FileCompletedLengths[1] != lenB {
-		t.Fatalf("expected both files durable after B sync, got %+v", snap)
+	if snap, metrics := sess.Snapshot(); snap.CompletedLength != lenA+lenB || metrics.FileCompletedLengths[1] != lenB {
+		t.Fatalf("expected both files durable after B sync, got snap=%+v metrics=%+v", snap, metrics)
+	}
+	sess.activeConns.Store(4)
+	sess.progMu.Lock()
+	sess.metrics.DownloadSpeed = 9999
+	sess.progMu.Unlock()
+	sess.stopped.Store(true)
+	if _, stoppedMetrics := sess.Snapshot(); stoppedMetrics.DownloadSpeed != 0 || stoppedMetrics.Connections != 0 ||
+		!slices.Equal(stoppedMetrics.FileCompletedLengths, []int64{lenA, lenB}) {
+		t.Fatalf("stopped Snapshot metrics = %+v, want speeds/conns=0 and FileCompletedLengths=[%d %d]", stoppedMetrics, lenA, lenB)
 	}
 	if err := pool.finalizeAll(ctx, true); err != nil || pool.openCount() != 0 {
 		t.Fatalf("finalizeAll err=%v openCount=%d", err, pool.openCount())
@@ -586,7 +590,7 @@ func testFoundationPoolPauseRaceAndBoundedFinalize(t *testing.T) {
 		valid:       true,
 		totalLength: 32 * kiB,
 	}
-	files := []transferFileItem{{Index: 1, RelPath: dest, PartDest: part, Length: 32 * kiB, Selected: true}}
+	files := []transferFileItem{{Index: 0, RelPath: dest, PartDest: part, Length: 32 * kiB, Selected: true}}
 	pool := newFileSinkPool(sess, files)
 
 	rawSink, err := pool.acquire(context.Background(), 0)
@@ -608,7 +612,7 @@ func testFoundationPoolPauseRaceAndBoundedFinalize(t *testing.T) {
 	if !wrapped.secondFlushOK.Load() {
 		t.Fatal("expected flushAndCloseEntry to retry FlushAndSync on pauseRequested")
 	}
-	if snap := sess.Snapshot(); snap.CompletedLength != 32*kiB {
+	if snap, _ := sess.Snapshot(); snap.CompletedLength != 32*kiB {
 		t.Fatalf("durable completed after pause-race retry = %d, want %d", snap.CompletedLength, 32*kiB)
 	}
 
@@ -684,12 +688,15 @@ func testFoundationRecursiveDeterminismAndSelection(t *testing.T) {
 		t.Fatalf("traversal opts.Out = %v, want ErrPathTraversal", err)
 	}
 
-	sel, _ := option.ParseFileSelection("1,3")
+	sel, _ := option.ParseFileSelection("0,2")
 	optsSel := defaultTestOpts()
 	optsSel.SelectFile = algebraic.Some(sel)
 	specSel, err := resolveRecursivePlan(entries, optsSel, "root", "s3://bucket/root/", DefaultPartSuffix, pathalg.LocalPathFlavorPOSIX, 16, 100)
 	if err != nil || specSel.TotalLength != 300 || !specSel.Files[0].Selected || specSel.Files[1].Selected || !specSel.Files[2].Selected {
 		t.Fatalf("unexpected select-file result: err=%v spec=%+v", err, specSel)
+	}
+	if specSel.Files[0].Index != 0 || specSel.Files[1].Index != 1 || specSel.Files[2].Index != 2 {
+		t.Fatalf("expected 0-based recursive indices [0,1,2], got %+v", specSel.Files)
 	}
 	if specSel.ManifestETag == spec1.ManifestETag {
 		t.Fatal("manifest ETag must change when select-file changes")
@@ -913,7 +920,7 @@ func testFoundationMultiWorkerStealResume(t *testing.T) {
 		interval.Range{Start: 128 * kiB, End: 160 * kiB},
 	)
 	tk := makeExtTask(t, task.ProtocolS3, dir, "s3://bucket/big.bin")
-	tk.Files = []task.TaskFile{{Index: 1, RelPath: dest, Length: int64(len(payload)), Selected: true}}
+	tk.Files = []task.TaskFile{{Index: 0, RelPath: dest, Length: int64(len(payload)), Selected: true}}
 	tk.Progress = task.TaskProgress{
 		TotalLength:     int64(len(payload)),
 		CompletedLength: 64 * kiB,
@@ -1210,7 +1217,7 @@ func TestFoundation_RecursiveDownloadFDLimitAndResumeReconciliation(t *testing.T
 		t.Fatalf("startSession(recursive): %v", err)
 	}
 	meta := cb.waitDone(t, 15*time.Second)
-	finalSnap := sess.Snapshot()
+	_, finalMetrics := sess.Snapshot()
 	_ = sess.Cancel(context.Background())
 
 	ctrlSF.mu.Lock()
@@ -1219,7 +1226,7 @@ func TestFoundation_RecursiveDownloadFDLimitAndResumeReconciliation(t *testing.T
 	if peak > numWorkers || activeAfter != 0 {
 		t.Fatalf("sink pool bounds violated: peak=%d (cap=%d) activeAfter=%d", peak, numWorkers, activeAfter)
 	}
-	verifyRecursiveDatasetOnDisk(t, base.FS, dir, meta, finalSnap, entries, payloads)
+	verifyRecursiveDatasetOnDisk(t, base.FS, dir, meta, finalMetrics, entries, payloads)
 
 	testFoundationRecursivePartialResume(t, base, dir, opts, meta, entries, payloads)
 	testFoundationNonRangeRecursiveResume(t)
@@ -1247,8 +1254,8 @@ func makeRecursiveFallbackOnFetch(
 		if file.AcceptRanges {
 			deadline := clock.Now().Add(5 * time.Second)
 			for ctx.Err() == nil && clock.Now().Before(deadline) {
-				snap := sess.Snapshot()
-				if len(snap.FileCompletedLengths) > 0 && snap.FileCompletedLengths[0] >= wantF0 {
+				_, metrics := sess.Snapshot()
+				if len(metrics.FileCompletedLengths) > 0 && metrics.FileCompletedLengths[0] >= wantF0 {
 					break
 				}
 				_ = clock.Sleep(ctx, time.Millisecond)
@@ -1336,13 +1343,13 @@ func verifyRecursiveDatasetOnDisk(
 	fs ports.ScopedRootFS,
 	dir pathalg.LocalDir,
 	meta ports.ResolvedMetadata,
-	snap task.TaskProgress,
+	metrics task.TaskLiveMetrics,
 	entries []remoteListedEntry,
 	payloads map[string][]byte,
 ) {
 	t.Helper()
-	if len(snap.FileCompletedLengths) != len(entries) {
-		t.Fatalf("FileCompletedLengths len = %d, want %d", len(snap.FileCompletedLengths), len(entries))
+	if len(metrics.FileCompletedLengths) != len(entries) {
+		t.Fatalf("FileCompletedLengths len = %d, want %d", len(metrics.FileCompletedLengths), len(entries))
 	}
 	for i, tf := range meta.Files {
 		want := payloads[entries[i].RemoteKey]
@@ -1350,8 +1357,8 @@ func verifyRecursiveDatasetOnDisk(
 		if gotSz != int64(len(want)) || gotSum != sha256.Sum256(want) {
 			t.Fatalf("file %d (%s) mismatch: got size=%d want=%d", i, tf.RelPath.SlashPath(), gotSz, len(want))
 		}
-		if snap.FileCompletedLengths[i] != int64(len(want)) {
-			t.Fatalf("FileCompletedLengths[%d] = %d, want %d", i, snap.FileCompletedLengths[i], len(want))
+		if metrics.FileCompletedLengths[i] != int64(len(want)) {
+			t.Fatalf("FileCompletedLengths[%d] = %d, want %d", i, metrics.FileCompletedLengths[i], len(want))
 		}
 	}
 }
@@ -1804,7 +1811,7 @@ func testFoundationPauseFlushesPooledSink(t *testing.T) {
 	if err := sess.Pause(pauseCtx); err != nil {
 		t.Fatalf("Pause: %v", err)
 	}
-	snap := sess.Snapshot()
+	snap, _ := sess.Snapshot()
 	if snap.CompletedLength < 16*kiB || snap.Segments.TotalCovered() != snap.CompletedLength {
 		t.Fatalf("Pause did not flush durable bytes: completed=%d segments=%v", snap.CompletedLength, snap.Segments.Ranges())
 	}
@@ -1869,8 +1876,9 @@ func TestFoundation_FileCompletionForcesProgressEmit(t *testing.T) {
 
 	cb.mu.Lock()
 	var sawF0Durable bool
-	for _, p := range cb.progresses {
-		if p.CompletedLength >= int64(len(d0)) && len(p.FileCompletedLengths) == 2 && p.FileCompletedLengths[0] == int64(len(d0)) {
+	for i, p := range cb.progresses {
+		if i < len(cb.metrics) && p.CompletedLength >= int64(len(d0)) &&
+			len(cb.metrics[i].FileCompletedLengths) == 2 && cb.metrics[i].FileCompletedLengths[0] == int64(len(d0)) {
 			sawF0Durable = true
 			break
 		}
@@ -1878,11 +1886,59 @@ func TestFoundation_FileCompletionForcesProgressEmit(t *testing.T) {
 	cb.mu.Unlock()
 	if !sawF0Durable {
 		close(releaseF1)
-		t.Fatalf("expected forced OnProgress after f0 completed (< tick interval), got progresses=%+v", cb.progresses)
+		t.Fatalf("expected forced OnProgress after f0 completed (< tick interval), got progresses=%+v metrics=%+v", cb.progresses, cb.metrics)
 	}
 
 	close(releaseF1)
 	_ = cb.waitDone(t, 10*time.Second)
+}
+
+func assertExtProtoErrorKindTable(t *testing.T) {
+	t.Helper()
+	cases := []struct {
+		name string
+		err  error
+		want task.ErrorKind
+	}{
+		{name: "nil_unknown", err: nil, want: task.ErrorUnknown},
+		{name: "not_found", err: ErrRemoteNotFound, want: task.ErrorNotFound},
+		{name: "empty_dir", err: ErrEmptyDirectory, want: task.ErrorNotFound},
+		{name: "disk_full", err: ports.ErrInsufficientSpace, want: task.ErrorInsufficientSpace},
+		{name: "auth_failed", err: ErrAuthFailed, want: task.ErrorAuthFailed},
+		{name: "link_expired", err: ports.ErrLinkExpired, want: task.ErrorAuthFailed},
+		{name: "host_key", err: ErrHostKeyRejected, want: task.ErrorAuthFailed},
+		{name: "unsupported_uri", err: ErrUnsupportedURI, want: task.ErrorInvalidInput},
+		{name: "invalid_arg", err: ports.ErrInvalidArgument, want: task.ErrorInvalidInput},
+		{name: "recursive_limit", err: ErrRecursiveLimitExceeded, want: task.ErrorInvalidInput},
+		{name: "invalid_config", err: ErrInvalidConfig, want: task.ErrorInvalidInput},
+		{name: "source_changed", err: ports.ErrSourceChanged, want: task.ErrorSourceChanged},
+		{name: "unsupported_range", err: ports.ErrUnsupportedRange, want: task.ErrorProtocol},
+		{name: "protocol", err: ErrProtocol, want: task.ErrorProtocol},
+		{name: "truncated", err: ErrTruncatedTransfer, want: task.ErrorProtocol},
+		{name: "deadline", err: context.DeadlineExceeded, want: task.ErrorTimeout},
+		{name: "transient", err: newTransientTransferErr("503", nil, 0), want: task.ErrorNetwork},
+		{name: "path_escape", err: ports.ErrPathEscape, want: task.ErrorDiskIO},
+		{name: "read_only", err: ports.ErrReadOnly, want: task.ErrorDiskIO},
+		{name: "already_exists", err: ports.ErrAlreadyExists, want: task.ErrorDiskIO},
+		{name: "sink_closed", err: ports.ErrSinkClosed, want: task.ErrorDiskIO},
+		{name: "unknown", err: errors.New("boom"), want: task.ErrorUnknown},
+	}
+	for _, tc := range cases {
+		if got := errorKindForExtProto(tc.err); got != tc.want || !got.IsError() {
+			t.Fatalf("errorKindForExtProto(%s) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://example.com/file.bin", nil)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	optsRef := defaultTestOpts()
+	optsRef.Referer = "https://ref.example/dir"
+	applyCustomHTTPHeaders(req, optsRef)
+	if got := req.Header.Get("Referer"); got != "https://ref.example/dir" {
+		t.Fatalf("applyCustomHTTPHeaders Referer = %q, want https://ref.example/dir", got)
+	}
 }
 
 func mustIntervalSet(t *testing.T, ranges ...interval.Range) interval.Set {

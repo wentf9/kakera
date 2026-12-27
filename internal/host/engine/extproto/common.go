@@ -576,8 +576,8 @@ func applyCustomHTTPHeaders(req *http.Request, opts option.EffectiveTaskOptions)
 	if opts.UserAgent != "" && req.Header.Get("User-Agent") == "" {
 		req.Header.Set("User-Agent", opts.UserAgent)
 	}
-	if ref, ok := opts.Referer.Get(); ok && ref != "" && req.Header.Get("Referer") == "" {
-		req.Header.Set("Referer", ref)
+	if opts.Referer != "" && req.Header.Get("Referer") == "" {
+		req.Header.Set("Referer", opts.Referer)
 	}
 	req.Header.Set("Accept-Encoding", "identity")
 }
@@ -654,7 +654,7 @@ func (s *Session) prepareSingleFilePlan(
 		AcceptRanges:  meta.AcceptRanges,
 		ResetProgress: resetProgress,
 		Files: []task.TaskFile{{
-			Index:           1,
+			Index:           0,
 			RelPath:         targetDest,
 			Length:          meta.TotalLength,
 			CompletedLength: covTotal,
@@ -667,7 +667,7 @@ func (s *Session) prepareSingleFilePlan(
 	s.cb.OnStateHint(task.StateActive)
 
 	fileItem := transferFileItem{
-		Index:          1,
+		Index:          0,
 		RelPath:        targetDest,
 		PartDest:       partDest,
 		RemoteKey:      remoteKey,

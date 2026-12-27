@@ -79,6 +79,7 @@ type Session struct {
 	lastModified  string
 	acceptRanges  bool
 	progress      task.TaskProgress
+	metrics       task.TaskLiveMetrics
 	lastSampleAt  time.Time
 	lastAckBytes  int64
 	lastEmitAt    time.Time
@@ -230,9 +231,9 @@ func (s *Session) UpdateOptions(update ports.SessionUpdate) error {
 	return nil
 }
 
-func (s *Session) Snapshot() task.TaskProgress {
+func (s *Session) Snapshot() (task.TaskProgress, task.TaskLiveMetrics) {
 	if !s.IsValid() {
-		return task.TaskProgress{}
+		return task.TaskProgress{}, task.TaskLiveMetrics{}
 	}
 	s.progMu.Lock()
 	defer s.progMu.Unlock()
@@ -276,7 +277,7 @@ func (s *Session) run(ctx context.Context) error {
 		}
 		_ = s.finalizeSink(context.Background(), false)
 		cleanErr := redactExternalErr(err)
-		s.cb.OnError(errorCodeForExtProto(cleanErr), cleanErr)
+		s.cb.OnError(errorKindForExtProto(cleanErr), cleanErr)
 		return nil
 	}
 
@@ -289,7 +290,7 @@ func (s *Session) run(ctx context.Context) error {
 	if err := s.finishTransfer(ctx); err != nil {
 		if !s.stopped.Load() && ctx.Err() == nil {
 			cleanErr := redactExternalErr(err)
-			s.cb.OnError(errorCodeForExtProto(cleanErr), cleanErr)
+			s.cb.OnError(errorKindForExtProto(cleanErr), cleanErr)
 		}
 		return nil
 	}
@@ -344,7 +345,7 @@ func (s *Session) prepareTransfer(ctx context.Context, meta remoteResource) (res
 		AcceptRanges:  meta.AcceptRanges,
 		ResetProgress: resetProgress,
 		Files: []task.TaskFile{{
-			Index:           1,
+			Index:           0,
 			RelPath:         targetDest,
 			Length:          meta.TotalLength,
 			CompletedLength: resumeOffset,
@@ -417,7 +418,7 @@ func (s *Session) resetTransferToZero(ctx context.Context, meta remoteResource) 
 		AcceptRanges:  false,
 		ResetProgress: true,
 		Files: []task.TaskFile{{
-			Index:    1,
+			Index:    0,
 			RelPath:  targetDest,
 			Length:   meta.TotalLength,
 			Selected: true,
@@ -667,15 +668,15 @@ func (s *Session) emitProgress(force, final bool) {
 	}
 	s.lastEmitAt = now
 	s.emittedOnce = true
-	snap := s.buildSnapshotLocked(final)
+	snap, metrics := s.buildSnapshotLocked(final)
 	s.progMu.Unlock()
 
 	if snap.Validate() == nil {
-		s.cb.OnProgress(snap)
+		s.cb.OnProgress(snap, metrics)
 	}
 }
 
-func (s *Session) buildSnapshotLocked(final bool) task.TaskProgress {
+func (s *Session) buildSnapshotLocked(final bool) (task.TaskProgress, task.TaskLiveMetrics) {
 	now := s.base.Clock.Now()
 	flushedCovered := s.flushed.totalCovered()
 	durableCovered := s.durable.totalCovered()
@@ -699,7 +700,7 @@ func (s *Session) buildSnapshotLocked(final bool) task.TaskProgress {
 			s.lastSampleAt = now
 			s.lastAckBytes = flushedCovered
 		} else {
-			dlSpeed = s.progress.DownloadSpeed
+			dlSpeed = s.metrics.DownloadSpeed
 		}
 	}
 
@@ -734,18 +735,20 @@ func (s *Session) buildSnapshotLocked(final bool) task.TaskProgress {
 	}
 
 	s.progress = task.TaskProgress{
-		TotalLength:          total,
-		CompletedLength:      durableCovered,
+		TotalLength:     total,
+		CompletedLength: durableCovered,
+		Segments:        segs,
+		Bitfield:        bitfield,
+		PieceLength:     pieceLen,
+		NumPieces:       numPieces,
+		ETag:            s.etag,
+		LastModified:    s.lastModified,
+		AcceptRanges:    s.acceptRanges,
+	}
+	s.metrics = task.TaskLiveMetrics{
 		DownloadSpeed:        max(dlSpeed, 0),
 		Connections:          conns,
 		FileCompletedLengths: fileCompleted,
-		Segments:             segs,
-		Bitfield:             bitfield,
-		PieceLength:          pieceLen,
-		NumPieces:            numPieces,
-		ETag:                 s.etag,
-		LastModified:         s.lastModified,
-		AcceptRanges:         s.acceptRanges,
 	}
-	return s.progress.Clone()
+	return s.progress.Clone(), s.metrics.Clone()
 }

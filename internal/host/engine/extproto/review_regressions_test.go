@@ -103,9 +103,9 @@ func TestExtProto_StalledFTPAndSFTPHandshakeCancelAndTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FTP Start(timeout): %v", err)
 	}
-	code, tErr := cbFTPTimeout.waitError(t, 2*time.Second)
-	if code <= 0 || tErr == nil {
-		t.Fatalf("expected FTP timeout OnError, got (%d, %v)", code, tErr)
+	kind, tErr := cbFTPTimeout.waitError(t, 2*time.Second)
+	if !kind.IsError() || tErr == nil {
+		t.Fatalf("expected FTP timeout OnError, got (%v, %v)", kind, tErr)
 	}
 	_ = ftpTimeoutSess.Cancel(context.Background())
 
@@ -145,9 +145,9 @@ func TestExtProto_StalledFTPAndSFTPHandshakeCancelAndTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SFTP Start(timeout): %v", err)
 	}
-	code, tErr = cbSFTPTimeout.waitError(t, 2*time.Second)
-	if code <= 0 || tErr == nil {
-		t.Fatalf("expected SFTP handshake timeout OnError, got (%d, %v)", code, tErr)
+	kind, tErr = cbSFTPTimeout.waitError(t, 2*time.Second)
+	if !kind.IsError() || tErr == nil {
+		t.Fatalf("expected SFTP handshake timeout OnError, got (%v, %v)", kind, tErr)
 	}
 	_ = sftpTimeoutSess.Cancel(context.Background())
 
@@ -307,9 +307,9 @@ func TestExtProto_RedirectStripsCredentialsAndIdentityEncoding(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start(bad-scheme redirect): %v", err)
 	}
-	code, redirErr := cbBad.waitError(t, 10*time.Second)
-	if code <= 0 || redirErr == nil {
-		t.Fatalf("expected error on ftp:// redirect, got (%d, %v)", code, redirErr)
+	kind, redirErr := cbBad.waitError(t, 10*time.Second)
+	if !kind.IsError() || redirErr == nil {
+		t.Fatalf("expected error on ftp:// redirect, got (%v, %v)", kind, redirErr)
 	}
 	_ = sessBad.Cancel(context.Background())
 }
@@ -549,7 +549,7 @@ func TestExtProto_DurableSegmentsAndExcessByteRejection(t *testing.T) {
 	if trackSF.flushCount.Load() == 0 {
 		t.Fatal("expected FlushAndSync before OnCompleted")
 	}
-	finalSnap := sess.Snapshot()
+	finalSnap, _ := sess.Snapshot()
 	if finalSnap.Segments.TotalCovered() != int64(len(payload)) {
 		t.Fatalf("final durable segments = %d, want %d", finalSnap.Segments.TotalCovered(), len(payload))
 	}
@@ -679,9 +679,9 @@ type durabilityAssertCallbacks struct {
 	onProgress func(task.TaskProgress)
 }
 
-func (c *durabilityAssertCallbacks) OnProgress(snap task.TaskProgress) {
+func (c *durabilityAssertCallbacks) OnProgress(snap task.TaskProgress, metrics task.TaskLiveMetrics) {
 	if c.onProgress != nil {
 		c.onProgress(snap)
 	}
-	c.testCallbacks.OnProgress(snap)
+	c.testCallbacks.OnProgress(snap, metrics)
 }

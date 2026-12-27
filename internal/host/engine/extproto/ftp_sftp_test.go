@@ -1110,7 +1110,7 @@ func TestFTP_MultiConnectionRangeStealAndNonContiguousResume(t *testing.T) {
 	}
 	prior := seedNonContiguousFile(t, base.FS, resDir, dest, payload, seededRanges)
 	resTask := makeExtTask(t, task.ProtocolFTP, resDir, "ftp://"+srv.Addr()+"/big.bin")
-	resTask.Files = []task.TaskFile{{Index: 1, RelPath: dest, Length: int64(len(payload)), Selected: true}}
+	resTask.Files = []task.TaskFile{{Index: 0, RelPath: dest, Length: int64(len(payload)), Selected: true}}
 	resTask.Progress = prior
 
 	cbRes := newTestCallbacks()
@@ -1605,7 +1605,7 @@ func runSFTPMultiConnAndResumeCase(t *testing.T, nodes map[string]extSFTPNode, p
 		{Start: 128 * 1024, End: 160 * 1024},
 	})
 	resTask := makeExtTask(t, task.ProtocolSFTP, resDir, "sftp://"+srv.Addr()+"/big.bin")
-	resTask.Files = []task.TaskFile{{Index: 1, RelPath: dest, Length: int64(len(payload)), Selected: true}}
+	resTask.Files = []task.TaskFile{{Index: 0, RelPath: dest, Length: int64(len(payload)), Selected: true}}
 	resTask.Progress = prior
 
 	cbRes := newTestCallbacks()

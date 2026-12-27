@@ -1052,7 +1052,7 @@ func testS3NonContiguousResume(t *testing.T) {
 	}
 	dest, priorProg := s3davSeedNonContiguousPartialFile(t, base.FS, dir, "file.bin", payload, priorRanges, s3davPayloadETag(payload))
 	tk := makeExtTask(t, task.ProtocolS3, dir, "s3://res-bkt/file.bin")
-	tk.Files = []task.TaskFile{{Index: 1, RelPath: dest, Length: int64(len(payload)), Selected: true}}
+	tk.Files = []task.TaskFile{{Index: 0, RelPath: dest, Length: int64(len(payload)), Selected: true}}
 	tk.Progress = priorProg
 
 	cb := newTestCallbacks()
@@ -1141,7 +1141,7 @@ func testS3LivePauseAndResume(t *testing.T) {
 	if err := sess1.Pause(context.Background()); err != nil {
 		t.Fatalf("Pause: %v", err)
 	}
-	pausedSnap := sess1.Snapshot()
+	pausedSnap, _ := sess1.Snapshot()
 	if pausedSnap.CompletedLength <= 0 || pausedSnap.CompletedLength >= int64(len(payload)) {
 		t.Fatalf("expected partial durable progress after Pause, got %d/%d", pausedSnap.CompletedLength, len(payload))
 	}
@@ -1159,7 +1159,7 @@ func testS3LivePauseAndResume(t *testing.T) {
 		t.Fatalf("LocalRootedDestFromComponentsFor: %v", err)
 	}
 	tk2 := makeExtTask(t, task.ProtocolS3, dir, "s3://pause-bkt/stream.bin")
-	tk2.Files = []task.TaskFile{{Index: 1, RelPath: dest, Length: int64(len(payload)), Selected: true}}
+	tk2.Files = []task.TaskFile{{Index: 0, RelPath: dest, Length: int64(len(payload)), Selected: true}}
 	tk2.Progress = pausedSnap
 
 	cb2 := newTestCallbacks()
@@ -1343,14 +1343,21 @@ func testS3MultiPageAndFolderMarkers(t *testing.T) {
 	defer func() { _ = eng.Close() }()
 
 	cb := newTestCallbacks()
-	sess, err := eng.Start(context.Background(), makeExtTask(t, task.ProtocolS3, dir, "s3://rel-bkt/releases/v2/"), s3davConcurrentRangeOpts(4, 32*kiB), cb)
+	tkMulti := makeExtTask(t, task.ProtocolS3, dir, "s3://rel-bkt/releases/v2/")
+	sess, err := eng.Start(context.Background(), tkMulti, s3davConcurrentRangeOpts(4, 32*kiB), cb)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	meta := cb.waitDone(t, 10*time.Second)
-	finalSnap := sess.Snapshot()
+	finalSnap, finalMetrics := sess.Snapshot()
 	_ = sess.Cancel(context.Background())
 
+	tkValidated := tkMulti.Clone()
+	tkValidated.Files = meta.Files
+	tkValidated.Progress = finalSnap
+	if err := tkValidated.Validate(); err != nil {
+		t.Fatalf("recursive S3 Task.Validate() failed: %v (files=%+v)", err, meta.Files)
+	}
 	if srv.listHits < 4 {
 		t.Fatalf("expected >= 4 ListObjectsV2 pages, got %d", srv.listHits)
 	}
@@ -1376,8 +1383,8 @@ func testS3MultiPageAndFolderMarkers(t *testing.T) {
 		if gotSize != int64(len(want)) || gotSum != sha256.Sum256(want) {
 			t.Fatalf("file %q mismatch: size=%d (want %d)", tf.RelPath.SlashPath(), gotSize, len(want))
 		}
-		if finalSnap.FileCompletedLengths[i] != int64(len(want)) {
-			t.Fatalf("FileCompletedLengths[%d] = %d, want %d", i, finalSnap.FileCompletedLengths[i], len(want))
+		if finalMetrics.FileCompletedLengths[i] != int64(len(want)) {
+			t.Fatalf("FileCompletedLengths[%d] = %d, want %d", i, finalMetrics.FileCompletedLengths[i], len(want))
 		}
 	}
 }
@@ -1508,10 +1515,10 @@ func testS3AutoPrefixFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start(query): %v", err)
 	}
-	code, qErr := cbQ.waitError(t, 10*time.Second)
+	kind, qErr := cbQ.waitError(t, 10*time.Second)
 	_ = sessQ.Cancel(context.Background())
-	if code != aria2ErrNotFound || !errors.Is(qErr, ErrRemoteNotFound) {
-		t.Fatalf("expected ErrRemoteNotFound when rawQuery set, got (%d, %v)", code, qErr)
+	if kind != task.ErrorNotFound || !errors.Is(qErr, ErrRemoteNotFound) {
+		t.Fatalf("expected ErrRemoteNotFound when rawQuery set, got (%v, %v)", kind, qErr)
 	}
 }
 
@@ -1542,10 +1549,10 @@ func testS3OnlyFolderMarkersNotFound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	code, gotErr := cb.waitError(t, 10*time.Second)
+	kind, gotErr := cb.waitError(t, 10*time.Second)
 	_ = sess.Cancel(context.Background())
-	if code != aria2ErrNotFound || !errors.Is(gotErr, ErrRemoteNotFound) {
-		t.Fatalf("expected ErrRemoteNotFound for folder-marker-only prefix, got (%d, %v)", code, gotErr)
+	if kind != task.ErrorNotFound || !errors.Is(gotErr, ErrRemoteNotFound) {
+		t.Fatalf("expected ErrRemoteNotFound for folder-marker-only prefix, got (%v, %v)", kind, gotErr)
 	}
 }
 
@@ -1654,10 +1661,10 @@ func testS3RecursiveCaps(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Start: %v", err)
 			}
-			code, gotErr := cb.waitError(t, 10*time.Second)
+			kind, gotErr := cb.waitError(t, 10*time.Second)
 			_ = sess.Cancel(context.Background())
-			if code != aria2ErrOptionProcessing || !errors.Is(gotErr, ErrRecursiveLimitExceeded) {
-				t.Fatalf("case %s = (%d, %v), want (%d, ErrRecursiveLimitExceeded)", tc.name, code, gotErr, aria2ErrOptionProcessing)
+			if kind != task.ErrorInvalidInput || !errors.Is(gotErr, ErrRecursiveLimitExceeded) {
+				t.Fatalf("case %s = (%v, %v), want (ErrorInvalidInput, ErrRecursiveLimitExceeded)", tc.name, kind, gotErr)
 			}
 		})
 	}
@@ -1689,7 +1696,7 @@ func testS3RecursivePauseResumeSelectOut(t *testing.T) {
 
 	// 1. select-file (1,3) + custom out directory
 	opts := s3davConcurrentRangeOpts(2, 16*kiB)
-	sel, err := option.ParseFileSelection("1,3")
+	sel, err := option.ParseFileSelection("0,2")
 	if err != nil {
 		t.Fatalf("ParseFileSelection: %v", err)
 	}
@@ -1897,7 +1904,7 @@ func testWebDAVNonContiguousResume(t *testing.T) {
 	}
 	dest, priorProg := s3davSeedNonContiguousPartialFile(t, base.FS, dir, "resume.bin", payload, priorRanges, s3davPayloadETag(payload))
 	tk := makeExtTask(t, task.ProtocolWebDAV, dir, "webdav://"+srv.HostPort()+"/files/resume.bin")
-	tk.Files = []task.TaskFile{{Index: 1, RelPath: dest, Length: int64(len(payload)), Selected: true}}
+	tk.Files = []task.TaskFile{{Index: 0, RelPath: dest, Length: int64(len(payload)), Selected: true}}
 	tk.Progress = priorProg
 
 	cb := newTestCallbacks()
@@ -2071,7 +2078,7 @@ func testWebDAVNestedBFS(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 	meta := cb.waitDone(t, 10*time.Second)
-	finalSnap := sess.Snapshot()
+	_, finalMetrics := sess.Snapshot()
 	_ = sess.Cancel(context.Background())
 
 	if len(meta.Files) != 4 {
@@ -2092,8 +2099,8 @@ func testWebDAVNestedBFS(t *testing.T) {
 		if gotSize != int64(len(want)) || gotSum != sha256.Sum256(want) {
 			t.Fatalf("WebDAV file %q mismatch: size=%d (want %d)", tf.RelPath.SlashPath(), gotSize, len(want))
 		}
-		if finalSnap.FileCompletedLengths[i] != int64(len(want)) {
-			t.Fatalf("FileCompletedLengths[%d] = %d, want %d", i, finalSnap.FileCompletedLengths[i], len(want))
+		if finalMetrics.FileCompletedLengths[i] != int64(len(want)) {
+			t.Fatalf("FileCompletedLengths[%d] = %d, want %d", i, finalMetrics.FileCompletedLengths[i], len(want))
 		}
 	}
 }
@@ -2341,10 +2348,10 @@ func testWebDAVEmptyCollection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	code, gotErr := cb.waitError(t, 10*time.Second)
+	kind, gotErr := cb.waitError(t, 10*time.Second)
 	_ = sess.Cancel(context.Background())
-	if code != aria2ErrNotFound || !errors.Is(gotErr, ErrEmptyDirectory) {
-		t.Fatalf("expected ErrEmptyDirectory, got (%d, %v)", code, gotErr)
+	if kind != task.ErrorNotFound || !errors.Is(gotErr, ErrEmptyDirectory) {
+		t.Fatalf("expected ErrEmptyDirectory, got (%v, %v)", kind, gotErr)
 	}
 }
 
@@ -2510,10 +2517,10 @@ func testWebDAVRecursiveCaps(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Start: %v", err)
 			}
-			code, gotErr := cb.waitError(t, 10*time.Second)
+			kind, gotErr := cb.waitError(t, 10*time.Second)
 			_ = sess.Cancel(context.Background())
-			if code != aria2ErrOptionProcessing || !errors.Is(gotErr, ErrRecursiveLimitExceeded) {
-				t.Fatalf("case %s = (%d, %v), want (%d, ErrRecursiveLimitExceeded)", tc.name, code, gotErr, aria2ErrOptionProcessing)
+			if kind != task.ErrorInvalidInput || !errors.Is(gotErr, ErrRecursiveLimitExceeded) {
+				t.Fatalf("case %s = (%v, %v), want (ErrorInvalidInput, ErrRecursiveLimitExceeded)", tc.name, kind, gotErr)
 			}
 		})
 	}
@@ -2582,7 +2589,7 @@ func testWebDAVRecursivePauseResumeSelectOut(t *testing.T) {
 
 	// 1. select-file (2,3) + out
 	opts := s3davConcurrentRangeOpts(2, 16*kiB)
-	sel, err := option.ParseFileSelection("2-3")
+	sel, err := option.ParseFileSelection("1-2")
 	if err != nil {
 		t.Fatalf("ParseFileSelection: %v", err)
 	}
@@ -2698,9 +2705,9 @@ func testWebDAVRecursivePauseResumeSelectOut(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start(checksum): %v", err)
 	}
-	code, chkErr := cbChk.waitError(t, 10*time.Second)
+	kind, chkErr := cbChk.waitError(t, 10*time.Second)
 	_ = chkSess.Cancel(context.Background())
-	if code != aria2ErrOptionProcessing || !errors.Is(chkErr, ports.ErrInvalidArgument) {
-		t.Fatalf("multi-file checksum = (%d, %v), want (%d, ErrInvalidArgument)", code, chkErr, aria2ErrOptionProcessing)
+	if kind != task.ErrorInvalidInput || !errors.Is(chkErr, ports.ErrInvalidArgument) {
+		t.Fatalf("multi-file checksum = (%v, %v), want (ErrorInvalidInput, ErrInvalidArgument)", kind, chkErr)
 	}
 }
