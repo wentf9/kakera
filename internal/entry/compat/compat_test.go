@@ -24,79 +24,68 @@ import (
 	"github.com/wentf9/kakera/internal/entry/compat"
 )
 
-func TestCredentials_FallbackVerificationAndRotationEquality(t *testing.T) {
+func TestCredentials_VerificationSecretAndRotationEquality(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
-	// No password and no fallback -> auth disabled.
+	// No password -> auth disabled.
 	noAuth := compat.Credentials{Username: "admin"}
 	if noAuth.AuthRequired() {
-		t.Fatal("AuthRequired() = true with empty secrets, want false")
+		t.Fatal("AuthRequired() = true with empty Password, want false")
 	}
 	if !noAuth.Verify("anyone", "anything") {
 		t.Fatal("Verify() must allow when AuthRequired() is false")
 	}
-
-	// Fallback to rpc_secret when dedicated password is unset.
-	fallbackOnly := compat.Credentials{
-		Username:       "admin",
-		FallbackSecret: secret.New("rpc-token-1"),
-	}
-	if !fallbackOnly.AuthRequired() {
-		t.Fatal("AuthRequired() = false with FallbackSecret, want true")
-	}
-	if !fallbackOnly.Verify("admin", "rpc-token-1") {
-		t.Fatal("Verify() failed for valid fallback credentials")
-	}
-	if fallbackOnly.Verify("admin", "wrong") || fallbackOnly.Verify("other", "rpc-token-1") {
-		t.Fatal("Verify() accepted invalid fallback credentials")
+	if !noAuth.VerifySecret("anything") {
+		t.Fatal("VerifySecret() must allow when AuthRequired() is false")
 	}
 
-	// Dedicated password overrides fallback (fallback secret must no longer authenticate).
+	// Dedicated password enforces both Verify and VerifySecret in constant time.
 	dedicated := compat.Credentials{
-		Username:       "sonarr",
-		Password:       secret.New("qb-pass-1"),
-		FallbackSecret: secret.New("rpc-token-1"),
+		Username: "sonarr",
+		Password: secret.New("qb-pass-1"),
 	}
 	if !dedicated.AuthRequired() {
 		t.Fatal("AuthRequired() = false with Password, want true")
 	}
 	if !dedicated.Verify("sonarr", "qb-pass-1") {
-		t.Fatal("Verify() failed for valid dedicated password")
+		t.Fatal("Verify() failed for valid credentials")
 	}
-	if dedicated.Verify("sonarr", "rpc-token-1") {
-		t.Fatal("Verify() accepted FallbackSecret when dedicated Password is set")
+	if dedicated.Verify("sonarr", "wrong") || dedicated.Verify("admin", "qb-pass-1") {
+		t.Fatal("Verify() accepted invalid username or password")
 	}
-	if dedicated.Verify("admin", "qb-pass-1") {
-		t.Fatal("Verify() accepted wrong username")
+	if !dedicated.VerifySecret("qb-pass-1") {
+		t.Fatal("VerifySecret() failed for matching secret")
+	}
+	if dedicated.VerifySecret("wrong") || dedicated.VerifySecret("") {
+		t.Fatal("VerifySecret() accepted non-matching secret")
 	}
 
-	// Empty username with secret fails closed.
+	// Empty username with secret fails closed on Verify while VerifySecret still works for token-only plugins.
 	emptyUser := compat.Credentials{Password: secret.New("pw")}
 	if emptyUser.Verify("", "pw") {
 		t.Fatal("Verify() must fail closed when configured Username is empty")
 	}
+	if !emptyUser.VerifySecret("pw") || emptyUser.VerifySecret("bad") {
+		t.Fatal("VerifySecret() mismatch on token-only credentials")
+	}
 
-	// Equal detects username, password, and fallback secret rotations.
+	// Equal detects username and password rotations.
 	if !dedicated.Equal(compat.Credentials{
-		Username:       "sonarr",
-		Password:       secret.New("qb-pass-1"),
-		FallbackSecret: secret.New("rpc-token-1"),
+		Username: "sonarr",
+		Password: secret.New("qb-pass-1"),
 	}) {
 		t.Fatal("Equal() = false for identical credentials")
 	}
 	if !noAuth.Equal(compat.Credentials{Username: "admin"}) {
 		t.Fatal("Equal() = false for identical empty-secret credentials")
 	}
-	if dedicated.Equal(compat.Credentials{Username: "radarr", Password: secret.New("qb-pass-1"), FallbackSecret: secret.New("rpc-token-1")}) {
+	if dedicated.Equal(compat.Credentials{Username: "radarr", Password: secret.New("qb-pass-1")}) {
 		t.Fatal("Equal() ignored username change")
 	}
-	if dedicated.Equal(compat.Credentials{Username: "sonarr", Password: secret.New("qb-pass-2"), FallbackSecret: secret.New("rpc-token-1")}) {
+	if dedicated.Equal(compat.Credentials{Username: "sonarr", Password: secret.New("qb-pass-2")}) {
 		t.Fatal("Equal() ignored password change")
 	}
-	if dedicated.Equal(compat.Credentials{Username: "sonarr", Password: secret.New("qb-pass-1"), FallbackSecret: secret.New("rpc-token-2")}) {
-		t.Fatal("Equal() ignored FallbackSecret rotation")
-	}
-	if noAuth.Equal(fallbackOnly) {
+	if noAuth.Equal(dedicated) {
 		t.Fatal("Equal() ignored transition from unauthenticated to authenticated")
 	}
 }
@@ -232,18 +221,44 @@ func TestIPBanTracker_EvictionDefaultsAndClientIP(t *testing.T) {
 	}
 }
 
-type fakeTaskSearcher struct {
-	items      []*task.Task
-	lastFilter engine.TaskFilter
-	err        error
+type fakeTaskLookup struct {
+	items             []*task.Task
+	byID              map[task.TaskID]*task.Task
+	byInfoHash        map[string][]*task.Task
+	lastFilter        engine.TaskFilter
+	searchCalls       int
+	findInfoHashCalls int
+	getCalls          int
+	err               error
+	getErr            error
 }
 
-func (f *fakeTaskSearcher) Search(_ context.Context, filter engine.TaskFilter) (engine.SearchResult, error) {
+func (f *fakeTaskLookup) Search(_ context.Context, filter engine.TaskFilter) (engine.SearchResult, error) {
+	f.searchCalls++
 	f.lastFilter = filter
 	if f.err != nil {
 		return engine.SearchResult{}, f.err
 	}
 	return engine.SearchResult{Items: f.items, Total: len(f.items)}, nil
+}
+
+func (f *fakeTaskLookup) Get(_ context.Context, id task.TaskID) (*task.Task, error) {
+	f.getCalls++
+	if f.getErr != nil {
+		return nil, f.getErr
+	}
+	if t, ok := f.byID[id]; ok {
+		return t, nil
+	}
+	return nil, engine.ErrNotFound
+}
+
+func (f *fakeTaskLookup) FindByInfoHash(_ context.Context, ih task.InfoHash) ([]*task.Task, error) {
+	f.findInfoHashCalls++
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.byInfoHash[strings.ToLower(ih.String())], nil
 }
 
 type fakeCategoryCreator struct {
@@ -281,52 +296,54 @@ func mustInfoHash(t *testing.T, hexStr string) task.InfoHash {
 	return ih
 }
 
-func mustGID(t *testing.T, id task.TaskID) task.GID {
-	t.Helper()
-	g, err := task.GIDFromTaskID(id)
-	if err != nil {
-		t.Fatalf("GIDFromTaskID(%d): %v", id, err)
-	}
-	return g
-}
-
 func TestListAndResolveBTTasksByHashes(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	if _, err := compat.ListBTTasks(context.Background(), nil); !errors.Is(err, engine.ErrEngineClosed) {
 		t.Fatalf("ListBTTasks(nil) err = %v, want ErrEngineClosed", err)
 	}
-	if _, err := compat.ResolveBTTasksByHashes(context.Background(), nil, []string{"all"}); !errors.Is(err, engine.ErrEngineClosed) {
+	if _, err := compat.ResolveBTTasksByHashes(context.Background(), nil, "all"); !errors.Is(err, engine.ErrEngineClosed) {
 		t.Fatalf("ResolveBTTasksByHashes(nil) err = %v, want ErrEngineClosed", err)
 	}
 
 	ihA := mustInfoHash(t, "0123456789abcdef0123456789abcdef01234567")
 	ihB := mustInfoHash(t, "fedcba9876543210fedcba9876543210fedcba98")
-	gidMagnet := mustGID(t, 1003)
+	ihV2 := mustInfoHash(t, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	ihRemoved := mustInfoHash(t, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 
-	btActive := &task.Task{ID: 1001, GID: mustGID(t, 1001), Protocol: task.ProtocolBitTorrent, State: task.StateActive, InfoHash: algebraic.Some(ihA)}
-	btCompleted := &task.Task{ID: 1002, GID: mustGID(t, 1002), Protocol: task.ProtocolBitTorrent, State: task.StateCompleted, InfoHash: algebraic.Some(ihB)}
-	btNoHash := &task.Task{ID: 1003, GID: gidMagnet, Protocol: task.ProtocolBitTorrent, State: task.StateResolving}
-	btRemoved := &task.Task{
-		ID:       1004,
-		GID:      mustGID(t, 1004),
-		Protocol: task.ProtocolBitTorrent,
-		State:    task.StateRemoved,
-		InfoHash: algebraic.Some(mustInfoHash(t, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")),
+	btActive := &task.Task{ID: 1001, Protocol: task.ProtocolBitTorrent, State: task.StateActive, InfoHash: algebraic.Some(ihA)}
+	btCompleted := &task.Task{ID: 1002, Protocol: task.ProtocolBitTorrent, State: task.StateCompleted, InfoHash: algebraic.Some(ihB)}
+	btNoHash := &task.Task{ID: 1003, Protocol: task.ProtocolBitTorrent, State: task.StateResolving}
+	btRemoved := &task.Task{ID: 1004, Protocol: task.ProtocolBitTorrent, State: task.StateRemoved, InfoHash: algebraic.Some(ihRemoved)}
+	httpTask := &task.Task{ID: 1005, Protocol: task.ProtocolHTTP, State: task.StateActive}
+	btV2 := &task.Task{ID: 1006, Protocol: task.ProtocolBitTorrent, State: task.StateSeeding, InfoHash: algebraic.Some(ihV2)}
+
+	lookup := &fakeTaskLookup{
+		items: []*task.Task{nil, btActive, btCompleted, btNoHash, btRemoved, httpTask, btV2},
+		byID: map[task.TaskID]*task.Task{
+			btActive.ID:    btActive,
+			btCompleted.ID: btCompleted,
+			btNoHash.ID:    btNoHash,
+			btRemoved.ID:   btRemoved,
+			httpTask.ID:    httpTask,
+		},
+		byInfoHash: map[string][]*task.Task{
+			ihA.String():       {nil, btActive, httpTask, btRemoved},
+			ihB.String():       {btCompleted, btCompleted},
+			ihV2.String():      {btV2},
+			ihRemoved.String(): {btRemoved},
+		},
 	}
-	httpTask := &task.Task{ID: 1005, GID: mustGID(t, 1005), Protocol: task.ProtocolHTTP, State: task.StateActive}
 
-	searcher := &fakeTaskSearcher{items: []*task.Task{nil, btActive, btCompleted, btNoHash, btRemoved, httpTask}}
-
-	got, err := compat.ListBTTasks(context.Background(), searcher)
+	got, err := compat.ListBTTasks(context.Background(), lookup)
 	if err != nil {
 		t.Fatalf("ListBTTasks: %v", err)
 	}
-	if !slices.Equal(searcher.lastFilter.Protocols, []task.Protocol{task.ProtocolBitTorrent}) {
-		t.Fatalf("filter.Protocols = %v, want [bt]", searcher.lastFilter.Protocols)
+	if !slices.Equal(lookup.lastFilter.Protocols, []task.Protocol{task.ProtocolBitTorrent}) {
+		t.Fatalf("filter.Protocols = %v, want [bt]", lookup.lastFilter.Protocols)
 	}
-	if len(got) != 3 || got[0] != btActive || got[1] != btCompleted || got[2] != btNoHash {
-		t.Fatalf("ListBTTasks returned %d items, want 3 non-removed BT tasks", len(got))
+	if len(got) != 4 || got[0] != btActive || got[1] != btCompleted || got[2] != btNoHash || got[3] != btV2 {
+		t.Fatalf("ListBTTasks returned %d items, want 4 non-removed BT tasks", len(got))
 	}
 
 	if compat.TaskHash(nil) != "" || compat.TaskHash(&task.Task{}) != "" {
@@ -335,28 +352,58 @@ func TestListAndResolveBTTasksByHashes(t *testing.T) {
 	if gotH := compat.TaskHash(btActive); gotH != ihA.String() {
 		t.Fatalf("TaskHash(btActive) = %q, want %q", gotH, ihA.String())
 	}
-	if gotH := compat.TaskHash(btNoHash); gotH != strings.ToLower(gidMagnet.String()) {
-		t.Fatalf("TaskHash(btNoHash) = %q, want %q", gotH, strings.ToLower(gidMagnet.String()))
+	if gotH := compat.TaskHash(btNoHash); gotH != btNoHash.ID.String() {
+		t.Fatalf("TaskHash(btNoHash) = %q, want %q", gotH, btNoHash.ID.String())
 	}
 
-	// Resolve "all" (case-insensitive).
-	allRes, err := compat.ResolveBTTasksByHashes(context.Background(), searcher, []string{" ALL "})
-	if err != nil || len(allRes) != 3 {
-		t.Fatalf("Resolve(all) = (%d, %v), want (3, nil)", len(allRes), err)
+	// O(1) lookup by InfoHash (v1 & v2) and TaskID fallback must NEVER call Search!
+	lookup.searchCalls = 0
+	lookup.findInfoHashCalls = 0
+	lookup.getCalls = 0
+	rawHashes := strings.Join([]string{
+		strings.ToUpper(ihB.String()),
+		strings.ToUpper(btNoHash.ID.String()),
+		ihA.String(),
+		ihB.String(),         // duplicate token
+		ihV2.String(),        // 64-hex v2 InfoHash
+		ihRemoved.String(),   // removed BT task must be filtered out
+		btActive.ID.String(), // has InfoHash so TaskHash != TaskID -> ignored
+		httpTask.ID.String(), // non-BT -> filtered out
+		"000000000000270f",   // non-existent TaskID -> ErrNotFound ignored
+		"not-a-valid-hash",   // malformed -> skipped without Search
+	}, "|")
+	pipeRes, err := compat.ResolveBTTasksByHashes(context.Background(), lookup, rawHashes)
+	if err != nil {
+		t.Fatalf("ResolveBTTasksByHashes: %v", err)
+	}
+	if lookup.searchCalls != 0 {
+		t.Fatalf("O(1) ResolveBTTasksByHashes called Search %d times, want 0", lookup.searchCalls)
+	}
+	if lookup.findInfoHashCalls != 4 || lookup.getCalls != 4 {
+		t.Fatalf("lookup counts = (find=%d, get=%d), want (4, 4)", lookup.findInfoHashCalls, lookup.getCalls)
+	}
+	if len(pipeRes) != 4 || pipeRes[0] != btCompleted || pipeRes[1] != btNoHash || pipeRes[2] != btActive || pipeRes[3] != btV2 {
+		t.Fatalf("Resolve(pipe) = %v, want [btCompleted btNoHash btActive btV2]", pipeRes)
 	}
 
-	// Resolve pipe-delimited & case-insensitive hashes + GID fallback.
-	pipeRes, err := compat.ResolveBTTasksByHashes(context.Background(), searcher, []string{
-		strings.ToUpper(ihB.String()) + "|" + strings.ToUpper(gidMagnet.String()),
-	})
-	if err != nil || len(pipeRes) != 2 || pipeRes[0] != btCompleted || pipeRes[1] != btNoHash {
-		t.Fatalf("Resolve(pipe) = (%v, %v), want [btCompleted btNoHash]", pipeRes, err)
+	// Resolve "all" (case-insensitive) uses Search.
+	allRes, err := compat.ResolveBTTasksByHashes(context.Background(), lookup, " ALL ")
+	if err != nil || len(allRes) != 4 || lookup.searchCalls != 1 {
+		t.Fatalf("Resolve(all) = (%d, %v, searchCalls=%d), want (4, nil, 1)", len(allRes), err, lookup.searchCalls)
 	}
 
-	// Empty hashes returns empty non-nil slice.
-	emptyRes, err := compat.ResolveBTTasksByHashes(context.Background(), searcher, []string{"", " | "})
-	if err != nil || emptyRes == nil || len(emptyRes) != 0 {
-		t.Fatalf("Resolve(empty) = (%#v, %v), want empty non-nil slice", emptyRes, err)
+	// Empty hashes returns empty non-nil slice without Search.
+	lookup.searchCalls = 0
+	emptyRes, err := compat.ResolveBTTasksByHashes(context.Background(), lookup, " | ")
+	if err != nil || emptyRes == nil || len(emptyRes) != 0 || lookup.searchCalls != 0 {
+		t.Fatalf("Resolve(empty) = (%#v, %v, search=%d), want empty non-nil slice & 0 searches", emptyRes, err, lookup.searchCalls)
+	}
+
+	// Non-ErrNotFound error from Get propagates.
+	boom := errors.New("storage failure")
+	lookup.getErr = boom
+	if _, err := compat.ResolveBTTasksByHashes(context.Background(), lookup, btNoHash.ID.String()); !errors.Is(err, boom) {
+		t.Fatalf("Get error = %v, want %v", err, boom)
 	}
 }
 
@@ -466,7 +513,7 @@ func TestComputeContentAndRootPath_POSIXAndWindows(t *testing.T) {
 			name: "posix_single_flat_file",
 			task: &task.Task{
 				TargetDir: posixDir,
-				Files:     []task.TaskFile{{Index: 1, RelPath: mustDest(t, "movie.mkv", pathalg.LocalPathFlavorPOSIX)}},
+				Files:     []task.TaskFile{{Index: 0, RelPath: mustDest(t, "movie.mkv", pathalg.LocalPathFlavorPOSIX)}},
 			},
 			wantContent: "/downloads/movie.mkv",
 			wantRoot:    "",
@@ -475,7 +522,7 @@ func TestComputeContentAndRootPath_POSIXAndWindows(t *testing.T) {
 			name: "posix_single_file_in_subdir",
 			task: &task.Task{
 				TargetDir: posixDir,
-				Files:     []task.TaskFile{{Index: 1, RelPath: mustDest(t, "MovieDir/movie.mkv", pathalg.LocalPathFlavorPOSIX)}},
+				Files:     []task.TaskFile{{Index: 0, RelPath: mustDest(t, "MovieDir/movie.mkv", pathalg.LocalPathFlavorPOSIX)}},
 			},
 			wantContent: "/downloads/MovieDir/movie.mkv",
 			wantRoot:    "/downloads/MovieDir",
@@ -485,8 +532,8 @@ func TestComputeContentAndRootPath_POSIXAndWindows(t *testing.T) {
 			task: &task.Task{
 				TargetDir: posixDir,
 				Files: []task.TaskFile{
-					{Index: 1, RelPath: mustDest(t, "Season1/ep01.mkv", pathalg.LocalPathFlavorPOSIX)},
-					{Index: 2, RelPath: mustDest(t, "Season1/subs/ep01.srt", pathalg.LocalPathFlavorPOSIX)},
+					{Index: 0, RelPath: mustDest(t, "Season1/ep01.mkv", pathalg.LocalPathFlavorPOSIX)},
+					{Index: 1, RelPath: mustDest(t, "Season1/subs/ep01.srt", pathalg.LocalPathFlavorPOSIX)},
 				},
 			},
 			wantContent: "/downloads/Season1",
@@ -497,8 +544,8 @@ func TestComputeContentAndRootPath_POSIXAndWindows(t *testing.T) {
 			task: &task.Task{
 				TargetDir: posixDir,
 				Files: []task.TaskFile{
-					{Index: 1, RelPath: mustDest(t, "ep01.mkv", pathalg.LocalPathFlavorPOSIX)},
-					{Index: 2, RelPath: mustDest(t, "ep02.mkv", pathalg.LocalPathFlavorPOSIX)},
+					{Index: 0, RelPath: mustDest(t, "ep01.mkv", pathalg.LocalPathFlavorPOSIX)},
+					{Index: 1, RelPath: mustDest(t, "ep02.mkv", pathalg.LocalPathFlavorPOSIX)},
 				},
 			},
 			wantContent: "/downloads",
@@ -509,8 +556,8 @@ func TestComputeContentAndRootPath_POSIXAndWindows(t *testing.T) {
 			task: &task.Task{
 				TargetDir: posixDir,
 				Files: []task.TaskFile{
-					{Index: 1, RelPath: mustDest(t, "DirA/a.mkv", pathalg.LocalPathFlavorPOSIX)},
-					{Index: 2, RelPath: mustDest(t, "DirB/b.mkv", pathalg.LocalPathFlavorPOSIX)},
+					{Index: 0, RelPath: mustDest(t, "DirA/a.mkv", pathalg.LocalPathFlavorPOSIX)},
+					{Index: 1, RelPath: mustDest(t, "DirB/b.mkv", pathalg.LocalPathFlavorPOSIX)},
 				},
 			},
 			wantContent: "/downloads",
@@ -520,7 +567,7 @@ func TestComputeContentAndRootPath_POSIXAndWindows(t *testing.T) {
 			name: "posix_root_dir_single_file",
 			task: &task.Task{
 				TargetDir: posixRoot,
-				Files:     []task.TaskFile{{Index: 1, RelPath: mustDest(t, "file.iso", pathalg.LocalPathFlavorPOSIX)}},
+				Files:     []task.TaskFile{{Index: 0, RelPath: mustDest(t, "file.iso", pathalg.LocalPathFlavorPOSIX)}},
 			},
 			wantContent: "/file.iso",
 			wantRoot:    "",
@@ -529,7 +576,7 @@ func TestComputeContentAndRootPath_POSIXAndWindows(t *testing.T) {
 			name: "windows_single_flat_file",
 			task: &task.Task{
 				TargetDir: winDir,
-				Files:     []task.TaskFile{{Index: 1, RelPath: mustDest(t, "movie.mkv", pathalg.LocalPathFlavorWindows)}},
+				Files:     []task.TaskFile{{Index: 0, RelPath: mustDest(t, "movie.mkv", pathalg.LocalPathFlavorWindows)}},
 			},
 			wantContent: `C:\Downloads\movie.mkv`,
 			wantRoot:    "",
@@ -539,8 +586,8 @@ func TestComputeContentAndRootPath_POSIXAndWindows(t *testing.T) {
 			task: &task.Task{
 				TargetDir: winDir,
 				Files: []task.TaskFile{
-					{Index: 1, RelPath: mustDest(t, `Season1\ep01.mkv`, pathalg.LocalPathFlavorWindows)},
-					{Index: 2, RelPath: mustDest(t, `Season1\subs\ep01.srt`, pathalg.LocalPathFlavorWindows)},
+					{Index: 0, RelPath: mustDest(t, `Season1\ep01.mkv`, pathalg.LocalPathFlavorWindows)},
+					{Index: 1, RelPath: mustDest(t, `Season1\subs\ep01.srt`, pathalg.LocalPathFlavorWindows)},
 				},
 			},
 			wantContent: `C:\Downloads\Season1`,
@@ -551,8 +598,8 @@ func TestComputeContentAndRootPath_POSIXAndWindows(t *testing.T) {
 			task: &task.Task{
 				TargetDir: winRoot,
 				Files: []task.TaskFile{
-					{Index: 1, RelPath: mustDest(t, `Show\ep01.mkv`, pathalg.LocalPathFlavorWindows)},
-					{Index: 2, RelPath: mustDest(t, `Show\ep02.mkv`, pathalg.LocalPathFlavorWindows)},
+					{Index: 0, RelPath: mustDest(t, `Show\ep01.mkv`, pathalg.LocalPathFlavorWindows)},
+					{Index: 1, RelPath: mustDest(t, `Show\ep02.mkv`, pathalg.LocalPathFlavorWindows)},
 				},
 			},
 			wantContent: `C:\Show`,
@@ -610,7 +657,7 @@ func TestRedactedMagnetURI(t *testing.T) {
 	}
 }
 
-func TestURLHelpersCORSAndCookiePath(t *testing.T) {
+func TestURLHelpersAndCORS(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	// IsHTTPURL / IsMagnetURI.
@@ -659,20 +706,5 @@ func TestURLHelpersCORSAndCookiePath(t *testing.T) {
 	compat.SetCORSHeaders(emptyRec, "", "GET", "Authorization", "X-Transmission-Session-Id")
 	if len(emptyRec.Header()) != 0 {
 		t.Fatalf("SetCORSHeaders with empty origin emitted headers: %+v", emptyRec.Header())
-	}
-
-	// CookiePath.
-	for _, tc := range []struct{ in, want string }{
-		{"", "/"},
-		{"/", "/"},
-		{"   ", "/"},
-		{"/qb", "/qb/"},
-		{"/qb/", "/qb/"},
-		{"/arr/qb", "/arr/qb/"},
-		{"qb", "/qb/"},
-	} {
-		if got := compat.CookiePath(tc.in); got != tc.want {
-			t.Errorf("CookiePath(%q) = %q, want %q", tc.in, got, tc.want)
-		}
 	}
 }

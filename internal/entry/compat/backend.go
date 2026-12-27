@@ -30,6 +30,11 @@ type (
 	TaskSearcher interface {
 		Search(ctx context.Context, filter engine.TaskFilter) (engine.SearchResult, error)
 	}
+	TaskLookup interface {
+		TaskSearcher
+		Get(ctx context.Context, id task.TaskID) (*task.Task, error)
+		FindByInfoHash(ctx context.Context, ih task.InfoHash) ([]*task.Task, error)
+	}
 	CategoryCreator interface {
 		Create(ctx context.Context, req engine.CreateCategoryRequest) (engine.CategorySummary, error)
 	}
@@ -37,6 +42,7 @@ type (
 
 var (
 	_ TaskSearcher    = (*engine.TasksFacade)(nil)
+	_ TaskLookup      = (*engine.TasksFacade)(nil)
 	_ CategoryCreator = (*engine.CategoriesFacade)(nil)
 )
 
@@ -64,48 +70,102 @@ func TaskHash(t *task.Task) string {
 	if ih, ok := t.InfoHash.Get(); ok && ih.IsValid() {
 		return strings.ToLower(ih.String())
 	}
-	if t.GID.IsValid() {
-		return strings.ToLower(t.GID.String())
+	if t.ID.IsValid() {
+		return strings.ToLower(t.ID.String())
 	}
 	return ""
 }
 
-func ResolveBTTasksByHashes(ctx context.Context, tasks TaskSearcher, hashes []string) ([]*task.Task, error) {
-	if tasks == nil {
+func ResolveBTTasksByHashes(ctx context.Context, lookup TaskLookup, rawHashes string) ([]*task.Task, error) {
+	if lookup == nil {
 		return nil, engine.ErrEngineClosed
 	}
-	selectAll, want := parseHashSelection(hashes)
-	if !selectAll && len(want) == 0 {
+	selectAll, tokens := parseHashTokens(rawHashes)
+	if selectAll {
+		return ListBTTasks(ctx, lookup)
+	}
+	if len(tokens) == 0 {
 		return []*task.Task{}, nil
 	}
-	allBT, err := ListBTTasks(ctx, tasks)
-	if err != nil || selectAll {
-		return allBT, err
-	}
-	matched := make([]*task.Task, 0, len(want))
-	for _, t := range allBT {
-		if _, ok := want[TaskHash(t)]; ok {
-			matched = append(matched, t)
+	out := make([]*task.Task, 0, len(tokens))
+	seen := make(map[task.TaskID]struct{}, len(tokens))
+	for _, tok := range tokens {
+		items, err := lookupHashToken(ctx, lookup, tok)
+		if err != nil {
+			return nil, err
 		}
-	}
-	return matched, nil
-}
-
-func parseHashSelection(hashes []string) (bool, map[string]struct{}) {
-	want := make(map[string]struct{}, len(hashes))
-	for _, entry := range hashes {
-		for part := range strings.SplitSeq(entry, "|") {
-			tok := strings.ToLower(strings.TrimSpace(part))
-			if tok == "" {
+		for _, t := range items {
+			if _, dup := seen[t.ID]; dup {
 				continue
 			}
-			if tok == "all" {
-				return true, nil
-			}
-			want[tok] = struct{}{}
+			seen[t.ID] = struct{}{}
+			out = append(out, t)
 		}
 	}
-	return false, want
+	return out, nil
+}
+
+func parseHashTokens(rawHashes string) (bool, []string) {
+	var tokens []string
+	seen := make(map[string]struct{})
+	for part := range strings.SplitSeq(rawHashes, "|") {
+		tok := strings.ToLower(strings.TrimSpace(part))
+		if tok == "" {
+			continue
+		}
+		if tok == "all" {
+			return true, nil
+		}
+		if _, dup := seen[tok]; dup {
+			continue
+		}
+		seen[tok] = struct{}{}
+		tokens = append(tokens, tok)
+	}
+	return false, tokens
+}
+
+func lookupHashToken(ctx context.Context, lookup TaskLookup, tok string) ([]*task.Task, error) {
+	switch len(tok) {
+	case 40, 64:
+		ih, err := task.ParseInfoHash(tok)
+		if err != nil {
+			return nil, nil
+		}
+		items, err := lookup.FindByInfoHash(ctx, ih)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]*task.Task, 0, len(items))
+		for _, t := range items {
+			if isActiveBTTask(t) {
+				out = append(out, t)
+			}
+		}
+		return out, nil
+	case task.TaskIDHexLen:
+		id, err := task.ParseTaskID(tok)
+		if err != nil {
+			return nil, nil
+		}
+		t, err := lookup.Get(ctx, id)
+		if err != nil {
+			if errors.Is(err, engine.ErrNotFound) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		if isActiveBTTask(t) && TaskHash(t) == tok {
+			return []*task.Task{t}, nil
+		}
+		return nil, nil
+	default:
+		return nil, nil
+	}
+}
+
+func isActiveBTTask(t *task.Task) bool {
+	return t != nil && t.Protocol == task.ProtocolBitTorrent && t.State != task.StateRemoved
 }
 
 func EnsureCategoryExists(ctx context.Context, cats CategoryCreator, name, savePath string) (task.CategoryName, error) {
@@ -117,7 +177,7 @@ func EnsureCategoryExists(ctx context.Context, cats CategoryCreator, name, saveP
 	if err != nil {
 		return zero, fmt.Errorf("%w: %w", engine.ErrInvalidOption, err)
 	}
-	var opts option.CategoryOptionLayer
+	var opts option.CategoryOptions
 	if trimmedPath := strings.TrimSpace(savePath); trimmedPath != "" {
 		opts.Dir = algebraic.Some(trimmedPath)
 	}
@@ -271,14 +331,6 @@ func SetCORSHeaders(w http.ResponseWriter, origin, methods, allowHeaders, expose
 			h.Set(kv[0], kv[1])
 		}
 	}
-}
-
-func CookiePath(pathPrefix string) string {
-	trimmed := strings.Trim(strings.TrimSpace(pathPrefix), "/")
-	if trimmed == "" {
-		return "/"
-	}
-	return "/" + trimmed + "/"
 }
 
 func hasASCIIControlChar(s string) bool {

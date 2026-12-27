@@ -17,37 +17,33 @@ const (
 	DefaultMaxBanEntries   = 4096
 )
 
-// Credentials holds compat-layer auth settings with optional fallback to server.rpc_secret.
+// Credentials holds independent compat-layer auth settings.
 type Credentials struct {
-	Username       string
-	Password       secret.Box
-	FallbackSecret secret.Box
+	Username string
+	Password secret.Box
 }
 
-func (c Credentials) effectiveSecret() secret.Box {
-	if c.Password.IsValid() {
-		return c.Password
-	}
-	return c.FallbackSecret
-}
-
-func (c Credentials) AuthRequired() bool { return c.effectiveSecret().IsValid() }
+func (c Credentials) AuthRequired() bool { return c.Password.IsValid() }
 
 func (c Credentials) Verify(user, pass string) bool {
-	expected := c.effectiveSecret()
-	if !expected.IsValid() {
+	if !c.Password.IsValid() {
 		return true
 	}
 	// Evaluate both comparisons before combining to avoid short-circuit timing leaks.
 	userMatch := c.Username != "" && subtle.ConstantTimeCompare([]byte(c.Username), []byte(user)) == 1
-	passMatch := expected.EqualString(pass)
+	passMatch := c.Password.EqualString(pass)
 	return userMatch && passMatch
 }
 
+func (c Credentials) VerifySecret(token string) bool {
+	if !c.Password.IsValid() {
+		return true
+	}
+	return c.Password.EqualString(token)
+}
+
 func (c Credentials) Equal(other Credentials) bool {
-	return c.Username == other.Username &&
-		secretBoxesEqual(c.Password, other.Password) &&
-		secretBoxesEqual(c.FallbackSecret, other.FallbackSecret)
+	return c.Username == other.Username && secretBoxesEqual(c.Password, other.Password)
 }
 
 func secretBoxesEqual(a, b secret.Box) bool { return (!a.IsValid() && !b.IsValid()) || a.Equal(b) }
