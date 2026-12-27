@@ -3,20 +3,29 @@ package config
 import (
 	"encoding/json/jsontext"
 	"fmt"
+	"net/netip"
 	"strings"
 
 	"github.com/wentf9/kakera/core/domain/redact"
 	"github.com/wentf9/kakera/core/domain/secret"
+	"github.com/wentf9/kakera/internal/routeprefix"
 )
 
 const (
-	maxCompatPathPrefixBytes = 128
-	maxCompatUsernameBytes   = 128
+	maxCompatUsernameBytes = 128
 )
 
 type CompatConfig struct {
+	Aria2        CompatAria2Config
 	QBittorrent  CompatProtocolConfig
 	Transmission CompatProtocolConfig
+}
+
+type CompatAria2Config struct {
+	Enabled       bool
+	PathPrefix    string
+	Secret        secret.Box
+	AllowShutdown bool
 }
 
 type CompatProtocolConfig struct {
@@ -27,50 +36,38 @@ type CompatProtocolConfig struct {
 }
 
 func ValidateCompatPathPrefix(prefix string) error {
-	if prefix == "" {
-		return nil
-	}
-	if hasControlChars(prefix) {
-		return fmt.Errorf("%w: path_prefix must not contain control characters", ErrInvalidConfig)
-	}
-	if len(prefix) > maxCompatPathPrefixBytes {
-		return fmt.Errorf("%w: path_prefix exceeds %d bytes", ErrInvalidConfig, maxCompatPathPrefixBytes)
-	}
-	if !strings.HasPrefix(prefix, "/") || strings.HasSuffix(prefix, "/") {
-		return fmt.Errorf("%w: path_prefix %q must start with '/' and not end with '/'", ErrInvalidConfig, redact.Text(prefix))
-	}
-	for seg := range strings.SplitSeq(prefix[1:], "/") {
-		if !isValidCompatPathSegment(seg) {
-			return fmt.Errorf("%w: path_prefix %q contains invalid path segment", ErrInvalidConfig, redact.Text(prefix))
-		}
-	}
-	lower := strings.ToLower(prefix)
-	for _, reserved := range [5]string{"/jsonrpc", "/healthz", "/metrics", "/debug", "/api"} {
-		if lower == reserved || strings.HasPrefix(lower, reserved+"/") {
-			return fmt.Errorf("%w: path_prefix %q conflicts with reserved route %q", ErrInvalidConfig, redact.Text(prefix), reserved)
-		}
+	if err := routeprefix.ValidateCompatPrefix(prefix); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidConfig, err)
 	}
 	return nil
 }
 
-func isValidCompatPathSegment(seg string) bool {
-	if seg == "" || seg == "." || seg == ".." {
-		return false
+// IsLoopbackListenAddr reports whether listenAddr is a canonical loopback host
+// (case-insensitive "localhost" or loopback IPv4/IPv6/IPv4-mapped IPv6 literal,
+// optionally bracketed for IPv6). Valid non-loopback IP literals return
+// (false, nil); empty, bracketed-IPv4, port-suffixed, non-localhost hostnames,
+// or unparseable values return (false, error) wrapping ErrInvalidConfig.
+func IsLoopbackListenAddr(listenAddr string) (bool, error) {
+	host := strings.TrimSpace(listenAddr)
+	if host == "" {
+		return false, fmt.Errorf("%w: empty listen address", ErrInvalidConfig)
 	}
-	for i := range len(seg) {
-		b := seg[i]
-		isAlphaNum := (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
-		if !isAlphaNum && b != '-' && b != '_' && b != '.' && b != '~' {
-			return false
-		}
+	if strings.EqualFold(host, "localhost") {
+		return true, nil
 	}
-	return true
-}
-
-func compatMountPathsOverlap(qbPrefix, trPrefix string) bool {
-	qbMount := strings.ToLower(qbPrefix) + "/api/v2"
-	trMount := strings.ToLower(trPrefix) + "/transmission/rpc"
-	return qbMount == trMount || strings.HasPrefix(qbMount, trMount+"/") || strings.HasPrefix(trMount, qbMount+"/")
+	bracketed := false
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
+		bracketed = true
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return false, fmt.Errorf("%w: parse listen address %q: %w", ErrInvalidConfig, redact.Text(listenAddr), err)
+	}
+	if bracketed && !addr.Is6() {
+		return false, fmt.Errorf("%w: bracketed non-IPv6 listen address %q", ErrInvalidConfig, redact.Text(listenAddr))
+	}
+	return addr.WithZone("").Unmap().IsLoopback(), nil
 }
 
 func normalizeCompatUsername(field, raw string) (string, error) {
@@ -87,49 +84,28 @@ func normalizeCompatUsername(field, raw string) (string, error) {
 	return trimmed, nil
 }
 
-func applyYAMLCompat(dst *CompatConfig, src *YAMLCompatConfig) error {
-	if err := applyYAMLCompatProtocol("compat.qbittorrent", &dst.QBittorrent, &src.QBittorrent); err != nil {
+func validateCompatConfig(c *CompatConfig) error {
+	if err := validateCompatAria2Config(&c.Aria2); err != nil {
 		return err
 	}
-	return applyYAMLCompatProtocol("compat.transmission", &dst.Transmission, &src.Transmission)
-}
-
-func applyYAMLCompatProtocol(prefix string, dst *CompatProtocolConfig, src *YAMLCompatProtocolConfig) error {
-	if src.Enabled != nil {
-		dst.Enabled = *src.Enabled
-	}
-	if src.PathPrefix != "" {
-		if hasControlChars(src.PathPrefix) {
-			return fmt.Errorf("%w: %s.path_prefix must not contain control characters", ErrInvalidConfig, prefix)
-		}
-		dst.PathPrefix = src.PathPrefix
-	}
-	if src.Username != nil {
-		trimmed, err := normalizeCompatUsername(prefix+".username", *src.Username)
-		if err != nil {
-			return err
-		}
-		dst.Username = trimmed
-	}
-	if src.Password != "" {
-		if hasControlChars(src.Password) {
-			return fmt.Errorf("%w: %s.password must not contain control characters", ErrInvalidConfig, prefix)
-		}
-		dst.Password = secret.New(src.Password)
-	}
-	return nil
-}
-
-func validateCompatConfig(c *CompatConfig) error {
 	if err := validateCompatProtocolConfig("compat.qbittorrent", &c.QBittorrent); err != nil {
 		return err
 	}
 	if err := validateCompatProtocolConfig("compat.transmission", &c.Transmission); err != nil {
 		return err
 	}
-	if c.QBittorrent.Enabled && c.Transmission.Enabled &&
-		compatMountPathsOverlap(c.QBittorrent.PathPrefix, c.Transmission.PathPrefix) {
-		return fmt.Errorf("%w: compat.qbittorrent.path_prefix and compat.transmission.path_prefix mount paths collide", ErrInvalidConfig)
+	if err := routeprefix.PrefixesDisjoint(c.Aria2.PathPrefix, c.QBittorrent.PathPrefix, c.Transmission.PathPrefix); err != nil {
+		return fmt.Errorf("%w: compat: %w", ErrInvalidConfig, err)
+	}
+	return nil
+}
+
+func validateCompatAria2Config(a *CompatAria2Config) error {
+	if err := ValidateCompatPathPrefix(a.PathPrefix); err != nil {
+		return fmt.Errorf("compat.aria2: %w", err)
+	}
+	if plain, ok := a.Secret.Reveal(); ok && hasControlChars(plain) {
+		return fmt.Errorf("%w: compat.aria2.secret must not contain control characters", ErrInvalidConfig)
 	}
 	return nil
 }
@@ -154,21 +130,77 @@ func validateCompatProtocolConfig(prefix string, p *CompatProtocolConfig) error 
 	return nil
 }
 
+func validateCompatNonLoopbackAuth(srv *ServerConfig, c *CompatConfig) error {
+	if ok, err := IsLoopbackListenAddr(srv.ListenAddr); err == nil && ok {
+		return nil
+	}
+	if c.Aria2.Enabled && !hasNonEmptySecret(c.Aria2.Secret) {
+		return fmt.Errorf("%w: compat.aria2.secret must be non-empty when listening on non-loopback address %q", ErrInvalidConfig, redact.Text(srv.ListenAddr))
+	}
+	if c.QBittorrent.Enabled && !hasNonEmptySecret(c.QBittorrent.Password) {
+		return fmt.Errorf("%w: compat.qbittorrent.password must be non-empty when listening on non-loopback address %q", ErrInvalidConfig, redact.Text(srv.ListenAddr))
+	}
+	if c.Transmission.Enabled && !hasNonEmptySecret(c.Transmission.Password) {
+		return fmt.Errorf("%w: compat.transmission.password must be non-empty when listening on non-loopback address %q", ErrInvalidConfig, redact.Text(srv.ListenAddr))
+	}
+	return nil
+}
+
+func hasNonEmptySecret(b secret.Box) bool {
+	plain, ok := b.Reveal()
+	return ok && strings.TrimSpace(plain) != ""
+}
+
 func applyCompatKey(dst *CompatConfig, spec FieldSpec, raw jsontext.Value) error {
 	proto, field, ok := strings.Cut(strings.TrimPrefix(spec.Key, "compat."), ".")
 	if !ok {
 		return fmt.Errorf("%w: unhandled key %q", ErrInvalidConfig, spec.Key)
 	}
-	var target *CompatProtocolConfig
 	switch proto {
+	case "aria2":
+		return applyCompatAria2Key(&dst.Aria2, field, spec.Key, raw)
 	case "qbittorrent":
-		target = &dst.QBittorrent
+		return applyCompatProtocolKey(&dst.QBittorrent, field, spec.Key, raw)
 	case "transmission":
-		target = &dst.Transmission
+		return applyCompatProtocolKey(&dst.Transmission, field, spec.Key, raw)
 	default:
 		return fmt.Errorf("%w: unhandled key %q", ErrInvalidConfig, spec.Key)
 	}
-	return applyCompatProtocolKey(target, field, spec.Key, raw)
+}
+
+func applyCompatAria2Key(dst *CompatAria2Config, field, fullKey string, raw jsontext.Value) error {
+	switch field {
+	case "enabled":
+		return decodeSparseJSON(raw, fullKey, false, &dst.Enabled)
+	case "allow_shutdown":
+		return decodeSparseJSON(raw, fullKey, false, &dst.AllowShutdown)
+	case "path_prefix":
+		var s string
+		if err := decodeSparseJSON(raw, fullKey, false, &s); err != nil {
+			return err
+		}
+		if hasControlChars(s) {
+			return fmt.Errorf("%w: %s must not contain control characters", ErrInvalidConfig, fullKey)
+		}
+		dst.PathPrefix = s
+		return nil
+	case "secret":
+		var s string
+		if err := decodeSparseJSON(raw, fullKey, true, &s); err != nil {
+			return err
+		}
+		if hasControlChars(s) {
+			return fmt.Errorf("%w: %s must not contain control characters", ErrInvalidConfig, fullKey)
+		}
+		if s == "" {
+			dst.Secret = secret.None()
+		} else {
+			dst.Secret = secret.New(s)
+		}
+		return nil
+	default:
+		return fmt.Errorf("%w: unhandled key %q", ErrInvalidConfig, fullKey)
+	}
 }
 
 func applyCompatProtocolKey(dst *CompatProtocolConfig, field, fullKey string, raw jsontext.Value) error {

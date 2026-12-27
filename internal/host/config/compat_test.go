@@ -11,6 +11,7 @@ import (
 	"github.com/wentf9/kakera/core/domain/redact"
 	"github.com/wentf9/kakera/core/domain/secret"
 	"github.com/wentf9/kakera/internal/host/config"
+	"github.com/wentf9/kakera/internal/routeprefix"
 )
 
 func TestCompatConfig_Defaults(t *testing.T) {
@@ -20,11 +21,15 @@ func TestCompatConfig_Defaults(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("DefaultConfig().Validate(): %v", err)
 	}
-	if cfg.Compat.QBittorrent.Enabled || cfg.Compat.QBittorrent.PathPrefix != "" ||
+	if cfg.Compat.Aria2.Enabled || cfg.Compat.Aria2.PathPrefix != config.DefaultCompatAria2PathPrefix ||
+		cfg.Compat.Aria2.Secret.IsValid() || cfg.Compat.Aria2.AllowShutdown {
+		t.Fatalf("unexpected default Aria2 compat config: %+v", cfg.Compat.Aria2)
+	}
+	if cfg.Compat.QBittorrent.Enabled || cfg.Compat.QBittorrent.PathPrefix != config.DefaultCompatQBittorrentPathPrefix ||
 		cfg.Compat.QBittorrent.Username != config.DefaultCompatUsername || cfg.Compat.QBittorrent.Password.IsValid() {
 		t.Fatalf("unexpected default QBittorrent compat config: %+v", cfg.Compat.QBittorrent)
 	}
-	if cfg.Compat.Transmission.Enabled || cfg.Compat.Transmission.PathPrefix != "" ||
+	if cfg.Compat.Transmission.Enabled || cfg.Compat.Transmission.PathPrefix != config.DefaultCompatTransmissionPathPrefix ||
 		cfg.Compat.Transmission.Username != config.DefaultCompatUsername || cfg.Compat.Transmission.Password.IsValid() {
 		t.Fatalf("unexpected default Transmission compat config: %+v", cfg.Compat.Transmission)
 	}
@@ -34,14 +39,16 @@ func TestValidateCompatPathPrefix(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	valid := []string{
-		"",
+		"/compat/aria2",
+		"/compat/qbittorrent",
+		"/compat/transmission",
 		"/qb",
 		"/tr",
+		"/jsonrpc",
 		"/arr/qb-v2",
 		"/dl_1/v1.0/~user",
 		"/API2",
 		"/api2",
-		"/jsonrpc-proxy",
 		"/healthz2",
 		"/metrics-custom",
 		"/debug-tools",
@@ -54,6 +61,7 @@ func TestValidateCompatPathPrefix(t *testing.T) {
 	}
 
 	invalid := []string{
+		"",
 		"/",
 		"qb",
 		"/qb/",
@@ -75,9 +83,6 @@ func TestValidateCompatPathPrefix(t *testing.T) {
 		"/qb#frag",
 		`/qb\sub`,
 		"/qb%2f..",
-		"/jsonrpc",
-		"/jsonrpc/v2",
-		"/JSONRPC",
 		"/healthz",
 		"/healthz/live",
 		"/metrics",
@@ -85,69 +90,61 @@ func TestValidateCompatPathPrefix(t *testing.T) {
 		"/debug",
 		"/debug/pprof",
 		"/api",
-		"/api/v2",
-		"/api/v2/tasks",
-		"/API/v2",
+		"/api/v1",
+		"/api/v1/tasks",
+		"/API/v1",
 		"/" + strings.Repeat("a", 128),
 	}
 	for _, p := range invalid {
-		if err := config.ValidateCompatPathPrefix(p); !errors.Is(err, config.ErrInvalidConfig) {
-			t.Errorf("ValidateCompatPathPrefix(%q) = %v, want ErrInvalidConfig", p, err)
+		err := config.ValidateCompatPathPrefix(p)
+		if !errors.Is(err, config.ErrInvalidConfig) || !errors.Is(err, routeprefix.ErrInvalidPrefix) {
+			t.Errorf("ValidateCompatPathPrefix(%q) = %v, want ErrInvalidConfig+ErrInvalidPrefix", p, err)
 		}
 	}
 }
 
-func TestCompatConfig_CrossProtocolRouteCollisionAndValidation(t *testing.T) {
+func TestCompatConfig_DisjointPrefixesAndFieldValidation(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
-	// Allowed combinations when both protocols are enabled.
-	allowedPairs := [][2]string{
-		{"", ""},
-		{"/qb", "/tr"},
-		{"/arr", "/arr"},
-		{"/qb", "/qb/api"},
-		{"/transmission", ""},
+	allowedTriples := [][3]string{
+		{"/compat/aria2", "/compat/qbittorrent", "/compat/transmission"},
+		{"/a", "/b", "/c"},
+		{"/compat/aria2", "/compat/aria2-extra", "/compat/tr"},
 	}
-	for _, pair := range allowedPairs {
+	for _, triple := range allowedTriples {
 		cfg := config.DefaultConfig()
-		cfg.Compat.QBittorrent.Enabled = true
-		cfg.Compat.QBittorrent.PathPrefix = pair[0]
-		cfg.Compat.Transmission.Enabled = true
-		cfg.Compat.Transmission.PathPrefix = pair[1]
+		cfg.Compat.Aria2.PathPrefix = triple[0]
+		cfg.Compat.QBittorrent.PathPrefix = triple[1]
+		cfg.Compat.Transmission.PathPrefix = triple[2]
 		if err := cfg.Validate(); err != nil {
-			t.Errorf("allowed pair (%q, %q) failed Validate(): %v", pair[0], pair[1], err)
+			t.Errorf("allowed triple %v failed Validate(): %v", triple, err)
 		}
 	}
 
-	// Colliding mount paths when both enabled must be rejected.
-	collidingPairs := [][2]string{
-		{"/transmission/rpc", ""},
-		{"/transmission/rpc/sub", ""},
-		{"/Transmission/RPC", ""},
-		{"/qb", "/qb/api/v2"},
-		{"/qb", "/qb/api/v2/torrents"},
-		{"/QB", "/qb/api/v2"},
-		{"/arr/transmission/rpc", "/arr"},
-		{"/arr/transmission/rpc/extra", "/arr"},
+	// Colliding or sub-path prefixes must fail closed unconditionally (even when disabled).
+	collidingTriples := [][3]string{
+		{"/arr", "/arr", "/tr"},
+		{"/arr", "/ARR/qb", "/tr"},
+		{"/compat/aria2", "/qb", "/QB"},
+		{"/compat/aria2", "/qb", "/qb/sub"},
+		{"/sub/aria2", "/compat/qb", "/sub"},
 	}
-	for _, pair := range collidingPairs {
+	for _, triple := range collidingTriples {
 		cfg := config.DefaultConfig()
-		cfg.Compat.QBittorrent.Enabled = true
-		cfg.Compat.QBittorrent.PathPrefix = pair[0]
-		cfg.Compat.Transmission.Enabled = true
-		cfg.Compat.Transmission.PathPrefix = pair[1]
-		if err := cfg.Validate(); !errors.Is(err, config.ErrInvalidConfig) {
-			t.Errorf("colliding pair (%q, %q) err = %v, want ErrInvalidConfig", pair[0], pair[1], err)
-		}
-
-		// When only one protocol is enabled, the same prefixes do not collide.
-		cfg.Compat.Transmission.Enabled = false
-		if err := cfg.Validate(); err != nil {
-			t.Errorf("pair (%q, %q) with transmission disabled failed Validate(): %v", pair[0], pair[1], err)
+		cfg.Compat.Aria2.PathPrefix = triple[0]
+		cfg.Compat.QBittorrent.PathPrefix = triple[1]
+		cfg.Compat.Transmission.PathPrefix = triple[2]
+		err := cfg.Validate()
+		if !errors.Is(err, config.ErrInvalidConfig) || !errors.Is(err, routeprefix.ErrPrefixConflict) {
+			t.Errorf("colliding triple %v err = %v, want ErrInvalidConfig+ErrPrefixConflict", triple, err)
 		}
 	}
 
-	// Username validation rules.
+	assertCompatUsernameAndSecretValidation(t)
+}
+
+func assertCompatUsernameAndSecretValidation(t *testing.T) {
+	t.Helper()
 	cfg := config.DefaultConfig()
 	cfg.Compat.QBittorrent.Username = ""
 	if err := cfg.Validate(); err != nil {
@@ -157,38 +154,37 @@ func TestCompatConfig_CrossProtocolRouteCollisionAndValidation(t *testing.T) {
 	if err := cfg.Validate(); !errors.Is(err, config.ErrInvalidConfig) {
 		t.Fatalf("empty username when enabled err = %v, want ErrInvalidConfig", err)
 	}
-	cfg.Compat.QBittorrent.Username = "   "
-	if err := cfg.Validate(); !errors.Is(err, config.ErrInvalidConfig) {
-		t.Fatalf("whitespace-only username err = %v, want ErrInvalidConfig", err)
+	for _, badUser := range []string{"   ", strings.Repeat("u", 129), "bad\tuser", "user:colon"} {
+		c := config.DefaultConfig()
+		c.Compat.QBittorrent.Username = badUser
+		if err := c.Validate(); !errors.Is(err, config.ErrInvalidConfig) {
+			t.Errorf("bad qb username %q err = %v, want ErrInvalidConfig", badUser, err)
+		}
 	}
-	cfg.Compat.QBittorrent.Username = strings.Repeat("u", 129)
-	if err := cfg.Validate(); !errors.Is(err, config.ErrInvalidConfig) {
-		t.Fatalf("129-byte username err = %v, want ErrInvalidConfig", err)
-	}
-	cfg.Compat.QBittorrent.Username = "bad\tuser"
-	if err := cfg.Validate(); !errors.Is(err, config.ErrInvalidConfig) {
-		t.Fatalf("control-char username err = %v, want ErrInvalidConfig", err)
-	}
-	cfg.Compat.QBittorrent.Username = "user:colon"
-	if err := cfg.Validate(); !errors.Is(err, config.ErrInvalidConfig) {
-		t.Fatalf("colon qb username err = %v, want ErrInvalidConfig", err)
-	}
-	cfg.Compat.QBittorrent.Username = "admin"
-	cfg.Compat.Transmission.Username = "tr:user"
-	if err := cfg.Validate(); !errors.Is(err, config.ErrInvalidConfig) {
+	c := config.DefaultConfig()
+	c.Compat.Transmission.Username = "tr:user"
+	if err := c.Validate(); !errors.Is(err, config.ErrInvalidConfig) {
 		t.Fatalf("colon transmission username err = %v, want ErrInvalidConfig", err)
 	}
 
-	// Password control char rejection without leaking secret.
 	const pwCanary = "COMPAT_SECRET_CANARY_42"
-	cfg = config.DefaultConfig()
-	cfg.Compat.Transmission.Password = secret.New(pwCanary + "\x1f")
-	err := cfg.Validate()
-	if !errors.Is(err, config.ErrInvalidConfig) {
-		t.Fatalf("control-char password err = %v, want ErrInvalidConfig", err)
-	}
-	if strings.Contains(err.Error(), pwCanary) {
-		t.Fatalf("password validation error leaked secret: %q", err.Error())
+	for _, tc := range []struct {
+		name   string
+		mutate func(*config.Config)
+	}{
+		{"aria2", func(c *config.Config) { c.Compat.Aria2.Secret = secret.New(pwCanary + "\x1f") }},
+		{"qbittorrent", func(c *config.Config) { c.Compat.QBittorrent.Password = secret.New(pwCanary + "\x1f") }},
+		{"transmission", func(c *config.Config) { c.Compat.Transmission.Password = secret.New(pwCanary + "\x1f") }},
+	} {
+		cfg := config.DefaultConfig()
+		tc.mutate(cfg)
+		err := cfg.Validate()
+		if !errors.Is(err, config.ErrInvalidConfig) {
+			t.Fatalf("%s control-char secret err = %v, want ErrInvalidConfig", tc.name, err)
+		}
+		if strings.Contains(err.Error(), pwCanary) {
+			t.Fatalf("%s validation error leaked secret: %q", tc.name, err.Error())
+		}
 	}
 }
 
@@ -197,6 +193,11 @@ func TestCompatConfig_YAMLAndEnvAndLayersParity(t *testing.T) {
 
 	const yamlDoc = `
 compat:
+  aria2:
+    enabled: true
+    path_prefix: "/rpc-a2"
+    secret: "a2-yaml-secret"
+    allow_shutdown: false
   qbittorrent:
     enabled: true
     path_prefix: "/qb"
@@ -209,71 +210,51 @@ compat:
     password: "tr-yaml-password"
 `
 	env := fakeEnv{
-		config.EnvCompatQBittorrentPathPrefix: "",
-		config.EnvCompatQBittorrentPassword:   "", // empty password env must be ignored like EnvRPCSecret
-		config.EnvCompatTransmissionEnabled:   "true",
-		config.EnvCompatTransmissionUsername:  "  prowlarr  ",
-		config.EnvCompatTransmissionPassword:  "tr-env-password",
+		config.EnvCompatAria2AllowShutdown:   "true",
+		config.EnvCompatAria2Secret:          "",
+		config.EnvCompatQBittorrentPassword:  "",
+		config.EnvCompatTransmissionEnabled:  "true",
+		config.EnvCompatTransmissionUsername: "  prowlarr  ",
+		config.EnvCompatTransmissionPassword: "tr-env-password",
 	}
 
 	directCfg, err := config.LoadFromReader(strings.NewReader(yamlDoc), env)
 	if err != nil {
 		t.Fatalf("LoadFromReader: %v", err)
 	}
-
-	yamlLayer, yamlDL, err := config.ParseYAMLBytesToSparse([]byte(yamlDoc))
+	yamlLayer, err := config.ParseYAMLBytesToSparse([]byte(yamlDoc))
 	if err != nil {
 		t.Fatalf("ParseYAMLBytesToSparse: %v", err)
 	}
-	envLayer, envDL, err := config.ParseEnvToSparse(env)
+	envLayer, err := config.ParseEnvToSparse(env)
 	if err != nil {
 		t.Fatalf("ParseEnvToSparse: %v", err)
 	}
-	if envLayer.Has("compat.qbittorrent.password") {
-		t.Fatal("empty KAKERA_COMPAT_QBITTORRENT_PASSWORD must be ignored")
+	if envLayer.Has("compat.aria2.secret") || envLayer.Has("compat.qbittorrent.password") {
+		t.Fatal("empty compat secret/password env must be ignored")
 	}
-	if !envLayer.Has("compat.qbittorrent.path_prefix") {
-		t.Fatal("empty KAKERA_COMPAT_QBITTORRENT_PATH_PREFIX must override YAML path_prefix")
-	}
-	resolved, err := config.ResolveLayers(config.LayerStack{
-		YAML:         yamlLayer,
-		Env:          envLayer,
-		YAMLDownload: yamlDL,
-		EnvDownload:  envDL,
-	})
+	resolved, err := config.ResolveLayers(config.LayerStack{YAML: yamlLayer, Env: envLayer})
 	if err != nil {
 		t.Fatalf("ResolveLayers: %v", err)
 	}
 
 	for name, cfg := range map[string]*config.Config{"direct": directCfg, "layered": resolved.Config} {
-		if !cfg.Compat.QBittorrent.Enabled ||
-			cfg.Compat.QBittorrent.PathPrefix != "" ||
-			cfg.Compat.QBittorrent.Username != "sonarr" ||
-			!cfg.Compat.QBittorrent.Password.EqualString("qb-yaml-password") {
+		if !cfg.Compat.Aria2.Enabled || cfg.Compat.Aria2.PathPrefix != "/rpc-a2" ||
+			!cfg.Compat.Aria2.AllowShutdown || !cfg.Compat.Aria2.Secret.EqualString("a2-yaml-secret") {
+			t.Errorf("%s Aria2 mismatch: %+v", name, cfg.Compat.Aria2)
+		}
+		if !cfg.Compat.QBittorrent.Enabled || cfg.Compat.QBittorrent.PathPrefix != "/qb" ||
+			cfg.Compat.QBittorrent.Username != "sonarr" || !cfg.Compat.QBittorrent.Password.EqualString("qb-yaml-password") {
 			t.Errorf("%s QBittorrent mismatch: %+v", name, cfg.Compat.QBittorrent)
 		}
-		if !cfg.Compat.Transmission.Enabled ||
-			cfg.Compat.Transmission.PathPrefix != "/tr" ||
-			cfg.Compat.Transmission.Username != "prowlarr" ||
-			!cfg.Compat.Transmission.Password.EqualString("tr-env-password") {
+		if !cfg.Compat.Transmission.Enabled || cfg.Compat.Transmission.PathPrefix != "/tr" ||
+			cfg.Compat.Transmission.Username != "prowlarr" || !cfg.Compat.Transmission.Password.EqualString("tr-env-password") {
 			t.Errorf("%s Transmission mismatch: %+v", name, cfg.Compat.Transmission)
 		}
 	}
 
-	// Explicit empty username in YAML overrides default "admin" and fails when enabled.
-	const emptyUserYAML = "compat:\n  qbittorrent:\n    enabled: true\n    username: \"\"\n"
-	if _, err := config.LoadFromReader(strings.NewReader(emptyUserYAML), nil); !errors.Is(err, config.ErrInvalidConfig) {
-		t.Fatalf("LoadFromReader empty enabled username err = %v, want ErrInvalidConfig", err)
-	}
-	yl2, dl2, err := config.ParseYAMLBytesToSparse([]byte(emptyUserYAML))
-	if err != nil {
-		t.Fatalf("ParseYAMLBytesToSparse(emptyUserYAML): %v", err)
-	}
-	if _, err := config.ResolveLayers(config.LayerStack{YAML: yl2, YAMLDownload: dl2}); !errors.Is(err, config.ErrInvalidConfig) {
-		t.Fatalf("ResolveLayers empty enabled username err = %v, want ErrInvalidConfig", err)
-	}
-
 	redactedPatch, err := config.FromRawMap(map[string]jsontext.Value{
+		"compat.aria2.secret":          jsontext.Value(`"` + redact.Placeholder + `"`),
 		"compat.qbittorrent.password":  jsontext.Value(`"` + redact.Placeholder + `"`),
 		"compat.transmission.password": jsontext.Value(`"` + redact.Placeholder + `"`),
 	})
@@ -285,14 +266,56 @@ compat:
 		t.Fatalf("ResolveRedactedPatch(compat): %v", err)
 	}
 	if cleaned.Len() != 0 {
-		t.Fatalf("expected both redacted compat passwords to be stripped, got keys=%v", cleaned.Keys())
+		t.Fatalf("expected all 3 redacted compat secrets to be stripped, got keys=%v", cleaned.Keys())
 	}
 }
 
-func TestCompatConfig_ColonUsernameTier1AndControlPasswordRejection(t *testing.T) {
+func TestCompatConfig_EmptyPrefixFailClosedAndTier1Guards(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
-	// Colon in username is rejected across YAML, env, and sparse runtime layers for both protocols.
+	for _, tc := range []struct {
+		yaml   string
+		envKey string
+		cfgKey string
+	}{
+		{"compat:\n  aria2:\n    path_prefix: \"\"\n", config.EnvCompatAria2PathPrefix, "compat.aria2.path_prefix"},
+		{"compat:\n  qbittorrent:\n    path_prefix: \"\"\n", config.EnvCompatQBittorrentPathPrefix, "compat.qbittorrent.path_prefix"},
+		{"compat:\n  transmission:\n    path_prefix: \"\"\n", config.EnvCompatTransmissionPathPrefix, "compat.transmission.path_prefix"},
+	} {
+		if _, err := config.LoadFromReader(strings.NewReader(tc.yaml), nil); !errors.Is(err, config.ErrInvalidConfig) || !errors.Is(err, routeprefix.ErrInvalidPrefix) {
+			t.Errorf("YAML empty %s err = %v, want ErrInvalidConfig+ErrInvalidPrefix", tc.cfgKey, err)
+		}
+		if _, err := config.LoadFromEnv(fakeEnv{tc.envKey: ""}); !errors.Is(err, config.ErrInvalidConfig) || !errors.Is(err, routeprefix.ErrInvalidPrefix) {
+			t.Errorf("Env empty %s err = %v, want ErrInvalidConfig+ErrInvalidPrefix", tc.envKey, err)
+		}
+		patch := mustSparse(t, map[string]string{tc.cfgKey: `""`})
+		if _, err := config.ResolveLayers(config.LayerStack{Runtime: patch}); !errors.Is(err, config.ErrInvalidConfig) || !errors.Is(err, routeprefix.ErrInvalidPrefix) {
+			t.Errorf("Patch empty %s err = %v, want ErrInvalidConfig+ErrInvalidPrefix", tc.cfgKey, err)
+		}
+	}
+
+	// Explicit empty username in YAML overrides default "admin" and fails when enabled.
+	const emptyUserYAML = "compat:\n  qbittorrent:\n    enabled: true\n    username: \"\"\n"
+	if _, err := config.LoadFromReader(strings.NewReader(emptyUserYAML), nil); !errors.Is(err, config.ErrInvalidConfig) {
+		t.Fatalf("LoadFromReader empty enabled username err = %v, want ErrInvalidConfig", err)
+	}
+
+	// All 12 compat keys are Tier1 and must be rejected by DB layer.
+	for _, key := range []string{
+		"compat.aria2.allow_shutdown", "compat.aria2.enabled", "compat.aria2.path_prefix", "compat.aria2.secret",
+		"compat.qbittorrent.enabled", "compat.qbittorrent.password", "compat.qbittorrent.path_prefix", "compat.qbittorrent.username",
+		"compat.transmission.enabled", "compat.transmission.password", "compat.transmission.path_prefix", "compat.transmission.username",
+	} {
+		if _, err := config.DecodeDBSparse(map[string]string{key: `""`}); !errors.Is(err, config.ErrInvalidConfig) {
+			t.Errorf("DecodeDBSparse(%q) err = %v, want ErrInvalidConfig (Tier1)", key, err)
+		}
+	}
+
+	assertCompatColonAndRuntimeControlRejection(t)
+}
+
+func assertCompatColonAndRuntimeControlRejection(t *testing.T) {
+	t.Helper()
 	for _, tc := range []struct {
 		yaml   string
 		envKey string
@@ -302,50 +325,161 @@ func TestCompatConfig_ColonUsernameTier1AndControlPasswordRejection(t *testing.T
 		{"compat:\n  transmission:\n    username: \"tr:user\"\n", config.EnvCompatTransmissionUsername, "compat.transmission.username"},
 	} {
 		if _, err := config.LoadFromReader(strings.NewReader(tc.yaml), nil); !errors.Is(err, config.ErrInvalidConfig) {
-			t.Errorf("LoadFromReader(%s) err = %v, want ErrInvalidConfig", tc.cfgKey, err)
+			t.Errorf("LoadFromReader(%s) err = %v", tc.cfgKey, err)
 		}
-		if _, err := config.LoadFromEnv(fakeEnv{tc.envKey: "bad:name"}); !errors.Is(err, config.ErrInvalidConfig) {
-			t.Errorf("LoadFromEnv(%s) err = %v, want ErrInvalidConfig", tc.envKey, err)
+		if _, err := config.ParseEnvToSparse(fakeEnv{tc.envKey: "bad:name"}); !errors.Is(err, config.ErrInvalidConfig) {
+			t.Errorf("ParseEnvToSparse(%s) err = %v", tc.cfgKey, err)
 		}
-		if _, _, err := config.ParseEnvToSparse(fakeEnv{tc.envKey: "bad:name"}); !errors.Is(err, config.ErrInvalidConfig) {
-			t.Errorf("ParseEnvToSparse(%s) err = %v, want ErrInvalidConfig", tc.envKey, err)
-		}
-		colonPatch, err := config.FromRawMap(map[string]jsontext.Value{tc.cfgKey: jsontext.Value(`"bad:name"`)})
-		if err != nil {
-			t.Fatalf("FromRawMap(%s): %v", tc.cfgKey, err)
-		}
-		if _, err := config.ResolveLayers(config.LayerStack{Runtime: colonPatch}); !errors.Is(err, config.ErrInvalidConfig) {
-			t.Errorf("ResolveLayers(%s) err = %v, want ErrInvalidConfig", tc.cfgKey, err)
+		if _, err := config.ResolveLayers(config.LayerStack{Runtime: mustSparse(t, map[string]string{tc.cfgKey: `"bad:name"`})}); !errors.Is(err, config.ErrInvalidConfig) {
+			t.Errorf("ResolveLayers(%s) err = %v", tc.cfgKey, err)
 		}
 	}
 
-	// Tier1 keys must be rejected by DB layer.
-	for _, key := range []string{
-		"compat.qbittorrent.enabled",
-		"compat.qbittorrent.password",
-		"compat.qbittorrent.path_prefix",
-		"compat.qbittorrent.username",
-		"compat.transmission.enabled",
-		"compat.transmission.password",
-		"compat.transmission.path_prefix",
-		"compat.transmission.username",
-	} {
-		if _, err := config.DecodeDBSparse(map[string]string{key: `""`}); !errors.Is(err, config.ErrInvalidConfig) {
-			t.Errorf("DecodeDBSparse(%q) err = %v, want ErrInvalidConfig (Tier1)", key, err)
-		}
-	}
-
-	// Sparse runtime layer rejects control-char password without secret leakage.
 	const canary = "RUNTIME_COMPAT_SECRET_77"
-	badPatch, err := config.FromRawMap(map[string]jsontext.Value{
-		"compat.qbittorrent.password": jsontext.Value(`"` + canary + `\u007f"`),
-	})
-	if err != nil {
-		t.Fatalf("FromRawMap: %v", err)
+	for _, key := range []string{"compat.aria2.secret", "compat.qbittorrent.password", "compat.transmission.password"} {
+		badPatch := mustSparse(t, map[string]string{key: `"` + canary + `\u007f"`})
+		if _, err := config.ResolveLayers(config.LayerStack{Runtime: badPatch}); !errors.Is(err, config.ErrInvalidConfig) {
+			t.Fatalf("ResolveLayers(%s) err = %v, want ErrInvalidConfig", key, err)
+		} else if strings.Contains(err.Error(), canary) {
+			t.Fatalf("ResolveLayers(%s) leaked secret canary: %q", key, err.Error())
+		}
 	}
-	if _, err := config.ResolveLayers(config.LayerStack{Runtime: badPatch}); !errors.Is(err, config.ErrInvalidConfig) {
-		t.Fatalf("ResolveLayers control-char password err = %v, want ErrInvalidConfig", err)
-	} else if strings.Contains(err.Error(), canary) {
-		t.Fatalf("ResolveLayers leaked password canary: %q", err.Error())
+}
+
+func TestIsLoopbackListenAddr(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	loopback := []string{
+		"127.0.0.1",
+		"127.2.3.4",
+		"::1",
+		"[::1]",
+		"::1%lo0",
+		"[::1%lo0]",
+		"::ffff:127.0.0.1",
+		"[::ffff:127.0.0.1]",
+		"localhost",
+		"LOCALHOST",
+	}
+	for _, addr := range loopback {
+		ok, err := config.IsLoopbackListenAddr(addr)
+		if err != nil || !ok {
+			t.Errorf("IsLoopbackListenAddr(%q) = (%v, %v), want (true, nil)", addr, ok, err)
+		}
+	}
+
+	nonLoopbackIPs := []string{
+		"0.0.0.0",
+		"::",
+		"[::]",
+		"::ffff:0.0.0.0",
+		"192.168.1.10",
+		"10.0.0.1",
+		"fe80::1",
+	}
+	for _, addr := range nonLoopbackIPs {
+		ok, err := config.IsLoopbackListenAddr(addr)
+		if err != nil || ok {
+			t.Errorf("IsLoopbackListenAddr(%q) = (%v, %v), want (false, nil)", addr, ok, err)
+		}
+	}
+
+	invalidOrAmbiguous := []string{
+		"",
+		"   ",
+		":6800",
+		"127.0.0.1:6800",
+		"[::1]:6800",
+		"[127.0.0.1]",
+		"127.1",
+		"localhost.evil.com",
+		"[localhost]",
+		"example.com",
+	}
+	for _, addr := range invalidOrAmbiguous {
+		ok, err := config.IsLoopbackListenAddr(addr)
+		if ok || !errors.Is(err, config.ErrInvalidConfig) {
+			t.Errorf("IsLoopbackListenAddr(%q) = (%v, %v), want (false, ErrInvalidConfig)", addr, ok, err)
+		}
+	}
+}
+
+func TestCompatConfig_NonLoopbackAuthFailClosedMatrix(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	// Disabled compat plugins on non-loopback require no credentials.
+	cfgDisabled := config.DefaultConfig()
+	cfgDisabled.Server.ListenAddr = "0.0.0.0"
+	if err := cfgDisabled.Validate(); err != nil {
+		t.Fatalf("disabled compat on 0.0.0.0 failed Validate(): %v", err)
+	}
+
+	// Enabled compat plugins on loopback require no credentials.
+	for _, loopbackAddr := range []string{"127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1"} {
+		c := config.DefaultConfig()
+		c.Server.ListenAddr = loopbackAddr
+		c.Compat.Aria2.Enabled = true
+		c.Compat.QBittorrent.Enabled = true
+		c.Compat.Transmission.Enabled = true
+		if err := c.Validate(); err != nil {
+			t.Errorf("enabled compat on loopback %q failed Validate(): %v", loopbackAddr, err)
+		}
+	}
+
+	// On non-loopback, empty/None/whitespace credentials fail closed EVEN when server.secret is set.
+	plugins := []struct {
+		name string
+		set  func(*config.Config, secret.Box)
+	}{
+		{"aria2", func(c *config.Config, b secret.Box) { c.Compat.Aria2.Enabled = true; c.Compat.Aria2.Secret = b }},
+		{"qbittorrent", func(c *config.Config, b secret.Box) {
+			c.Compat.QBittorrent.Enabled = true
+			c.Compat.QBittorrent.Password = b
+		}},
+		{"transmission", func(c *config.Config, b secret.Box) {
+			c.Compat.Transmission.Enabled = true
+			c.Compat.Transmission.Password = b
+		}},
+	}
+	for _, listenAddr := range []string{"0.0.0.0", "::", "192.168.1.10", "example.com", "[127.0.0.1]"} {
+		for _, p := range plugins {
+			for _, badCred := range []secret.Box{secret.None(), secret.New(""), secret.New("   ")} {
+				c := config.DefaultConfig()
+				c.Server.ListenAddr = listenAddr
+				c.Server.Secret = secret.New("main-server-secret-must-not-fallback")
+				p.set(c, badCred)
+				if err := c.Validate(); !errors.Is(err, config.ErrInvalidConfig) {
+					t.Errorf("non-loopback %s (%s) with bad cred err = %v, want ErrInvalidConfig", p.name, listenAddr, err)
+				}
+			}
+			cOK := config.DefaultConfig()
+			cOK.Server.ListenAddr = listenAddr
+			p.set(cOK, secret.New("strong-plugin-cred"))
+			if err := cOK.Validate(); err != nil {
+				t.Errorf("non-loopback %s (%s) with valid cred failed: %v", p.name, listenAddr, err)
+			}
+		}
+	}
+
+	// Verify both startup LoadFromReader and hot-reload ResolveLayers reject non-loopback without plugin credential.
+	const nonLoopbackYAML = `
+server:
+  listen_addr: "0.0.0.0"
+  secret: "server-secret-only"
+compat:
+  aria2:
+    enabled: true
+`
+	if _, err := config.LoadFromReader(strings.NewReader(nonLoopbackYAML), nil); !errors.Is(err, config.ErrInvalidConfig) {
+		t.Fatalf("LoadFromReader non-loopback aria2 without secret err = %v, want ErrInvalidConfig", err)
+	}
+	rtPatch := mustSparse(t, map[string]string{
+		"server.listen_addr":          `"0.0.0.0"`,
+		"server.secret":               `"server-secret-only"`,
+		"compat.qbittorrent.enabled":  `true`,
+		"compat.qbittorrent.password": `"   "`,
+	})
+	if _, err := config.ResolveLayers(config.LayerStack{Runtime: rtPatch}); !errors.Is(err, config.ErrInvalidConfig) {
+		t.Fatalf("ResolveLayers hot-reload non-loopback whitespace password err = %v, want ErrInvalidConfig", err)
 	}
 }

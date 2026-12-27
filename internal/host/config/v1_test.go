@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"go.uber.org/goleak"
+	"go.yaml.in/yaml/v3"
 
 	"github.com/wentf9/kakera/core/domain/fsm"
 	"github.com/wentf9/kakera/core/domain/option"
@@ -152,12 +154,12 @@ func assertV1HooksAndWebUI(t *testing.T, cfg *config.Config) {
 
 func assertV1CheckCertificate(t *testing.T, cfg *config.Config) {
 	t.Helper()
-	if cc, ok := cfg.YAMLLayer.CheckCertificate.Get(); !ok || cc {
-		t.Errorf("YAMLLayer.CheckCertificate = (%v, %v), want (false, true)", cc, ok)
+	if cfg.Download.CheckCertificate {
+		t.Errorf("Download.CheckCertificate = true, want false")
 	}
-	eff, err := option.ResolveEffectiveOptions(option.OptionLayer{}, option.OptionLayer{}, option.OptionLayer{}, cfg.EnvCLILayer, cfg.YAMLLayer)
+	eff, err := option.Resolve(option.TaskOptions{}, option.CategoryOptions{}, option.DomainOptions{}, cfg.GlobalOptions())
 	if err != nil {
-		t.Fatalf("ResolveEffectiveOptions: %v", err)
+		t.Fatalf("option.Resolve: %v", err)
 	}
 	if eff.CheckCertificate {
 		t.Error("effective CheckCertificate = true, want false from YAML")
@@ -167,14 +169,21 @@ func assertV1CheckCertificate(t *testing.T, cfg *config.Config) {
 func TestV1CheckCertificate_NoneVsFalseVsTrue(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
-	cfgNone, err := config.LoadFromReader(strings.NewReader("download:\n  split: 8\n"), nil)
+	yamlNone, err := config.ParseYAMLBytesToSparse([]byte("download:\n  split: 8\n"))
 	if err != nil {
-		t.Fatalf("LoadFromReader(none): %v", err)
+		t.Fatalf("ParseYAMLBytesToSparse(none): %v", err)
 	}
-	if cfgNone.YAMLLayer.CheckCertificate.IsSome() {
-		t.Fatal("unset check_certificate must remain None")
+	if yamlNone.Has("download.check_certificate") {
+		t.Fatal("unset check_certificate must remain absent from YAML SparseLayer")
 	}
-	effNone, err := option.ResolveEffectiveOptions(option.OptionLayer{}, option.OptionLayer{}, option.OptionLayer{}, cfgNone.EnvCLILayer, cfgNone.YAMLLayer)
+	resNone, err := config.ResolveLayers(config.LayerStack{YAML: yamlNone})
+	if err != nil {
+		t.Fatalf("ResolveLayers(none): %v", err)
+	}
+	if resNone.Sources["download.check_certificate"] != config.SourceDefault || !resNone.Config.Download.CheckCertificate {
+		t.Fatalf("default CheckCertificate = (%v, %s), want (true, default)", resNone.Config.Download.CheckCertificate, resNone.Sources["download.check_certificate"])
+	}
+	effNone, err := option.Resolve(option.TaskOptions{}, option.CategoryOptions{}, option.DomainOptions{}, resNone.Config.GlobalOptions())
 	if err != nil || !effNone.CheckCertificate {
 		t.Fatalf("effective None CheckCertificate = (%v, %v), want (true, nil)", effNone.CheckCertificate, err)
 	}
@@ -185,13 +194,10 @@ func TestV1CheckCertificate_NoneVsFalseVsTrue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadFromReader(env true): %v", err)
 	}
-	if v, ok := cfgTrue.YAMLLayer.CheckCertificate.Get(); !ok || v {
-		t.Fatalf("YAML CheckCertificate = (%v, %v), want (false, true)", v, ok)
+	if !cfgTrue.Download.CheckCertificate {
+		t.Fatal("Env CheckCertificate=true failed to override YAML false")
 	}
-	if v, ok := cfgTrue.EnvCLILayer.CheckCertificate.Get(); !ok || !v {
-		t.Fatalf("Env CheckCertificate = (%v, %v), want (true, true)", v, ok)
-	}
-	effTrue, err := option.ResolveEffectiveOptions(option.OptionLayer{}, option.OptionLayer{}, option.OptionLayer{}, cfgTrue.EnvCLILayer, cfgTrue.YAMLLayer)
+	effTrue, err := option.Resolve(option.TaskOptions{}, option.CategoryOptions{}, option.DomainOptions{}, cfgTrue.GlobalOptions())
 	if err != nil || !effTrue.CheckCertificate {
 		t.Fatalf("effective env true CheckCertificate = (%v, %v), want (true, nil)", effTrue.CheckCertificate, err)
 	}
@@ -282,9 +288,13 @@ func TestV1Hooks_SecretLifecycleAndBuildHookConfig(t *testing.T) {
 		},
 	}
 
-	cfg, err := config.BuildConfig(rawYAML, nil)
+	encoded, err := yaml.Marshal(rawYAML)
 	if err != nil {
-		t.Fatalf("BuildConfig: %v", err)
+		t.Fatalf("yaml.Marshal: %v", err)
+	}
+	cfg, err := config.LoadFromReader(bytes.NewReader(encoded), nil)
+	if err != nil {
+		t.Fatalf("LoadFromReader: %v", err)
 	}
 	sec0 := cfg.Hooks.Webhooks[0].Secret
 	sec2 := cfg.Hooks.Webhooks[2].Secret
@@ -585,21 +595,16 @@ func TestV1Hooks_WebhookMaxRetriesZeroVsOmitted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveLocalDir: %v", err)
 	}
-	gid, err := task.ParseGID("0123456789abcdef")
-	if err != nil {
-		t.Fatalf("ParseGID: %v", err)
-	}
 	rel, err := pathalg.ParseLocalRootedDestFor("file.bin", osfs.HostLocalPathFlavor())
 	if err != nil {
 		t.Fatalf("ParseLocalRootedDestFor: %v", err)
 	}
 	ev := ports.HookEvent{
 		Hook:       fsm.HookComplete,
-		TaskID:     task.TaskID(1),
-		GID:        gid,
+		TaskID:     task.TaskID(0x0123456789abcdef),
 		Name:       "file.bin",
 		TargetDir:  dir,
-		Files:      []task.TaskFile{{Index: 1, RelPath: rel, Length: 16, CompletedLength: 16, Selected: true}},
+		Files:      []task.TaskFile{{Index: 0, RelPath: rel, Length: 16, CompletedLength: 16, Selected: true}},
 		OccurredAt: time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC),
 	}
 	if err := disp.Dispatch(context.Background(), ev); err != nil {

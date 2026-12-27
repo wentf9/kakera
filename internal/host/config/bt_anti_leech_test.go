@@ -48,14 +48,14 @@ bt:
     max_unreported_bytes: ""
     stall_upload_min_bytes: ""
 `
-	layer, dl, err := config.ParseYAMLBytesToSparse([]byte(emptyYAML))
+	layer, err := config.ParseYAMLBytesToSparse([]byte(emptyYAML))
 	if err != nil {
 		t.Fatalf("ParseYAMLBytesToSparse(empty): %v", err)
 	}
 	if layer.Len() != 0 {
 		t.Fatalf("expected 5 non-clearable YAML empty strings ignored, got keys=%v", layer.Keys())
 	}
-	if _, err := config.ResolveLayers(config.LayerStack{YAML: layer, YAMLDownload: dl}); err != nil {
+	if _, err := config.ResolveLayers(config.LayerStack{YAML: layer}); err != nil {
 		t.Fatalf("ResolveLayers(empty): %v", err)
 	}
 
@@ -103,7 +103,7 @@ bt:
 func TestBTAntiLeechLayeredOverridesAndPatchRejections(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
-	yamlLayer, dl, err := config.ParseYAMLBytesToSparse([]byte(`
+	yamlLayer, err := config.ParseYAMLBytesToSparse([]byte(`
 bt:
   anti_leech:
     mode: "log_only"
@@ -134,7 +134,7 @@ bt:
 		t.Fatalf("rt Set rule_subscribe_urls: %v", err)
 	}
 
-	resolved, err := config.ResolveLayers(config.LayerStack{YAML: yamlLayer, DB: dbLayer, Runtime: rtLayer, YAMLDownload: dl})
+	resolved, err := config.ResolveLayers(config.LayerStack{YAML: yamlLayer, DB: dbLayer, Runtime: rtLayer})
 	if err != nil {
 		t.Fatalf("ResolveLayers: %v", err)
 	}
@@ -159,7 +159,7 @@ bt:
 
 	rtLayer.Delete("bt.anti_leech.allowed_cidrs")
 	rtLayer.Delete("bt.anti_leech.rule_subscribe_urls")
-	resolved, err = config.ResolveLayers(config.LayerStack{YAML: yamlLayer, DB: dbLayer, Runtime: rtLayer, YAMLDownload: dl})
+	resolved, err = config.ResolveLayers(config.LayerStack{YAML: yamlLayer, DB: dbLayer, Runtime: rtLayer})
 	if err != nil {
 		t.Fatalf("ResolveLayers after delete: %v", err)
 	}
@@ -170,13 +170,12 @@ bt:
 		t.Fatalf("rule_subscribe_urls delete fallback mismatch: src=%s val=%v", resolved.Sources["bt.anti_leech.rule_subscribe_urls"], resolved.Config.BT.AntiLeech.RuleSubscribeURLs)
 	}
 
-	assertBTAntiLeechBadPatches(t, yamlLayer, dl, resolved)
+	assertBTAntiLeechBadPatches(t, yamlLayer, resolved)
 }
 
 func assertBTAntiLeechBadPatches(
 	t *testing.T,
 	yamlLayer config.SparseLayer,
-	dl option.GlobalOptionLayer,
 	resolved config.ResolvedConfig,
 ) {
 	t.Helper()
@@ -207,7 +206,7 @@ func assertBTAntiLeechBadPatches(
 		if err := bad.Set(tc.key, jsontext.Value(tc.raw)); err != nil {
 			t.Fatalf("Set(%s=%s): %v", tc.key, tc.raw, err)
 		}
-		if _, err := config.ResolveLayers(config.LayerStack{YAML: yamlLayer, Runtime: bad, YAMLDownload: dl}); !errors.Is(err, config.ErrInvalidConfig) {
+		if _, err := config.ResolveLayers(config.LayerStack{YAML: yamlLayer, Runtime: bad}); !errors.Is(err, config.ErrInvalidConfig) {
 			t.Fatalf("ResolveLayers(%s=%s) err = %v, want ErrInvalidConfig", tc.key, tc.raw, err)
 		}
 	}

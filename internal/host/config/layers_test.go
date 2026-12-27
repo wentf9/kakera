@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +14,6 @@ import (
 
 	"github.com/wentf9/kakera/core/domain/algebraic"
 	"github.com/wentf9/kakera/core/domain/fsm"
-	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/domain/pathalg"
 	"github.com/wentf9/kakera/core/domain/redact"
 	"github.com/wentf9/kakera/core/domain/secret"
@@ -23,13 +23,12 @@ import (
 	"github.com/wentf9/kakera/internal/host/sys"
 )
 
-const full86FieldYAML = `
+const full155FieldYAML = `
 server:
   listen_addr: "0.0.0.0"
   listen_port: 6900
-  rpc_secret: "yaml-secret"
+  secret: "yaml-secret"
   cors_allow_origin: "*"
-  allow_origin_all: true
   tls_cert: "/etc/cert.pem"
   tls_key: "/etc/key.pem"
 storage:
@@ -141,6 +140,11 @@ api:
   enable_metrics: false
   enable_pprof: true
 compat:
+  aria2:
+    enabled: true
+    path_prefix: "/compat/a2"
+    secret: "a2-yaml-secret"
+    allow_shutdown: true
   qbittorrent:
     enabled: true
     path_prefix: "/qb"
@@ -205,39 +209,60 @@ extproto:
     private_key_file: "/etc/id_ed25519"
     passphrase: "sftp-passphrase"
 download:
+  max_connection_per_server: 32
   split: 8
+  min_split_size: "4M"
+  max_download_limit: "10M"
+  max_overall_download_limit: "50M"
+  max_upload_limit: "2M"
+  max_overall_upload_limit: "10M"
   max_concurrent_downloads: 6
+  header: ["Authorization: Bearer dl-tok", "X-Test: 1"]
+  user_agent: "Kakera-Full/1.0"
+  referer: "https://user:pw@ref.example/page"
+  seed_ratio: 1.5
+  seed_time: "45m"
+  max_tries: 7
+  retry_wait: "3s"
+  timeout: "45s"
+  connect_timeout: "15s"
+  lowest_speed_limit: "16K"
+  auto_file_renaming: false
+  allow_overwrite: true
+  continue: false
+  check_certificate: false
+  bt_sequential: true
 `
 
-func TestParseYAMLBytesToSparse_All86FieldsAndPresence(t *testing.T) {
+func TestParseYAMLBytesToSparse_All155FieldsAndPresence(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
-	layer, dl, err := config.ParseYAMLBytesToSparse([]byte(full86FieldYAML))
+	layer, err := config.ParseYAMLBytesToSparse([]byte(full155FieldYAML))
 	if err != nil {
 		t.Fatalf("ParseYAMLBytesToSparse: %v", err)
 	}
-	if layer.Len() != 129 {
-		t.Fatalf("layer.Len() = %d, want 129 (keys=%v)", layer.Len(), layer.Keys())
-	}
-	if dl.Split.OrElse(0) != 8 || dl.MaxConcurrentDownloads.OrElse(0) != 6 {
-		t.Fatalf("YAMLDownload mismatch: split=%v conc=%v", dl.Split, dl.MaxConcurrentDownloads)
+	if layer.Len() != 155 {
+		t.Fatalf("layer.Len() = %d, want 155 (keys=%v)", layer.Len(), layer.Keys())
 	}
 
-	resolved, err := config.ResolveLayers(config.LayerStack{YAML: layer, YAMLDownload: dl})
+	resolved, err := config.ResolveLayers(config.LayerStack{YAML: layer})
 	if err != nil {
-		t.Fatalf("ResolveLayers(full86): %v", err)
+		t.Fatalf("ResolveLayers(full155): %v", err)
 	}
 	for _, spec := range config.AllFieldSpecs() {
 		if got := resolved.Sources[spec.Key]; got != config.SourceYAML {
 			t.Errorf("source[%q] = %s, want yaml", spec.Key, got)
 		}
 	}
-	if !resolved.Config.Server.RPCSecret.EqualString("yaml-secret") ||
+	if !resolved.Config.Server.Secret.EqualString("yaml-secret") ||
 		resolved.Config.Server.ListenPort != 6900 ||
 		resolved.Config.BT.UserAgent != "custom-bt/1" ||
 		len(resolved.Config.Hooks.Scripts) != 6 ||
 		len(resolved.Config.Hooks.Webhooks) != 1 ||
-		resolved.Config.Hooks.Webhooks[0].MaxRetries.OrElse(-1) != 0 {
+		resolved.Config.Hooks.Webhooks[0].MaxRetries.OrElse(-1) != 0 ||
+		resolved.Config.Download.Split != 8 ||
+		resolved.Config.Download.MaxConcurrentDownloads != 6 ||
+		!resolved.Config.Download.SequentialDownload {
 		t.Fatalf("unexpected resolved values: %+v", resolved.Config)
 	}
 }
@@ -250,7 +275,7 @@ server:
   listen_addr: ""
   listen_port: null
   cors_allow_origin: ""
-  rpc_secret: ""
+  secret: ""
 storage:
   db_name: ""
   part_suffix: ""
@@ -276,18 +301,25 @@ bt:
 hooks:
   on_download_start: &cmd "/bin/ok"
   on_download_stop: *cmd
+download:
+  header: []
+  referer: ""
+  user_agent: ""
+  retry_wait: "0s"
+  seed_time: null
 `
-	layer, _, err := config.ParseYAMLBytesToSparse([]byte(doc))
+	layer, err := config.ParseYAMLBytesToSparse([]byte(doc))
 	if err != nil {
 		t.Fatalf("ParseYAMLBytesToSparse: %v", err)
 	}
 
 	mustBePresent := []string{
-		"server.cors_allow_origin", "server.rpc_secret",
+		"server.cors_allow_origin", "server.secret",
 		"log.file", "log.max_backups",
 		"network.dns_servers", "proxy.rules",
 		"bt.enabled", "bt.user_agent",
 		"hooks.on_download_start", "hooks.on_download_stop",
+		"download.header", "download.referer", "download.user_agent", "download.retry_wait",
 	}
 	for _, k := range mustBePresent {
 		if !layer.Has(k) {
@@ -301,6 +333,7 @@ hooks:
 		"storage.duplicate_policy", "storage.history_cleanup_scope",
 		"log.level", "log.format", "log.max_size",
 		"network.ip_preference", "proxy.no_proxy", "bt.peer_id_prefix",
+		"download.seed_time",
 	}
 	for _, k := range mustBeAbsent {
 		if layer.Has(k) {
@@ -321,6 +354,9 @@ hooks:
 	if resolved.Config.Hooks.Scripts[fsm.HookStop] != "/bin/ok" {
 		t.Fatalf("alias hook script mismatch: %+v", resolved.Config.Hooks.Scripts)
 	}
+	if !resolved.Config.Download.SeedTime.IsUnlimited() || resolved.Config.Download.RetryWait.Std() != 0 {
+		t.Fatalf("download null/zero mismatch: seed_time=%v retry_wait=%v", resolved.Config.Download.SeedTime, resolved.Config.Download.RetryWait)
+	}
 
 	assertYAMLStrictness(t)
 }
@@ -328,29 +364,29 @@ hooks:
 func assertYAMLStrictness(t *testing.T) {
 	t.Helper()
 	for _, emptyDoc := range []string{"", "   \n# comment\n", "null\n", "~\n"} {
-		l, _, err := config.ParseYAMLBytesToSparse([]byte(emptyDoc))
+		l, err := config.ParseYAMLBytesToSparse([]byte(emptyDoc))
 		if err != nil || l.Len() != 0 {
 			t.Fatalf("emptyDoc %q: (%d, %v)", emptyDoc, l.Len(), err)
 		}
 	}
 
-	if _, _, err := config.ParseYAMLBytesToSparse([]byte("unknown_key: 1\n")); !errors.Is(err, config.ErrInvalidConfig) {
+	if _, err := config.ParseYAMLBytesToSparse([]byte("unknown_key: 1\n")); !errors.Is(err, config.ErrInvalidConfig) {
 		t.Fatalf("unknown key err = %v", err)
 	}
-	if _, _, err := config.ParseYAMLBytesToSparse([]byte("log:\n  level: debug\n---\nlog:\n  level: info\n")); !errors.Is(err, config.ErrInvalidConfig) {
+	if _, err := config.ParseYAMLBytesToSparse([]byte("log:\n  level: debug\n---\nlog:\n  level: info\n")); !errors.Is(err, config.ErrInvalidConfig) {
 		t.Fatalf("multi-doc err = %v", err)
 	}
-	if _, _, err := config.ParseYAMLBytesToSparse([]byte("download:\n  out: file.bin\n")); !errors.Is(err, config.ErrInvalidConfig) {
+	if _, err := config.ParseYAMLBytesToSparse([]byte("download:\n  out: file.bin\n")); !errors.Is(err, config.ErrInvalidConfig) {
 		t.Fatalf("task-only download option err = %v", err)
 	}
 	oversized := bytes.Repeat([]byte("a"), config.MaxConfigFileBytes+1)
-	if _, _, err := config.ParseYAMLBytesToSparse(oversized); !errors.Is(err, config.ErrConfigTooLarge) {
+	if _, err := config.ParseYAMLBytesToSparse(oversized); !errors.Is(err, config.ErrConfigTooLarge) {
 		t.Fatalf("oversized err = %v", err)
 	}
-	if _, _, err := config.LoadSparseFromReader(nil); !errors.Is(err, config.ErrInvalidConfig) {
+	if _, err := config.LoadSparseFromReader(nil); !errors.Is(err, config.ErrInvalidConfig) {
 		t.Fatalf("nil reader err = %v", err)
 	}
-	if _, _, err := config.LoadSparseFromReader(bytes.NewReader(oversized)); !errors.Is(err, config.ErrConfigTooLarge) {
+	if _, err := config.LoadSparseFromReader(bytes.NewReader(oversized)); !errors.Is(err, config.ErrConfigTooLarge) {
 		t.Fatalf("oversized reader err = %v", err)
 	}
 }
@@ -371,7 +407,7 @@ log:
     file: "/tmp/a.log"
   file: null
 `
-	layer, _, err := config.ParseYAMLBytesToSparse([]byte(doc))
+	layer, err := config.ParseYAMLBytesToSparse([]byte(doc))
 	if err != nil {
 		t.Fatalf("ParseYAMLBytesToSparse(merge): %v", err)
 	}
@@ -390,18 +426,18 @@ log:
 	}); err != nil {
 		t.Fatalf("AtomicReplace: %v", err)
 	}
-	loaded, _, err := config.LoadSparseFromScopedFS(sfs, dir, dest)
+	loaded, err := config.LoadSparseFromScopedFS(sfs, dir, dest)
 	if err != nil {
 		t.Fatalf("LoadSparseFromScopedFS: %v", err)
 	}
 	if v, ok := loaded.Get("log.level"); !ok || string(v) != `"warn"` {
 		t.Fatalf("loaded log.level = (%s, %v)", v, ok)
 	}
-	if _, _, err := config.LoadSparseFromScopedFS(nil, dir, dest); !errors.Is(err, config.ErrInvalidConfig) {
+	if _, err := config.LoadSparseFromScopedFS(nil, dir, dest); !errors.Is(err, config.ErrInvalidConfig) {
 		t.Fatalf("nil fs err = %v", err)
 	}
 	var zeroDir pathalg.LocalDir
-	if _, _, err := config.LoadSparseFromScopedFS(sfs, zeroDir, dest); !errors.Is(err, config.ErrInvalidConfig) {
+	if _, err := config.LoadSparseFromScopedFS(sfs, zeroDir, dest); !errors.Is(err, config.ErrInvalidConfig) {
 		t.Fatalf("invalid dir err = %v", err)
 	}
 }
@@ -409,17 +445,16 @@ log:
 func TestParseEnvToSparse_ParityAndEdgeCases(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
-	empty, emptyDL, err := config.ParseEnvToSparse(nil)
-	if err != nil || empty.Len() != 0 || !emptyDL.IsEmpty() {
-		t.Fatalf("ParseEnvToSparse(nil) = (%d, %v, %v)", empty.Len(), emptyDL, err)
+	empty, err := config.ParseEnvToSparse(nil)
+	if err != nil || empty.Len() != 0 {
+		t.Fatalf("ParseEnvToSparse(nil) = (%d, %v)", empty.Len(), err)
 	}
 
 	env := fakeEnv{
 		config.EnvListenAddr:             "0.0.0.0",
 		config.EnvListenPort:             "7000",
-		config.EnvRPCSecret:              "",
+		config.EnvSecret:                 "",
 		config.EnvCORSAllowOrigin:        "",
-		config.EnvAllowOriginAll:         "false",
 		config.EnvDir:                    "/env/dl",
 		config.EnvTempDir:                "/env/tmp",
 		config.EnvLogLevel:               "WARN",
@@ -434,33 +469,30 @@ func TestParseEnvToSparse_ParityAndEdgeCases(t *testing.T) {
 		config.EnvAPIEnabled:             "false",
 		config.EnvMaxConcurrentDownloads: "12",
 		config.EnvSplit:                  "16",
+		config.EnvSeedTime:               "unlimited",
 	}
-	layer, dl, err := config.ParseEnvToSparse(env)
+	layer, err := config.ParseEnvToSparse(env)
 	if err != nil {
 		t.Fatalf("ParseEnvToSparse: %v", err)
 	}
-	if layer.Has("server.rpc_secret") {
-		t.Fatal("empty EnvRPCSecret must be ignored")
+	if layer.Has("server.secret") {
+		t.Fatal("empty EnvSecret must be ignored")
 	}
 	for _, k := range []string{
 		"server.cors_allow_origin", "log.file", "proxy.all_proxy",
 		"proxy.no_proxy", "network.dns_servers", "network.doh_url", "webui.dir",
+		"download.max_concurrent_downloads", "download.split", "download.seed_time",
 	} {
 		if !layer.Has(k) {
-			t.Errorf("expected empty-clearable env key %q to be present", k)
+			t.Errorf("expected env key %q to be present", k)
 		}
 	}
-	if dl.Dir.OrElse("") != "/env/dl" || dl.TempDir.OrElse("") != "/env/tmp" ||
-		!dl.AllProxy.IsSome() || dl.AllProxy.OrElse("x") != "" ||
-		dl.MaxConcurrentDownloads.OrElse(0) != 12 || dl.Split.OrElse(0) != 16 {
-		t.Fatalf("envDownload mismatch: %+v", dl)
-	}
 
-	if _, _, err := config.ParseEnvToSparse(fakeEnv{config.EnvWebUIDir: "   "}); !errors.Is(err, config.ErrInvalidConfig) {
+	if _, err := config.ParseEnvToSparse(fakeEnv{config.EnvWebUIDir: "   "}); !errors.Is(err, config.ErrInvalidConfig) {
 		t.Fatalf("whitespace EnvWebUIDir err = %v", err)
 	}
 	const badPW = "SecretEnvPass99"
-	if _, _, err := config.ParseEnvToSparse(fakeEnv{config.EnvAllProxy: "ftp://u:" + badPW + "@host:21"}); !errors.Is(err, config.ErrInvalidConfig) || strings.Contains(err.Error(), badPW) {
+	if _, err := config.ParseEnvToSparse(fakeEnv{config.EnvAllProxy: "ftp://u:" + badPW + "@host:21"}); !errors.Is(err, config.ErrInvalidConfig) || strings.Contains(err.Error(), badPW) {
 		t.Fatalf("bad EnvAllProxy err = %v", err)
 	}
 }
@@ -470,11 +502,11 @@ func TestDBSparse_DecodeEncodeDeterminismAndGuards(t *testing.T) {
 
 	raw1 := `[{"url":"https://h.example","headers":{"Z":"1","A":"2"},"max_retries":0}]`
 	raw2 := `[ { "headers" : { "A" : "2" , "Z" : "1" } , "max_retries" : 0 , "url" : "https://h.example" } ]`
-	l1, err := config.DecodeDBSparse(map[string]string{"hooks.webhooks": raw1, "log.level": `"debug"`})
+	l1, err := config.DecodeDBSparse(map[string]string{"hooks.webhooks": raw1, "log.level": `"debug"`, "download.split": `8`})
 	if err != nil {
 		t.Fatalf("DecodeDBSparse(1): %v", err)
 	}
-	l2, err := config.DecodeDBSparse(map[string]string{"hooks.webhooks": raw2, "log.level": ` "debug" `})
+	l2, err := config.DecodeDBSparse(map[string]string{"hooks.webhooks": raw2, "log.level": ` "debug" `, "download.split": ` 8 `})
 	if err != nil {
 		t.Fatalf("DecodeDBSparse(2): %v", err)
 	}
@@ -486,7 +518,7 @@ func TestDBSparse_DecodeEncodeDeterminismAndGuards(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EncodeDBSparse(2): %v", err)
 	}
-	if e1["hooks.webhooks"] != e2["hooks.webhooks"] || e1["log.level"] != `"debug"` {
+	if e1["hooks.webhooks"] != e2["hooks.webhooks"] || e1["log.level"] != `"debug"` || e1["download.split"] != `8` {
 		t.Fatalf("non-deterministic EncodeDBSparse:\ne1=%v\ne2=%v", e1, e2)
 	}
 	if strings.Index(e1["hooks.webhooks"], `"A"`) > strings.Index(e1["hooks.webhooks"], `"Z"`) {
@@ -495,7 +527,8 @@ func TestDBSparse_DecodeEncodeDeterminismAndGuards(t *testing.T) {
 
 	const secretVal = "TopSecretDBRow123"
 	for _, bad := range []map[string]string{
-		{"server.rpc_secret": `"` + secretVal + `"`},
+		{"server.secret": `"` + secretVal + `"`},
+		{"compat.aria2.secret": `"` + secretVal + `"`},
 		{"unknown.key": `"x"`},
 		{"log.level": `null`},
 		{"log.level": `"` + secretVal},
@@ -509,7 +542,7 @@ func TestDBSparse_DecodeEncodeDeterminismAndGuards(t *testing.T) {
 	}
 
 	var tier1Layer config.SparseLayer
-	if err := tier1Layer.SetSecret("server.rpc_secret", secret.New(secretVal)); err != nil {
+	if err := tier1Layer.SetSecret("server.secret", secret.New(secretVal)); err != nil {
 		t.Fatalf("SetSecret: %v", err)
 	}
 	if _, err := config.EncodeDBSparse(tier1Layer); !errors.Is(err, config.ErrInvalidConfig) {
@@ -520,7 +553,7 @@ func TestDBSparse_DecodeEncodeDeterminismAndGuards(t *testing.T) {
 func TestResolveLayers_PrecedenceAndExplicitClears(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
-	yamlLayer, yamlDL, err := config.ParseYAMLBytesToSparse([]byte(`
+	yamlLayer, err := config.ParseYAMLBytesToSparse([]byte(`
 log:
   level: "debug"
   file: "/yaml.log"
@@ -539,7 +572,10 @@ bt:
   enabled: true
   user_agent: "yaml-ua"
 server:
-  rpc_secret: "yaml-sec"
+  secret: "yaml-sec"
+download:
+  split: 6
+  max_tries: 3
 `))
 	if err != nil {
 		t.Fatalf("parse yaml: %v", err)
@@ -555,23 +591,28 @@ server:
 		"hooks.webhooks":          `[]`,
 		"bt.enabled":              `false`,
 		"bt.user_agent":           `""`,
+		"download.split":          `8`,
 	})
-	envLayer := mustSparse(t, map[string]string{"log.level": `"error"`})
-	cliLayer := mustSparse(t, map[string]string{"log.level": `"info"`})
-	if err := cliLayer.SetSecret("server.rpc_secret", secret.None()); err != nil {
+	envLayer := mustSparse(t, map[string]string{
+		"log.level":          `"error"`,
+		"download.split":     `10`,
+		"download.max_tries": `4`,
+	})
+	cliLayer := mustSparse(t, map[string]string{
+		"log.level":      `"info"`,
+		"download.split": `12`,
+	})
+	if err := cliLayer.SetSecret("server.secret", secret.None()); err != nil {
 		t.Fatalf("SetSecret: %v", err)
 	}
 	rtLayer := mustSparse(t, map[string]string{"log.level": `"debug"`})
 
 	res, err := config.ResolveLayers(config.LayerStack{
-		YAML:         yamlLayer,
-		DB:           dbLayer,
-		Env:          envLayer,
-		CLI:          cliLayer,
-		Runtime:      rtLayer,
-		YAMLDownload: yamlDL,
-		EnvDownload:  option.GlobalOptionLayer{Split: algebraic.Some(4), MaxTries: algebraic.Some(3)},
-		CLIDownload:  option.GlobalOptionLayer{Split: algebraic.Some(12)},
+		YAML:    yamlLayer,
+		DB:      dbLayer,
+		Env:     envLayer,
+		CLI:     cliLayer,
+		Runtime: rtLayer,
 	})
 	if err != nil {
 		t.Fatalf("ResolveLayers: %v", err)
@@ -587,11 +628,13 @@ server:
 		cfg.BT.Enabled || cfg.BT.UserAgent != "" {
 		t.Fatalf("explicit DB clears did not take effect: %+v", cfg)
 	}
-	if cfg.Server.RPCSecret.IsValid() || res.Sources["server.rpc_secret"] != config.SourceCLI {
-		t.Fatalf("CLI SetSecret(None) did not clear rpc_secret: valid=%v src=%s", cfg.Server.RPCSecret.IsValid(), res.Sources["server.rpc_secret"])
+	if cfg.Server.Secret.IsValid() || res.Sources["server.secret"] != config.SourceCLI {
+		t.Fatalf("CLI SetSecret(None) did not clear server.secret: valid=%v src=%s", cfg.Server.Secret.IsValid(), res.Sources["server.secret"])
 	}
-	if cfg.EnvCLILayer.Split.OrElse(0) != 12 || cfg.EnvCLILayer.MaxTries.OrElse(0) != 3 {
-		t.Fatalf("EnvCLILayer merge mismatch: %+v", cfg.EnvCLILayer)
+	if cfg.Download.Split != 12 || res.Sources["download.split"] != config.SourceCLI ||
+		cfg.Download.MaxTries != 4 || res.Sources["download.max_tries"] != config.SourceEnv {
+		t.Fatalf("download precedence mismatch: split=(%d,%s) max_tries=(%d,%s)",
+			cfg.Download.Split, res.Sources["download.split"], cfg.Download.MaxTries, res.Sources["download.max_tries"])
 	}
 	if res.Sources["api.enabled"] != config.SourceDefault {
 		t.Fatalf("unset api.enabled source = %s, want default", res.Sources["api.enabled"])
@@ -607,67 +650,8 @@ server:
 
 func TestResolveLayers_CrossLayerRules(t *testing.T) {
 	defer goleak.VerifyNone(t)
-	assertStorageFallbackRules(t)
-	assertProxyPromoAndReconcileRules(t)
 	assertWebUIAndCORSRules(t)
 	assertNestedRejectAndDBEmptyRules(t)
-}
-
-func assertStorageFallbackRules(t *testing.T) {
-	t.Helper()
-	_, yamlDL, err := config.ParseYAMLBytesToSparse([]byte("download:\n  dir: /yaml-dl\n  temp_dir: /yaml-tmp\n"))
-	if err != nil {
-		t.Fatalf("parse: %v", err)
-	}
-	resFB, err := config.ResolveLayers(config.LayerStack{YAMLDownload: yamlDL})
-	if err != nil {
-		t.Fatalf("ResolveLayers fallback: %v", err)
-	}
-	if resFB.Config.Storage.Dir != "/yaml-dl" || resFB.Sources["storage.dir"] != config.SourceYAML ||
-		resFB.Config.Storage.TempDir != "/yaml-tmp" || resFB.Sources["storage.temp_dir"] != config.SourceYAML {
-		t.Fatalf("fallback mismatch: %+v src=%v", resFB.Config.Storage, resFB.Sources)
-	}
-	resDBClear, err := config.ResolveLayers(config.LayerStack{
-		YAMLDownload: yamlDL,
-		DB:           mustSparse(t, map[string]string{"storage.dir": `""`, "storage.temp_dir": `""`}),
-	})
-	if err != nil {
-		t.Fatalf("ResolveLayers db clear: %v", err)
-	}
-	if resDBClear.Config.Storage.Dir != "" || resDBClear.Sources["storage.dir"] != config.SourceDB ||
-		resDBClear.Config.Storage.TempDir != "" || resDBClear.Sources["storage.temp_dir"] != config.SourceDB {
-		t.Fatalf("DB explicit empty must override download fallback: %+v", resDBClear.Config.Storage)
-	}
-}
-
-func assertProxyPromoAndReconcileRules(t *testing.T) {
-	t.Helper()
-	_, dlProxy, err := config.ParseYAMLBytesToSparse([]byte("download:\n  all_proxy: http://yaml-dl:8080\n"))
-	if err != nil {
-		t.Fatalf("parse proxy: %v", err)
-	}
-	envLayer, envDL, err := config.ParseEnvToSparse(fakeEnv{config.EnvNoProxy: "localhost"})
-	if err != nil {
-		t.Fatalf("parse env: %v", err)
-	}
-	resPromo, err := config.ResolveLayers(config.LayerStack{YAMLDownload: dlProxy, Env: envLayer, EnvDownload: envDL})
-	if err != nil {
-		t.Fatalf("ResolveLayers promo: %v", err)
-	}
-	if resPromo.Config.Proxy.Target.Kind != ports.ProxyKindHTTP || resPromo.Config.Proxy.Target.Address != "yaml-dl:8080" ||
-		resPromo.Sources["proxy.all_proxy"] != config.SourceYAML ||
-		!resPromo.Config.EnvCLILayer.AllProxy.IsSome() || resPromo.Config.EnvCLILayer.AllProxy.OrElse("x") != "" {
-		t.Fatalf("EnvNoProxy promo mismatch: target=%+v envAllProxy=%v", resPromo.Config.Proxy.Target, resPromo.Config.EnvCLILayer.AllProxy)
-	}
-
-	yLayer, yDL, err := config.ParseYAMLBytesToSparse([]byte("proxy:\n  all_proxy: http://auth:pw@127.0.0.1:8080\ndownload:\n  all_proxy: http://yaml-dl:8080\n"))
-	if err != nil {
-		t.Fatalf("parse reconcile: %v", err)
-	}
-	resRec, err := config.ResolveLayers(config.LayerStack{YAML: yLayer, YAMLDownload: yDL})
-	if err != nil || resRec.Config.YAMLLayer.AllProxy.IsSome() || resRec.YAMLDownload.AllProxy.IsSome() {
-		t.Fatalf("reconcile YAML proxy failed: err=%v yamlAll=%v", err, resRec.YAMLDownload.AllProxy)
-	}
 }
 
 func assertWebUIAndCORSRules(t *testing.T) {
@@ -685,31 +669,25 @@ func assertWebUIAndCORSRules(t *testing.T) {
 		t.Fatalf("webui explicit false should win: %+v err=%v", resUIDisabled.Config.WebUI, err)
 	}
 
+	resCORS, err := config.ResolveLayers(config.LayerStack{
+		YAML: mustSparse(t, map[string]string{"server.cors_allow_origin": `" https://a.com "`}),
+	})
+	if err != nil || resCORS.Config.Server.CORSAllowOrigin != "https://a.com" ||
+		resCORS.Sources["server.cors_allow_origin"] != config.SourceYAML {
+		t.Fatalf("CORS trim/source mismatch: %+v src=%s err=%v", resCORS.Config.Server, resCORS.Sources["server.cors_allow_origin"], err)
+	}
+	resCORSClear, err := config.ResolveLayers(config.LayerStack{
+		YAML: mustSparse(t, map[string]string{"server.cors_allow_origin": `"https://a.com"`}),
+		CLI:  mustSparse(t, map[string]string{"server.cors_allow_origin": `""`}),
+	})
+	if err != nil || resCORSClear.Config.Server.CORSAllowOrigin != "" ||
+		resCORSClear.Sources["server.cors_allow_origin"] != config.SourceCLI {
+		t.Fatalf("CORS explicit empty clear mismatch: %+v err=%v", resCORSClear.Config.Server, err)
+	}
 	if _, err := config.ResolveLayers(config.LayerStack{
-		YAML: mustSparse(t, map[string]string{"server.cors_allow_origin": `"https://a.com"`, "server.allow_origin_all": `true`}),
+		CLI: mustSparse(t, map[string]string{"server.cors_allow_origin": `"https://a.com\nEvil: 1"`}),
 	}); !errors.Is(err, config.ErrInvalidConfig) {
-		t.Fatalf("CORS same-layer conflict err = %v", err)
-	}
-	resCORSKeep, err := config.ResolveLayers(config.LayerStack{
-		YAML: mustSparse(t, map[string]string{"server.cors_allow_origin": `"https://a.com"`}),
-		CLI:  mustSparse(t, map[string]string{"server.allow_origin_all": `false`}),
-	})
-	if err != nil || resCORSKeep.Config.Server.CORSAllowOrigin != "https://a.com" || resCORSKeep.Config.Server.AllowOriginAll ||
-		resCORSKeep.Sources["server.cors_allow_origin"] != config.SourceYAML || resCORSKeep.Sources["server.allow_origin_all"] != config.SourceCLI {
-		t.Fatalf("CORS preserve non-* mismatch: %+v err=%v", resCORSKeep.Config.Server, err)
-	}
-	resCORSStar, err := config.ResolveLayers(config.LayerStack{
-		CLI: mustSparse(t, map[string]string{"server.allow_origin_all": `false`}),
-	})
-	if err != nil || resCORSStar.Config.Server.CORSAllowOrigin != "" || resCORSStar.Config.Server.AllowOriginAll {
-		t.Fatalf("CORS clear default * mismatch: %+v err=%v", resCORSStar.Config.Server, err)
-	}
-	resCORSAll, err := config.ResolveLayers(config.LayerStack{
-		YAML: mustSparse(t, map[string]string{"server.cors_allow_origin": `"https://a.com"`}),
-		CLI:  mustSparse(t, map[string]string{"server.allow_origin_all": `true`}),
-	})
-	if err != nil || resCORSAll.Config.Server.CORSAllowOrigin != "*" || !resCORSAll.Config.Server.AllowOriginAll {
-		t.Fatalf("CORS allow_origin_all=true mismatch: %+v err=%v", resCORSAll.Config.Server, err)
+		t.Fatalf("CORS control-char err = %v, want ErrInvalidConfig", err)
 	}
 }
 
@@ -727,7 +705,7 @@ func assertNestedRejectAndDBEmptyRules(t *testing.T) {
 	}
 }
 
-func TestResolveRedactedPatch_All7SecretsAndFailClosed(t *testing.T) {
+func TestResolveRedactedPatch_All12SecretsAndFailClosed(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	if _, err := config.ResolveRedactedPatch(nil, config.NewSparseLayer()); !errors.Is(err, config.ErrInvalidConfig) {
@@ -735,12 +713,15 @@ func TestResolveRedactedPatch_All7SecretsAndFailClosed(t *testing.T) {
 	}
 
 	cur := config.DefaultConfig()
-	cur.Server.RPCSecret = secret.New("rpc-real")
+	cur.Server.Secret = secret.New("srv-real")
+	cur.Compat.Aria2.Secret = secret.New("a2-real")
 	cur.Compat.QBittorrent.Password = secret.New("qb-pw")
 	cur.Compat.Transmission.Password = secret.New("tr-pw")
 	cur.ExtProto.S3.SecretAccessKey = secret.New("s3-real")
 	cur.ExtProto.SFTP.Password = secret.New("sftp-pw")
 	cur.ExtProto.SFTP.Passphrase = secret.New("sftp-pp")
+	cur.Download.Header = []string{"Authorization: Bearer dl-real", "X-Plain: ok"}
+	cur.Download.Referer = "https://u:ref-pw@example.com/path?token=ref-tok"
 	cur.Proxy.Target = ports.ProxyTarget{
 		Kind:     ports.ProxyKindHTTP,
 		Address:  "127.0.0.1:8080",
@@ -781,13 +762,19 @@ func TestResolveRedactedPatch_All7SecretsAndFailClosed(t *testing.T) {
 		},
 	}
 
+	redactedRef, _ := jsonv2.Marshal(redact.URL(cur.Download.Referer))
+	redactedHdr, _ := jsonv2.Marshal(redact.HeaderSlice(cur.Download.Header))
+
 	patch := mustSparse(t, map[string]string{
-		"server.rpc_secret":             `"` + redact.Placeholder + `"`,
+		"server.secret":                 `"` + redact.Placeholder + `"`,
+		"compat.aria2.secret":           `"` + redact.Placeholder + `"`,
 		"compat.qbittorrent.password":   `"` + redact.Placeholder + `"`,
 		"compat.transmission.password":  `"` + redact.Placeholder + `"`,
 		"extproto.s3.secret_access_key": `"` + redact.Placeholder + `"`,
 		"extproto.sftp.password":        `"` + redact.Placeholder + `"`,
 		"extproto.sftp.passphrase":      `"` + redact.Placeholder + `"`,
+		"download.header":               string(redactedHdr),
+		"download.referer":              string(redactedRef),
 		"proxy.all_proxy":               `"http://` + redact.Placeholder + `@127.0.0.1:8080"`,
 		"proxy.rules": `[{"kind":"domain_suffix","pattern":".v6.example","action":"proxy","proxy_url":"socks5://` + redact.Placeholder + `@[::1]:1080"},` +
 			`{"kind":"keyword","pattern":"useronly","action":"proxy","proxy_url":"http://` + redact.Placeholder + `@[::1]:8081"}]`,
@@ -799,13 +786,13 @@ func TestResolveRedactedPatch_All7SecretsAndFailClosed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveRedactedPatch: %v", err)
 	}
-	if patch.Len() != 10 || !patch.Has("server.rpc_secret") {
+	if patch.Len() != 13 || !patch.Has("server.secret") {
 		t.Fatalf("input patch mutated: %v", patch.Keys())
 	}
 	for _, removed := range []string{
-		"server.rpc_secret", "compat.qbittorrent.password", "compat.transmission.password",
-		"extproto.s3.secret_access_key",
-		"extproto.sftp.password", "extproto.sftp.passphrase", "proxy.all_proxy",
+		"server.secret", "compat.aria2.secret", "compat.qbittorrent.password", "compat.transmission.password",
+		"extproto.s3.secret_access_key", "extproto.sftp.password", "extproto.sftp.passphrase",
+		"download.header", "download.referer", "proxy.all_proxy",
 	} {
 		if resolved.Has(removed) {
 			t.Errorf("expected %q to be removed from resolved patch", removed)
@@ -827,6 +814,9 @@ func TestResolveRedactedPatch_All7SecretsAndFailClosed(t *testing.T) {
 	if gotHooks[0].Secret != "wh-real" || gotHooks[0].Headers["authorization"] != "Bearer tok-real" {
 		t.Fatalf("restored webhook mismatch: %+v", gotHooks)
 	}
+	if !slices.Equal(resolved.Keys(), []string{"hooks.webhooks", "log.level", "proxy.rules"}) {
+		t.Fatalf("unexpected remaining resolved keys: %v", resolved.Keys())
+	}
 
 	assertResolveRedactedFailures(t)
 }
@@ -835,9 +825,8 @@ func assertResolveRedactedFailures(t *testing.T) {
 	t.Helper()
 	empty := config.DefaultConfig()
 	for _, key := range []string{
-		"server.rpc_secret", "compat.qbittorrent.password", "compat.transmission.password",
-		"extproto.s3.secret_access_key",
-		"extproto.sftp.password", "extproto.sftp.passphrase",
+		"server.secret", "compat.aria2.secret", "compat.qbittorrent.password", "compat.transmission.password",
+		"extproto.s3.secret_access_key", "extproto.sftp.password", "extproto.sftp.passphrase",
 	} {
 		_, err := config.ResolveRedactedPatch(empty, mustSparse(t, map[string]string{key: `"` + redact.Placeholder + `"`}))
 		if !errors.Is(err, config.ErrInvalidConfig) {

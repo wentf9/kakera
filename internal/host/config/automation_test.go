@@ -147,14 +147,14 @@ func TestAutomation_EnvOverridesAndSparseParity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadFromEnv: %v", err)
 	}
-	envLayer, envDL, err := config.ParseEnvToSparse(env)
+	envLayer, err := config.ParseEnvToSparse(env)
 	if err != nil {
 		t.Fatalf("ParseEnvToSparse: %v", err)
 	}
 	if envLayer.Len() != 13 {
 		t.Fatalf("envLayer.Len() = %d, want 13 (keys=%v)", envLayer.Len(), envLayer.Keys())
 	}
-	resolved, err := config.ResolveLayers(config.LayerStack{Env: envLayer, EnvDownload: envDL})
+	resolved, err := config.ResolveLayers(config.LayerStack{Env: envLayer})
 	if err != nil {
 		t.Fatalf("ResolveLayers(env): %v", err)
 	}
@@ -204,7 +204,7 @@ func TestAutomation_EnvParseErrors(t *testing.T) {
 		if _, err := config.LoadFromEnv(env); !errors.Is(err, config.ErrInvalidConfig) {
 			t.Errorf("LoadFromEnv(%s=%q) err = %v, want ErrInvalidConfig", tc.key, tc.val, err)
 		}
-		if _, _, err := config.ParseEnvToSparse(env); !errors.Is(err, config.ErrInvalidConfig) {
+		if _, err := config.ParseEnvToSparse(env); !errors.Is(err, config.ErrInvalidConfig) {
 			t.Errorf("ParseEnvToSparse(%s=%q) err = %v, want ErrInvalidConfig", tc.key, tc.val, err)
 		}
 	}
@@ -544,7 +544,7 @@ automation:
   rss:
     max_feed_bytes: ""
 `
-	layer, _, err := config.ParseYAMLBytesToSparse([]byte(doc))
+	layer, err := config.ParseYAMLBytesToSparse([]byte(doc))
 	if err != nil {
 		t.Fatalf("ParseYAMLBytesToSparse: %v", err)
 	}

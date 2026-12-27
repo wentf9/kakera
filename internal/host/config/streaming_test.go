@@ -73,7 +73,7 @@ streaming:
 	}
 	assertStreamingYAMLValues(t, cfg)
 
-	yamlLayer, _, err := config.ParseYAMLBytesToSparse([]byte(yamlData))
+	yamlLayer, err := config.ParseYAMLBytesToSparse([]byte(yamlData))
 	if err != nil {
 		t.Fatalf("ParseYAMLBytesToSparse: %v", err)
 	}
@@ -88,7 +88,7 @@ streaming:
 	if err != nil {
 		t.Fatalf("FromRawMap(db): %v", err)
 	}
-	envLayer, _, err := config.ParseEnvToSparse(streamingStubEnv{
+	envLayer, err := config.ParseEnvToSparse(streamingStubEnv{
 		config.EnvNetworkNetrcEnabled:          "false",
 		config.EnvNetworkNetrcPath:             "/var/lib/kakera/.netrc",
 		config.EnvStreamingDASHEnabled:         "true",
@@ -160,14 +160,16 @@ func assertResolvedStreamingLayers(t *testing.T, res *config.ResolvedConfig) {
 	}
 }
 
-func TestStreamingAndNetworkAuth_ApplyEnvAndClearing(t *testing.T) {
+func TestStreamingAndNetworkAuth_EnvOverlayAndClearing(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
-	cfg := config.DefaultConfig()
-	cfg.Network.CookiesFile = "/old/cookies.txt"
-	cfg.Network.NetrcPath = "/old/.netrc"
-	cfg.Streaming.AudioLanguages = []string{"en"}
-
+	const baseYAML = `
+network:
+  cookies_file: "/old/cookies.txt"
+  netrc_path: "/old/.netrc"
+streaming:
+  audio_languages: ["en"]
+`
 	env := streamingStubEnv{
 		config.EnvNetworkCookiesFile:           "",
 		config.EnvNetworkNetrcEnabled:          "true",
@@ -181,14 +183,12 @@ func TestStreamingAndNetworkAuth_ApplyEnvAndClearing(t *testing.T) {
 		config.EnvStreamingHLSLiveStallTimeout: "20s",
 		config.EnvStreamingHLSLiveFromStart:    "true",
 	}
-	if err := config.ApplyEnv(cfg, env); err != nil {
-		t.Fatalf("ApplyEnv: %v", err)
-	}
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("Validate after ApplyEnv: %v", err)
+	cfg, err := config.LoadFromReader(strings.NewReader(baseYAML), env)
+	if err != nil {
+		t.Fatalf("LoadFromReader: %v", err)
 	}
 	if cfg.Network.CookiesFile != "" || !cfg.Network.NetrcEnabled || cfg.Network.NetrcPath != "" {
-		t.Fatalf("network auth ApplyEnv mismatch: %+v", cfg.Network)
+		t.Fatalf("network auth env overlay mismatch: %+v", cfg.Network)
 	}
 	st := cfg.Streaming
 	if st.DASHEnabled || st.TrackSelection != "video_only" || len(st.AudioLanguages) != 0 ||
@@ -196,7 +196,7 @@ func TestStreamingAndNetworkAuth_ApplyEnvAndClearing(t *testing.T) {
 		st.HLSLiveMaxDuration.Std() != 45*time.Minute ||
 		st.HLSLiveMaxBytes.Bytes() != 512*(1<<20) ||
 		st.HLSLiveStallTimeout.Std() != 20*time.Second || !st.HLSLiveFromStart {
-		t.Fatalf("streaming ApplyEnv mismatch: %+v", st)
+		t.Fatalf("streaming env overlay mismatch: %+v", st)
 	}
 }
 
@@ -261,11 +261,10 @@ func TestStreamingAndNetworkAuth_InvalidEnvAndSparseRejected(t *testing.T) {
 	}
 	for _, tc := range badEnvs {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := config.DefaultConfig()
-			if err := config.ApplyEnv(cfg, tc.env); !errors.Is(err, config.ErrInvalidConfig) {
-				t.Errorf("ApplyEnv(%s) err = %v, want ErrInvalidConfig", tc.name, err)
+			if _, err := config.LoadFromEnv(tc.env); !errors.Is(err, config.ErrInvalidConfig) {
+				t.Errorf("LoadFromEnv(%s) err = %v, want ErrInvalidConfig", tc.name, err)
 			}
-			if _, _, err := config.ParseEnvToSparse(tc.env); !errors.Is(err, config.ErrInvalidConfig) {
+			if _, err := config.ParseEnvToSparse(tc.env); !errors.Is(err, config.ErrInvalidConfig) {
 				t.Errorf("ParseEnvToSparse(%s) err = %v, want ErrInvalidConfig", tc.name, err)
 			}
 		})
@@ -282,14 +281,10 @@ func assertStreamingRangeAndSparseRejections(t *testing.T) {
 		{config.EnvStreamingHLSLiveStallTimeout: "4s"},
 	}
 	for _, env := range rangeEnvs {
-		cfg := config.DefaultConfig()
-		if err := config.ApplyEnv(cfg, env); err != nil {
-			t.Fatalf("ApplyEnv(%v) unexpected parse error: %v", env, err)
+		if _, err := config.LoadFromEnv(env); !errors.Is(err, config.ErrInvalidConfig) {
+			t.Errorf("LoadFromEnv(%v) err = %v, want ErrInvalidConfig", env, err)
 		}
-		if err := cfg.Validate(); !errors.Is(err, config.ErrInvalidConfig) {
-			t.Errorf("Validate(%v) err = %v, want ErrInvalidConfig", env, err)
-		}
-		layer, _, err := config.ParseEnvToSparse(env)
+		layer, err := config.ParseEnvToSparse(env)
 		if err != nil {
 			t.Fatalf("ParseEnvToSparse(%v): %v", env, err)
 		}

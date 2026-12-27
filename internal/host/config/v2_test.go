@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/netip"
@@ -12,7 +13,6 @@ import (
 	"go.uber.org/goleak"
 	"go.yaml.in/yaml/v3"
 
-	"github.com/wentf9/kakera/core/domain/algebraic"
 	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/ports"
 	"github.com/wentf9/kakera/internal/host/config"
@@ -203,9 +203,8 @@ func assertV2ExtProtoSecrets(t *testing.T, cfg *config.Config) {
 
 func assertV2BTSequential(t *testing.T, cfg *config.Config) {
 	t.Helper()
-	v, ok := cfg.YAMLLayer.SequentialDownload.Get()
-	if !ok || !v {
-		t.Fatalf("YAMLLayer.SequentialDownload = (%v, %v), want (true, true)", v, ok)
+	if !cfg.Download.SequentialDownload {
+		t.Fatal("Download.SequentialDownload = false, want true")
 	}
 }
 
@@ -240,44 +239,42 @@ func TestV2DefaultsAndStaticRouterFallback(t *testing.T) {
 	}
 }
 
-func TestV2BTSequential_BijectionTriStateAndEnv(t *testing.T) {
+func TestV2BTSequential_TriStateAndEnv(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
-	var empty option.OptionLayer
-	emptyYAML, err := config.OptionLayerToYAML(empty)
+	omittedLayer, err := config.ParseYAMLBytesToSparse([]byte("download:\n  split: 8\n"))
 	if err != nil {
-		t.Fatalf("OptionLayerToYAML(empty): %v", err)
+		t.Fatalf("ParseYAMLBytesToSparse(omitted): %v", err)
 	}
-	if !emptyYAML.IsZero() || emptyYAML.BTSequential != nil {
-		t.Fatalf("empty BTSequential collapsed: %+v", emptyYAML)
+	if omittedLayer.Has("download.bt_sequential") {
+		t.Fatal("omitted bt_sequential must not appear in YAML SparseLayer")
 	}
 
 	for _, want := range []bool{false, true} {
-		layer := option.OptionLayer{SequentialDownload: algebraic.Some(want)}
-		yCfg, err := config.OptionLayerToYAML(layer)
-		if err != nil {
-			t.Fatalf("OptionLayerToYAML(%v): %v", want, err)
-		}
-		if yCfg.IsZero() || yCfg.BTSequential == nil || *yCfg.BTSequential != want {
-			t.Fatalf("OptionLayerToYAML(%v) = %+v", want, yCfg)
-		}
-		rawBytes, err := yaml.Marshal(yCfg)
+		val := want
+		rawBytes, err := yaml.Marshal(config.YAMLConfig{
+			Download: config.YAMLDownloadConfig{BTSequential: &val},
+		})
 		if err != nil {
 			t.Fatalf("yaml.Marshal(%v): %v", want, err)
 		}
 		if !strings.Contains(string(rawBytes), "bt_sequential:") {
 			t.Fatalf("marshaled YAML missing bt_sequential: %s", string(rawBytes))
 		}
-		var decoded config.YAMLDownloadConfig
-		if err := yaml.Unmarshal(rawBytes, &decoded); err != nil {
-			t.Fatalf("yaml.Unmarshal(%v): %v", want, err)
-		}
-		back, err := config.YAMLToOptionLayer(decoded)
+		layer, err := config.ParseYAMLBytesToSparse(rawBytes)
 		if err != nil {
-			t.Fatalf("YAMLToOptionLayer(%v): %v", want, err)
+			t.Fatalf("ParseYAMLBytesToSparse(%v): %v", want, err)
 		}
-		if got, ok := back.SequentialDownload.Get(); !ok || got != want {
-			t.Fatalf("round-trip SequentialDownload = (%v, %v), want (%v, true)", got, ok, want)
+		if !layer.Has("download.bt_sequential") {
+			t.Fatalf("explicit bt_sequential=%v missing from SparseLayer", want)
+		}
+		res, err := config.ResolveLayers(config.LayerStack{YAML: layer})
+		if err != nil {
+			t.Fatalf("ResolveLayers(%v): %v", want, err)
+		}
+		if res.Config.Download.SequentialDownload != want || res.Sources["download.bt_sequential"] != config.SourceYAML {
+			t.Fatalf("resolved SequentialDownload = (%v, %s), want (%v, yaml)",
+				res.Config.Download.SequentialDownload, res.Sources["download.bt_sequential"], want)
 		}
 	}
 
@@ -295,7 +292,7 @@ func TestV2BTSequential_BijectionTriStateAndEnv(t *testing.T) {
 	if !cfg.Network.EnableHTTP3 || !cfg.API.EnablePprof || cfg.API.EnableMetrics || cfg.API.Enabled {
 		t.Fatalf("env overrides not applied: net=%+v api=%+v", cfg.Network, cfg.API)
 	}
-	eff, err := option.ResolveEffectiveOptions(option.OptionLayer{}, option.OptionLayer{}, option.OptionLayer{}, cfg.EnvCLILayer, cfg.YAMLLayer)
+	eff, err := option.Resolve(option.TaskOptions{}, option.CategoryOptions{}, option.DomainOptions{}, cfg.GlobalOptions())
 	if err != nil || !eff.SequentialDownload {
 		t.Fatalf("effective SequentialDownload = (%v, %v), want (true, nil)", eff.SequentialDownload, err)
 	}
@@ -326,9 +323,13 @@ func TestV2Secrets_BuildAndRoute(t *testing.T) {
 		},
 	}
 
-	cfg, err := config.BuildConfig(rawYAML, nil)
+	encoded, err := yaml.Marshal(rawYAML)
 	if err != nil {
-		t.Fatalf("BuildConfig: %v", err)
+		t.Fatalf("yaml.Marshal: %v", err)
+	}
+	cfg, err := config.LoadFromReader(bytes.NewReader(encoded), nil)
+	if err != nil {
+		t.Fatalf("LoadFromReader: %v", err)
 	}
 
 	router, err := cfg.NewProxyRouter(nil)
@@ -340,7 +341,7 @@ func TestV2Secrets_BuildAndRoute(t *testing.T) {
 	if !cfg.ExtProto.S3.SecretAccessKey.EqualString("S3BoxSecret") ||
 		!cfg.ExtProto.SFTP.Password.EqualString("SFTPPassSecret") ||
 		!cfg.ExtProto.SFTP.Passphrase.EqualString("SFTPKeySecret") {
-		t.Fatal("extproto secret.Box values mismatch after BuildConfig")
+		t.Fatal("extproto secret.Box values mismatch after LoadFromReader")
 	}
 	tgt, err := router.Route(context.Background(), "https://example.org/x")
 	if err != nil || !tgt.Password.EqualString("RuleBoxSecret") {

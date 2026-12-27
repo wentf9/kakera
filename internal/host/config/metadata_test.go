@@ -30,8 +30,8 @@ func TestFieldSpecs_ASTBijectionWithYAMLConfig(t *testing.T) {
 	slices.Sort(schemaKeys)
 
 	specs := config.AllFieldSpecs()
-	if len(specs) != 129 {
-		t.Fatalf("len(AllFieldSpecs()) = %d, want 129", len(specs))
+	if len(specs) != 155 {
+		t.Fatalf("len(AllFieldSpecs()) = %d, want 155", len(specs))
 	}
 
 	summary := summarizeFieldSpecs(t, specs)
@@ -40,6 +40,23 @@ func TestFieldSpecs_ASTBijectionWithYAMLConfig(t *testing.T) {
 			len(summary.keys), summary.keys, len(schemaKeys), schemaKeys)
 	}
 	assertFieldSpecCountsAndSets(t, summary)
+	assertDownloadKeysBijectionWithOptionGlobalKeys(t, summary.keys)
+}
+
+func assertDownloadKeysBijectionWithOptionGlobalKeys(t *testing.T, allSpecKeys []string) {
+	t.Helper()
+	var gotDownload []string
+	for _, k := range allSpecKeys {
+		if after, ok := strings.CutPrefix(k, "download."); ok {
+			gotDownload = append(gotDownload, after)
+		}
+	}
+	wantDownload := slices.Clone(option.GlobalKeys())
+	slices.Sort(wantDownload)
+	if !slices.Equal(gotDownload, wantDownload) {
+		t.Fatalf("download.* FieldSpecs diverge from option.GlobalKeys():\ngot (%d):  %v\nwant (%d): %v",
+			len(gotDownload), gotDownload, len(wantDownload), wantDownload)
+	}
 }
 
 type fieldSpecSummary struct {
@@ -94,6 +111,24 @@ func assertValidFieldSpecEntry(t *testing.T, idx int, specs []config.FieldSpec, 
 	if !spec.Tier.IsValid() {
 		t.Fatalf("spec %q has invalid tier %v", spec.Key, spec.Tier)
 	}
+	if !spec.ValueKind.IsValid() || spec.ValueKind.WireKind() != spec.ValueKind.String() {
+		t.Fatalf("spec %q has invalid value kind %v", spec.Key, spec.ValueKind)
+	}
+	wantSec, _, _ := strings.Cut(spec.Key, ".")
+	if spec.Section() != wantSec {
+		t.Fatalf("spec %q Section() = %q, want %q", spec.Key, spec.Section(), wantSec)
+	}
+	enums := spec.EnumValues()
+	if (spec.ValueKind == config.FieldValueEnum) != (len(enums) > 0) {
+		t.Fatalf("spec %q ValueKind=%v conflicts with EnumValues=%v", spec.Key, spec.ValueKind, enums)
+	}
+	if len(enums) > 0 {
+		orig := enums[0]
+		enums[0] = "MUTATED"
+		if fresh := spec.EnumValues(); fresh[0] != orig {
+			t.Fatalf("spec %q EnumValues() leaked mutable backing slice", spec.Key)
+		}
+	}
 	if !spec.SecretKind.IsValid() {
 		t.Fatalf("spec %q has invalid secret kind %v", spec.Key, spec.SecretKind)
 	}
@@ -114,8 +149,8 @@ func appendIf(dst []string, cond bool, key string) []string {
 
 func assertFieldSpecCountsAndSets(t *testing.T, s fieldSpecSummary) {
 	t.Helper()
-	if s.tier1 != 25 || s.tier2 != 104 {
-		t.Fatalf("tier counts = (%d, %d), want (25, 104)", s.tier1, s.tier2)
+	if s.tier1 != 28 || s.tier2 != 127 {
+		t.Fatalf("tier counts = (%d, %d), want (28, 127)", s.tier1, s.tier2)
 	}
 	assertKeySet(t, "readOnly", s.readOnly, 4, []string{
 		"storage.auto_resume",
@@ -124,9 +159,12 @@ func assertFieldSpecCountsAndSets(t *testing.T, s fieldSpecSummary) {
 		"storage.state_dir",
 	})
 	assertKeySet(t, "startupOnly", s.startupOnly, 1, []string{"storage.auto_resume"})
-	assertKeySet(t, "privileged", s.privileged, 24, []string{
+	assertKeySet(t, "privileged", s.privileged, 26, []string{
 		"api.enable_pprof",
 		"automation.watch.dirs",
+		"compat.aria2.allow_shutdown",
+		"compat.aria2.path_prefix",
+		"compat.aria2.secret",
 		"compat.qbittorrent.password",
 		"compat.qbittorrent.path_prefix",
 		"compat.transmission.password",
@@ -142,10 +180,9 @@ func assertFieldSpecCountsAndSets(t *testing.T, s fieldSpecSummary) {
 		"log.file",
 		"network.cookies_file",
 		"network.netrc_path",
-		"server.allow_origin_all",
 		"server.cors_allow_origin",
 		"server.listen_addr",
-		"server.rpc_secret",
+		"server.secret",
 		"server.tls_cert",
 		"server.tls_key",
 		"webui.dir",
@@ -162,26 +199,32 @@ func assertFieldSpecCountsAndSets(t *testing.T, s fieldSpecSummary) {
 		"bt.user_agent",
 		"network.ip_preference",
 	})
-	assertKeySet(t, "hasSecret", s.hasSecret, 9, []string{
+	assertKeySet(t, "hasSecret", s.hasSecret, 12, []string{
+		"compat.aria2.secret",
 		"compat.qbittorrent.password",
 		"compat.transmission.password",
+		"download.header",
+		"download.referer",
 		"extproto.s3.secret_access_key",
 		"extproto.sftp.passphrase",
 		"extproto.sftp.password",
 		"hooks.webhooks",
 		"proxy.all_proxy",
 		"proxy.rules",
-		"server.rpc_secret",
+		"server.secret",
 	})
-	assertKeySet(t, "scalarSecrets", s.scalarSecrets, 6, []string{
+	assertKeySet(t, "scalarSecrets", s.scalarSecrets, 7, []string{
+		"compat.aria2.secret",
 		"compat.qbittorrent.password",
 		"compat.transmission.password",
 		"extproto.s3.secret_access_key",
 		"extproto.sftp.passphrase",
 		"extproto.sftp.password",
-		"server.rpc_secret",
+		"server.secret",
 	})
-	assertKeySet(t, "compositeSecrets", s.compositeSecret, 3, []string{
+	assertKeySet(t, "compositeSecrets", s.compositeSecret, 5, []string{
+		"download.header",
+		"download.referer",
 		"hooks.webhooks",
 		"proxy.all_proxy",
 		"proxy.rules",
@@ -197,24 +240,16 @@ func TestYAMLDownloadConfig_PointerOnlyFields(t *testing.T) {
 		t.Fatal("missing YAMLDownloadConfig in schema.go")
 	}
 	pointerFields := 0
-	sawLegacyPassthrough := false
 	for _, field := range st.Fields.List {
 		for _, name := range field.Names {
-			if name.Name == "LegacyPassthrough" {
-				sawLegacyPassthrough = true
-				continue
-			}
 			if _, isPtr := field.Type.(*ast.StarExpr); !isPtr {
 				t.Errorf("YAMLDownloadConfig.%s has type %T, want pointer (*T)", name.Name, field.Type)
 			}
 			pointerFields++
 		}
 	}
-	if !sawLegacyPassthrough {
-		t.Fatal("YAMLDownloadConfig missing LegacyPassthrough field")
-	}
-	if pointerFields != 29 {
-		t.Fatalf("YAMLDownloadConfig pointer field count = %d, want 29", pointerFields)
+	if pointerFields != 23 {
+		t.Fatalf("YAMLDownloadConfig pointer field count = %d, want 23", pointerFields)
 	}
 }
 
@@ -395,6 +430,36 @@ func TestMetadataEnums_FailClosed(t *testing.T) {
 	if config.SecretKind(99).IsValid() || config.SecretKind(99).String() != "invalid" {
 		t.Fatal("out-of-range SecretKind should be invalid")
 	}
+	assertFieldValueKindFailClosed(t)
+}
+
+func assertFieldValueKindFailClosed(t *testing.T) {
+	t.Helper()
+	var zeroKind config.FieldValueKind
+	if zeroKind.IsValid() || zeroKind.String() != "invalid" || zeroKind.WireKind() != "" {
+		t.Fatalf("zero FieldValueKind = (%v, %q, %q)", zeroKind.IsValid(), zeroKind.String(), zeroKind.WireKind())
+	}
+	if config.FieldValueKind(99).IsValid() || config.FieldValueKind(99).String() != "invalid" || config.FieldValueKind(99).WireKind() != "" {
+		t.Fatal("out-of-range FieldValueKind should be invalid")
+	}
+	wantKinds := map[config.FieldValueKind]string{
+		config.FieldValueString:      "string",
+		config.FieldValueBool:        "bool",
+		config.FieldValueInt:         "int",
+		config.FieldValueFloat:       "float",
+		config.FieldValueDuration:    "duration",
+		config.FieldValueByteSize:    "byte_size",
+		config.FieldValueByteRate:    "byte_rate",
+		config.FieldValueSeedTime:    "seed_time",
+		config.FieldValueEnum:        "enum",
+		config.FieldValueStringSlice: "string_slice",
+		config.FieldValueJSON:        "json",
+	}
+	for k, want := range wantKinds {
+		if !k.IsValid() || k.String() != want || k.WireKind() != want {
+			t.Fatalf("FieldValueKind(%d) = (%v, %q, %q), want (true, %q, %q)", k, k.IsValid(), k.String(), k.WireKind(), want, want)
+		}
+	}
 }
 
 func TestAllFieldSpecs_IsolationAndLookup(t *testing.T) {
@@ -415,7 +480,7 @@ func TestAllFieldSpecs_IsolationAndLookup(t *testing.T) {
 			t.Fatalf("LookupFieldSpec(%q) = (%+v, %v), want (%+v, true)", spec.Key, got, ok, spec)
 		}
 	}
-	for _, missing := range []string{"", "download.dir", "server.unknown", "server.listen_addr ", "api"} {
+	for _, missing := range []string{"", "download.dir", "download.all_proxy", "server.rpc_secret", "server.allow_origin_all", "server.unknown", "server.listen_addr ", "api"} {
 		if got, ok := config.LookupFieldSpec(missing); ok {
 			t.Fatalf("LookupFieldSpec(%q) unexpectedly matched %+v", missing, got)
 		}
@@ -441,7 +506,7 @@ func TestSparseLayer_CRUDValidationAndIsolation(t *testing.T) {
 	if err := nilPtr.Set("log.level", jsontext.Value(`"debug"`)); !errors.Is(err, config.ErrInvalidConfig) {
 		t.Fatalf("nil Set err = %v, want ErrInvalidConfig", err)
 	}
-	if err := nilPtr.SetSecret("server.rpc_secret", secret.New("tok")); !errors.Is(err, config.ErrInvalidConfig) {
+	if err := nilPtr.SetSecret("server.secret", secret.New("tok")); !errors.Is(err, config.ErrInvalidConfig) {
 		t.Fatalf("nil SetSecret err = %v, want ErrInvalidConfig", err)
 	}
 	nilPtr.Delete("log.level")
@@ -528,7 +593,8 @@ func TestSparseLayer_SetSecretAndSafeFormatting(t *testing.T) {
 	layer := config.NewSparseLayer()
 	const secretVal = "SuperSecretValue42!"
 	scalarKeys := []string{
-		"server.rpc_secret",
+		"server.secret",
+		"compat.aria2.secret",
 		"compat.qbittorrent.password",
 		"compat.transmission.password",
 		"extproto.s3.secret_access_key",
@@ -545,14 +611,14 @@ func TestSparseLayer_SetSecretAndSafeFormatting(t *testing.T) {
 		}
 	}
 
-	if err := layer.SetSecret("server.rpc_secret", secret.None()); err != nil {
+	if err := layer.SetSecret("server.secret", secret.None()); err != nil {
 		t.Fatalf("SetSecret(None): %v", err)
 	}
-	if got, ok := layer.Get("server.rpc_secret"); !ok || string(got) != `""` {
+	if got, ok := layer.Get("server.secret"); !ok || string(got) != `""` {
 		t.Fatalf("SetSecret(None) stored (%s, %v), want \"\"", got, ok)
 	}
 
-	for _, badKey := range []string{"log.level", "proxy.all_proxy", "proxy.rules", "hooks.webhooks", "unknown.key"} {
+	for _, badKey := range []string{"log.level", "proxy.all_proxy", "proxy.rules", "hooks.webhooks", "download.header", "download.referer", "unknown.key"} {
 		if err := layer.SetSecret(badKey, secret.New(secretVal)); !errors.Is(err, config.ErrInvalidConfig) {
 			t.Errorf("SetSecret(%q) err = %v, want ErrInvalidConfig", badKey, err)
 		}
@@ -562,11 +628,11 @@ func TestSparseLayer_SetSecretAndSafeFormatting(t *testing.T) {
 		if strings.Contains(formatted, secretVal) {
 			t.Fatalf("formatted SparseLayer leaked secret: %s", formatted)
 		}
-		if !strings.Contains(formatted, "server.rpc_secret") {
+		if !strings.Contains(formatted, "server.secret") {
 			t.Fatalf("formatted SparseLayer missing key: %s", formatted)
 		}
 	}
-	wantStr := "SparseLayer[compat.qbittorrent.password compat.transmission.password extproto.s3.secret_access_key extproto.sftp.passphrase extproto.sftp.password server.rpc_secret]"
+	wantStr := "SparseLayer[compat.aria2.secret compat.qbittorrent.password compat.transmission.password extproto.s3.secret_access_key extproto.sftp.passphrase extproto.sftp.password server.secret]"
 	if layer.String() != wantStr {
 		t.Fatalf("String() = %q, want %q", layer.String(), wantStr)
 	}
@@ -614,9 +680,6 @@ func collectYAMLLeafKeys(t *testing.T, structs map[string]*ast.StructType, typeN
 		}
 		name, _, _ := strings.Cut(rawTag, ",")
 		if name == "" || name == "-" {
-			continue
-		}
-		if prefix == "" && name == "download" {
 			continue
 		}
 		fullKey := name

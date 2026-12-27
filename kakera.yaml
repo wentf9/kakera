@@ -7,22 +7,21 @@
 #   CLI flags > KAKERA_* env vars > SQLite runtime sparse layer > kakera.yaml > built-in defaults
 #
 # Reload YAML configuration without restarting:
-#   kill -HUP <pid>   (or POST /api/v2/config/reload)
+#   kill -HUP <pid>   (or POST /api/v1/config/reload)
 #
 # Strict YAML decoding is enforced (unknown keys fail startup).
 # Avoid committing real credentials; inject secrets via KAKERA_* environment variables when possible.
 
 server:
-  # Bind address for Aria2 JSON-RPC (/jsonrpc), Native REST/SSE API v2 (/api/v2/*),
+  # Bind address for Native REST/SSE API v1 (/api/v1/*), optional compat plugins (/compat/*),
   # embedded WebUI (/), health checks (/healthz), and Prometheus metrics (/metrics).
   listen_addr: "127.0.0.1"
   listen_port: 6800
-  # Authentication token for RPC/API requests. Set KAKERA_RPC_SECRET in production.
-  rpc_secret: ""
-  # CORS policy: use "*" with allow_origin_all: true, or specify an explicit origin
-  # (e.g. "https://ui.example.com") with allow_origin_all: false.
+  # Authentication token for Native API v1 requests. Set KAKERA_SECRET in production.
+  secret: ""
+  # CORS policy: use "*" to allow any origin, specify an explicit origin
+  # (e.g. "https://ui.example.com"), or set "" to disable CORS headers.
   cors_allow_origin: "*"
-  allow_origin_all: true
   # Optional TLS certificate & key pair (both must be set together to enable HTTPS/WSS).
   # tls_cert: "/etc/kakera/tls.crt"
   # tls_key: "/etc/kakera/tls.key"
@@ -160,7 +159,7 @@ webui:
   # dir: "/var/www/ariang"
 
 api:
-  # Native REST & SSE API v2 (/api/v2/*).
+  # Native REST & SSE API v1 (/api/v1/*).
   enabled: true
   # Prometheus metrics endpoint (/metrics).
   enable_metrics: true
@@ -168,17 +167,24 @@ api:
   enable_pprof: false
 
 compat:
-  # Thin protocol adapters for *arr ecosystems (Sonarr / Radarr / Prowlarr / Lidarr).
-  # Mounted on the main listener with optional path_prefix.
+  # Thin edge protocol adapters mounted on the main listener under disjoint path_prefix mounts.
+  # Fail-closed: listening on a non-loopback address requires an explicit non-empty credential
+  # for every enabled compat plugin (never falls back to server.secret).
+  aria2:
+    enabled: false
+    path_prefix: "/compat/aria2"
+    allow_shutdown: false
+    # Prefer KAKERA_COMPAT_ARIA2_SECRET over plaintext in YAML.
+    # secret: ""
   qbittorrent:
     enabled: false
-    # path_prefix: "/qb"
+    path_prefix: "/compat/qbittorrent"
     username: "admin"
     # Prefer KAKERA_COMPAT_QBITTORRENT_PASSWORD over plaintext in YAML.
     # password: ""
   transmission:
     enabled: false
-    # path_prefix: ""
+    path_prefix: "/compat/transmission"
     username: "admin"
     # Prefer KAKERA_COMPAT_TRANSMISSION_PASSWORD over plaintext in YAML.
     # password: ""
@@ -268,7 +274,7 @@ download:
   lowest_speed_limit: "0"
   user_agent: "Kakera/0.1.0"
   seed_ratio: 1.0
-  # seed_time: "0s"
+  # seed_time: "unlimited"
   max_tries: 5
   retry_wait: "5s"
   timeout: "60s"
