@@ -15,9 +15,9 @@ import (
 	"github.com/coder/websocket"
 	"github.com/wentf9/kakera/core/conc"
 	"github.com/wentf9/kakera/core/domain/redact"
-	"github.com/wentf9/kakera/core/domain/secret"
 	"github.com/wentf9/kakera/core/engine"
 	"github.com/wentf9/kakera/core/events"
+	"github.com/wentf9/kakera/internal/entry/compat"
 )
 
 const (
@@ -25,35 +25,43 @@ const (
 	DefaultBuildVersion    = "1.37.0-Kakera"
 	DefaultMaxBodyBytes    = int64(4 << 20)
 
+	jsonRPCPath     = "/jsonrpc"
 	wsShutdownGrace = 1 * time.Second
 )
 
 type Config struct {
 	Engine          *engine.Engine
-	Secret          secret.Box
+	GlobalConfig    compat.GlobalConfigBridge
+	Credentials     compat.Credentials
 	CORSAllowOrigin string
 	BuildVersion    string
 	Logger          *slog.Logger
 	MaxBodyBytes    int64
+	AllowShutdown   bool
 	OnShutdown      func(force bool)
 	DisableIPv6     bool
 }
 
+// Handler serves the Aria2 JSON-RPC 2.0 HTTP + WebSocket plugin on /jsonrpc.
+// Lock order: eventSubMu -> mu -> credsMu.
+//
 //kakera:opaque
 //kakera:failclosed
-type Server struct {
+type Handler struct {
 	backend      rpcBackend
+	globalConfig compat.GlobalConfigBridge
 	buildVersion string
 	logger       *slog.Logger
 	maxBodyBytes int64
 	onShutdown   func(force bool)
 	initialized  bool
 
-	runtimeCfg atomic.Pointer[serverRuntimeConfig]
+	runtimeCfg    atomic.Pointer[handlerRuntimeConfig]
+	allowShutdown atomic.Bool
 
-	secretMu  sync.RWMutex
-	secret    secret.Box
-	hasSecret bool
+	credsMu      sync.RWMutex
+	creds        compat.Credentials
+	authRequired bool
 
 	wsNursery         *conc.Nursery
 	shutdownCBNursery *conc.Nursery
@@ -72,14 +80,16 @@ type Server struct {
 	shutdownDone     chan struct{}
 }
 
-func NewServer(cfg Config) (*Server, error) {
+var _ http.Handler = (*Handler)(nil)
+
+func NewHandler(cfg Config) (*Handler, error) {
 	if cfg.Engine == nil || !cfg.Engine.IsValid() {
 		return nil, fmt.Errorf("%w: valid Engine is required", ErrInvalidConfig)
 	}
-	return newServerWithBackend(cfg, engineBackend{eng: cfg.Engine})
+	return newHandlerWithBackend(cfg, engineBackend{eng: cfg.Engine})
 }
 
-func newServerWithBackend(cfg Config, backend rpcBackend) (*Server, error) {
+func newHandlerWithBackend(cfg Config, backend rpcBackend) (*Handler, error) {
 	if backend == nil {
 		return nil, fmt.Errorf("%w: backend is required", ErrInvalidConfig)
 	}
@@ -112,80 +122,110 @@ func newServerWithBackend(cfg Config, backend rpcBackend) (*Server, error) {
 		return nil, fmt.Errorf("%w: init shutdown callback nursery: %w", ErrInvalidConfig, err)
 	}
 
-	s := &Server{
+	h := &Handler{
 		backend:           backend,
+		globalConfig:      cfg.GlobalConfig,
 		buildVersion:      buildVer,
 		logger:            logger,
 		maxBodyBytes:      maxBody,
 		onShutdown:        cfg.OnShutdown,
-		hasSecret:         cfg.Secret.IsValid(),
-		secret:            cfg.Secret,
+		creds:             cfg.Credentials,
+		authRequired:      cfg.Credentials.AuthRequired(),
 		wsNursery:         wsNursery,
 		shutdownCBNursery: shutdownCBNursery,
 		activeWS:          make(map[*wsClient]struct{}),
 		shutdownDone:      make(chan struct{}),
 		initialized:       true,
 	}
-	s.runtimeCfg.Store(&serverRuntimeConfig{
+	h.allowShutdown.Store(cfg.AllowShutdown)
+	h.runtimeCfg.Store(&handlerRuntimeConfig{
 		corsAllowOrigin: corsOrigin,
 		disableIPv6:     cfg.DisableIPv6,
 	})
-	return s, nil
+	return h, nil
 }
 
-func (s *Server) IsValid() bool {
-	return s != nil && s.initialized
+func (h *Handler) IsValid() bool {
+	return h != nil && h.initialized
 }
 
-// Shutdown clears secret.Box while keeping hasSecret unchanged so post-shutdown auth stays fail-closed; idempotent.
-func (s *Server) Shutdown(ctx context.Context) error {
-	if !s.IsValid() {
+// ServeHTTP serves /jsonrpc (POST JSON-RPC 2.0, GET WebSocket, OPTIONS preflight) and returns 404 elsewhere.
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !h.IsValid() {
+		writeServiceUnavailableRPC(w, CodeInternalError, ErrHandlerInvalid.Error())
+		return
+	}
+	if h.isClosed() {
+		writeServiceUnavailableRPC(w, CodeAria2EngineClosed, ErrHandlerClosed.Error())
+		return
+	}
+	if r.URL.Path != jsonRPCPath {
+		http.NotFound(w, r)
+		return
+	}
+	h.handleJSONRPC(w, r)
+}
+
+func writeServiceUnavailableRPC(w http.ResponseWriter, code int, msg string) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusServiceUnavailable)
+	_, _ = w.Write(marshalRPCPayload(rpcErrorResponse{
+		JSONRPC: jsonRPCVersion,
+		ID:      nullJSONID(),
+		Error:   *newRPCErr(code, msg),
+	}))
+}
+
+// Shutdown drains active WebSockets and clears credentials while keeping authRequired=true so post-shutdown auth stays fail-closed; idempotent.
+func (h *Handler) Shutdown(ctx context.Context) error {
+	if !h.IsValid() {
 		return nil
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if s.shutdownStarted.CompareAndSwap(false, true) {
-		defer close(s.shutdownDone)
-		return s.performShutdown(ctx)
+	if h.shutdownStarted.CompareAndSwap(false, true) {
+		defer close(h.shutdownDone)
+		return h.performShutdown(ctx)
 	}
 	select {
-	case <-s.shutdownDone:
+	case <-h.shutdownDone:
 		return nil
 	default:
 	}
 	select {
-	case <-s.shutdownDone:
+	case <-h.shutdownDone:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	}
 }
 
-func (s *Server) performShutdown(ctx context.Context) error {
+func (h *Handler) performShutdown(ctx context.Context) error {
 	var errs []error
 
-	eventSub, wsClients := s.markClosedAndSnapshot()
+	eventSub, wsClients := h.markClosedAndSnapshot()
 
 	if eventSub != nil {
 		eventSub.Close()
 	}
-	s.closeActiveWebSockets(ctx, wsClients)
-	if s.wsNursery != nil {
-		if err := s.wsNursery.Close(); err != nil {
+	h.closeActiveWebSockets(ctx, wsClients)
+	if h.wsNursery != nil {
+		if err := h.wsNursery.Close(); err != nil {
 			errs = append(errs, err)
 		}
 	}
 
-	s.secretMu.Lock()
-	s.secret = secret.None()
-	s.secretMu.Unlock()
+	h.credsMu.Lock()
+	h.creds = compat.Credentials{}
+	h.authRequired = true
+	h.credsMu.Unlock()
 
 	// Skip Close when invoked synchronously from OnShutdown to avoid self-deadlock.
-	if s.shutdownCBNursery != nil {
-		s.shutdownCBNursery.Cancel(nil)
-		if s.shutdownCBActive.Load() == 0 {
-			if err := s.shutdownCBNursery.Close(); err != nil {
+	if h.shutdownCBNursery != nil {
+		h.shutdownCBNursery.Cancel(nil)
+		if h.shutdownCBActive.Load() == 0 {
+			if err := h.shutdownCBNursery.Close(); err != nil {
 				errs = append(errs, err)
 			}
 		}
@@ -194,7 +234,7 @@ func (s *Server) performShutdown(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-func (s *Server) closeActiveWebSockets(ctx context.Context, wsClients []*wsClient) {
+func (h *Handler) closeActiveWebSockets(ctx context.Context, wsClients []*wsClient) {
 	if len(wsClients) == 0 {
 		return
 	}
@@ -206,8 +246,8 @@ func (s *Server) closeActiveWebSockets(ctx context.Context, wsClients []*wsClien
 	defer cancelWS()
 
 	forceClose := func() {
-		if s.wsNursery != nil {
-			s.wsNursery.Cancel(nil)
+		if h.wsNursery != nil {
+			h.wsNursery.Cancel(nil)
 		}
 		for _, c := range wsClients {
 			if c.conn != nil {
@@ -252,37 +292,37 @@ func (s *Server) closeActiveWebSockets(ctx context.Context, wsClients []*wsClien
 	_ = closeNursery.Wait()
 }
 
-func (s *Server) markClosedAndSnapshot() (*events.SystemSubscription, []*wsClient) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.closed = true
-	sub := s.eventSub
-	s.eventSub = nil
-	clients := make([]*wsClient, 0, len(s.activeWS))
-	for client := range s.activeWS {
+func (h *Handler) markClosedAndSnapshot() (*events.SystemSubscription, []*wsClient) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.closed = true
+	sub := h.eventSub
+	h.eventSub = nil
+	clients := make([]*wsClient, 0, len(h.activeWS))
+	for client := range h.activeWS {
 		clients = append(clients, client)
 	}
-	clear(s.activeWS)
+	clear(h.activeWS)
 	return sub, clients
 }
 
-func (s *Server) handleJSONRPC(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) handleJSONRPC(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodOptions:
-		s.handleCORSPreflight(w)
+		h.handleCORSPreflight(w)
 	case http.MethodPost:
-		s.handleHTTPPost(w, r)
+		h.handleHTTPPost(w, r)
 	case http.MethodGet:
-		s.handleWebSocket(w, r)
+		h.handleWebSocket(w, r)
 	default:
-		setCORSOriginHeader(w, s.corsOrigin())
+		setCORSOriginHeader(w, h.corsOrigin())
 		w.Header().Set("Allow", "POST, GET, OPTIONS")
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
 }
 
-func (s *Server) handleCORSPreflight(w http.ResponseWriter) {
-	if origin := s.corsOrigin(); origin != "" {
+func (h *Handler) handleCORSPreflight(w http.ResponseWriter) {
+	if origin := h.corsOrigin(); origin != "" {
 		setCORSOriginHeader(w, origin)
 		w.Header().Set("Access-Control-Allow-Methods", "POST, GET, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
@@ -290,15 +330,15 @@ func (s *Server) handleCORSPreflight(w http.ResponseWriter) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) handleHTTPPost(w http.ResponseWriter, r *http.Request) {
-	setCORSOriginHeader(w, s.corsOrigin())
-	limited := http.MaxBytesReader(w, r.Body, s.maxBodyBytes)
+func (h *Handler) handleHTTPPost(w http.ResponseWriter, r *http.Request) {
+	setCORSOriginHeader(w, h.corsOrigin())
+	limited := http.MaxBytesReader(w, r.Body, h.maxBodyBytes)
 	body, err := io.ReadAll(limited)
 	if err != nil {
-		s.writeHTTPBodyReadError(w, err)
+		h.writeHTTPBodyReadError(w, err)
 		return
 	}
-	res := s.handlePayloadWithHooks(r.Context(), body, nil)
+	res := h.handlePayloadWithHooks(r.Context(), body, nil)
 	if len(res.body) == 0 {
 		w.WriteHeader(http.StatusNoContent)
 	} else {
@@ -311,10 +351,10 @@ func (s *Server) handleHTTPPost(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(res.body)
 	}
 	_ = http.NewResponseController(w).Flush()
-	s.firePostWriteHooks(res.hooks)
+	h.firePostWriteHooks(res.hooks)
 }
 
-func (s *Server) writeHTTPBodyReadError(w http.ResponseWriter, err error) {
+func (h *Handler) writeHTTPBodyReadError(w http.ResponseWriter, err error) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	if _, tooBig := errors.AsType[*http.MaxBytesError](err); tooBig {
 		w.WriteHeader(http.StatusRequestEntityTooLarge)
@@ -333,38 +373,38 @@ func (s *Server) writeHTTPBodyReadError(w http.ResponseWriter, err error) {
 	}))
 }
 
-func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
-	if s.isClosed() {
+func (h *Handler) handleWebSocket(w http.ResponseWriter, r *http.Request) {
+	if h.isClosed() {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
-	s.ensureEventBroadcaster()
-	acceptOpts, err := s.wsAcceptOptionsForRequest(r)
+	h.ensureEventBroadcaster()
+	acceptOpts, err := h.wsAcceptOptionsForRequest(r)
 	if err != nil {
-		s.logger.Debug("aria2rpc websocket origin rejected", slog.String("error", redact.Error(err)))
+		h.logger.Debug("aria2rpc websocket origin rejected", slog.String("error", redact.Error(err)))
 		http.Error(w, "websocket origin not allowed", http.StatusForbidden)
 		return
 	}
 	conn, err := websocket.Accept(w, r, acceptOpts)
 	if err != nil {
-		s.logger.Debug("aria2rpc websocket accept failed", slog.String("error", redact.Error(err)))
+		h.logger.Debug("aria2rpc websocket accept failed", slog.String("error", redact.Error(err)))
 		return
 	}
-	conn.SetReadLimit(s.maxBodyBytes)
+	conn.SetReadLimit(h.maxBodyBytes)
 	client := newWSClient(conn, false)
-	if !s.registerWSConn(client) {
+	if !h.registerWSConn(client) {
 		client.stop()
 		_ = conn.CloseNow()
 		return
 	}
 	done := make(chan struct{})
-	if err := s.wsNursery.Go(func(nCtx context.Context) error {
+	if err := h.wsNursery.Go(func(nCtx context.Context) error {
 		defer close(done)
-		defer s.unregisterWSConn(client)
-		s.serveWSConn(nCtx, client)
+		defer h.unregisterWSConn(client)
+		h.serveWSConn(nCtx, client)
 		return nil
 	}); err != nil {
-		s.unregisterWSConn(client)
+		h.unregisterWSConn(client)
 		client.stop()
 		_ = conn.CloseNow()
 		return
@@ -372,30 +412,29 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	<-done
 }
 
-func (s *Server) isClosed() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.closed
+func (h *Handler) isClosed() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.closed
 }
 
-func (s *Server) registerWSConn(client *wsClient) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
+func (h *Handler) registerWSConn(client *wsClient) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
 		return false
 	}
-	hasSecret, _ := s.currentSecret()
-	if !hasSecret {
+	if authReq, _ := h.currentCreds(); !authReq {
 		client.markAuthed()
 	}
-	s.activeWS[client] = struct{}{}
+	h.activeWS[client] = struct{}{}
 	return true
 }
 
-func (s *Server) unregisterWSConn(client *wsClient) {
-	s.mu.Lock()
-	delete(s.activeWS, client)
-	s.mu.Unlock()
+func (h *Handler) unregisterWSConn(client *wsClient) {
+	h.mu.Lock()
+	delete(h.activeWS, client)
+	h.mu.Unlock()
 }
 
 func setCORSOriginHeader(w http.ResponseWriter, origin string) {
@@ -409,8 +448,8 @@ type postWriteHooks struct {
 	shutdownForce bool
 }
 
-func (s *Server) scheduleShutdownCallback(hooks *postWriteHooks, force bool) {
-	if s.onShutdown == nil {
+func (h *Handler) scheduleShutdownCallback(hooks *postWriteHooks, force bool) {
+	if h.onShutdown == nil {
 		return
 	}
 	if hooks != nil {
@@ -421,60 +460,60 @@ func (s *Server) scheduleShutdownCallback(hooks *postWriteHooks, force bool) {
 		}
 		return
 	}
-	s.dispatchShutdownCallback(force)
+	h.dispatchShutdownCallback(force)
 }
 
-func (s *Server) firePostWriteHooks(hooks *postWriteHooks) {
-	if hooks == nil || s.onShutdown == nil {
+func (h *Handler) firePostWriteHooks(hooks *postWriteHooks) {
+	if hooks == nil || h.onShutdown == nil {
 		return
 	}
 	if hooks.shutdownForce {
-		s.dispatchShutdownCallback(true)
+		h.dispatchShutdownCallback(true)
 	} else if hooks.shutdownSoft {
-		s.dispatchShutdownCallback(false)
+		h.dispatchShutdownCallback(false)
 	}
 	hooks.shutdownSoft = false
 	hooks.shutdownForce = false
 }
 
-func (s *Server) claimShutdownDispatch(force bool) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
+func (h *Handler) claimShutdownDispatch(force bool) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
 		return false
 	}
 	if force {
-		if s.shutdownForceFired {
+		if h.shutdownForceFired {
 			return false
 		}
-		s.shutdownForceFired = true
-		s.shutdownSoftFired = true
+		h.shutdownForceFired = true
+		h.shutdownSoftFired = true
 		return true
 	}
-	if s.shutdownSoftFired || s.shutdownForceFired {
+	if h.shutdownSoftFired || h.shutdownForceFired {
 		return false
 	}
-	s.shutdownSoftFired = true
+	h.shutdownSoftFired = true
 	return true
 }
 
-func (s *Server) dispatchShutdownCallback(force bool) {
-	cb := s.onShutdown
-	if cb == nil || s.shutdownCBNursery == nil {
+func (h *Handler) dispatchShutdownCallback(force bool) {
+	cb := h.onShutdown
+	if cb == nil || h.shutdownCBNursery == nil {
 		return
 	}
-	if !s.claimShutdownDispatch(force) {
+	if !h.claimShutdownDispatch(force) {
 		return
 	}
-	s.shutdownCBActive.Add(1)
-	if err := s.shutdownCBNursery.Go(func(context.Context) error {
-		defer s.shutdownCBActive.Add(-1)
+	h.shutdownCBActive.Add(1)
+	if err := h.shutdownCBNursery.Go(func(context.Context) error {
+		defer h.shutdownCBActive.Add(-1)
 		cb(force)
 		return nil
 	}); err != nil {
-		s.shutdownCBActive.Add(-1)
+		h.shutdownCBActive.Add(-1)
 		if !errors.Is(err, conc.ErrNurseryClosed) {
-			s.logger.Debug("aria2rpc shutdown callback skipped", slog.String("error", redact.Error(err)))
+			h.logger.Debug("aria2rpc shutdown callback skipped", slog.String("error", redact.Error(err)))
 		}
 	}
 }
