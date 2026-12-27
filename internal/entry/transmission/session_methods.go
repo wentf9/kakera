@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/wentf9/kakera/core/domain/algebraic"
@@ -41,19 +42,26 @@ func (h *Handler) handleSessionGet(ctx context.Context, rawArgs jsontext.Value) 
 	if err := decodeOptionalArgs(rawArgs, &args); err != nil {
 		return nil, err
 	}
-	snap, err := h.backend.GetEffectiveGlobalOptions(ctx)
+	snap, err := h.backend.GlobalOptions(ctx)
 	if err != nil {
 		return nil, err
 	}
-	dlDir, _ := snap.Defaults.Dir.Get()
-	incDir, hasInc := snap.Defaults.TempDir.Get()
-	dlKB, dlEn := bytesPerSecToKBps(snap.Global.MaxOverallDownloadLimit.BytesPerSec())
-	ulKB, ulEn := bytesPerSecToKBps(snap.Global.MaxOverallUploadLimit.BytesPerSec())
+	stat, err := h.backend.GlobalStat(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dlDir := snap.DefaultTargetDir.Raw()
+	incDir := ""
+	if td, ok := snap.DefaultTempDir.Get(); ok {
+		incDir = td.Raw()
+	}
+	dlKB, dlEn := bytesPerSecToKBps(stat.EffectiveDownloadLimit)
+	ulKB, ulEn := bytesPerSecToKBps(stat.EffectiveUploadLimit)
 	idleMin, idleEn := int64(0), false
-	if st, ok := snap.Defaults.SeedTime.Get(); ok {
+	if dur, ok := snap.Options.SeedTime.Duration(); ok {
 		idleEn = true
-		if st.IsPositive() {
-			idleMin = max(int64(1), int64(st.Std()/time.Minute))
+		if dur.IsPositive() {
+			idleMin = max(int64(1), int64(dur.Std()/time.Minute))
 		}
 	}
 	var bt compat.BTRuntimeInfo
@@ -62,12 +70,12 @@ func (h *Handler) handleSessionGet(ctx context.Context, rawArgs jsontext.Value) 
 	}
 	resp := map[string]any{
 		"rpc-version": RPCVersion, "rpc-version-minimum": RPCVersionMinimum, "version": h.buildVersion,
-		"download-dir": dlDir, "incomplete-dir": incDir, "incomplete-dir-enabled": hasInc && incDir != "",
+		"download-dir": dlDir, "incomplete-dir": incDir, "incomplete-dir-enabled": incDir != "",
 		"speed-limit-down": dlKB, "speed-limit-down-enabled": dlEn,
 		"speed-limit-up": ulKB, "speed-limit-up-enabled": ulEn,
-		"seedRatioLimit": snap.Defaults.SeedRatio, "seedRatioLimited": snap.Defaults.SeedRatio > 0,
+		"seedRatioLimit": snap.Options.SeedRatio, "seedRatioLimited": snap.Options.SeedRatio > 0,
 		"idle-seeding-limit": idleMin, "idle-seeding-limit-enabled": idleEn,
-		"download-queue-size": snap.Global.MaxConcurrentDownloads, "download-queue-enabled": snap.Global.MaxConcurrentDownloads > 0,
+		"download-queue-size": snap.Options.MaxConcurrentDownloads, "download-queue-enabled": snap.Options.MaxConcurrentDownloads > 0,
 		"dht-enabled": bt.EnableDHT, "pex-enabled": bt.EnablePEX, "lpd-enabled": bt.EnableLPD, "peer-port": bt.ListenPort,
 		"units": map[string]any{
 			"speed-units": []string{"B/s", "kB/s", "MB/s", "GB/s", "TB/s"}, "speed-bytes": 1000,
@@ -87,75 +95,102 @@ func (h *Handler) handleSessionGet(ctx context.Context, rawArgs jsontext.Value) 
 	return out, nil
 }
 
-func (h *Handler) handleSessionSet(ctx context.Context, rawArgs jsontext.Value) (any, error) {
+func (h *Handler) handleSessionSet(ctx context.Context, rawArgs jsontext.Value, callerAuthed bool) (any, error) {
 	var args sessionSetArgs
 	if err := decodeOptionalArgs(rawArgs, &args); err != nil {
 		return nil, err
 	}
-	layer, err := buildSessionOptionLayer(args)
+	patch, err := buildSessionConfigPatch(args)
 	if err != nil {
 		return nil, err
 	}
-	if !layer.IsEmpty() {
-		if err := h.backend.ChangeGlobalOption(ctx, layer); err != nil {
+	if !patch.IsEmpty() {
+		if h.globalConfig == nil {
+			return nil, compat.ErrConfigBridgeClosed
+		}
+		if err := h.globalConfig.ApplyPatch(ctx, patch, false, callerAuthed); err != nil {
 			return nil, err
 		}
 	}
 	return emptyArgs{}, nil
 }
 
-func buildSessionOptionLayer(args sessionSetArgs) (option.GlobalOptionLayer, error) {
-	var layer option.GlobalOptionLayer
+func buildSessionConfigPatch(args sessionSetArgs) (compat.GlobalConfigPatch, error) {
+	var patch compat.GlobalConfigPatch
 	if args.DownloadDir != nil {
-		layer.Dir = algebraic.Some(*args.DownloadDir)
-	}
-	if args.IncompleteDir != nil && (args.IncompleteDirEnabled == nil || *args.IncompleteDirEnabled) {
-		layer.TempDir = algebraic.Some(*args.IncompleteDir)
-	}
-	if err := applySpeedLimit(&layer.MaxOverallDownloadLimit, args.SpeedLimitDown, args.SpeedLimitDownEn); err != nil {
-		return layer, err
-	}
-	if err := applySpeedLimit(&layer.MaxOverallUploadLimit, args.SpeedLimitUp, args.SpeedLimitUpEn); err != nil {
-		return layer, err
-	}
-	if err := applySeedOptions(&layer, args); err != nil {
-		return layer, err
-	}
-	if args.DownloadQueueSize != nil {
-		layer.MaxConcurrentDownloads = algebraic.Some(*args.DownloadQueueSize)
-	}
-	if !layer.IsEmpty() {
-		if err := layer.ValidateGlobalScope(); err != nil {
-			return layer, fmt.Errorf("%w: %w", engine.ErrInvalidOption, err)
+		trimmed := strings.TrimSpace(*args.DownloadDir)
+		if trimmed == "" {
+			return compat.GlobalConfigPatch{}, fmt.Errorf("%w: download-dir must not be empty", ErrBadRequest)
+		}
+		if err := patch.SetString("storage.dir", trimmed); err != nil {
+			return compat.GlobalConfigPatch{}, err
 		}
 	}
-	return layer, nil
+	if args.IncompleteDirEnabled != nil && !*args.IncompleteDirEnabled {
+		if err := patch.SetString("storage.temp_dir", ""); err != nil {
+			return compat.GlobalConfigPatch{}, err
+		}
+	} else if args.IncompleteDir != nil {
+		if err := patch.SetString("storage.temp_dir", strings.TrimSpace(*args.IncompleteDir)); err != nil {
+			return compat.GlobalConfigPatch{}, err
+		}
+	}
+	if err := applySpeedLimitPatch(&patch, "download.max_overall_download_limit", args.SpeedLimitDown, args.SpeedLimitDownEn); err != nil {
+		return compat.GlobalConfigPatch{}, err
+	}
+	if err := applySpeedLimitPatch(&patch, "download.max_overall_upload_limit", args.SpeedLimitUp, args.SpeedLimitUpEn); err != nil {
+		return compat.GlobalConfigPatch{}, err
+	}
+	if err := applySeedPatch(&patch, args); err != nil {
+		return compat.GlobalConfigPatch{}, err
+	}
+	if args.DownloadQueueSize != nil {
+		if *args.DownloadQueueSize < 1 || *args.DownloadQueueSize > option.MaxConcurrentDownloadsCap {
+			return compat.GlobalConfigPatch{}, fmt.Errorf("%w: download-queue-size must be in [1, %d]", ErrBadRequest, option.MaxConcurrentDownloadsCap)
+		}
+		if err := patch.SetInt("download.max_concurrent_downloads", *args.DownloadQueueSize); err != nil {
+			return compat.GlobalConfigPatch{}, err
+		}
+	}
+	return patch, nil
 }
 
-func applySeedOptions(layer *option.GlobalOptionLayer, args sessionSetArgs) error {
+func applySeedPatch(patch *compat.GlobalConfigPatch, args sessionSetArgs) error {
 	if args.SeedRatioLimited != nil && !*args.SeedRatioLimited {
-		layer.SeedRatio = algebraic.Some(0.0)
+		if err := patch.SetFloat("download.seed_ratio", 0.0); err != nil {
+			return err
+		}
 	} else if args.SeedRatioLimit != nil {
 		if math.IsNaN(*args.SeedRatioLimit) || math.IsInf(*args.SeedRatioLimit, 0) || *args.SeedRatioLimit < 0 {
 			return fmt.Errorf("%w: seedRatioLimit must be a finite non-negative number", ErrBadRequest)
 		}
-		layer.SeedRatio = algebraic.Some(*args.SeedRatioLimit)
-	}
-	// In Kakera core, SeedTime=Some(0) stops seeding immediately (--seed-time=0) while None means unlimited.
-	// Never write Some(0) when idle-seeding-limit-enabled is false.
-	if args.IdleSeedingLimit != nil && (args.IdleSeedingLimitEn == nil || *args.IdleSeedingLimitEn) {
-		if *args.IdleSeedingLimit < 0 || *args.IdleSeedingLimit > math.MaxInt64/int64(time.Minute) {
-			return fmt.Errorf("%w: idle-seeding-limit out of range", ErrBadRequest)
+		if err := patch.SetFloat("download.seed_ratio", *args.SeedRatioLimit); err != nil {
+			return err
 		}
-		layer.SeedTime = algebraic.Some(algebraic.FromStdDuration(time.Duration(*args.IdleSeedingLimit) * time.Minute))
 	}
-	return nil
+	if args.IdleSeedingLimitEn != nil && !*args.IdleSeedingLimitEn {
+		return patch.SetSeedTime("download.seed_time", option.SeedTimeUnlimited())
+	}
+	if args.IdleSeedingLimit == nil {
+		return nil
+	}
+	if *args.IdleSeedingLimit < 0 || *args.IdleSeedingLimit > math.MaxInt64/int64(time.Minute) {
+		return fmt.Errorf("%w: idle-seeding-limit out of range", ErrBadRequest)
+	}
+	// Guard #77: only write 0s when idle-seeding-limit-enabled is explicitly true.
+	if *args.IdleSeedingLimit == 0 && (args.IdleSeedingLimitEn == nil || !*args.IdleSeedingLimitEn) {
+		return nil
+	}
+	st, err := option.SeedTimeDuration(algebraic.FromStdDuration(time.Duration(*args.IdleSeedingLimit) * time.Minute))
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrBadRequest, err)
+	}
+	return patch.SetSeedTime("download.seed_time", st)
 }
 
-func applySpeedLimit(dst *algebraic.Option[option.ByteRate], kbps *int64, enabled *bool) error {
+func applySpeedLimitPatch(patch *compat.GlobalConfigPatch, key string, kbps *int64, enabled *bool) error {
 	if enabled != nil && !*enabled {
-		*dst = algebraic.Some(option.UnlimitedByteRate())
-		return nil
+		return patch.SetByteRate(key, option.UnlimitedByteRate())
 	}
 	if kbps == nil {
 		return nil
@@ -167,8 +202,7 @@ func applySpeedLimit(dst *algebraic.Option[option.ByteRate], kbps *int64, enable
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrBadRequest, err)
 	}
-	*dst = algebraic.Some(br)
-	return nil
+	return patch.SetByteRate(key, br)
 }
 
 func (h *Handler) handleSessionStats(ctx context.Context) (any, error) {
@@ -188,8 +222,8 @@ func (h *Handler) handleSessionStats(ctx context.Context) (any, error) {
 		case task.StateInvalid, task.StateRemoved:
 			continue
 		}
-		dlSpeed += t.Progress.DownloadSpeed
-		ulSpeed += t.Progress.UploadSpeed
+		dlSpeed += t.Metrics.DownloadSpeed
+		ulSpeed += t.Metrics.UploadSpeed
 		dlBytes += t.Progress.CompletedLength
 		ulBytes += t.Progress.UploadedLength
 	}

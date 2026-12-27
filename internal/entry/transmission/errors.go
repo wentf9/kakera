@@ -7,6 +7,7 @@ import (
 
 	"github.com/wentf9/kakera/core/domain/redact"
 	"github.com/wentf9/kakera/core/engine"
+	"github.com/wentf9/kakera/internal/entry/compat"
 )
 
 var (
@@ -35,7 +36,7 @@ func MapEngineError(err error) string {
 	}{
 		{engine.ErrEngineClosed, "engine closed"},
 		{engine.ErrInvalidChecksum, "invalid checksum"},
-		{engine.ErrInvalidGID, "invalid gid"},
+		{engine.ErrInvalidTaskID, "invalid task id"},
 		{engine.ErrNotInterruptible, "operation not interruptible"},
 		{engine.ErrInsufficientSpace, "insufficient disk space"},
 		{engine.ErrChecksumMismatch, "checksum mismatch"},
@@ -53,6 +54,12 @@ func MapEngineError(err error) string {
 		{engine.ErrIllegalState, "illegal state"},
 		{engine.ErrInvalidConfig, "invalid config"},
 		{engine.ErrInvalidOption, "invalid option"},
+		{compat.ErrConfigBridgeClosed, "config bridge closed"},
+		{compat.ErrConfigForbidden, "forbidden"},
+		{compat.ErrConfigLocked, "config locked"},
+		{compat.ErrConfigReadOnly, "config field is read-only"},
+		{compat.ErrConfigInvalid, "invalid config"},
+		{compat.ErrConfigInvalidPath, "invalid path"},
 		{ErrBadRequest, "bad request"},
 		{ErrInvalidConfig, "invalid config"},
 		{ErrHandlerClosed, "handler closed"},

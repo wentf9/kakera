@@ -30,8 +30,8 @@ const (
 	RPCVersion          = 17
 	RPCVersionMinimum   = 14
 	sessionIDTokenBytes = 24
-	rpcPath             = "/transmission/rpc"
-	rpcPathSlash        = "/transmission/rpc/"
+	rpcPath             = "/rpc"
+	rpcPathSlash        = "/rpc/"
 	corsMethods         = "GET, POST, OPTIONS"
 	rpcPostAllowMethods = "POST, OPTIONS"
 	corsAllowHeaders    = "Content-Type, Authorization, X-Transmission-Session-Id"
@@ -40,6 +40,7 @@ const (
 type (
 	Config struct {
 		Engine            *engine.Engine
+		GlobalConfig      compat.GlobalConfigBridge
 		Credentials       compat.Credentials
 		CORSAllowOrigin   string
 		BuildVersion      string
@@ -56,25 +57,25 @@ type (
 	}
 	trBackend interface {
 		IsValid() bool
-		compat.TaskSearcher
-		GetEffectiveGlobalOptions(ctx context.Context) (engine.GlobalOptionsSnapshot, error)
-		ChangeGlobalOption(ctx context.Context, layer option.GlobalOptionLayer) error
-		GetTaskOption(ctx context.Context, gid task.GID) (option.EffectiveTaskOptions, error)
-		Trackers(ctx context.Context, gid task.GID) ([]engine.TrackerInfo, error)
-		Peers(ctx context.Context, gid task.GID) ([]engine.PeerInfo, error)
+		compat.TaskLookup
+		GlobalOptions(ctx context.Context) (engine.GlobalRuntimeSnapshot, error)
+		GlobalStat(ctx context.Context) (engine.GlobalStat, error)
+		EffectiveOptions(ctx context.Context, id task.TaskID) (option.EffectiveTaskOptions, error)
+		Trackers(ctx context.Context, id task.TaskID) ([]engine.TrackerInfo, error)
+		Peers(ctx context.Context, id task.TaskID) ([]engine.PeerInfo, error)
 		AddTorrent(ctx context.Context, req engine.AddTorrentRequest) (*task.Task, error)
 		AddURI(ctx context.Context, req engine.AddURIRequest) (*task.Task, error)
-		SetFilePriorities(ctx context.Context, gid task.GID, priorities map[int]int) error
-		Pause(ctx context.Context, gid task.GID) error
-		Unpause(ctx context.Context, gid task.GID) error
-		Recheck(ctx context.Context, gid task.GID) error
-		Reannounce(ctx context.Context, gid task.GID) error
-		RemoveWithOptions(ctx context.Context, gid task.GID, opts engine.RemoveOptions) (engine.RemoveResult, error)
-		ChangePosition(ctx context.Context, gid task.GID, pos int, how engine.PositionHow) (int, error)
-		ChangeTaskOption(ctx context.Context, gid task.GID, layer option.TaskOptionLayer) error
-		SetTags(ctx context.Context, gid task.GID, tags []task.TagName) (*task.Task, error)
-		MoveLocation(ctx context.Context, gid task.GID, req engine.MoveLocationRequest) (*task.Task, error)
-		RenamePath(ctx context.Context, gid task.GID, req engine.RenamePathRequest) (*task.Task, error)
+		SetFilePriorities(ctx context.Context, id task.TaskID, priorities map[int]int) error
+		Pause(ctx context.Context, id task.TaskID, opts engine.PauseOptions) error
+		Resume(ctx context.Context, id task.TaskID) error
+		Recheck(ctx context.Context, id task.TaskID) error
+		Reannounce(ctx context.Context, id task.TaskID) error
+		Remove(ctx context.Context, id task.TaskID, opts engine.RemoveOptions) (engine.RemoveResult, error)
+		MovePosition(ctx context.Context, id task.TaskID, pos int, origin engine.QueueMoveOrigin) (int, error)
+		PatchOptions(ctx context.Context, id task.TaskID, patch option.TaskOptionsPatch) error
+		SetTags(ctx context.Context, id task.TaskID, tags []task.TagName) (*task.Task, error)
+		MoveLocation(ctx context.Context, id task.TaskID, req engine.MoveLocationRequest) (*task.Task, error)
+		RenamePath(ctx context.Context, id task.TaskID, req engine.RenamePathRequest) (*task.Task, error)
 	}
 	engineBackend struct{ eng *engine.Engine }
 	emptyArgs     struct{}
@@ -89,16 +90,17 @@ type (
 		Tag       jsontext.Value `json:"tag,omitzero"`
 	}
 	authDecision struct {
-		closed    bool
-		origin    string
-		authErr   error
-		bannedIP  string
-		sessionID string
-		sessionOK bool
-		wrongPath bool
-		preflight bool
-		wrongMeth bool
-		allowHdr  string
+		closed              bool
+		origin              string
+		authErr             error
+		callerAuthenticated bool
+		bannedIP            string
+		sessionID           string
+		sessionOK           bool
+		wrongPath           bool
+		preflight           bool
+		wrongMeth           bool
+		allowHdr            string
 	}
 )
 
@@ -112,24 +114,32 @@ func (b engineBackend) Search(ctx context.Context, filter engine.TaskFilter) (en
 	return b.eng.Tasks().Search(ctx, filter)
 }
 
-func (b engineBackend) GetEffectiveGlobalOptions(ctx context.Context) (engine.GlobalOptionsSnapshot, error) {
-	return b.eng.Options().GetEffectiveGlobalOptions(ctx)
+func (b engineBackend) Get(ctx context.Context, id task.TaskID) (*task.Task, error) {
+	return b.eng.Tasks().Get(ctx, id)
 }
 
-func (b engineBackend) ChangeGlobalOption(ctx context.Context, layer option.GlobalOptionLayer) error {
-	return b.eng.Options().ChangeGlobalOption(ctx, layer)
+func (b engineBackend) FindByInfoHash(ctx context.Context, ih task.InfoHash) ([]*task.Task, error) {
+	return b.eng.Tasks().FindByInfoHash(ctx, ih)
 }
 
-func (b engineBackend) GetTaskOption(ctx context.Context, gid task.GID) (option.EffectiveTaskOptions, error) {
-	return b.eng.Options().GetTaskOption(ctx, gid)
+func (b engineBackend) GlobalOptions(ctx context.Context) (engine.GlobalRuntimeSnapshot, error) {
+	return b.eng.RuntimeConfig().GlobalOptions(ctx)
 }
 
-func (b engineBackend) Trackers(ctx context.Context, gid task.GID) ([]engine.TrackerInfo, error) {
-	return b.eng.Tasks().Trackers(ctx, gid)
+func (b engineBackend) GlobalStat(ctx context.Context) (engine.GlobalStat, error) {
+	return b.eng.Stats().GlobalStat(ctx)
 }
 
-func (b engineBackend) Peers(ctx context.Context, gid task.GID) ([]engine.PeerInfo, error) {
-	return b.eng.Tasks().Peers(ctx, gid)
+func (b engineBackend) EffectiveOptions(ctx context.Context, id task.TaskID) (option.EffectiveTaskOptions, error) {
+	return b.eng.Tasks().EffectiveOptions(ctx, id)
+}
+
+func (b engineBackend) Trackers(ctx context.Context, id task.TaskID) ([]engine.TrackerInfo, error) {
+	return b.eng.Tasks().Trackers(ctx, id)
+}
+
+func (b engineBackend) Peers(ctx context.Context, id task.TaskID) ([]engine.PeerInfo, error) {
+	return b.eng.Tasks().Peers(ctx, id)
 }
 
 func (b engineBackend) AddTorrent(ctx context.Context, req engine.AddTorrentRequest) (*task.Task, error) {
@@ -140,48 +150,48 @@ func (b engineBackend) AddURI(ctx context.Context, req engine.AddURIRequest) (*t
 	return b.eng.Tasks().AddURI(ctx, req)
 }
 
-func (b engineBackend) SetFilePriorities(ctx context.Context, gid task.GID, priorities map[int]int) error {
-	return b.eng.Tasks().SetFilePriorities(ctx, gid, priorities)
+func (b engineBackend) SetFilePriorities(ctx context.Context, id task.TaskID, priorities map[int]int) error {
+	return b.eng.Tasks().SetFilePriorities(ctx, id, priorities)
 }
 
-func (b engineBackend) Pause(ctx context.Context, gid task.GID) error {
-	return b.eng.Tasks().Pause(ctx, gid)
+func (b engineBackend) Pause(ctx context.Context, id task.TaskID, opts engine.PauseOptions) error {
+	return b.eng.Tasks().Pause(ctx, id, opts)
 }
 
-func (b engineBackend) Unpause(ctx context.Context, gid task.GID) error {
-	return b.eng.Tasks().Unpause(ctx, gid)
+func (b engineBackend) Resume(ctx context.Context, id task.TaskID) error {
+	return b.eng.Tasks().Resume(ctx, id)
 }
 
-func (b engineBackend) Recheck(ctx context.Context, gid task.GID) error {
-	return b.eng.Tasks().Recheck(ctx, gid)
+func (b engineBackend) Recheck(ctx context.Context, id task.TaskID) error {
+	return b.eng.Tasks().Recheck(ctx, id)
 }
 
-func (b engineBackend) Reannounce(ctx context.Context, gid task.GID) error {
-	return b.eng.Tasks().Reannounce(ctx, gid)
+func (b engineBackend) Reannounce(ctx context.Context, id task.TaskID) error {
+	return b.eng.Tasks().Reannounce(ctx, id)
 }
 
-func (b engineBackend) RemoveWithOptions(ctx context.Context, gid task.GID, opts engine.RemoveOptions) (engine.RemoveResult, error) {
-	return b.eng.Tasks().RemoveWithOptions(ctx, gid, opts)
+func (b engineBackend) Remove(ctx context.Context, id task.TaskID, opts engine.RemoveOptions) (engine.RemoveResult, error) {
+	return b.eng.Tasks().Remove(ctx, id, opts)
 }
 
-func (b engineBackend) ChangePosition(ctx context.Context, gid task.GID, pos int, how engine.PositionHow) (int, error) {
-	return b.eng.Queue().ChangePosition(ctx, gid, pos, how)
+func (b engineBackend) MovePosition(ctx context.Context, id task.TaskID, pos int, origin engine.QueueMoveOrigin) (int, error) {
+	return b.eng.Queue().MovePosition(ctx, id, pos, origin)
 }
 
-func (b engineBackend) ChangeTaskOption(ctx context.Context, gid task.GID, layer option.TaskOptionLayer) error {
-	return b.eng.Options().ChangeTaskOption(ctx, gid, layer)
+func (b engineBackend) PatchOptions(ctx context.Context, id task.TaskID, patch option.TaskOptionsPatch) error {
+	return b.eng.Tasks().PatchOptions(ctx, id, patch)
 }
 
-func (b engineBackend) SetTags(ctx context.Context, gid task.GID, tags []task.TagName) (*task.Task, error) {
-	return b.eng.Tasks().SetTags(ctx, gid, tags)
+func (b engineBackend) SetTags(ctx context.Context, id task.TaskID, tags []task.TagName) (*task.Task, error) {
+	return b.eng.Tasks().SetTags(ctx, id, tags)
 }
 
-func (b engineBackend) MoveLocation(ctx context.Context, gid task.GID, req engine.MoveLocationRequest) (*task.Task, error) {
-	return b.eng.Tasks().MoveLocation(ctx, gid, req)
+func (b engineBackend) MoveLocation(ctx context.Context, id task.TaskID, req engine.MoveLocationRequest) (*task.Task, error) {
+	return b.eng.Tasks().MoveLocation(ctx, id, req)
 }
 
-func (b engineBackend) RenamePath(ctx context.Context, gid task.GID, req engine.RenamePathRequest) (*task.Task, error) {
-	return b.eng.Tasks().RenamePath(ctx, gid, req)
+func (b engineBackend) RenamePath(ctx context.Context, id task.TaskID, req engine.RenamePathRequest) (*task.Task, error) {
+	return b.eng.Tasks().RenamePath(ctx, id, req)
 }
 
 // Handler serves the Transmission RPC v17 compatibility endpoint. Lock order: mu -> bans.
@@ -190,6 +200,7 @@ func (b engineBackend) RenamePath(ctx context.Context, gid task.GID, req engine.
 //kakera:failclosed
 type Handler struct {
 	backend        trBackend
+	globalConfig   compat.GlobalConfigBridge
 	torrentFetcher compat.TorrentURLFetcher
 	diskSpace      compat.DiskSpaceFunc
 	btInfo         compat.BTRuntimeInfoFunc
@@ -253,7 +264,7 @@ func newHandlerWithBackend(cfg Config, backend trBackend) (*Handler, error) {
 		maxBody = DefaultMaxBodyBytes
 	}
 	return &Handler{
-		backend: backend, torrentFetcher: cfg.TorrentFetcher, diskSpace: cfg.DiskSpaceFunc, btInfo: cfg.BTRuntimeInfoFunc,
+		backend: backend, globalConfig: cfg.GlobalConfig, torrentFetcher: cfg.TorrentFetcher, diskSpace: cfg.DiskSpaceFunc, btInfo: cfg.BTRuntimeInfoFunc,
 		clock: clock, startedAt: clock(), logger: logger, buildVersion: buildVer, maxBodyBytes: maxBody,
 		bans: compat.NewIPBanTracker(0, 0, 0, clock), ids: NewIDMap(), initialized: true,
 		creds: cfg.Credentials, authRequired: cfg.Credentials.AuthRequired(),
@@ -352,12 +363,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case !dec.sessionOK:
 		writeConflict(w, dec.sessionID)
 	default:
-		h.serveRPC(w, r)
+		h.serveRPC(w, r, dec.callerAuthenticated)
 	}
 }
 
 // authorizeRequest evaluates closed state, Basic Auth + IPBanTracker, and CSRF session ID under one RLock to prevent TOCTOU races with UpdateRuntime/Shutdown.
-// GET is permitted through auth and the 409 X-Transmission-Session-Id handshake because *arr TransmissionProxy authenticates via GET /transmission/rpc.
+// GET is permitted through auth and the 409 X-Transmission-Session-Id handshake because *arr TransmissionProxy authenticates via GET /rpc.
 func (h *Handler) authorizeRequest(r *http.Request) authDecision {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
@@ -382,6 +393,7 @@ func (h *Handler) authorizeRequest(r *http.Request) authDecision {
 	if dec.authErr != nil {
 		return dec
 	}
+	dec.callerAuthenticated = h.authRequired && h.creds.AuthRequired()
 	dec.sessionID = h.sessionID
 	dec.sessionOK = dec.sessionID != "" &&
 		subtle.ConstantTimeCompare([]byte(r.Header.Get(SessionIDHeader)), []byte(dec.sessionID)) == 1
@@ -413,7 +425,7 @@ func (h *Handler) checkBasicAuthLocked(r *http.Request) (string, error) {
 	return "", ErrUnauthorized
 }
 
-func (h *Handler) serveRPC(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) serveRPC(w http.ResponseWriter, r *http.Request, callerAuthed bool) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, h.maxBodyBytes))
 	if err != nil {
 		status, msg := http.StatusBadRequest, "failed to read request body"
@@ -439,7 +451,7 @@ func (h *Handler) serveRPC(w http.ResponseWriter, r *http.Request) {
 		writeRPCJSON(w, http.StatusOK, rpcResponse{Result: "bad request: arguments must be a JSON object", Arguments: emptyArgs{}, Tag: tag})
 		return
 	}
-	res, err := h.dispatchMethod(r.Context(), req.Method, req.Arguments)
+	res, err := h.dispatchMethod(r.Context(), req.Method, req.Arguments, callerAuthed)
 	if err != nil {
 		writeRPCJSON(w, http.StatusOK, rpcResponse{Result: MapEngineError(err), Arguments: emptyArgs{}, Tag: tag})
 		return
@@ -450,12 +462,12 @@ func (h *Handler) serveRPC(w http.ResponseWriter, r *http.Request) {
 	writeRPCJSON(w, http.StatusOK, rpcResponse{Result: "success", Arguments: res, Tag: tag})
 }
 
-func (h *Handler) dispatchMethod(ctx context.Context, method string, rawArgs jsontext.Value) (any, error) {
+func (h *Handler) dispatchMethod(ctx context.Context, method string, rawArgs jsontext.Value, callerAuthed bool) (any, error) {
 	switch method {
 	case "session-get":
 		return h.handleSessionGet(ctx, rawArgs)
 	case "session-set":
-		return h.handleSessionSet(ctx, rawArgs)
+		return h.handleSessionSet(ctx, rawArgs, callerAuthed)
 	case "session-stats":
 		return h.handleSessionStats(ctx)
 	case "free-space":
@@ -465,23 +477,23 @@ func (h *Handler) dispatchMethod(ctx context.Context, method string, rawArgs jso
 	case "torrent-add":
 		return h.handleTorrentAdd(ctx, rawArgs)
 	case "torrent-start", "torrent-start-now":
-		return h.forEachResolvedTask(ctx, rawArgs, true, func(c context.Context, t *task.Task) error { return h.backend.Unpause(c, t.GID) })
+		return h.forEachResolvedTask(ctx, rawArgs, true, func(c context.Context, t *task.Task) error { return h.backend.Resume(c, t.ID) })
 	case "torrent-stop":
-		return h.forEachResolvedTask(ctx, rawArgs, true, func(c context.Context, t *task.Task) error { return h.backend.Pause(c, t.GID) })
+		return h.forEachResolvedTask(ctx, rawArgs, true, func(c context.Context, t *task.Task) error { return h.backend.Pause(c, t.ID, engine.PauseOptions{}) })
 	case "torrent-verify":
-		return h.forEachResolvedTask(ctx, rawArgs, false, func(c context.Context, t *task.Task) error { return h.backend.Recheck(c, t.GID) })
+		return h.forEachResolvedTask(ctx, rawArgs, false, func(c context.Context, t *task.Task) error { return h.backend.Recheck(c, t.ID) })
 	case "torrent-reannounce":
-		return h.forEachResolvedTask(ctx, rawArgs, true, func(c context.Context, t *task.Task) error { return h.backend.Reannounce(c, t.GID) })
+		return h.forEachResolvedTask(ctx, rawArgs, true, func(c context.Context, t *task.Task) error { return h.backend.Reannounce(c, t.ID) })
 	case "torrent-remove":
 		return h.handleTorrentRemove(ctx, rawArgs)
 	case "queue-move-top":
-		return h.handleQueueMove(ctx, rawArgs, 0, engine.PositionSet, true)
+		return h.handleQueueMove(ctx, rawArgs, 0, engine.QueueStart, true)
 	case "queue-move-up":
-		return h.handleQueueMove(ctx, rawArgs, -1, engine.PositionCur, false)
+		return h.handleQueueMove(ctx, rawArgs, -1, engine.QueueCurrent, false)
 	case "queue-move-down":
-		return h.handleQueueMove(ctx, rawArgs, 1, engine.PositionCur, true)
+		return h.handleQueueMove(ctx, rawArgs, 1, engine.QueueCurrent, true)
 	case "queue-move-bottom":
-		return h.handleQueueMove(ctx, rawArgs, 0, engine.PositionEnd, false)
+		return h.handleQueueMove(ctx, rawArgs, 0, engine.QueueEnd, false)
 	case "torrent-set":
 		return h.handleTorrentSet(ctx, rawArgs)
 	case "torrent-set-location":

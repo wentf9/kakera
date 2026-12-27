@@ -1,2 +1,2 @@
-// Package transmission implements the Transmission RPC v17 compatibility adapter (/transmission/rpc) for *arr clients.
+// Package transmission implements the Transmission RPC v17 compatibility adapter (/rpc) for *arr clients.
 package transmission

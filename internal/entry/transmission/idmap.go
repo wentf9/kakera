@@ -14,65 +14,62 @@ import (
 	"github.com/wentf9/kakera/internal/entry/compat"
 )
 
-// IDMap maps 64-bit task GIDs to compact positive int32 IDs so *arr and JS clients never overflow int32/2^53.
+// IDMap maps 64-bit task IDs to compact positive int32 IDs so *arr and JS clients never overflow int32/2^53.
 //
 //kakera:opaque
 type IDMap struct {
-	mu      sync.Mutex
-	next    int32
-	gidToID map[task.GID]int32
-	idToGID map[int32]task.GID
+	mu       sync.Mutex
+	next     int32
+	taskToID map[task.TaskID]int32
+	idToTask map[int32]task.TaskID
 }
 
 func NewIDMap() *IDMap {
-	return &IDMap{next: 1, gidToID: make(map[task.GID]int32), idToGID: make(map[int32]task.GID)}
+	return &IDMap{next: 1, taskToID: make(map[task.TaskID]int32), idToTask: make(map[int32]task.TaskID)}
 }
 
-func (m *IDMap) Assign(gid task.GID) int32 {
-	if m == nil || !gid.IsValid() {
+func (m *IDMap) Assign(tid task.TaskID) int32 {
+	if m == nil || !tid.IsValid() {
 		return 0
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.allocLocked(gid)
+	return m.allocLocked(tid)
 }
 
-func (m *IDMap) ID(gid task.GID) (int32, bool) {
-	if m == nil || !gid.IsValid() {
+func (m *IDMap) ID(tid task.TaskID) (int32, bool) {
+	if m == nil || !tid.IsValid() {
 		return 0, false
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	id, ok := m.gidToID[gid]
+	id, ok := m.taskToID[tid]
 	return id, ok
 }
 
-func (m *IDMap) Sync(tasks []*task.Task) map[task.GID]int32 {
+func (m *IDMap) Sync(tasks []*task.Task) map[task.TaskID]int32 {
 	if m == nil {
-		return map[task.GID]int32{}
+		return map[task.TaskID]int32{}
 	}
 	ordered := filterBTTasks(tasks)
 	slices.SortFunc(ordered, func(a, b *task.Task) int {
-		if c := cmp.Compare(a.ID, b.ID); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.GID.String(), b.GID.String())
+		return cmp.Compare(a.ID, b.ID)
 	})
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	live := make(map[task.GID]struct{}, len(ordered))
+	live := make(map[task.TaskID]struct{}, len(ordered))
 	for _, t := range ordered {
-		live[t.GID] = struct{}{}
+		live[t.ID] = struct{}{}
 	}
-	for gid, id := range m.gidToID {
-		if _, ok := live[gid]; !ok {
-			delete(m.gidToID, gid)
-			delete(m.idToGID, id)
+	for tid, id := range m.taskToID {
+		if _, ok := live[tid]; !ok {
+			delete(m.taskToID, tid)
+			delete(m.idToTask, id)
 		}
 	}
-	out := make(map[task.GID]int32, len(ordered))
+	out := make(map[task.TaskID]int32, len(ordered))
 	for _, t := range ordered {
-		out[t.GID] = m.allocLocked(t.GID)
+		out[t.ID] = m.allocLocked(t.ID)
 	}
 	return out
 }
@@ -82,13 +79,13 @@ func (m *IDMap) ResolveIDs(tasks []*task.Task, rawIDs jsontext.Value) ([]*task.T
 		return nil, ErrHandlerInvalid
 	}
 	active := filterBTTasks(tasks)
-	gidToID := m.Sync(active)
+	taskToID := m.Sync(active)
 	if len(rawIDs) == 0 || rawIDs.Kind() == 'n' {
 		return active, nil
 	}
 	idToTask, hashToTask := make(map[int32]*task.Task, len(active)), make(map[string]*task.Task, len(active))
 	for _, t := range active {
-		if id := gidToID[t.GID]; id > 0 {
+		if id := taskToID[t.ID]; id > 0 {
 			idToTask[id] = t
 		}
 		if h := compat.TaskHash(t); h != "" {
@@ -122,15 +119,15 @@ func resolveIDArray(rawIDs jsontext.Value, idToTask map[int32]*task.Task, hashTo
 	if err := jsonv2.Unmarshal(rawIDs, &items); err != nil {
 		return nil, fmt.Errorf("%w: invalid ids array", ErrBadRequest)
 	}
-	out, seen := make([]*task.Task, 0, len(items)), make(map[task.GID]struct{}, len(items))
+	out, seen := make([]*task.Task, 0, len(items)), make(map[task.TaskID]struct{}, len(items))
 	for _, item := range items {
 		t, err := resolveIDElement(item, idToTask, hashToTask)
 		if err != nil {
 			return nil, err
 		}
 		if t != nil {
-			if _, dup := seen[t.GID]; !dup {
-				seen[t.GID] = struct{}{}
+			if _, dup := seen[t.ID]; !dup {
+				seen[t.ID] = struct{}{}
 				out = append(out, t)
 			}
 		}
@@ -164,21 +161,21 @@ func resolveIDElement(raw jsontext.Value, idToTask map[int32]*task.Task, hashToT
 func filterBTTasks(tasks []*task.Task) []*task.Task {
 	out := make([]*task.Task, 0, len(tasks))
 	for _, t := range tasks {
-		if t != nil && t.GID.IsValid() && t.State != task.StateRemoved && (!t.Protocol.IsValid() || t.Protocol == task.ProtocolBitTorrent) {
+		if t != nil && t.ID.IsValid() && t.State != task.StateRemoved && (!t.Protocol.IsValid() || t.Protocol == task.ProtocolBitTorrent) {
 			out = append(out, t)
 		}
 	}
 	return out
 }
 
-func (m *IDMap) allocLocked(gid task.GID) int32 {
-	if m.gidToID == nil {
-		m.gidToID, m.idToGID = make(map[task.GID]int32), make(map[int32]task.GID)
+func (m *IDMap) allocLocked(tid task.TaskID) int32 {
+	if m.taskToID == nil {
+		m.taskToID, m.idToTask = make(map[task.TaskID]int32), make(map[int32]task.TaskID)
 	}
 	if m.next <= 0 {
 		m.next = 1
 	}
-	if id, ok := m.gidToID[gid]; ok {
+	if id, ok := m.taskToID[tid]; ok {
 		return id
 	}
 	for {
@@ -188,8 +185,8 @@ func (m *IDMap) allocLocked(gid task.GID) int32 {
 		} else {
 			m.next++
 		}
-		if _, used := m.idToGID[cand]; !used {
-			m.gidToID[gid], m.idToGID[cand] = cand, gid
+		if _, used := m.idToTask[cand]; !used {
+			m.taskToID[tid], m.idToTask[cand] = cand, tid
 			return cand
 		}
 	}
