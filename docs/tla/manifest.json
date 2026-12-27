@@ -1031,7 +1031,7 @@
         "core/internal/scheduler/callbacks.go",
         "core/internal/scheduler/actions.go",
         "core/internal/scheduler/actions_files.go",
-        "core/internal/scheduler/actions_v1.go",
+        "core/internal/scheduler/actions_torrent.go",
         "core/internal/scheduler/delete_files.go",
         "core/internal/scheduler/messages.go",
         "core/internal/scheduler/recheck.go",
