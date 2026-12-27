@@ -18,21 +18,21 @@ import (
 )
 
 type moveCall struct {
-	gid task.GID
+	id  task.TaskID
 	req engine.MoveLocationRequest
 }
 
 type renamePathCall struct {
-	gid task.GID
+	id  task.TaskID
 	req engine.RenamePathRequest
 }
 
 type fakeSetBackend struct {
 	mu          sync.Mutex
 	tasks       []*task.Task
-	optLayers   map[task.GID][]option.TaskOptionLayer
-	prioCalls   map[task.GID]map[int]int
-	tagCalls    map[task.GID][]task.TagName
+	optPatches  map[task.TaskID][]option.TaskOptionsPatch
+	prioCalls   map[task.TaskID]map[int]int
+	tagCalls    map[task.TaskID][]task.TagName
 	tagSetCount int
 	posCalls    []posCall
 	moveCalls   []moveCall
@@ -51,23 +51,40 @@ func (f *fakeSetBackend) Search(_ context.Context, _ engine.TaskFilter) (engine.
 	return engine.SearchResult{Items: slices.Clone(f.tasks), Total: len(f.tasks)}, nil
 }
 
-func (f *fakeSetBackend) GetEffectiveGlobalOptions(context.Context) (engine.GlobalOptionsSnapshot, error) {
-	return engine.GlobalOptionsSnapshot{}, nil
+func (f *fakeSetBackend) Get(_ context.Context, id task.TaskID) (*task.Task, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, t := range f.tasks {
+		if t != nil && t.ID == id {
+			return t, nil
+		}
+	}
+	return nil, engine.ErrNotFound
 }
 
-func (f *fakeSetBackend) ChangeGlobalOption(context.Context, option.GlobalOptionLayer) error {
-	return nil
-}
-
-func (f *fakeSetBackend) GetTaskOption(context.Context, task.GID) (option.EffectiveTaskOptions, error) {
-	return option.EffectiveTaskOptions{}, nil
-}
-
-func (f *fakeSetBackend) Trackers(context.Context, task.GID) ([]engine.TrackerInfo, error) {
+func (f *fakeSetBackend) FindByInfoHash(context.Context, task.InfoHash) ([]*task.Task, error) {
 	return nil, nil
 }
 
-func (f *fakeSetBackend) Peers(context.Context, task.GID) ([]engine.PeerInfo, error) { return nil, nil }
+func (f *fakeSetBackend) GlobalOptions(context.Context) (engine.GlobalRuntimeSnapshot, error) {
+	return engine.GlobalRuntimeSnapshot{}, nil
+}
+
+func (f *fakeSetBackend) GlobalStat(context.Context) (engine.GlobalStat, error) {
+	return engine.GlobalStat{}, nil
+}
+
+func (f *fakeSetBackend) EffectiveOptions(context.Context, task.TaskID) (option.EffectiveTaskOptions, error) {
+	return option.EffectiveTaskOptions{}, nil
+}
+
+func (f *fakeSetBackend) Trackers(context.Context, task.TaskID) ([]engine.TrackerInfo, error) {
+	return nil, nil
+}
+
+func (f *fakeSetBackend) Peers(context.Context, task.TaskID) ([]engine.PeerInfo, error) {
+	return nil, nil
+}
 
 func (f *fakeSetBackend) AddTorrent(context.Context, engine.AddTorrentRequest) (*task.Task, error) {
 	return nil, nil
@@ -77,70 +94,70 @@ func (f *fakeSetBackend) AddURI(context.Context, engine.AddURIRequest) (*task.Ta
 	return nil, nil
 }
 
-func (f *fakeSetBackend) SetFilePriorities(_ context.Context, gid task.GID, priorities map[int]int) error {
+func (f *fakeSetBackend) SetFilePriorities(_ context.Context, id task.TaskID, priorities map[int]int) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.prioCalls == nil {
-		f.prioCalls = make(map[task.GID]map[int]int)
+		f.prioCalls = make(map[task.TaskID]map[int]int)
 	}
-	f.prioCalls[gid] = priorities
+	f.prioCalls[id] = priorities
 	return nil
 }
 
-func (f *fakeSetBackend) Pause(context.Context, task.GID) error      { return nil }
-func (f *fakeSetBackend) Unpause(context.Context, task.GID) error    { return nil }
-func (f *fakeSetBackend) Recheck(context.Context, task.GID) error    { return nil }
-func (f *fakeSetBackend) Reannounce(context.Context, task.GID) error { return nil }
+func (f *fakeSetBackend) Pause(context.Context, task.TaskID, engine.PauseOptions) error { return nil }
+func (f *fakeSetBackend) Resume(context.Context, task.TaskID) error                     { return nil }
+func (f *fakeSetBackend) Recheck(context.Context, task.TaskID) error                    { return nil }
+func (f *fakeSetBackend) Reannounce(context.Context, task.TaskID) error                 { return nil }
 
-func (f *fakeSetBackend) RemoveWithOptions(context.Context, task.GID, engine.RemoveOptions) (engine.RemoveResult, error) {
+func (f *fakeSetBackend) Remove(context.Context, task.TaskID, engine.RemoveOptions) (engine.RemoveResult, error) {
 	return engine.RemoveResult{}, nil
 }
 
-func (f *fakeSetBackend) ChangePosition(_ context.Context, gid task.GID, pos int, how engine.PositionHow) (int, error) {
+func (f *fakeSetBackend) MovePosition(_ context.Context, id task.TaskID, pos int, origin engine.QueueMoveOrigin) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.posCalls = append(f.posCalls, posCall{gid: gid, pos: pos, how: how})
+	f.posCalls = append(f.posCalls, posCall{id: id, pos: pos, origin: origin})
 	return pos, f.posErr
 }
 
-func (f *fakeSetBackend) ChangeTaskOption(_ context.Context, gid task.GID, layer option.TaskOptionLayer) error {
+func (f *fakeSetBackend) PatchOptions(_ context.Context, id task.TaskID, patch option.TaskOptionsPatch) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.optErr != nil {
 		return f.optErr
 	}
-	if f.optLayers == nil {
-		f.optLayers = make(map[task.GID][]option.TaskOptionLayer)
+	if f.optPatches == nil {
+		f.optPatches = make(map[task.TaskID][]option.TaskOptionsPatch)
 	}
-	f.optLayers[gid] = append(f.optLayers[gid], layer.Clone())
+	f.optPatches[id] = append(f.optPatches[id], patch.Clone())
 	return nil
 }
 
-func (f *fakeSetBackend) SetTags(_ context.Context, gid task.GID, tags []task.TagName) (*task.Task, error) {
+func (f *fakeSetBackend) SetTags(_ context.Context, id task.TaskID, tags []task.TagName) (*task.Task, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.tagSetCount++
 	if f.tagCalls == nil {
-		f.tagCalls = make(map[task.GID][]task.TagName)
+		f.tagCalls = make(map[task.TaskID][]task.TagName)
 	}
-	f.tagCalls[gid] = slices.Clone(tags)
+	f.tagCalls[id] = slices.Clone(tags)
 	return nil, nil
 }
 
-func (f *fakeSetBackend) MoveLocation(_ context.Context, gid task.GID, req engine.MoveLocationRequest) (*task.Task, error) {
+func (f *fakeSetBackend) MoveLocation(_ context.Context, id task.TaskID, req engine.MoveLocationRequest) (*task.Task, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.moveCalls = append(f.moveCalls, moveCall{gid: gid, req: req})
+	f.moveCalls = append(f.moveCalls, moveCall{id: id, req: req})
 	if f.moveErr != nil {
 		return nil, f.moveErr
 	}
 	return nil, nil
 }
 
-func (f *fakeSetBackend) RenamePath(_ context.Context, gid task.GID, req engine.RenamePathRequest) (*task.Task, error) {
+func (f *fakeSetBackend) RenamePath(_ context.Context, id task.TaskID, req engine.RenamePathRequest) (*task.Task, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.renameCalls = append(f.renameCalls, renamePathCall{gid: gid, req: req})
+	f.renameCalls = append(f.renameCalls, renamePathCall{id: id, req: req})
 	if f.renameErr != nil {
 		return nil, f.renameErr
 	}
@@ -156,9 +173,9 @@ func makeThreeFileTask(t *testing.T, id int64) *task.Task {
 	tk := mustBTTask(t, id, fmt.Sprintf("%040x", id), task.StatePaused)
 	tk.TargetDir = dir
 	tk.Files = []task.TaskFile{
-		{Index: 1, RelPath: mustDest(t, "Show/ep01.mkv"), Length: 500, Selected: true},
-		{Index: 2, RelPath: mustDest(t, "Show/sample.mkv"), Length: 100, Selected: true},
-		{Index: 3, RelPath: mustDest(t, "Show/ep01.srt"), Length: 50, Selected: false},
+		{Index: 0, RelPath: mustDest(t, "Show/ep01.mkv"), Length: 500, Selected: true},
+		{Index: 1, RelPath: mustDest(t, "Show/sample.mkv"), Length: 100, Selected: true},
+		{Index: 2, RelPath: mustDest(t, "Show/ep01.srt"), Length: 50, Selected: false},
 	}
 	return tk
 }
@@ -189,34 +206,36 @@ func TestTorrentSet_OptionsLimitsLabelsFilesPrioritiesAndQueue(t *testing.T) {
 	if code != http.StatusOK || out["result"] != "success" {
 		t.Fatalf("torrent-set = (%d, %v)", code, out)
 	}
-	layer := fb.optLayers[tk.GID][0]
-	if dl, _ := layer.MaxDownloadLimit.Get(); dl.BytesPerSec() != 1_200_000 {
-		t.Errorf("MaxDownloadLimit = %d, want 1200000", dl.BytesPerSec())
+	patch := fb.optPatches[tk.ID][0]
+	if dl, ok := patch.MaxDownloadLimit.Get(); !ok || dl.BytesPerSec() != 1_200_000 {
+		t.Errorf("MaxDownloadLimit = (%v, %v), want 1200000", dl, ok)
 	}
-	if ul, _ := layer.MaxUploadLimit.Get(); ul.BytesPerSec() != 300_000 {
-		t.Errorf("MaxUploadLimit = %d, want 300000", ul.BytesPerSec())
+	if ul, ok := patch.MaxUploadLimit.Get(); !ok || ul.BytesPerSec() != 300_000 {
+		t.Errorf("MaxUploadLimit = (%v, %v), want 300000", ul, ok)
 	}
-	if sr, _ := layer.SeedRatio.Get(); sr != 2.25 {
-		t.Errorf("SeedRatio = %v, want 2.25", sr)
+	if sr, ok := patch.SeedRatio.Get(); !ok || sr != 2.25 {
+		t.Errorf("SeedRatio = (%v, %v), want 2.25", sr, ok)
 	}
-	if st, _ := layer.SeedTime.Get(); st.Std() != 60*time.Minute {
-		t.Errorf("SeedTime = %v, want 60m", st.Std())
+	if st, ok := patch.SeedTime.Get(); !ok {
+		t.Errorf("SeedTime not set")
+	} else if dur, ok := st.Duration(); !ok || dur.Std() != 60*time.Minute {
+		t.Errorf("SeedTime = (%v, %v), want 60m", dur, ok)
 	}
-	if seq, ok := layer.SequentialDownload.Get(); !ok || !seq {
+	if seq, ok := patch.SequentialDownload.Get(); !ok || !seq {
 		t.Errorf("SequentialDownload = (%v, %v)", seq, ok)
 	}
-	if sel, ok := layer.SelectFile.Get(); !ok || sel.String() != "1,3" {
-		t.Errorf("merged SelectFile = (%v, %v), want 1,3", sel, ok)
+	if sel, ok := patch.SelectFile.Get(); !ok || sel.String() != "0,2" {
+		t.Errorf("merged SelectFile = (%v, %v), want 0,2", sel, ok)
 	}
-	prios := fb.prioCalls[tk.GID]
-	if prios[1] != task.FilePriorityHigh || prios[3] != task.FilePriorityLow || len(prios) != 2 {
+	prios := fb.prioCalls[tk.ID]
+	if prios[0] != task.FilePriorityHigh || prios[2] != task.FilePriorityLow || len(prios) != 2 {
 		t.Errorf("SetFilePriorities = %v", prios)
 	}
-	if len(fb.tagCalls[tk.GID]) != 2 || fb.tagCalls[tk.GID][0].String() != "sonarr" || fb.tagCalls[tk.GID][1].String() != "tv-hd" {
-		t.Errorf("SetTags = %v", fb.tagCalls[tk.GID])
+	if len(fb.tagCalls[tk.ID]) != 2 || fb.tagCalls[tk.ID][0].String() != "sonarr" || fb.tagCalls[tk.ID][1].String() != "tv-hd" {
+		t.Errorf("SetTags = %v", fb.tagCalls[tk.ID])
 	}
-	if len(fb.posCalls) != 1 || fb.posCalls[0].pos != 0 || fb.posCalls[0].how != engine.PositionSet {
-		t.Errorf("ChangePosition = %+v", fb.posCalls)
+	if len(fb.posCalls) != 1 || fb.posCalls[0].pos != 0 || fb.posCalls[0].origin != engine.QueueStart {
+		t.Errorf("MovePosition = %+v", fb.posCalls)
 	}
 }
 
@@ -238,21 +257,21 @@ func TestTorrentSet_ResetFlagsAndEmptySelectors(t *testing.T) {
 	if out["result"] != "success" {
 		t.Fatalf("reset torrent-set = %v", out)
 	}
-	layer := fb.optLayers[tk.GID][0]
-	if dl, ok := layer.MaxDownloadLimit.Get(); !ok || !dl.IsUnlimited() {
+	patch := fb.optPatches[tk.ID][0]
+	if dl, ok := patch.MaxDownloadLimit.Get(); !ok || !dl.IsUnlimited() {
 		t.Errorf("reset dl limit = (%v, %v)", dl, ok)
 	}
-	if ul, ok := layer.MaxUploadLimit.Get(); !ok || !ul.IsUnlimited() {
+	if ul, ok := patch.MaxUploadLimit.Get(); !ok || !ul.IsUnlimited() {
 		t.Errorf("reset ul limit = (%v, %v)", ul, ok)
 	}
-	if sel, ok := layer.SelectFile.Get(); !ok || sel.String() != "1-3" {
-		t.Errorf("files-wanted:[] SelectFile = (%v, %v), want 1-3", sel, ok)
+	if sel, ok := patch.SelectFile.Get(); !ok || sel.String() != "0-2" {
+		t.Errorf("files-wanted:[] SelectFile = (%v, %v), want 0-2", sel, ok)
 	}
-	if len(fb.prioCalls[tk.GID]) != 3 || fb.prioCalls[tk.GID][2] != task.FilePriorityHigh {
-		t.Errorf("priority-high:[] = %v", fb.prioCalls[tk.GID])
+	if len(fb.prioCalls[tk.ID]) != 3 || fb.prioCalls[tk.ID][1] != task.FilePriorityHigh {
+		t.Errorf("priority-high:[] = %v", fb.prioCalls[tk.ID])
 	}
-	if len(fb.tagCalls[tk.GID]) != 0 || fb.tagSetCount != 1 {
-		t.Errorf("empty labels did not clear tags: %v count=%d", fb.tagCalls[tk.GID], fb.tagSetCount)
+	if len(fb.tagCalls[tk.ID]) != 0 || fb.tagSetCount != 1 {
+		t.Errorf("empty labels did not clear tags: %v count=%d", fb.tagCalls[tk.ID], fb.tagSetCount)
 	}
 
 	// Omitted labels does not call SetTags; queuePosition skips ErrIllegalState.
@@ -273,32 +292,44 @@ func TestTorrentSet_SeedTimeContract77AndValidation(t *testing.T) {
 		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
 
-	// seedRatioMode=0 (global), seedIdleMode=0/2 (global/unlimited), and unflagged seedIdleLimit=0 must NEVER write SeedTime=Some(0).
-	for _, body := range []string{
-		`{"method":"torrent-set","arguments":{"ids":[1],"seedRatioMode":0,"seedRatioLimit":2.0,"seedIdleMode":0,"seedIdleLimit":0}}`,
-		`{"method":"torrent-set","arguments":{"ids":[1],"seedIdleMode":2,"seedIdleLimit":0}}`,
-		`{"method":"torrent-set","arguments":{"ids":[1],"seedIdleLimit":0}}`,
-	} {
-		_, out := mustCallSessionRPC(t, h, body)
-		if out["result"] != "success" {
-			t.Fatalf("%s => %v", body, out)
-		}
-	}
-	if len(fb.optLayers[tk.GID]) != 0 {
-		t.Fatalf("global/unlimited/unflagged-0 seed settings unexpectedly wrote layer: %+v", fb.optLayers[tk.GID])
+	// Unflagged seedIdleLimit=0 must NEVER write SeedTime (preserves #77).
+	_, out := mustCallSessionRPC(t, h, `{"method":"torrent-set","arguments":{"ids":[1],"seedIdleLimit":0}}`)
+	if out["result"] != "success" || len(fb.optPatches[tk.ID]) != 0 {
+		t.Fatalf("unflagged seedIdleLimit=0 = (%v, patches=%+v)", out, fb.optPatches[tk.ID])
 	}
 
-	// seedRatioMode=2 writes Some(0.0); explicit seedIdleMode=1 + seedIdleLimit=0 DOES write SeedTime=Some(0s).
-	_, out := mustCallSessionRPC(t, h, `{"method":"torrent-set","arguments":{"ids":[1],"seedRatioMode":2,"seedIdleMode":1,"seedIdleLimit":0}}`)
-	if out["result"] != "success" || len(fb.optLayers[tk.GID]) != 1 {
-		t.Fatalf("explicit unlimited ratio + 0m seed-time = (%v, layers=%d)", out, len(fb.optLayers[tk.GID]))
+	// mode 0 sends ClearPatch to restore global inheritance.
+	_, out = mustCallSessionRPC(t, h, `{"method":"torrent-set","arguments":{"ids":[1],"seedRatioMode":0,"seedRatioLimit":2.0,"seedIdleMode":0,"seedIdleLimit":0}}`)
+	if out["result"] != "success" || len(fb.optPatches[tk.ID]) != 1 {
+		t.Fatalf("mode 0 clear patch = (%v, patches=%d)", out, len(fb.optPatches[tk.ID]))
 	}
-	l := fb.optLayers[tk.GID][0]
-	if r, ok := l.SeedRatio.Get(); !ok || r != 0 {
+	p0 := fb.optPatches[tk.ID][0]
+	if !p0.SeedRatio.IsClear() || !p0.SeedTime.IsClear() {
+		t.Errorf("mode 0 expected ClearPatch for SeedRatio and SeedTime, got %+v", p0)
+	}
+
+	// seedIdleMode=2 sets explicit SeedTimeUnlimited().
+	_, out = mustCallSessionRPC(t, h, `{"method":"torrent-set","arguments":{"ids":[1],"seedIdleMode":2,"seedIdleLimit":0}}`)
+	if out["result"] != "success" || len(fb.optPatches[tk.ID]) != 2 {
+		t.Fatalf("seedIdleMode=2 = (%v, patches=%d)", out, len(fb.optPatches[tk.ID]))
+	}
+	if st, ok := fb.optPatches[tk.ID][1].SeedTime.Get(); !ok || !st.IsUnlimited() {
+		t.Errorf("seedIdleMode=2 => (%v, %v), want Unlimited", st, ok)
+	}
+
+	// seedRatioMode=2 writes 0.0; explicit seedIdleMode=1 + seedIdleLimit=0 DOES write SeedTimeDuration(0).
+	_, out = mustCallSessionRPC(t, h, `{"method":"torrent-set","arguments":{"ids":[1],"seedRatioMode":2,"seedIdleMode":1,"seedIdleLimit":0}}`)
+	if out["result"] != "success" || len(fb.optPatches[tk.ID]) != 3 {
+		t.Fatalf("explicit unlimited ratio + 0m seed-time = (%v, patches=%d)", out, len(fb.optPatches[tk.ID]))
+	}
+	p2 := fb.optPatches[tk.ID][2]
+	if r, ok := p2.SeedRatio.Get(); !ok || r != 0 {
 		t.Errorf("seedRatioMode=2 => (%v, %v), want (0, true)", r, ok)
 	}
-	if st, ok := l.SeedTime.Get(); !ok || !st.IsZero() {
-		t.Errorf("seedIdleMode=1,limit=0 => (%v, %v), want (0s, true)", st, ok)
+	if st, ok := p2.SeedTime.Get(); !ok {
+		t.Errorf("seedIdleMode=1,limit=0 not set")
+	} else if dur, ok := st.Duration(); !ok || !dur.IsZero() {
+		t.Errorf("seedIdleMode=1,limit=0 => (%v, %v), want (0s, true)", dur, ok)
 	}
 
 	// Invalid payloads fail closed without mutating backend.
@@ -319,8 +350,8 @@ func TestTorrentSet_SeedTimeContract77AndValidation(t *testing.T) {
 			t.Errorf("invalid torrent-set %s unexpectedly succeeded", bad)
 		}
 	}
-	if len(fb.optLayers[tk.GID]) != 1 {
-		t.Fatalf("invalid calls mutated backend: %d layers", len(fb.optLayers[tk.GID]))
+	if len(fb.optPatches[tk.ID]) != 3 {
+		t.Fatalf("invalid calls mutated backend: %d patches", len(fb.optPatches[tk.ID]))
 	}
 }
 
@@ -399,7 +430,7 @@ func TestTorrentRenamePath_RootNestedFolderAndValidation(t *testing.T) {
 			t.Fatalf("rename response = %v", args)
 		}
 		wantReq := engine.RenamePathRequest{OldPath: tc.path, NewPath: tc.wantNew, AutoResume: true}
-		if len(fb.renameCalls) != 1 || fb.renameCalls[0].gid != t1.GID || fb.renameCalls[0].req != wantReq {
+		if len(fb.renameCalls) != 1 || fb.renameCalls[0].id != t1.ID || fb.renameCalls[0].req != wantReq {
 			t.Fatalf("renameCalls = %+v, want %+v", fb.renameCalls, wantReq)
 		}
 	}

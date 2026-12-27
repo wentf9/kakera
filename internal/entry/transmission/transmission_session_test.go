@@ -17,20 +17,52 @@ import (
 	"github.com/wentf9/kakera/core/conc"
 	"github.com/wentf9/kakera/core/domain/algebraic"
 	"github.com/wentf9/kakera/core/domain/option"
+	"github.com/wentf9/kakera/core/domain/pathalg"
+	"github.com/wentf9/kakera/core/domain/secret"
 	"github.com/wentf9/kakera/core/domain/task"
 	"github.com/wentf9/kakera/core/engine"
 	"github.com/wentf9/kakera/internal/entry/compat"
 	"go.uber.org/goleak"
 )
 
+type recordedConfigPatch struct {
+	patch        compat.GlobalConfigPatch
+	temporary    bool
+	callerAuthed bool
+}
+
+type fakeConfigBridge struct {
+	mu       sync.Mutex
+	snap     compat.GlobalConfigSnapshot
+	applyErr error
+	calls    []recordedConfigPatch
+}
+
+func (b *fakeConfigBridge) Snapshot(context.Context) (compat.GlobalConfigSnapshot, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.snap.Clone(), nil
+}
+
+func (b *fakeConfigBridge) ApplyPatch(_ context.Context, patch compat.GlobalConfigPatch, temporary, callerAuthenticated bool) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.calls = append(b.calls, recordedConfigPatch{
+		patch:        patch.Clone(),
+		temporary:    temporary,
+		callerAuthed: callerAuthenticated,
+	})
+	return b.applyErr
+}
+
 type fakeSessionBackend struct {
-	mu            sync.Mutex
-	tasks         []*task.Task
-	searchErr     error
-	optsSnap      engine.GlobalOptionsSnapshot
-	getOptsErr    error
-	changeOptsErr error
-	changedLayers []option.GlobalOptionLayer
+	mu         sync.Mutex
+	tasks      []*task.Task
+	searchErr  error
+	optsSnap   engine.GlobalRuntimeSnapshot
+	globalStat engine.GlobalStat
+	getOptsErr error
+	getStatErr error
 }
 
 func (f *fakeSessionBackend) IsValid() bool { return true }
@@ -60,34 +92,58 @@ func (f *fakeSessionBackend) Search(_ context.Context, filter engine.TaskFilter)
 	return engine.SearchResult{Items: items, Total: len(items)}, nil
 }
 
-func (f *fakeSessionBackend) GetEffectiveGlobalOptions(_ context.Context) (engine.GlobalOptionsSnapshot, error) {
+func (f *fakeSessionBackend) Get(_ context.Context, id task.TaskID) (*task.Task, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, t := range f.tasks {
+		if t != nil && t.ID == id {
+			return t, nil
+		}
+	}
+	return nil, engine.ErrNotFound
+}
+
+func (f *fakeSessionBackend) FindByInfoHash(_ context.Context, ih task.InfoHash) ([]*task.Task, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []*task.Task
+	for _, t := range f.tasks {
+		if t != nil {
+			if tih, ok := t.InfoHash.Get(); ok && tih == ih {
+				out = append(out, t)
+			}
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeSessionBackend) GlobalOptions(_ context.Context) (engine.GlobalRuntimeSnapshot, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.getOptsErr != nil {
-		return engine.GlobalOptionsSnapshot{}, f.getOptsErr
+		return engine.GlobalRuntimeSnapshot{}, f.getOptsErr
 	}
 	return f.optsSnap.Clone(), nil
 }
 
-func (f *fakeSessionBackend) ChangeGlobalOption(_ context.Context, layer option.GlobalOptionLayer) error {
+func (f *fakeSessionBackend) GlobalStat(_ context.Context) (engine.GlobalStat, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.changeOptsErr != nil {
-		return f.changeOptsErr
+	if f.getStatErr != nil {
+		return engine.GlobalStat{}, f.getStatErr
 	}
-	f.changedLayers = append(f.changedLayers, layer.Clone())
-	return nil
+	return f.globalStat, nil
 }
 
-func (f *fakeSessionBackend) GetTaskOption(context.Context, task.GID) (option.EffectiveTaskOptions, error) {
+func (f *fakeSessionBackend) EffectiveOptions(context.Context, task.TaskID) (option.EffectiveTaskOptions, error) {
 	return option.EffectiveTaskOptions{}, nil
 }
 
-func (f *fakeSessionBackend) Trackers(context.Context, task.GID) ([]engine.TrackerInfo, error) {
+func (f *fakeSessionBackend) Trackers(context.Context, task.TaskID) ([]engine.TrackerInfo, error) {
 	return nil, nil
 }
 
-func (f *fakeSessionBackend) Peers(context.Context, task.GID) ([]engine.PeerInfo, error) {
+func (f *fakeSessionBackend) Peers(context.Context, task.TaskID) ([]engine.PeerInfo, error) {
 	return nil, nil
 }
 
@@ -99,48 +155,45 @@ func (f *fakeSessionBackend) AddURI(context.Context, engine.AddURIRequest) (*tas
 	return nil, nil
 }
 
-func (f *fakeSessionBackend) SetFilePriorities(context.Context, task.GID, map[int]int) error {
+func (f *fakeSessionBackend) SetFilePriorities(context.Context, task.TaskID, map[int]int) error {
 	return nil
 }
 
-func (f *fakeSessionBackend) Pause(context.Context, task.GID) error      { return nil }
-func (f *fakeSessionBackend) Unpause(context.Context, task.GID) error    { return nil }
-func (f *fakeSessionBackend) Recheck(context.Context, task.GID) error    { return nil }
-func (f *fakeSessionBackend) Reannounce(context.Context, task.GID) error { return nil }
+func (f *fakeSessionBackend) Pause(context.Context, task.TaskID, engine.PauseOptions) error {
+	return nil
+}
+func (f *fakeSessionBackend) Resume(context.Context, task.TaskID) error     { return nil }
+func (f *fakeSessionBackend) Recheck(context.Context, task.TaskID) error    { return nil }
+func (f *fakeSessionBackend) Reannounce(context.Context, task.TaskID) error { return nil }
 
-func (f *fakeSessionBackend) RemoveWithOptions(context.Context, task.GID, engine.RemoveOptions) (engine.RemoveResult, error) {
+func (f *fakeSessionBackend) Remove(context.Context, task.TaskID, engine.RemoveOptions) (engine.RemoveResult, error) {
 	return engine.RemoveResult{}, nil
 }
 
-func (f *fakeSessionBackend) ChangePosition(context.Context, task.GID, int, engine.PositionHow) (int, error) {
+func (f *fakeSessionBackend) MovePosition(context.Context, task.TaskID, int, engine.QueueMoveOrigin) (int, error) {
 	return 0, nil
 }
 
-func (f *fakeSessionBackend) ChangeTaskOption(context.Context, task.GID, option.TaskOptionLayer) error {
+func (f *fakeSessionBackend) PatchOptions(context.Context, task.TaskID, option.TaskOptionsPatch) error {
 	return nil
 }
 
-func (f *fakeSessionBackend) SetTags(context.Context, task.GID, []task.TagName) (*task.Task, error) {
+func (f *fakeSessionBackend) SetTags(context.Context, task.TaskID, []task.TagName) (*task.Task, error) {
 	return nil, nil
 }
 
-func (f *fakeSessionBackend) MoveLocation(context.Context, task.GID, engine.MoveLocationRequest) (*task.Task, error) {
+func (f *fakeSessionBackend) MoveLocation(context.Context, task.TaskID, engine.MoveLocationRequest) (*task.Task, error) {
 	return nil, nil
 }
 
-func (f *fakeSessionBackend) RenamePath(context.Context, task.GID, engine.RenamePathRequest) (*task.Task, error) {
+func (f *fakeSessionBackend) RenamePath(context.Context, task.TaskID, engine.RenamePathRequest) (*task.Task, error) {
 	return nil, nil
 }
 
 func mustBTTask(t *testing.T, id int64, infoHashHex string, state task.TaskStateKind) *task.Task {
 	t.Helper()
-	gid, err := task.GIDFromTaskID(task.TaskID(id))
-	if err != nil {
-		t.Fatalf("GIDFromTaskID(%d): %v", id, err)
-	}
 	tk := &task.Task{
 		ID:       task.TaskID(id),
-		GID:      gid,
 		Protocol: task.ProtocolBitTorrent,
 		State:    state,
 	}
@@ -154,10 +207,28 @@ func mustBTTask(t *testing.T, id int64, infoHashHex string, state task.TaskState
 	return tk
 }
 
-func mustCallSessionRPC(t *testing.T, h *Handler, payload string) (int, map[string]any) {
+func mustLocalDir(t *testing.T, raw string) pathalg.LocalDir {
 	t.Helper()
-	sid := doRPC(h, http.MethodPost, rpcPath, `{}`, "", "", "", "").Header().Get(SessionIDHeader)
-	rec := doRPC(h, http.MethodPost, rpcPath, payload, "", "", sid, "")
+	d, err := pathalg.ParseLocalDirFor(raw, pathalg.LocalPathFlavorPOSIX)
+	if err != nil {
+		t.Fatalf("ParseLocalDirFor(%q): %v", raw, err)
+	}
+	return d
+}
+
+func mustSeedTimeDur(t *testing.T, d time.Duration) option.SeedTime {
+	t.Helper()
+	st, err := option.SeedTimeDuration(algebraic.FromStdDuration(d))
+	if err != nil {
+		t.Fatalf("SeedTimeDuration(%v): %v", d, err)
+	}
+	return st
+}
+
+func mustCallSessionRPCWithAuth(t *testing.T, h *Handler, payload, user, pass string) (int, map[string]any) {
+	t.Helper()
+	sid := doRPC(h, http.MethodPost, rpcPath, `{}`, user, pass, "", "").Header().Get(SessionIDHeader)
+	rec := doRPC(h, http.MethodPost, rpcPath, payload, user, pass, sid, "")
 	var out map[string]any
 	if err := jsonv2.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatalf("unmarshal response %q: %v", rec.Body.String(), err)
@@ -165,15 +236,20 @@ func mustCallSessionRPC(t *testing.T, h *Handler, payload string) (int, map[stri
 	return rec.Code, out
 }
 
+func mustCallSessionRPC(t *testing.T, h *Handler, payload string) (int, map[string]any) {
+	t.Helper()
+	return mustCallSessionRPCWithAuth(t, h, payload, "", "")
+}
+
 func TestIDMap_BatchSortingPruningAndFailClosed(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
-	var zeroGID task.GID
+	var zeroID task.TaskID
 	var nilMap *IDMap
-	if nilMap.Assign(zeroGID) != 0 {
+	if nilMap.Assign(zeroID) != 0 {
 		t.Fatalf("nil Assign != 0")
 	}
-	if id, ok := nilMap.ID(zeroGID); ok || id != 0 {
+	if id, ok := nilMap.ID(zeroID); ok || id != 0 {
 		t.Fatalf("nil ID = (%d, %v)", id, ok)
 	}
 	if got := nilMap.Sync(nil); len(got) != 0 {
@@ -184,8 +260,8 @@ func TestIDMap_BatchSortingPruningAndFailClosed(t *testing.T) {
 	}
 
 	m := NewIDMap()
-	if m.Assign(zeroGID) != 0 {
-		t.Fatalf("Assign(invalid GID) != 0")
+	if m.Assign(zeroID) != 0 {
+		t.Fatalf("Assign(invalid TaskID) != 0")
 	}
 	// Use 64-bit Snowflake-scale IDs > 2^53 to verify compact int32 mapping.
 	t3 := mustBTTask(t, (1<<55)+30, strings.Repeat("c", 40), task.StateActive)
@@ -196,31 +272,31 @@ func TestIDMap_BatchSortingPruningAndFailClosed(t *testing.T) {
 	tRemoved := mustBTTask(t, (1<<55)+1, strings.Repeat("d", 40), task.StateRemoved)
 
 	ids := m.Sync([]*task.Task{nil, t3, tHTTP, t1, tRemoved, t2})
-	if ids[t1.GID] != 1 || ids[t2.GID] != 2 || ids[t3.GID] != 3 || len(ids) != 3 {
+	if ids[t1.ID] != 1 || ids[t2.ID] != 2 || ids[t3.ID] != 3 || len(ids) != 3 {
 		t.Fatalf("Sync sorted allocation = %v, want t1=1 t2=2 t3=3", ids)
 	}
-	if _, ok := m.ID(tHTTP.GID); ok {
+	if _, ok := m.ID(tHTTP.ID); ok {
 		t.Fatalf("HTTP task must not be allocated")
 	}
-	if _, ok := m.ID(tRemoved.GID); ok {
+	if _, ok := m.ID(tRemoved.ID); ok {
 		t.Fatalf("removed task must not be allocated")
 	}
 
 	// Prune t2 and add t4 -> t2 removed, t1/t3 stable, t4 gets 4 (no ABA reuse of 2).
 	t4 := mustBTTask(t, (1<<55)+40, strings.Repeat("e", 40), task.StateSeeding)
 	ids2 := m.Sync([]*task.Task{t4, t3, t1})
-	if ids2[t1.GID] != 1 || ids2[t3.GID] != 3 || ids2[t4.GID] != 4 {
+	if ids2[t1.ID] != 1 || ids2[t3.ID] != 3 || ids2[t4.ID] != 4 {
 		t.Fatalf("Sync after prune = %v, want t1=1 t3=3 t4=4", ids2)
 	}
-	if _, ok := m.ID(t2.GID); ok {
-		t.Fatalf("pruned GID still present in IDMap")
+	if _, ok := m.ID(t2.ID); ok {
+		t.Fatalf("pruned TaskID still present in IDMap")
 	}
 	// Pruned ID 2 must not match anything.
 	got, err := m.ResolveIDs([]*task.Task{t1, t3, t4}, jsontext.Value("2"))
 	if err != nil || len(got) != 0 {
 		t.Fatalf("ResolveIDs(pruned id 2) = (%d, %v), want (0, nil)", len(got), err)
 	}
-	if id := m.Assign(t4.GID); id != 4 {
+	if id := m.Assign(t4.ID); id != 4 {
 		t.Fatalf("Assign(existing) = %d, want 4", id)
 	}
 }
@@ -231,7 +307,7 @@ func TestIDMap_ResolveIDsSelectorsAndErrors(t *testing.T) {
 	m := NewIDMap()
 	h1 := "0123456789abcdef0123456789abcdef01234567"
 	t1 := mustBTTask(t, 100, h1, task.StateActive)
-	t2 := mustBTTask(t, 200, "", task.StatePaused) // falls back to GID hash
+	t2 := mustBTTask(t, 200, "", task.StatePaused) // falls back to TaskID hex hash
 	tRem := mustBTTask(t, 300, strings.Repeat("f", 40), task.StateRemoved)
 	all := []*task.Task{t1, t2, tRem}
 
@@ -243,9 +319,9 @@ func TestIDMap_ResolveIDsSelectorsAndErrors(t *testing.T) {
 		}
 	}
 
-	// Single int32, unknown int32, single case-insensitive hashString, GID fallback, empty array.
+	// Single int32, unknown int32, single case-insensitive hashString, TaskID fallback, empty array.
 	got, err := m.ResolveIDs(all, jsontext.Value("1"))
-	if err != nil || len(got) != 1 || got[0].GID != t1.GID {
+	if err != nil || len(got) != 1 || got[0].ID != t1.ID {
 		t.Fatalf("ResolveIDs(1) = (%v, %v)", got, err)
 	}
 	got, err = m.ResolveIDs(all, jsontext.Value("999"))
@@ -253,12 +329,12 @@ func TestIDMap_ResolveIDsSelectorsAndErrors(t *testing.T) {
 		t.Fatalf("ResolveIDs(999) = (%v, %v), want empty", got, err)
 	}
 	got, err = m.ResolveIDs(all, jsontext.Value(`"`+strings.ToUpper(h1)+`"`))
-	if err != nil || len(got) != 1 || got[0].GID != t1.GID {
+	if err != nil || len(got) != 1 || got[0].ID != t1.ID {
 		t.Fatalf("ResolveIDs(upper hash) = (%v, %v)", got, err)
 	}
-	got, err = m.ResolveIDs(all, jsontext.Value(`"`+strings.ToUpper(t2.GID.String())+`"`))
-	if err != nil || len(got) != 1 || got[0].GID != t2.GID {
-		t.Fatalf("ResolveIDs(GID fallback) = (%v, %v)", got, err)
+	got, err = m.ResolveIDs(all, jsontext.Value(`"`+strings.ToUpper(t2.ID.String())+`"`))
+	if err != nil || len(got) != 1 || got[0].ID != t2.ID {
+		t.Fatalf("ResolveIDs(TaskID fallback) = (%v, %v)", got, err)
 	}
 	got, err = m.ResolveIDs(all, jsontext.Value("[]"))
 	if err != nil || len(got) != 0 {
@@ -268,7 +344,7 @@ func TestIDMap_ResolveIDsSelectorsAndErrors(t *testing.T) {
 	// Mixed array with duplicates & unknown entries preserves order and deduplicates.
 	mixed := jsontext.Value(fmt.Sprintf(`[2, %q, 2, %q, 999, "deadbeef"]`, strings.ToUpper(h1), h1))
 	got, err = m.ResolveIDs(all, mixed)
-	if err != nil || len(got) != 2 || got[0].GID != t2.GID || got[1].GID != t1.GID {
+	if err != nil || len(got) != 2 || got[0].ID != t2.ID || got[1].ID != t1.ID {
 		t.Fatalf("ResolveIDs(mixed) = (%v, %v), want [t2, t1]", got, err)
 	}
 
@@ -298,8 +374,8 @@ func TestIDMap_ConcurrentRace(t *testing.T) {
 			if err := n.Go(func(_ context.Context) error {
 				for range 40 {
 					m.Sync(tasks[:2+(idx%2)])
-					m.Assign(tasks[idx%len(tasks)].GID)
-					_, _ = m.ID(tasks[0].GID)
+					m.Assign(tasks[idx%len(tasks)].ID)
+					_, _ = m.ID(tasks[0].ID)
 					if _, err := m.ResolveIDs(tasks, jsontext.Value(`[1, "`+strings.Repeat("2", 40)+`"]`)); err != nil {
 						return err
 					}
@@ -318,21 +394,23 @@ func TestIDMap_ConcurrentRace(t *testing.T) {
 func TestSessionGet_FullFieldsUnitsAndProjection(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
-	dlLimit, _ := option.NewByteRate(1_500_000) // 1500 kB/s
-	ulLimit, _ := option.NewByteRate(500)       // sub-1kB/s positive -> clamps to 1 kB/s
+	staticDL, _ := option.NewByteRate(9_000_000) // overridden by GlobalStat effective limit
+	staticUL, _ := option.NewByteRate(9_000_000)
 	fb := &fakeSessionBackend{
-		optsSnap: engine.GlobalOptionsSnapshot{
-			Global: option.EffectiveGlobalOptions{
-				MaxOverallDownloadLimit: dlLimit,
-				MaxOverallUploadLimit:   ulLimit,
+		optsSnap: engine.GlobalRuntimeSnapshot{
+			DefaultTargetDir: mustLocalDir(t, "/downloads"),
+			DefaultTempDir:   algebraic.Some(mustLocalDir(t, "/incomplete")),
+			Options: option.GlobalOptions{
+				MaxOverallDownloadLimit: staticDL,
+				MaxOverallUploadLimit:   staticUL,
 				MaxConcurrentDownloads:  8,
+				SeedRatio:               2.0,
+				SeedTime:                mustSeedTimeDur(t, 90*time.Minute),
 			},
-			Defaults: option.EffectiveTaskOptions{
-				Dir:       algebraic.Some("/downloads"),
-				TempDir:   algebraic.Some("/incomplete"),
-				SeedRatio: 2.0,
-				SeedTime:  algebraic.Some(algebraic.FromStdDuration(90 * time.Minute)),
-			},
+		},
+		globalStat: engine.GlobalStat{
+			EffectiveDownloadLimit: 1_500_000, // 1500 kB/s (schedule override)
+			EffectiveUploadLimit:   500,       // sub-1kB/s positive -> clamps to 1 kB/s
 		},
 	}
 	h, err := newHandlerWithBackend(Config{
@@ -388,8 +466,11 @@ func TestSessionGet_FullFieldsUnitsAndProjection(t *testing.T) {
 		t.Fatalf("projected session-get = %v", projArgs)
 	}
 
-	// Unlimited/unset options + explicit SeedTime=Some(0) + sub-minute SeedTime + backend error mapping.
-	fb.optsSnap = engine.GlobalOptionsSnapshot{}
+	// Unlimited/unset options + explicit SeedTime(0) + sub-minute SeedTime + backend error mapping.
+	fb.optsSnap = engine.GlobalRuntimeSnapshot{
+		Options: option.GlobalOptions{SeedTime: option.SeedTimeUnlimited()},
+	}
+	fb.globalStat = engine.GlobalStat{}
 	_, unlim := mustCallSessionRPC(t, h, `{"method":"session-get"}`)
 	uArgs := unlim["arguments"].(map[string]any)
 	if uArgs["speed-limit-down-enabled"] != false || uArgs["speed-limit-down"] != float64(0) ||
@@ -397,18 +478,24 @@ func TestSessionGet_FullFieldsUnitsAndProjection(t *testing.T) {
 		uArgs["idle-seeding-limit"] != float64(0) || uArgs["incomplete-dir-enabled"] != false {
 		t.Fatalf("unlimited session-get = %v", uArgs)
 	}
-	fb.optsSnap.Defaults.SeedTime = algebraic.Some(algebraic.ZeroDuration())
+	fb.optsSnap.Options.SeedTime = mustSeedTimeDur(t, 0)
 	_, zeroST := mustCallSessionRPC(t, h, `{"method":"session-get"}`)
 	zArgs := zeroST["arguments"].(map[string]any)
 	if zArgs["idle-seeding-limit-enabled"] != true || zArgs["idle-seeding-limit"] != float64(0) {
-		t.Fatalf("SeedTime=Some(0) session-get = (en:%v, min:%v), want (true, 0)", zArgs["idle-seeding-limit-enabled"], zArgs["idle-seeding-limit"])
+		t.Fatalf("SeedTime(0) session-get = (en:%v, min:%v), want (true, 0)", zArgs["idle-seeding-limit-enabled"], zArgs["idle-seeding-limit"])
 	}
-	fb.optsSnap.Defaults.SeedTime = algebraic.Some(algebraic.FromStdDuration(30 * time.Second))
+	fb.optsSnap.Options.SeedTime = mustSeedTimeDur(t, 30*time.Second)
 	_, subMin := mustCallSessionRPC(t, h, `{"method":"session-get"}`)
 	smArgs := subMin["arguments"].(map[string]any)
 	if smArgs["idle-seeding-limit-enabled"] != true || smArgs["idle-seeding-limit"] != float64(1) {
-		t.Fatalf("SeedTime=Some(30s) session-get = (en:%v, min:%v), want (true, 1)", smArgs["idle-seeding-limit-enabled"], smArgs["idle-seeding-limit"])
+		t.Fatalf("SeedTime(30s) session-get = (en:%v, min:%v), want (true, 1)", smArgs["idle-seeding-limit-enabled"], smArgs["idle-seeding-limit"])
 	}
+	fb.getStatErr = engine.ErrEngineClosed
+	_, errStat := mustCallSessionRPC(t, h, `{"method":"session-get"}`)
+	if !strings.HasPrefix(errStat["result"].(string), "engine closed:") {
+		t.Fatalf("session-get stat error result = %v", errStat["result"])
+	}
+	fb.getStatErr = nil
 	fb.getOptsErr = engine.ErrEngineClosed
 	_, errOut := mustCallSessionRPC(t, h, `{"method":"session-get"}`)
 	if !strings.HasPrefix(errOut["result"].(string), "engine closed:") {
@@ -416,17 +503,32 @@ func TestSessionGet_FullFieldsUnitsAndProjection(t *testing.T) {
 	}
 }
 
-func TestSessionSet_KBpsConversionAndValidation(t *testing.T) {
+func assertPatchJSON(t *testing.T, patch compat.GlobalConfigPatch, key, want string) {
+	t.Helper()
+	got, ok := patch.Get(key)
+	if !ok {
+		t.Errorf("patch missing key %q (have keys %v)", key, patch.Keys())
+		return
+	}
+	if string(got) != want {
+		t.Errorf("patch[%q] = %s, want %s", key, string(got), want)
+	}
+}
+
+func TestSessionSet_KBpsConversionAndCallerAuthPropagation(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
-	fb := &fakeSessionBackend{}
-	h, err := newHandlerWithBackend(Config{}, fb)
+	bridge := &fakeConfigBridge{}
+	h, err := newHandlerWithBackend(Config{
+		GlobalConfig: bridge,
+		Credentials:  compat.Credentials{Username: "arr", Password: secret.New("s3cr3t")},
+	}, &fakeSessionBackend{})
 	if err != nil {
 		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
 
-	// Set all global options with kB/s (1000 bytes/s) conversion.
-	_, out := mustCallSessionRPC(t, h, `{"method":"session-set","arguments":{
+	// Set all global options with kB/s (1000 bytes/s) conversion via authenticated caller.
+	_, out := mustCallSessionRPCWithAuth(t, h, `{"method":"session-set","arguments":{
 		"download-dir":"/media/dl",
 		"incomplete-dir":"/media/tmp",
 		"incomplete-dir-enabled":true,
@@ -439,49 +541,47 @@ func TestSessionSet_KBpsConversionAndValidation(t *testing.T) {
 		"idle-seeding-limit":45,
 		"idle-seeding-limit-enabled":true,
 		"download-queue-size":10
-	}}`)
+	}}`, "arr", "s3cr3t")
 	if out["result"] != "success" {
 		t.Fatalf("session-set result = %v", out)
 	}
-	if len(fb.changedLayers) != 1 {
-		t.Fatalf("changedLayers len = %d, want 1", len(fb.changedLayers))
+	if len(bridge.calls) != 1 || bridge.calls[0].temporary || !bridge.calls[0].callerAuthed {
+		t.Fatalf("bridge calls = %+v, want 1 persistent authenticated call", bridge.calls)
 	}
-	got := fb.changedLayers[0]
-	if d, _ := got.Dir.Get(); d != "/media/dl" {
-		t.Errorf("Dir = %q", d)
+	got := bridge.calls[0].patch
+	assertPatchJSON(t, got, "storage.dir", `"/media/dl"`)
+	assertPatchJSON(t, got, "storage.temp_dir", `"/media/tmp"`)
+	assertPatchJSON(t, got, "download.max_overall_download_limit", `"2500000"`)
+	assertPatchJSON(t, got, "download.max_overall_upload_limit", `"500000"`)
+	assertPatchJSON(t, got, "download.seed_ratio", `1.5`)
+	assertPatchJSON(t, got, "download.seed_time", `"45m0s"`)
+	assertPatchJSON(t, got, "download.max_concurrent_downloads", `10`)
+
+	// No-auth handler propagates callerAuthenticated=false.
+	noAuthBridge := &fakeConfigBridge{}
+	hNoAuth, err := newHandlerWithBackend(Config{GlobalConfig: noAuthBridge}, &fakeSessionBackend{})
+	if err != nil {
+		t.Fatalf("newHandlerWithBackend(noAuth): %v", err)
 	}
-	if td, _ := got.TempDir.Get(); td != "/media/tmp" {
-		t.Errorf("TempDir = %q", td)
-	}
-	if dl, _ := got.MaxOverallDownloadLimit.Get(); dl.BytesPerSec() != 2_500_000 {
-		t.Errorf("MaxOverallDownloadLimit = %d, want 2500000", dl.BytesPerSec())
-	}
-	if ul, _ := got.MaxOverallUploadLimit.Get(); ul.BytesPerSec() != 500_000 {
-		t.Errorf("MaxOverallUploadLimit = %d, want 500000", ul.BytesPerSec())
-	}
-	if sr, _ := got.SeedRatio.Get(); sr != 1.5 {
-		t.Errorf("SeedRatio = %v, want 1.5", sr)
-	}
-	if st, _ := got.SeedTime.Get(); st.Std() != 45*time.Minute {
-		t.Errorf("SeedTime = %v, want 45m", st.Std())
-	}
-	if q, _ := got.MaxConcurrentDownloads.Get(); q != 10 {
-		t.Errorf("MaxConcurrentDownloads = %d, want 10", q)
+	_, out = mustCallSessionRPC(t, hNoAuth, `{"method":"session-set","arguments":{"download-queue-size":4}}`)
+	if out["result"] != "success" || len(noAuthBridge.calls) != 1 || noAuthBridge.calls[0].callerAuthed {
+		t.Fatalf("no-auth session-set = (%v, calls=%+v), want callerAuthed=false", out, noAuthBridge.calls)
 	}
 }
 
-func TestSessionSet_DisableFlagsAndValidation(t *testing.T) {
+func TestSessionSet_DisableFlagsValidationAndNilBridge(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
-	fb := &fakeSessionBackend{}
-	h, err := newHandlerWithBackend(Config{}, fb)
+	bridge := &fakeConfigBridge{}
+	h, err := newHandlerWithBackend(Config{GlobalConfig: bridge}, &fakeSessionBackend{})
 	if err != nil {
 		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
 
-	// Disable flags override numeric values and map to unlimited/zero without error.
+	// Disable flags override numeric values: incomplete-dir-enabled:false clears temp_dir (""),
+	// idle-seeding-limit-enabled:false writes "unlimited".
 	_, out := mustCallSessionRPC(t, h, `{"method":"session-set","arguments":{
-		"incomplete-dir":"",
+		"incomplete-dir":"/ignored",
 		"incomplete-dir-enabled":false,
 		"speed-limit-down":999,
 		"speed-limit-down-enabled":false,
@@ -492,57 +592,66 @@ func TestSessionSet_DisableFlagsAndValidation(t *testing.T) {
 		"idle-seeding-limit":60,
 		"idle-seeding-limit-enabled":false
 	}}`)
-	if out["result"] != "success" || len(fb.changedLayers) != 1 {
-		t.Fatalf("disable session-set = (%v, layers=%d)", out, len(fb.changedLayers))
+	if out["result"] != "success" || len(bridge.calls) != 1 {
+		t.Fatalf("disable session-set = (%v, calls=%d)", out, len(bridge.calls))
 	}
-	dis := fb.changedLayers[0]
-	if dis.TempDir.IsSome() {
-		t.Errorf("disabled incomplete-dir must not set empty TempDir")
-	}
-	if dl, ok := dis.MaxOverallDownloadLimit.Get(); !ok || !dl.IsUnlimited() {
-		t.Errorf("disabled dl limit = (%v, %v)", dl, ok)
-	}
-	if ul, ok := dis.MaxOverallUploadLimit.Get(); !ok || !ul.IsUnlimited() {
-		t.Errorf("disabled ul limit = (%v, %v)", ul, ok)
-	}
-	if sr, ok := dis.SeedRatio.Get(); !ok || sr != 0 {
-		t.Errorf("disabled seedRatio = (%v, %v)", sr, ok)
-	}
-	if dis.SeedTime.IsSome() {
-		t.Errorf("disabled idle-seeding-limit must leave SeedTime None (never write Some(0)), got %v", dis.SeedTime)
-	}
+	dis := bridge.calls[0].patch
+	assertPatchJSON(t, dis, "storage.temp_dir", `""`)
+	assertPatchJSON(t, dis, "download.max_overall_download_limit", `"0"`)
+	assertPatchJSON(t, dis, "download.max_overall_upload_limit", `"0"`)
+	assertPatchJSON(t, dis, "download.seed_ratio", `0`)
+	assertPatchJSON(t, dis, "download.seed_time", `"unlimited"`)
 
-	// Explicit enabled=true with 0 minutes DOES write Some(0) (--seed-time=0).
+	// Guard #77: idle-seeding-limit:0 without enabled:true is a no-op; enabled:true writes "0s".
+	_, out = mustCallSessionRPC(t, h, `{"method":"session-set","arguments":{"idle-seeding-limit":0}}`)
+	if out["result"] != "success" || len(bridge.calls) != 1 {
+		t.Fatalf("unflagged 0m seed-time mutated bridge: (%v, calls=%d)", out, len(bridge.calls))
+	}
 	_, out = mustCallSessionRPC(t, h, `{"method":"session-set","arguments":{"idle-seeding-limit":0,"idle-seeding-limit-enabled":true}}`)
-	if out["result"] != "success" || len(fb.changedLayers) != 2 {
-		t.Fatalf("explicit 0m seed-time = (%v, layers=%d)", out, len(fb.changedLayers))
+	if out["result"] != "success" || len(bridge.calls) != 2 {
+		t.Fatalf("explicit 0m seed-time = (%v, calls=%d)", out, len(bridge.calls))
 	}
-	if st, ok := fb.changedLayers[1].SeedTime.Get(); !ok || !st.IsZero() {
-		t.Errorf("explicit 0m seedTime = (%v, %v), want (0s, true)", st, ok)
-	}
+	assertPatchJSON(t, bridge.calls[1].patch, "download.seed_time", `"0s"`)
 
-	// No-op / unrecognized keys succeed without invoking ChangeGlobalOption.
+	// No-op / unrecognized keys succeed without invoking GlobalConfigBridge.
 	_, out = mustCallSessionRPC(t, h, `{"method":"session-set","arguments":{"alt-speed-enabled":false}}`)
-	if out["result"] != "success" || len(fb.changedLayers) != 2 {
-		t.Fatalf("no-op session-set = (%v, layers=%d)", out, len(fb.changedLayers))
+	if out["result"] != "success" || len(bridge.calls) != 2 {
+		t.Fatalf("no-op session-set = (%v, calls=%d)", out, len(bridge.calls))
 	}
 
-	// Invalid payloads fail cleanly without invoking ChangeGlobalOption.
+	// Invalid payloads fail cleanly without invoking GlobalConfigBridge.
 	for _, bad := range []string{
 		`{"method":"session-set","arguments":{"speed-limit-down":-1}}`,
 		`{"method":"session-set","arguments":{"speed-limit-up":9223372036854776}}`,
 		`{"method":"session-set","arguments":{"seedRatioLimit":-0.5}}`,
 		`{"method":"session-set","arguments":{"idle-seeding-limit":-10}}`,
 		`{"method":"session-set","arguments":{"download-dir":""}}`,
+		`{"method":"session-set","arguments":{"download-dir":"   "}}`,
 		`{"method":"session-set","arguments":{"download-queue-size":0}}`,
+		fmt.Sprintf(`{"method":"session-set","arguments":{"download-queue-size":%d}}`, option.MaxConcurrentDownloadsCap+1),
 	} {
 		_, errOut := mustCallSessionRPC(t, h, bad)
 		if errOut["result"] == "success" {
 			t.Errorf("invalid session-set %s unexpectedly succeeded", bad)
 		}
 	}
-	if len(fb.changedLayers) != 2 {
-		t.Fatalf("invalid session-set mutated backend: layers=%d", len(fb.changedLayers))
+	if len(bridge.calls) != 2 {
+		t.Fatalf("invalid session-set mutated bridge: calls=%d", len(bridge.calls))
+	}
+
+	// Bridge errors map cleanly; nil GlobalConfigBridge fails closed on non-empty patch.
+	bridge.applyErr = compat.ErrConfigForbidden
+	_, errOut := mustCallSessionRPC(t, h, `{"method":"session-set","arguments":{"download-queue-size":3}}`)
+	if !strings.HasPrefix(errOut["result"].(string), "forbidden:") {
+		t.Fatalf("ErrConfigForbidden result = %q", errOut["result"])
+	}
+	hNoBridge, err := newHandlerWithBackend(Config{}, &fakeSessionBackend{})
+	if err != nil {
+		t.Fatalf("newHandlerWithBackend(nil bridge): %v", err)
+	}
+	_, errOut = mustCallSessionRPC(t, hNoBridge, `{"method":"session-set","arguments":{"download-queue-size":3}}`)
+	if !strings.HasPrefix(errOut["result"].(string), "config bridge closed:") {
+		t.Fatalf("nil bridge result = %q, want config bridge closed", errOut["result"])
 	}
 }
 
@@ -558,9 +667,11 @@ func TestSessionStats_BTOnlyCountsSpeedsAndClock(t *testing.T) {
 	}
 
 	tAct := mustBTTask(t, 1, strings.Repeat("1", 40), task.StateActive)
-	tAct.Progress = task.TaskProgress{DownloadSpeed: 1000, UploadSpeed: 200, CompletedLength: 5000, UploadedLength: 1000}
+	tAct.Progress = task.TaskProgress{CompletedLength: 5000, UploadedLength: 1000}
+	tAct.Metrics = task.TaskLiveMetrics{DownloadSpeed: 1000, UploadSpeed: 200}
 	tSeed := mustBTTask(t, 2, strings.Repeat("2", 40), task.StateSeeding)
-	tSeed.Progress = task.TaskProgress{UploadSpeed: 800, CompletedLength: 9000, UploadedLength: 4000}
+	tSeed.Progress = task.TaskProgress{CompletedLength: 9000, UploadedLength: 4000}
+	tSeed.Metrics = task.TaskLiveMetrics{UploadSpeed: 800}
 	tPend := mustBTTask(t, 3, strings.Repeat("3", 40), task.StatePending)
 	tPause := mustBTTask(t, 4, strings.Repeat("4", 40), task.StatePaused)
 	tDone := mustBTTask(t, 5, strings.Repeat("5", 40), task.StateCompleted)
@@ -568,7 +679,8 @@ func TestSessionStats_BTOnlyCountsSpeedsAndClock(t *testing.T) {
 	tRem := mustBTTask(t, 7, strings.Repeat("7", 40), task.StateRemoved)
 	tHTTP := mustBTTask(t, 8, "", task.StateActive)
 	tHTTP.Protocol = task.ProtocolHTTP
-	tHTTP.Progress = task.TaskProgress{DownloadSpeed: 999999, CompletedLength: 888888}
+	tHTTP.Progress = task.TaskProgress{CompletedLength: 888888}
+	tHTTP.Metrics = task.TaskLiveMetrics{DownloadSpeed: 999999}
 
 	fb := &fakeSessionBackend{tasks: []*task.Task{tAct, tSeed, tPend, tPause, tDone, tErr, tRem, tHTTP}}
 	h, err := newHandlerWithBackend(Config{Clock: clock}, fb)
@@ -597,10 +709,10 @@ func TestSessionStats_BTOnlyCountsSpeedsAndClock(t *testing.T) {
 			t.Fatalf("%s = %v", key, b)
 		}
 	}
-	if id, ok := h.ids.ID(tAct.GID); !ok || id != 1 {
+	if id, ok := h.ids.ID(tAct.ID); !ok || id != 1 {
 		t.Fatalf("session-stats did not sync IDMap: (%d, %v)", id, ok)
 	}
-	if _, ok := h.ids.ID(tHTTP.GID); ok {
+	if _, ok := h.ids.ID(tHTTP.ID); ok {
 		t.Fatalf("HTTP task leaked into IDMap")
 	}
 }

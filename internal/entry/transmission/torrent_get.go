@@ -64,7 +64,7 @@ func (h *Handler) handleTorrentGet(ctx context.Context, rawArgs jsontext.Value) 
 	needs := analyzeTorrentFieldNeeds(args.Fields)
 	torrents := make([]map[string]any, 0, len(matched))
 	for _, t := range matched {
-		id, _ := h.ids.ID(t.GID)
+		id, _ := h.ids.ID(t.ID)
 		lazy, err := h.fetchTorrentLazyData(ctx, t, needs)
 		if err != nil {
 			return nil, err
@@ -114,21 +114,21 @@ func (n torrentFieldNeeds) want(field string) bool {
 func (h *Handler) fetchTorrentLazyData(ctx context.Context, t *task.Task, needs torrentFieldNeeds) (torrentLazyData, error) {
 	var data torrentLazyData
 	if needs.options {
-		eff, err := h.backend.GetTaskOption(ctx, t.GID)
+		eff, err := h.backend.EffectiveOptions(ctx, t.ID)
 		if err != nil && !errors.Is(err, engine.ErrNotFound) {
 			return data, err
 		}
 		data.effOpts = eff
 	}
 	if needs.trackers {
-		trs, err := h.backend.Trackers(ctx, t.GID)
+		trs, err := h.backend.Trackers(ctx, t.ID)
 		if err != nil && !errors.Is(err, engine.ErrNotFound) {
 			return data, err
 		}
 		data.trackers = trs
 	}
 	if needs.peers {
-		peers, err := h.backend.Peers(ctx, t.GID)
+		peers, err := h.backend.Peers(ctx, t.ID)
 		if err != nil && !errors.Is(err, engine.ErrNotFound) {
 			return data, err
 		}
@@ -155,17 +155,17 @@ func projectCoreFields(out map[string]any, t *task.Task, id int32, m torrentMetr
 	}
 	doneAt, _ := t.CompletedAt.Get()
 	errCode := 0
-	if t.State == task.StateError || t.ErrorCode != 0 || t.ErrorMessage != "" {
+	if t.State == task.StateError || t.ErrorKind.IsError() || t.ErrorMessage != "" {
 		errCode = 3
 	}
-	stalled := (t.State == task.StateActive || t.State == task.StateSeeding) && t.Progress.DownloadSpeed == 0 && t.Progress.UploadSpeed == 0
+	stalled := (t.State == task.StateActive || t.State == task.StateSeeding) && t.Metrics.DownloadSpeed == 0 && t.Metrics.UploadSpeed == 0
 	finished := t.State == task.StateCompleted || (t.State == task.StatePaused && t.CompletedAt.IsSome())
 	for k, v := range map[string]any{
 		"id": id, "hashString": compat.TaskHash(t), "name": name, "status": torrentStatus(t),
 		"totalSize": m.totalSize, "sizeWhenDone": m.sizeWhenDone, "leftUntilDone": m.leftUntilDone,
 		"downloadedEver": m.downloaded, "uploadedEver": m.uploaded, "percentDone": m.percentDone,
 		"recheckProgress": computeRecheckProgress(t, m.totalSize),
-		"rateDownload":    max(int64(0), t.Progress.DownloadSpeed), "rateUpload": max(int64(0), t.Progress.UploadSpeed),
+		"rateDownload":    max(int64(0), t.Metrics.DownloadSpeed), "rateUpload": max(int64(0), t.Metrics.UploadSpeed),
 		"eta": computeETA(t, m.leftUntilDone), "uploadRatio": computeUploadRatio(m),
 		"downloadDir": t.TargetDir.Raw(), "addedDate": unixOrZero(t.CreatedAt),
 		"activityDate": unixOrZero(t.UpdatedAt), "doneDate": unixOrZero(doneAt),
@@ -186,7 +186,11 @@ func projectCoreFields(out map[string]any, t *task.Task, id int32, m torrentMetr
 		out["isPrivate"] = private
 	}
 	if needs.want("errorString") {
-		out["errorString"] = redact.Text(t.ErrorMessage)
+		msg := redact.Text(t.ErrorMessage)
+		if msg == "" && t.ErrorKind.IsError() {
+			msg = t.ErrorKind.String()
+		}
+		out["errorString"] = msg
 	}
 	if needs.want("labels") {
 		labels := make([]string, len(t.Tags))
@@ -212,12 +216,16 @@ func projectOptionFields(out map[string]any, t *task.Task, eff option.EffectiveT
 			ratioMode, ratioLimit = 1, r
 		}
 	}
-	// SeedTime contract (#77): Some(0) = 0m explicit limit, Some(d>0) = max(1, d/min), None = inherit global.
+	// 3-state SeedTime projection: Unlimited -> mode 2 (0); Duration -> mode 1; None -> mode 0 (inherit global).
 	idleMode, idleLimit := 0, int64(0)
 	if st, ok := t.Options.SeedTime.Get(); ok {
-		idleMode, idleLimit = 1, seedTimeToMinutes(st)
-	} else if gst, ok := eff.SeedTime.Get(); ok {
-		idleLimit = seedTimeToMinutes(gst)
+		if st.IsUnlimited() {
+			idleMode, idleLimit = 2, 0
+		} else if dur, ok := st.Duration(); ok {
+			idleMode, idleLimit = 1, seedTimeToMinutes(dur)
+		}
+	} else if dur, ok := eff.SeedTime.Duration(); ok {
+		idleLimit = seedTimeToMinutes(dur)
 	}
 	dlKB, dlLim := bytesPerSecToKBps(eff.MaxDownloadLimit.BytesPerSec())
 	ulKB, ulLim := bytesPerSecToKBps(eff.MaxUploadLimit.BytesPerSec())
@@ -287,7 +295,7 @@ func projectTrackerFields(out map[string]any, trs []engine.TrackerInfo, needs to
 
 func projectPeerFields(out map[string]any, t *task.Task, lazy torrentLazyData, needs torrentFieldNeeds) {
 	if needs.want("peersConnected") {
-		conn := max(0, t.Progress.Connections)
+		conn := max(0, t.Metrics.Connections)
 		if lazy.hasPeers && len(lazy.peers) > conn {
 			conn = len(lazy.peers)
 		}
@@ -387,14 +395,14 @@ func computeRecheckProgress(t *task.Task, totalSize int64) float64 {
 	if t.State != task.StateVerifying || totalSize <= 0 {
 		return 0
 	}
-	return min(1.0, max(0.0, float64(t.Progress.VerifiedLength)/float64(totalSize)))
+	return min(1.0, max(0.0, float64(t.Metrics.VerifiedLength)/float64(totalSize)))
 }
 
 func computeETA(t *task.Task, left int64) int64 {
-	if t.State != task.StateActive || left <= 0 || t.Progress.DownloadSpeed <= 0 {
+	if t.State != task.StateActive || left <= 0 || t.Metrics.DownloadSpeed <= 0 {
 		return -1
 	}
-	return left / t.Progress.DownloadSpeed
+	return left / t.Metrics.DownloadSpeed
 }
 
 func computeUploadRatio(m torrentMetrics) float64 {
@@ -412,8 +420,8 @@ func fileCompletedBytes(t *task.Task, idx int, f task.TaskFile, length int64) in
 		return length
 	}
 	done := max(int64(0), f.CompletedLength)
-	if idx < len(t.Progress.FileCompletedLengths) && t.Progress.FileCompletedLengths[idx] > done {
-		done = t.Progress.FileCompletedLengths[idx]
+	if idx < len(t.Metrics.FileCompletedLengths) && t.Metrics.FileCompletedLengths[idx] > done {
+		done = t.Metrics.FileCompletedLengths[idx]
 	}
 	return min(done, length)
 }

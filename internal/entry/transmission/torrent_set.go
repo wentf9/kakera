@@ -53,7 +53,7 @@ func (h *Handler) handleTorrentSet(ctx context.Context, rawArgs jsontext.Value) 
 	if err := decodeOptionalArgs(rawArgs, &args); err != nil {
 		return nil, err
 	}
-	baseLayer, err := buildTorrentSetBaseLayer(args)
+	basePatch, err := buildTorrentSetBasePatch(args)
 	if err != nil {
 		return nil, err
 	}
@@ -75,7 +75,7 @@ func (h *Handler) handleTorrentSet(ctx context.Context, rawArgs jsontext.Value) 
 		return nil, err
 	}
 	for _, t := range matched {
-		if err := h.applyTorrentSetToTask(ctx, t, args, baseLayer, tags); err != nil {
+		if err := h.applyTorrentSetToTask(ctx, t, args, basePatch, tags); err != nil {
 			return nil, err
 		}
 	}
@@ -86,91 +86,119 @@ func (h *Handler) applyTorrentSetToTask(
 	ctx context.Context,
 	t *task.Task,
 	args torrentSetArgs,
-	baseLayer option.TaskOptionLayer,
+	basePatch option.TaskOptionsPatch,
 	tags []task.TagName,
 ) error {
-	layer := baseLayer.Clone()
+	patch := basePatch.Clone()
 	if args.FilesWanted != nil || args.FilesUnwanted != nil {
 		sel, err := buildMergedTaskSelection(t, args.FilesWanted, args.FilesUnwanted)
 		if err != nil {
 			return err
 		}
-		layer.SelectFile = algebraic.Some(sel)
+		patch.SelectFile = algebraic.SetPatch(sel)
 	}
 	prios, err := buildTaskSetPriorities(t, args.PriorityLow, args.PriorityNormal, args.PriorityHigh)
 	if err != nil {
 		return err
 	}
-	if !layer.IsEmpty() {
-		if err := h.backend.ChangeTaskOption(ctx, t.GID, layer); err != nil {
+	if !patch.IsEmpty() {
+		if err := h.backend.PatchOptions(ctx, t.ID, patch); err != nil {
 			return err
 		}
 	}
 	if len(prios) > 0 {
-		if err := h.backend.SetFilePriorities(ctx, t.GID, prios); err != nil {
+		if err := h.backend.SetFilePriorities(ctx, t.ID, prios); err != nil {
 			return err
 		}
 	}
 	if args.Labels != nil {
-		if _, err := h.backend.SetTags(ctx, t.GID, tags); err != nil {
+		if _, err := h.backend.SetTags(ctx, t.ID, tags); err != nil {
 			return err
 		}
 	}
 	if args.QueuePosition != nil {
-		if _, err := h.backend.ChangePosition(ctx, t.GID, *args.QueuePosition, engine.PositionSet); err != nil && !isIgnorableIllegalState(err) {
+		if _, err := h.backend.MovePosition(ctx, t.ID, *args.QueuePosition, engine.QueueStart); err != nil && !isIgnorableIllegalState(err) {
 			return err
 		}
 	}
 	return nil
 }
 
-func buildTorrentSetBaseLayer(args torrentSetArgs) (option.TaskOptionLayer, error) {
-	var layer option.TaskOptionLayer
-	if err := applySpeedLimit(&layer.MaxDownloadLimit, args.DownloadLimit, args.DownloadLimited); err != nil {
-		return layer, err
+func buildTorrentSetBasePatch(args torrentSetArgs) (option.TaskOptionsPatch, error) {
+	var patch option.TaskOptionsPatch
+	if err := applySpeedLimitTaskPatch(&patch.MaxDownloadLimit, args.DownloadLimit, args.DownloadLimited); err != nil {
+		return patch, err
 	}
-	if err := applySpeedLimit(&layer.MaxUploadLimit, args.UploadLimit, args.UploadLimited); err != nil {
-		return layer, err
+	if err := applySpeedLimitTaskPatch(&patch.MaxUploadLimit, args.UploadLimit, args.UploadLimited); err != nil {
+		return patch, err
 	}
-	if err := applyTorrentSeedLimits(&layer, args); err != nil {
-		return layer, err
+	if err := applyTorrentSeedLimits(&patch, args); err != nil {
+		return patch, err
 	}
 	if args.SequentialDownload != nil {
-		layer.SequentialDownload = algebraic.Some(*args.SequentialDownload)
+		patch.SequentialDownload = algebraic.SetPatch(*args.SequentialDownload)
 	}
-	if !layer.IsEmpty() {
-		if err := layer.ValidateTaskScope(); err != nil {
-			return layer, fmt.Errorf("%w: %w", engine.ErrInvalidOption, err)
+	if !patch.IsEmpty() {
+		if err := patch.Validate(); err != nil {
+			return patch, fmt.Errorf("%w: %w", engine.ErrInvalidOption, err)
 		}
 	}
-	return layer, nil
+	return patch, nil
 }
 
-func applyTorrentSeedLimits(layer *option.TaskOptionLayer, args torrentSetArgs) error {
+func applySpeedLimitTaskPatch(dst *algebraic.Patch[option.ByteRate], kbps *int64, enabled *bool) error {
+	if enabled != nil && !*enabled {
+		*dst = algebraic.SetPatch(option.UnlimitedByteRate())
+		return nil
+	}
+	if kbps == nil {
+		return nil
+	}
+	if *kbps < 0 || *kbps > math.MaxInt64/speedBytesPerKB {
+		return fmt.Errorf("%w: speed limit out of range", ErrBadRequest)
+	}
+	br, err := option.NewByteRate(*kbps * speedBytesPerKB)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrBadRequest, err)
+	}
+	*dst = algebraic.SetPatch(br)
+	return nil
+}
+
+func applyTorrentSeedLimits(patch *option.TaskOptionsPatch, args torrentSetArgs) error {
 	if args.SeedRatioMode != nil && (*args.SeedRatioMode < 0 || *args.SeedRatioMode > 2) {
 		return fmt.Errorf("%w: seedRatioMode must be 0, 1, or 2", ErrBadRequest)
 	}
-	if args.SeedRatioMode != nil && *args.SeedRatioMode == 2 {
-		layer.SeedRatio = algebraic.Some(0.0)
-	} else if (args.SeedRatioMode == nil || *args.SeedRatioMode == 1) && args.SeedRatioLimit != nil {
+	switch {
+	case args.SeedRatioMode != nil && *args.SeedRatioMode == 0:
+		patch.SeedRatio = algebraic.ClearPatch[float64]()
+	case args.SeedRatioMode != nil && *args.SeedRatioMode == 2:
+		patch.SeedRatio = algebraic.SetPatch(0.0)
+	case args.SeedRatioLimit != nil:
 		if math.IsNaN(*args.SeedRatioLimit) || math.IsInf(*args.SeedRatioLimit, 0) || *args.SeedRatioLimit < 0 {
 			return fmt.Errorf("%w: seedRatioLimit must be a finite non-negative number", ErrBadRequest)
 		}
-		layer.SeedRatio = algebraic.Some(*args.SeedRatioLimit)
+		patch.SeedRatio = algebraic.SetPatch(*args.SeedRatioLimit)
 	}
 	if args.SeedIdleMode != nil && (*args.SeedIdleMode < 0 || *args.SeedIdleMode > 2) {
 		return fmt.Errorf("%w: seedIdleMode must be 0, 1, or 2", ErrBadRequest)
 	}
-	// SeedTime contract (#77): mode 0/2 leave SeedTime None (never write Some(0)); write Some(0) only when mode==1 && limit==0.
-	if args.SeedIdleMode != nil && *args.SeedIdleMode != 1 {
-		return nil
-	}
-	if args.SeedIdleLimit != nil {
+	switch {
+	case args.SeedIdleMode != nil && *args.SeedIdleMode == 0:
+		patch.SeedTime = algebraic.ClearPatch[option.SeedTime]()
+	case args.SeedIdleMode != nil && *args.SeedIdleMode == 2:
+		patch.SeedTime = algebraic.SetPatch(option.SeedTimeUnlimited())
+	case args.SeedIdleLimit != nil:
 		if *args.SeedIdleLimit < 0 || *args.SeedIdleLimit > math.MaxInt64/int64(time.Minute) {
 			return fmt.Errorf("%w: seedIdleLimit out of range", ErrBadRequest)
 		}
+		// SeedTime contract (#77): write 0s only when seedIdleMode==1 && limit==0.
 		if *args.SeedIdleLimit > 0 || (args.SeedIdleMode != nil && *args.SeedIdleMode == 1) {
-			layer.SeedTime = algebraic.Some(algebraic.FromStdDuration(time.Duration(*args.SeedIdleLimit) * time.Minute))
+			st, err := option.SeedTimeDuration(algebraic.FromStdDuration(time.Duration(*args.SeedIdleLimit) * time.Minute))
+			if err != nil {
+				return fmt.Errorf("%w: %w", ErrBadRequest, err)
+			}
+			patch.SeedTime = algebraic.SetPatch(st)
 		}
 	}
 	return nil
@@ -194,7 +222,7 @@ func buildMergedTaskSelection(t *task.Task, wanted, unwanted *[]int) (option.Fil
 	var selected []int
 	for i, ok := range flags {
 		if ok {
-			selected = append(selected, i+1)
+			selected = append(selected, i)
 		}
 	}
 	if len(selected) == 0 {
@@ -245,7 +273,7 @@ func buildTaskSetPriorities(t *task.Task, low, normal, high *[]int) (map[int]int
 		}
 		if len(*g.list) == 0 {
 			for i := range n {
-				out[i+1] = g.prio
+				out[i] = g.prio
 			}
 			continue
 		}
@@ -253,7 +281,7 @@ func buildTaskSetPriorities(t *task.Task, low, normal, high *[]int) (map[int]int
 			return nil, err
 		}
 		for _, idx := range *g.list {
-			out[idx+1] = g.prio
+			out[idx] = g.prio
 		}
 	}
 	return out, nil
@@ -277,7 +305,7 @@ func (h *Handler) handleTorrentSetLocation(ctx context.Context, rawArgs jsontext
 		return nil, err
 	}
 	for _, t := range matched {
-		if _, err := h.backend.MoveLocation(ctx, t.GID, engine.MoveLocationRequest{
+		if _, err := h.backend.MoveLocation(ctx, t.ID, engine.MoveLocationRequest{
 			Dir: loc, MoveFiles: args.Move, AutoResume: true,
 		}); err != nil {
 			return nil, err
@@ -323,11 +351,11 @@ func (h *Handler) handleTorrentRenamePath(ctx context.Context, rawArgs jsontext.
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", engine.ErrInvalidPath, err)
 	}
-	if _, err := h.backend.RenamePath(ctx, t.GID, engine.RenamePathRequest{
+	if _, err := h.backend.RenamePath(ctx, t.ID, engine.RenamePathRequest{
 		OldPath: oldDest.SlashPath(), NewPath: newDest.SlashPath(), AutoResume: true,
 	}); err != nil {
 		return nil, err
 	}
-	id, _ := h.ids.ID(t.GID)
+	id, _ := h.ids.ID(t.ID)
 	return map[string]any{"path": args.Path, "name": args.Name, "id": id}, nil
 }

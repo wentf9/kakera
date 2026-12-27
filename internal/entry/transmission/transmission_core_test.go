@@ -31,23 +31,31 @@ func (s stubBackend) Search(context.Context, engine.TaskFilter) (engine.SearchRe
 	return engine.SearchResult{}, nil
 }
 
-func (s stubBackend) GetEffectiveGlobalOptions(context.Context) (engine.GlobalOptionsSnapshot, error) {
-	return engine.GlobalOptionsSnapshot{}, nil
+func (s stubBackend) Get(context.Context, task.TaskID) (*task.Task, error) {
+	return nil, engine.ErrNotFound
 }
 
-func (s stubBackend) ChangeGlobalOption(context.Context, option.GlobalOptionLayer) error {
-	return nil
-}
-
-func (s stubBackend) GetTaskOption(context.Context, task.GID) (option.EffectiveTaskOptions, error) {
-	return option.EffectiveTaskOptions{}, nil
-}
-
-func (s stubBackend) Trackers(context.Context, task.GID) ([]engine.TrackerInfo, error) {
+func (s stubBackend) FindByInfoHash(context.Context, task.InfoHash) ([]*task.Task, error) {
 	return nil, nil
 }
 
-func (s stubBackend) Peers(context.Context, task.GID) ([]engine.PeerInfo, error) {
+func (s stubBackend) GlobalOptions(context.Context) (engine.GlobalRuntimeSnapshot, error) {
+	return engine.GlobalRuntimeSnapshot{}, nil
+}
+
+func (s stubBackend) GlobalStat(context.Context) (engine.GlobalStat, error) {
+	return engine.GlobalStat{}, nil
+}
+
+func (s stubBackend) EffectiveOptions(context.Context, task.TaskID) (option.EffectiveTaskOptions, error) {
+	return option.EffectiveTaskOptions{}, nil
+}
+
+func (s stubBackend) Trackers(context.Context, task.TaskID) ([]engine.TrackerInfo, error) {
+	return nil, nil
+}
+
+func (s stubBackend) Peers(context.Context, task.TaskID) ([]engine.PeerInfo, error) {
 	return nil, nil
 }
 
@@ -59,33 +67,33 @@ func (s stubBackend) AddURI(context.Context, engine.AddURIRequest) (*task.Task, 
 	return nil, nil
 }
 
-func (s stubBackend) SetFilePriorities(context.Context, task.GID, map[int]int) error { return nil }
-func (s stubBackend) Pause(context.Context, task.GID) error                          { return nil }
-func (s stubBackend) Unpause(context.Context, task.GID) error                        { return nil }
-func (s stubBackend) Recheck(context.Context, task.GID) error                        { return nil }
-func (s stubBackend) Reannounce(context.Context, task.GID) error                     { return nil }
+func (s stubBackend) SetFilePriorities(context.Context, task.TaskID, map[int]int) error { return nil }
+func (s stubBackend) Pause(context.Context, task.TaskID, engine.PauseOptions) error     { return nil }
+func (s stubBackend) Resume(context.Context, task.TaskID) error                         { return nil }
+func (s stubBackend) Recheck(context.Context, task.TaskID) error                        { return nil }
+func (s stubBackend) Reannounce(context.Context, task.TaskID) error                     { return nil }
 
-func (s stubBackend) RemoveWithOptions(context.Context, task.GID, engine.RemoveOptions) (engine.RemoveResult, error) {
+func (s stubBackend) Remove(context.Context, task.TaskID, engine.RemoveOptions) (engine.RemoveResult, error) {
 	return engine.RemoveResult{}, nil
 }
 
-func (s stubBackend) ChangePosition(context.Context, task.GID, int, engine.PositionHow) (int, error) {
+func (s stubBackend) MovePosition(context.Context, task.TaskID, int, engine.QueueMoveOrigin) (int, error) {
 	return 0, nil
 }
 
-func (s stubBackend) ChangeTaskOption(context.Context, task.GID, option.TaskOptionLayer) error {
+func (s stubBackend) PatchOptions(context.Context, task.TaskID, option.TaskOptionsPatch) error {
 	return nil
 }
 
-func (s stubBackend) SetTags(context.Context, task.GID, []task.TagName) (*task.Task, error) {
+func (s stubBackend) SetTags(context.Context, task.TaskID, []task.TagName) (*task.Task, error) {
 	return nil, nil
 }
 
-func (s stubBackend) MoveLocation(context.Context, task.GID, engine.MoveLocationRequest) (*task.Task, error) {
+func (s stubBackend) MoveLocation(context.Context, task.TaskID, engine.MoveLocationRequest) (*task.Task, error) {
 	return nil, nil
 }
 
-func (s stubBackend) RenamePath(context.Context, task.GID, engine.RenamePathRequest) (*task.Task, error) {
+func (s stubBackend) RenamePath(context.Context, task.TaskID, engine.RenamePathRequest) (*task.Task, error) {
 	return nil, nil
 }
 
@@ -193,7 +201,7 @@ func TestMapEngineError_All20Sentinels(t *testing.T) {
 		"ErrInvalidURI":          engine.ErrInvalidURI,
 		"ErrInvalidPath":         engine.ErrInvalidPath,
 		"ErrInvalidOption":       engine.ErrInvalidOption,
-		"ErrInvalidGID":          engine.ErrInvalidGID,
+		"ErrInvalidTaskID":       engine.ErrInvalidTaskID,
 		"ErrInvalidChecksum":     engine.ErrInvalidChecksum,
 		"ErrInvalidConfig":       engine.ErrInvalidConfig,
 		"ErrIllegalState":        engine.ErrIllegalState,
@@ -247,8 +255,8 @@ func TestMapEngineError_PrecedenceAndRedaction(t *testing.T) {
 	if got := MapEngineError(errors.Join(engine.ErrInvalidOption, engine.ErrInvalidChecksum)); !strings.HasPrefix(got, "invalid checksum:") {
 		t.Fatalf("ErrInvalidChecksum precedence failed: %q", got)
 	}
-	if got := MapEngineError(errors.Join(engine.ErrInvalidOption, engine.ErrInvalidGID)); !strings.HasPrefix(got, "invalid gid:") {
-		t.Fatalf("ErrInvalidGID precedence failed: %q", got)
+	if got := MapEngineError(errors.Join(engine.ErrInvalidOption, engine.ErrInvalidTaskID)); !strings.HasPrefix(got, "invalid task id:") {
+		t.Fatalf("ErrInvalidTaskID precedence failed: %q", got)
 	}
 	// ErrUnauthorized must never leak wrapped details.
 	if got := MapEngineError(fmt.Errorf("bad token:SuperSecret999: %w", ErrUnauthorized)); got != "unauthorized" {
@@ -261,6 +269,12 @@ func TestMapEngineError_PrecedenceAndRedaction(t *testing.T) {
 		err  error
 		want string
 	}{
+		{compat.ErrConfigBridgeClosed, "config bridge closed"},
+		{compat.ErrConfigForbidden, "forbidden"},
+		{compat.ErrConfigLocked, "config locked"},
+		{compat.ErrConfigReadOnly, "config field is read-only"},
+		{compat.ErrConfigInvalid, "invalid config"},
+		{compat.ErrConfigInvalidPath, "invalid path"},
 		{ErrBadRequest, "bad request"},
 		{ErrInvalidConfig, "invalid config"},
 		{ErrHandlerClosed, "handler closed"},
@@ -301,8 +315,8 @@ func TestHandler_BasicAuthBefore409AndCSRFHandshake(t *testing.T) {
 
 	h := newTestHandler(t, Config{
 		Credentials: compat.Credentials{
-			Username:       "arr",
-			FallbackSecret: secret.New("rpc-fallback-secret"),
+			Username: "arr",
+			Password: secret.New("rpc-secret"),
 		},
 	})
 
@@ -325,7 +339,7 @@ func TestHandler_BasicAuthBefore409AndCSRFHandshake(t *testing.T) {
 	}
 
 	// Valid Basic Auth without session ID -> 409 Conflict with 48-char random token.
-	rec = doRPC(h, http.MethodPost, rpcPath, `{"method":"unknown"}`, "arr", "rpc-fallback-secret", "", "192.0.2.10:1234")
+	rec = doRPC(h, http.MethodPost, rpcPath, `{"method":"unknown"}`, "arr", "rpc-secret", "", "192.0.2.10:1234")
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("missing session id status = %d, want 409", rec.Code)
 	}
@@ -338,14 +352,14 @@ func TestHandler_BasicAuthBefore409AndCSRFHandshake(t *testing.T) {
 	}
 
 	// Mismatched session ID -> 409 Conflict.
-	rec = doRPC(h, http.MethodPost, rpcPath, `{"method":"unknown"}`, "arr", "rpc-fallback-secret", strings.Repeat("0", 48), "192.0.2.10:1234")
+	rec = doRPC(h, http.MethodPost, rpcPath, `{"method":"unknown"}`, "arr", "rpc-secret", strings.Repeat("0", 48), "192.0.2.10:1234")
 	if rec.Code != http.StatusConflict || rec.Header().Get(SessionIDHeader) != sid {
 		t.Fatalf("mismatched sid = (%d, %q), want (409, %q)", rec.Code, rec.Header().Get(SessionIDHeader), sid)
 	}
 
-	// Retry on both /transmission/rpc and /transmission/rpc/ with valid session ID -> 200 OK.
+	// Retry on both /rpc and /rpc/ with valid session ID -> 200 OK.
 	for _, p := range []string{rpcPath, rpcPathSlash} {
-		rec = doRPC(h, http.MethodPost, p, `{"method":"not-a-method","tag":7}`, "arr", "rpc-fallback-secret", sid, "192.0.2.10:1234")
+		rec = doRPC(h, http.MethodPost, p, `{"method":"not-a-method","tag":7}`, "arr", "rpc-secret", sid, "192.0.2.10:1234")
 		if rec.Code != http.StatusOK {
 			t.Fatalf("POST %s status = %d, want 200", p, rec.Code)
 		}
@@ -461,8 +475,8 @@ func TestHandler_CORSExposeHeaderPathsAndMethods(t *testing.T) {
 		t.Fatalf("409 CORS headers = (%d, %q)", rec.Code, rec.Header().Get("Access-Control-Expose-Headers"))
 	}
 
-	// Wrong paths return 404.
-	for _, badPath := range []string{"/", "/transmission", "/transmission/rpc/extra"} {
+	// Wrong paths (including legacy /transmission/rpc) return 404.
+	for _, badPath := range []string{"/", "/transmission", "/transmission/rpc", "/transmission/rpc/", "/rpc/extra"} {
 		if r := doRPC(h, http.MethodPost, badPath, `{}`, "u", "p", "", ""); r.Code != http.StatusNotFound {
 			t.Fatalf("POST %s status = %d, want 404", badPath, r.Code)
 		}
@@ -666,12 +680,12 @@ func TestHandler_UpdateRuntimeRotationAndShutdownFailClosed(t *testing.T) {
 		t.Fatalf("ServeHTTP after Shutdown = (%d, sid=%q), want (503, empty)", rec.Code, rec.Header().Get(SessionIDHeader))
 	}
 	h.mu.RLock()
-	pwValid, fbValid, authReq, sid := h.creds.Password.IsValid(), h.creds.FallbackSecret.IsValid(), h.authRequired, h.sessionID
+	pwValid, authReq, sid := h.creds.Password.IsValid(), h.authRequired, h.sessionID
 	_, directAuthErr := h.checkBasicAuthLocked(httptest.NewRequest(http.MethodPost, rpcPath, nil))
 	h.mu.RUnlock()
-	if pwValid || fbValid || !authReq || sid != "" || !errors.Is(directAuthErr, ErrUnauthorized) {
-		t.Fatalf("post-Shutdown internal state not fail-closed: pw=%v fb=%v authReq=%v sid=%q directErr=%v",
-			pwValid, fbValid, authReq, sid, directAuthErr)
+	if pwValid || !authReq || sid != "" || !errors.Is(directAuthErr, ErrUnauthorized) {
+		t.Fatalf("post-Shutdown internal state not fail-closed: pw=%v authReq=%v sid=%q directErr=%v",
+			pwValid, authReq, sid, directAuthErr)
 	}
 }
 

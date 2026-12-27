@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/wentf9/kakera/core/domain/algebraic"
@@ -60,7 +59,7 @@ func (h *Handler) handleTorrentAdd(ctx context.Context, rawArgs jsontext.Value) 
 	if err != nil {
 		return nil, err
 	}
-	var opts option.TaskOptionLayer
+	var opts option.TaskOptions
 	if args.DownloadDir != "" {
 		opts.Dir = algebraic.Some(args.DownloadDir)
 	}
@@ -95,11 +94,11 @@ func (h *Handler) handleTorrentAdd(ctx context.Context, rawArgs jsontext.Value) 
 		return nil, err
 	}
 	if len(prioMap) > 0 && len(added.Files) > 0 {
-		if err := h.backend.SetFilePriorities(ctx, added.GID, prioMap); err != nil {
+		if err := h.backend.SetFilePriorities(ctx, added.ID, prioMap); err != nil {
 			return nil, err
 		}
 	}
-	id := h.ids.Assign(added.GID)
+	id := h.ids.Assign(added.ID)
 	return map[string]any{"torrent-added": torrentAddSummary(added, id)}, nil
 }
 
@@ -148,19 +147,27 @@ func (h *Handler) resolveAddSource(ctx context.Context, args torrentAddArgs) (re
 }
 
 func (h *Handler) resolveDuplicateTorrent(ctx context.Context, src resolvedAddSource, dupErr error) (any, error) {
+	if src.infoHash.IsValid() {
+		matches, err := h.backend.FindByInfoHash(ctx, src.infoHash)
+		if err != nil {
+			return nil, err
+		}
+		for _, t := range matches {
+			if t != nil && t.Protocol == task.ProtocolBitTorrent && t.State != task.StateRemoved {
+				id := h.ids.Assign(t.ID)
+				return map[string]any{"torrent-duplicate": torrentAddSummary(t, id)}, nil
+			}
+		}
+		return nil, dupErr
+	}
 	allBT, err := compat.ListBTTasks(ctx, h.backend)
 	if err != nil {
 		return nil, err
 	}
 	h.ids.Sync(allBT)
-	wantHash := ""
-	if src.infoHash.IsValid() {
-		wantHash = strings.ToLower(src.infoHash.String())
-	}
 	for _, t := range allBT {
-		if (wantHash != "" && compat.TaskHash(t) == wantHash) ||
-			(wantHash == "" && src.magnetURI != "" && slices.Contains(t.URIs, src.magnetURI)) {
-			id := h.ids.Assign(t.GID)
+		if src.magnetURI != "" && slices.Contains(t.URIs, src.magnetURI) {
+			id := h.ids.Assign(t.ID)
 			return map[string]any{"torrent-duplicate": torrentAddSummary(t, id)}, nil
 		}
 	}
@@ -212,7 +219,7 @@ func buildAddFileSelection(wanted, unwanted []int, fileCount int) (option.FileSe
 	if fileCount == 0 && len(unwanted) > 0 {
 		return zero, false, nil
 	}
-	selected := selectedOneBasedIndices(wanted, unwanted, fileCount)
+	selected := selectedZeroBasedIndices(wanted, unwanted, fileCount)
 	if len(selected) == 0 {
 		return zero, false, fmt.Errorf("%w: at least one file must be wanted", ErrBadRequest)
 	}
@@ -220,13 +227,9 @@ func buildAddFileSelection(wanted, unwanted []int, fileCount int) (option.FileSe
 	return sel, err == nil, err
 }
 
-func selectedOneBasedIndices(wanted, unwanted []int, fileCount int) []int {
+func selectedZeroBasedIndices(wanted, unwanted []int, fileCount int) []int {
 	if fileCount == 0 {
-		out := make([]int, len(wanted))
-		for i, idx := range wanted {
-			out[i] = idx + 1
-		}
-		return out
+		return slices.Clone(wanted)
 	}
 	flags := make([]bool, fileCount)
 	if len(unwanted) > 0 {
@@ -243,7 +246,7 @@ func selectedOneBasedIndices(wanted, unwanted []int, fileCount int) []int {
 	var out []int
 	for i, ok := range flags {
 		if ok {
-			out = append(out, i+1)
+			out = append(out, i)
 		}
 	}
 	return out
@@ -267,7 +270,7 @@ func buildAddFilePriorities(low, normal, high []int, fileCount int) (map[int]int
 			return nil, err
 		}
 		for _, idx := range g.indices {
-			out[idx+1] = g.prio
+			out[idx] = g.prio
 		}
 	}
 	return out, nil
@@ -275,23 +278,16 @@ func buildAddFilePriorities(low, normal, high []int, fileCount int) (map[int]int
 
 func validateFileIndices(indices []int, fileCount int) error {
 	for _, idx := range indices {
-		if idx < 0 || (fileCount > 0 && idx >= fileCount) || idx >= option.MaxSelectableFileIndex {
+		if idx < 0 || (fileCount > 0 && idx >= fileCount) || idx > option.MaxSelectableFileIndex {
 			return fmt.Errorf("%w: file index %d out of range", ErrBadRequest, idx)
 		}
 	}
 	return nil
 }
 
-func formatFileSelection(oneBased []int) (option.FileSelection, error) {
-	sorted := slices.Clone(oneBased)
-	slices.Sort(sorted)
-	sorted = slices.Compact(sorted)
-	parts := make([]string, len(sorted))
-	for i, idx := range sorted {
-		parts[i] = strconv.Itoa(idx)
-	}
+func formatFileSelection(zeroBased []int) (option.FileSelection, error) {
 	var zero option.FileSelection
-	sel, err := option.ParseFileSelection(strings.Join(parts, ","))
+	sel, err := option.FileSelectionFromIndices(zeroBased)
 	if err != nil {
 		return zero, fmt.Errorf("%w: %w", ErrBadRequest, err)
 	}
@@ -311,22 +307,22 @@ func (h *Handler) handleTorrentRemove(ctx context.Context, rawArgs jsontext.Valu
 	if err != nil {
 		return nil, err
 	}
-	removed := make(map[task.GID]struct{}, len(matched))
+	removed := make(map[task.TaskID]struct{}, len(matched))
 	var firstErr error
 	for _, t := range matched {
-		_, err := h.backend.RemoveWithOptions(ctx, t.GID, engine.RemoveOptions{
+		_, err := h.backend.Remove(ctx, t.ID, engine.RemoveOptions{
 			Force: true, Purge: true, DeleteFiles: args.DeleteLocalData,
 		})
 		if err != nil && !errors.Is(err, engine.ErrNotFound) {
 			firstErr = err
 			break
 		}
-		removed[t.GID] = struct{}{}
+		removed[t.ID] = struct{}{}
 	}
 	if len(removed) > 0 {
 		remaining := make([]*task.Task, 0, len(allBT)-len(removed))
 		for _, t := range allBT {
-			if _, gone := removed[t.GID]; !gone {
+			if _, gone := removed[t.ID]; !gone {
 				remaining = append(remaining, t)
 			}
 		}
@@ -338,7 +334,7 @@ func (h *Handler) handleTorrentRemove(ctx context.Context, rawArgs jsontext.Valu
 	return emptyArgs{}, nil
 }
 
-func (h *Handler) handleQueueMove(ctx context.Context, rawArgs jsontext.Value, pos int, how engine.PositionHow, descending bool) (any, error) {
+func (h *Handler) handleQueueMove(ctx context.Context, rawArgs jsontext.Value, pos int, origin engine.QueueMoveOrigin, descending bool) (any, error) {
 	var args torrentIDsArgs
 	if err := decodeOptionalArgs(rawArgs, &args); err != nil {
 		return nil, err
@@ -359,7 +355,7 @@ func (h *Handler) handleQueueMove(ctx context.Context, rawArgs jsontext.Value, p
 		return cmp.Compare(a.QueueOrder, b.QueueOrder)
 	})
 	for _, t := range ordered {
-		if _, err := h.backend.ChangePosition(ctx, t.GID, pos, how); err != nil {
+		if _, err := h.backend.MovePosition(ctx, t.ID, pos, origin); err != nil {
 			if isIgnorableIllegalState(err) {
 				continue
 			}

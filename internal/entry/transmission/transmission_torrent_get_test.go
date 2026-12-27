@@ -20,9 +20,9 @@ import (
 type fakeTorrentGetBackend struct {
 	mu          sync.Mutex
 	tasks       []*task.Task
-	taskOpts    map[task.GID]option.EffectiveTaskOptions
-	trackers    map[task.GID][]engine.TrackerInfo
-	peers       map[task.GID][]engine.PeerInfo
+	taskOpts    map[task.TaskID]option.EffectiveTaskOptions
+	trackers    map[task.TaskID][]engine.TrackerInfo
+	peers       map[task.TaskID][]engine.PeerInfo
 	searchErr   error
 	optsErr     error
 	trackersErr error
@@ -59,42 +59,57 @@ func (f *fakeTorrentGetBackend) Search(_ context.Context, filter engine.TaskFilt
 	return engine.SearchResult{Items: out, Total: len(out)}, nil
 }
 
-func (f *fakeTorrentGetBackend) GetEffectiveGlobalOptions(context.Context) (engine.GlobalOptionsSnapshot, error) {
-	return engine.GlobalOptionsSnapshot{}, nil
+func (f *fakeTorrentGetBackend) Get(_ context.Context, id task.TaskID) (*task.Task, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, t := range f.tasks {
+		if t != nil && t.ID == id {
+			return t, nil
+		}
+	}
+	return nil, engine.ErrNotFound
 }
 
-func (f *fakeTorrentGetBackend) ChangeGlobalOption(context.Context, option.GlobalOptionLayer) error {
-	return nil
+func (f *fakeTorrentGetBackend) FindByInfoHash(context.Context, task.InfoHash) ([]*task.Task, error) {
+	return nil, nil
 }
 
-func (f *fakeTorrentGetBackend) GetTaskOption(_ context.Context, gid task.GID) (option.EffectiveTaskOptions, error) {
+func (f *fakeTorrentGetBackend) GlobalOptions(context.Context) (engine.GlobalRuntimeSnapshot, error) {
+	return engine.GlobalRuntimeSnapshot{}, nil
+}
+
+func (f *fakeTorrentGetBackend) GlobalStat(context.Context) (engine.GlobalStat, error) {
+	return engine.GlobalStat{}, nil
+}
+
+func (f *fakeTorrentGetBackend) EffectiveOptions(_ context.Context, id task.TaskID) (option.EffectiveTaskOptions, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.optsCalls++
 	if f.optsErr != nil {
 		return option.EffectiveTaskOptions{}, f.optsErr
 	}
-	return f.taskOpts[gid], nil
+	return f.taskOpts[id], nil
 }
 
-func (f *fakeTorrentGetBackend) Trackers(_ context.Context, gid task.GID) ([]engine.TrackerInfo, error) {
+func (f *fakeTorrentGetBackend) Trackers(_ context.Context, id task.TaskID) ([]engine.TrackerInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.trCalls++
 	if f.trackersErr != nil {
 		return nil, f.trackersErr
 	}
-	return f.trackers[gid], nil
+	return f.trackers[id], nil
 }
 
-func (f *fakeTorrentGetBackend) Peers(_ context.Context, gid task.GID) ([]engine.PeerInfo, error) {
+func (f *fakeTorrentGetBackend) Peers(_ context.Context, id task.TaskID) ([]engine.PeerInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.peersCalls++
 	if f.peersErr != nil {
 		return nil, f.peersErr
 	}
-	return f.peers[gid], nil
+	return f.peers[id], nil
 }
 
 func (f *fakeTorrentGetBackend) AddTorrent(context.Context, engine.AddTorrentRequest) (*task.Task, error) {
@@ -105,36 +120,38 @@ func (f *fakeTorrentGetBackend) AddURI(context.Context, engine.AddURIRequest) (*
 	return nil, nil
 }
 
-func (f *fakeTorrentGetBackend) SetFilePriorities(context.Context, task.GID, map[int]int) error {
+func (f *fakeTorrentGetBackend) SetFilePriorities(context.Context, task.TaskID, map[int]int) error {
 	return nil
 }
 
-func (f *fakeTorrentGetBackend) Pause(context.Context, task.GID) error      { return nil }
-func (f *fakeTorrentGetBackend) Unpause(context.Context, task.GID) error    { return nil }
-func (f *fakeTorrentGetBackend) Recheck(context.Context, task.GID) error    { return nil }
-func (f *fakeTorrentGetBackend) Reannounce(context.Context, task.GID) error { return nil }
+func (f *fakeTorrentGetBackend) Pause(context.Context, task.TaskID, engine.PauseOptions) error {
+	return nil
+}
+func (f *fakeTorrentGetBackend) Resume(context.Context, task.TaskID) error     { return nil }
+func (f *fakeTorrentGetBackend) Recheck(context.Context, task.TaskID) error    { return nil }
+func (f *fakeTorrentGetBackend) Reannounce(context.Context, task.TaskID) error { return nil }
 
-func (f *fakeTorrentGetBackend) RemoveWithOptions(context.Context, task.GID, engine.RemoveOptions) (engine.RemoveResult, error) {
+func (f *fakeTorrentGetBackend) Remove(context.Context, task.TaskID, engine.RemoveOptions) (engine.RemoveResult, error) {
 	return engine.RemoveResult{}, nil
 }
 
-func (f *fakeTorrentGetBackend) ChangePosition(context.Context, task.GID, int, engine.PositionHow) (int, error) {
+func (f *fakeTorrentGetBackend) MovePosition(context.Context, task.TaskID, int, engine.QueueMoveOrigin) (int, error) {
 	return 0, nil
 }
 
-func (f *fakeTorrentGetBackend) ChangeTaskOption(context.Context, task.GID, option.TaskOptionLayer) error {
+func (f *fakeTorrentGetBackend) PatchOptions(context.Context, task.TaskID, option.TaskOptionsPatch) error {
 	return nil
 }
 
-func (f *fakeTorrentGetBackend) SetTags(context.Context, task.GID, []task.TagName) (*task.Task, error) {
+func (f *fakeTorrentGetBackend) SetTags(context.Context, task.TaskID, []task.TagName) (*task.Task, error) {
 	return nil, nil
 }
 
-func (f *fakeTorrentGetBackend) MoveLocation(context.Context, task.GID, engine.MoveLocationRequest) (*task.Task, error) {
+func (f *fakeTorrentGetBackend) MoveLocation(context.Context, task.TaskID, engine.MoveLocationRequest) (*task.Task, error) {
 	return nil, nil
 }
 
-func (f *fakeTorrentGetBackend) RenamePath(context.Context, task.GID, engine.RenamePathRequest) (*task.Task, error) {
+func (f *fakeTorrentGetBackend) RenamePath(context.Context, task.TaskID, engine.RenamePathRequest) (*task.Task, error) {
 	return nil, nil
 }
 
@@ -181,16 +198,17 @@ func TestTorrentGet_AllFieldsProjectionAndRedaction(t *testing.T) {
 	tk.URIs = []string{"magnet:?xt=urn:btih:" + ihHex + "&tr=https://pt.example/announce?passkey=SECRETKEY123"}
 	tk.ErrorMessage = "warn https://alice:SecretPw99@pt.example/announce?passkey=SECRETKEY123"
 	tk.Files = []task.TaskFile{
-		{Index: 1, RelPath: mustDest(t, "Show/ep01.mkv"), Length: 800, CompletedLength: 200, Selected: true, Priority: task.FilePriorityHigh},
-		{Index: 2, RelPath: mustDest(t, "Show/sample.mkv"), Length: 200, CompletedLength: 0, Selected: false, Priority: task.FilePriorityLow},
+		{Index: 0, RelPath: mustDest(t, "Show/ep01.mkv"), Length: 800, CompletedLength: 200, Selected: true, Priority: task.FilePriorityHigh},
+		{Index: 1, RelPath: mustDest(t, "Show/sample.mkv"), Length: 200, CompletedLength: 0, Selected: false, Priority: task.FilePriorityLow},
 	}
-	tk.Progress = task.TaskProgress{
-		TotalLength: 1000, CompletedLength: 400, UploadedLength: 600,
+	tk.Progress = task.TaskProgress{TotalLength: 1000, CompletedLength: 400, UploadedLength: 600}
+	tk.Metrics = task.TaskLiveMetrics{
 		DownloadSpeed: 100, UploadSpeed: 50, Connections: 2,
 		FileCompletedLengths: []int64{400, 0},
 	}
 	tk.Options.SeedRatio = algebraic.Some(2.5)
-	tk.Options.SeedTime = algebraic.Some(algebraic.FromStdDuration(45 * time.Minute))
+	st45 := mustSeedTimeDur(t, 45*time.Minute)
+	tk.Options.SeedTime = algebraic.Some(st45)
 
 	dlLim, _ := option.NewByteRate(2_000_000)
 	ulLim, _ := option.NewByteRate(500)
@@ -198,21 +216,21 @@ func TestTorrentGet_AllFieldsProjectionAndRedaction(t *testing.T) {
 	nextAnn := time.Date(2026, 12, 24, 10, 34, 0, 0, time.UTC)
 	fb := &fakeTorrentGetBackend{
 		tasks: []*task.Task{tk},
-		taskOpts: map[task.GID]option.EffectiveTaskOptions{
-			tk.GID: {
+		taskOpts: map[task.TaskID]option.EffectiveTaskOptions{
+			tk.ID: {
 				MaxDownloadLimit: dlLim, MaxUploadLimit: ulLim,
-				SeedRatio: 2.5, SeedTime: tk.Options.SeedTime, SequentialDownload: true,
+				SeedRatio: 2.5, SeedTime: st45, SequentialDownload: true,
 			},
 		},
-		trackers: map[task.GID][]engine.TrackerInfo{
-			tk.GID: {{
+		trackers: map[task.TaskID][]engine.TrackerInfo{
+			tk.ID: {{
 				URL: "https://pt.example/announce/a1b2c3d4e5f60718293a4b5c6d7e8f90?passkey=SECRETKEY123", Tier: 0,
 				Status: engine.TrackerStatusWorking, NumPeers: 12, NumSeeds: 8, NumLeeches: 4, NumDownloaded: 99,
 				Message: "ok passkey=SECRETKEY123", LastAnnounceAt: lastAnn, NextAnnounceAt: nextAnn, AnnounceSuccess: true,
 			}},
 		},
-		peers: map[task.GID][]engine.PeerInfo{
-			tk.GID: {
+		peers: map[task.TaskID][]engine.PeerInfo{
+			tk.ID: {
 				{IP: "198.51.100.1", Port: 51413, Seeder: true, DownloadSpeed: 100, UploadSpeed: 0, PeerChoking: false, AmChoking: true},
 				{IP: "198.51.100.2", Port: 51414, Seeder: false, DownloadSpeed: 0, UploadSpeed: 50, PeerChoking: true, AmChoking: false},
 			},
@@ -302,7 +320,7 @@ func TestTorrentGet_LazyFetchingAvoidsNPlusOne(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	tk := mustBTTask(t, 10, strings.Repeat("a", 40), task.StateActive)
-	tk.Progress.Connections = 5
+	tk.Metrics.Connections = 5
 	fb := &fakeTorrentGetBackend{tasks: []*task.Task{tk}}
 	h, err := newHandlerWithBackend(Config{}, fb)
 	if err != nil {
@@ -322,7 +340,7 @@ func TestTorrentGet_LazyFetchingAvoidsNPlusOne(t *testing.T) {
 		t.Fatalf("lightweight projection = %v", tor)
 	}
 
-	// Requesting only option field fetches only GetTaskOption.
+	// Requesting only option field fetches only EffectiveOptions.
 	_, _ = mustCallSessionRPC(t, h, `{"method":"torrent-get","arguments":{"fields":["id","seedRatioLimit"]}}`)
 	if fb.optsCalls != 1 || fb.trCalls != 0 || fb.peersCalls != 0 {
 		t.Fatalf("option-only poll calls: opts=%d tr=%d peers=%d", fb.optsCalls, fb.trCalls, fb.peersCalls)
@@ -371,7 +389,8 @@ func TestTorrentGet_AllStatusesAndFinalizingSafety(t *testing.T) {
 	for i, tc := range cases {
 		tk := mustBTTask(t, int64(i+1), fmt.Sprintf("%040x", i+1), tc.state)
 		tk.CompletedAt = tc.completedAt
-		tk.Progress = task.TaskProgress{TotalLength: 1000, CompletedLength: tc.completedLen, VerifiedLength: tc.verifiedLen}
+		tk.Progress = task.TaskProgress{TotalLength: 1000, CompletedLength: tc.completedLen}
+		tk.Metrics = task.TaskLiveMetrics{VerifiedLength: tc.verifiedLen}
 		tasks[i] = tk
 	}
 	h, err := newHandlerWithBackend(Config{}, &fakeTorrentGetBackend{tasks: tasks})
@@ -471,52 +490,63 @@ func TestTorrentGet_IDsRecentlyActiveBTOnlyAndErrors(t *testing.T) {
 	}
 }
 
-func TestTorrentGet_SeedRatioAndSeedTimeContract77(t *testing.T) {
+func TestTorrentGet_SeedRatioSeedTimeAndErrorKindFallback(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
-	tGlobalNone := mustBTTask(t, 1, fmt.Sprintf("%040x", 1), task.StateSeeding)
+	tGlobalUnlim := mustBTTask(t, 1, fmt.Sprintf("%040x", 1), task.StateSeeding)
 	tGlobalSub := mustBTTask(t, 2, fmt.Sprintf("%040x", 2), task.StateSeeding)
 	tZero := mustBTTask(t, 3, fmt.Sprintf("%040x", 3), task.StateSeeding)
 	tZero.Options.SeedRatio = algebraic.Some(0.0)
-	tZero.Options.SeedTime = algebraic.Some(algebraic.ZeroDuration())
+	stZero := mustSeedTimeDur(t, 0)
+	tZero.Options.SeedTime = algebraic.Some(stZero)
 	tSubMin := mustBTTask(t, 4, fmt.Sprintf("%040x", 4), task.StateSeeding)
 	tSubMin.Options.SeedRatio = algebraic.Some(1.75)
-	tSubMin.Options.SeedTime = algebraic.Some(algebraic.FromStdDuration(20 * time.Second))
+	stSub := mustSeedTimeDur(t, 20*time.Second)
+	tSubMin.Options.SeedTime = algebraic.Some(stSub)
 	tHours := mustBTTask(t, 5, fmt.Sprintf("%040x", 5), task.StateSeeding)
-	tHours.Options.SeedTime = algebraic.Some(algebraic.FromStdDuration(120 * time.Minute))
+	stHours := mustSeedTimeDur(t, 120*time.Minute)
+	tHours.Options.SeedTime = algebraic.Some(stHours)
+	tTaskUnlim := mustBTTask(t, 6, fmt.Sprintf("%040x", 6), task.StateError)
+	tTaskUnlim.Options.SeedTime = algebraic.Some(option.SeedTimeUnlimited())
+	tTaskUnlim.ErrorKind = task.ErrorDiskIO // empty ErrorMessage -> falls back to ErrorKind.String()
 
 	fb := &fakeTorrentGetBackend{
-		tasks: []*task.Task{tGlobalNone, tGlobalSub, tZero, tSubMin, tHours},
-		taskOpts: map[task.GID]option.EffectiveTaskOptions{
-			tGlobalNone.GID: {SeedRatio: 1.0},
-			tGlobalSub.GID:  {SeedRatio: 2.0, SeedTime: algebraic.Some(algebraic.FromStdDuration(30 * time.Second))},
-			tZero.GID:       {SeedRatio: 0.0, SeedTime: tZero.Options.SeedTime},
-			tSubMin.GID:     {SeedRatio: 1.75, SeedTime: tSubMin.Options.SeedTime},
-			tHours.GID:      {SeedRatio: 1.0, SeedTime: tHours.Options.SeedTime},
+		tasks: []*task.Task{tGlobalUnlim, tGlobalSub, tZero, tSubMin, tHours, tTaskUnlim},
+		taskOpts: map[task.TaskID]option.EffectiveTaskOptions{
+			tGlobalUnlim.ID: {SeedRatio: 1.0, SeedTime: option.SeedTimeUnlimited()},
+			tGlobalSub.ID:   {SeedRatio: 2.0, SeedTime: mustSeedTimeDur(t, 30*time.Second)},
+			tZero.ID:        {SeedRatio: 0.0, SeedTime: stZero},
+			tSubMin.ID:      {SeedRatio: 1.75, SeedTime: stSub},
+			tHours.ID:       {SeedRatio: 1.0, SeedTime: stHours},
+			tTaskUnlim.ID:   {SeedRatio: 1.0, SeedTime: option.SeedTimeUnlimited()},
 		},
 	}
 	h, err := newHandlerWithBackend(Config{}, fb)
 	if err != nil {
 		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
-	_, out := mustCallSessionRPC(t, h, `{"method":"torrent-get","arguments":{"fields":["id","seedRatioMode","seedRatioLimit","seedIdleMode","seedIdleLimit"]}}`)
+	_, out := mustCallSessionRPC(t, h, `{"method":"torrent-get","arguments":{"fields":["id","seedRatioMode","seedRatioLimit","seedIdleMode","seedIdleLimit","error","errorString"]}}`)
 	list := out["arguments"].(map[string]any)["torrents"].([]any)
 	want := []struct {
-		rMode int
-		rLim  float64
-		iMode int
-		iLim  int64
+		rMode  int
+		rLim   float64
+		iMode  int
+		iLim   int64
+		errNum int
+		errStr string
 	}{
-		{0, 1.0, 0, 0},
-		{0, 2.0, 0, 1},
-		{2, 0.0, 1, 0},
-		{1, 1.75, 1, 1},
-		{0, 1.0, 1, 120},
+		{0, 1.0, 0, 0, 0, ""},
+		{0, 2.0, 0, 1, 0, ""},
+		{2, 0.0, 1, 0, 0, ""},
+		{1, 1.75, 1, 1, 0, ""},
+		{0, 1.0, 1, 120, 0, ""},
+		{0, 1.0, 2, 0, 3, "disk_io"},
 	}
 	for i, w := range want {
 		tor := list[i].(map[string]any)
 		if tor["seedRatioMode"] != float64(w.rMode) || tor["seedRatioLimit"] != w.rLim ||
-			tor["seedIdleMode"] != float64(w.iMode) || tor["seedIdleLimit"] != float64(w.iLim) {
+			tor["seedIdleMode"] != float64(w.iMode) || tor["seedIdleLimit"] != float64(w.iLim) ||
+			tor["error"] != float64(w.errNum) || tor["errorString"] != w.errStr {
 			t.Errorf("case %d = %v, want %+v", i, tor, w)
 		}
 	}
