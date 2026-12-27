@@ -12,7 +12,6 @@ import (
 
 	"github.com/wentf9/kakera/core/conc"
 	"github.com/wentf9/kakera/core/domain/algebraic"
-	"github.com/wentf9/kakera/core/domain/fsm"
 	"github.com/wentf9/kakera/core/domain/interval"
 	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/domain/task"
@@ -41,9 +40,9 @@ type SimSessionBehavior struct {
 	AcceptRanges      bool
 	StartError        error
 	ResolveError      error
-	ResolveErrorCode  int
+	ResolveErrorKind  task.ErrorKind
 	TransferError     error
-	TransferErrorCode int
+	TransferErrorKind task.ErrorKind
 	ErrorAtStep       int
 	HoldUntilStopped  bool
 	Peers             []ports.PeerInfo
@@ -245,6 +244,7 @@ type SimProtocolSession struct {
 	opts        option.EffectiveTaskOptions
 	uris        []string
 	progress    task.TaskProgress
+	metrics     task.TaskLiveMetrics
 	peers       []ports.PeerInfo
 	paused      bool
 	canceled    bool
@@ -263,6 +263,7 @@ func (s *SimProtocolSession) Pause(ctx context.Context) error {
 	s.mu.Lock()
 	s.paused = true
 	s.finished = true
+	s.metrics = task.TaskLiveMetrics{}
 	s.mu.Unlock()
 	return s.stopSession()
 }
@@ -277,6 +278,7 @@ func (s *SimProtocolSession) Cancel(ctx context.Context) error {
 	s.mu.Lock()
 	s.canceled = true
 	s.finished = true
+	s.metrics = task.TaskLiveMetrics{}
 	s.mu.Unlock()
 	return s.stopSession()
 }
@@ -314,13 +316,13 @@ func (s *SimProtocolSession) UpdateOptions(update ports.SessionUpdate) error {
 	return nil
 }
 
-func (s *SimProtocolSession) Snapshot() task.TaskProgress {
+func (s *SimProtocolSession) Snapshot() (task.TaskProgress, task.TaskLiveMetrics) {
 	if s == nil {
-		return task.TaskProgress{}
+		return task.TaskProgress{}, task.TaskLiveMetrics{}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.progress.Clone()
+	return s.progress.Clone(), s.metrics.Clone()
 }
 
 func (s *SimProtocolSession) Peers() []ports.PeerInfo {
@@ -398,6 +400,7 @@ func (s *SimProtocolSession) run(runCtx context.Context) error {
 	}
 	s.mu.Lock()
 	s.finished = true
+	s.metrics = task.TaskLiveMetrics{}
 	s.mu.Unlock()
 	s.cb.OnCompleted()
 	return nil
@@ -416,7 +419,7 @@ func (s *SimProtocolSession) runResolvePhase(runCtx context.Context) error {
 		return err
 	}
 	if s.behavior.ResolveError != nil {
-		s.reportError(s.behavior.ResolveErrorCode, s.behavior.ResolveError)
+		s.reportError(s.behavior.ResolveErrorKind, s.behavior.ResolveError)
 		return s.behavior.ResolveError
 	}
 	meta := ports.ResolvedMetadata{
@@ -428,7 +431,7 @@ func (s *SimProtocolSession) runResolvePhase(runCtx context.Context) error {
 		AcceptRanges: s.behavior.AcceptRanges,
 	}
 	if err := s.cb.OnMetadataResolved(runCtx, meta); err != nil {
-		s.reportError(fsm.ErrorCodeUnknown, err)
+		s.reportError(task.ErrorUnknown, err)
 		return err
 	}
 	if s.stopping.Load() {
@@ -463,16 +466,16 @@ func (s *SimProtocolSession) runTransferPhase(runCtx context.Context) error {
 			return err
 		}
 		if s.behavior.TransferError != nil && step == errStep {
-			s.reportError(s.behavior.TransferErrorCode, s.behavior.TransferError)
+			s.reportError(s.behavior.TransferErrorKind, s.behavior.TransferError)
 			return s.behavior.TransferError
 		}
-		snap := s.advanceProgress(step, steps)
-		s.cb.OnProgress(snap)
+		prog, metrics := s.advanceProgress(step, steps)
+		s.cb.OnProgress(prog, metrics)
 	}
 	return nil
 }
 
-func (s *SimProtocolSession) advanceProgress(step, steps int) task.TaskProgress {
+func (s *SimProtocolSession) advanceProgress(step, steps int) (task.TaskProgress, task.TaskLiveMetrics) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.totalLen > 0 {
@@ -487,19 +490,20 @@ func (s *SimProtocolSession) advanceProgress(step, steps int) task.TaskProgress 
 			s.progress.CompletedLength = target
 		}
 	}
-	s.progress.Connections = 1
-	return s.progress.Clone()
+	s.metrics.Connections = 1
+	return s.progress.Clone(), s.metrics.Clone()
 }
 
-func (s *SimProtocolSession) reportError(code int, err error) {
+func (s *SimProtocolSession) reportError(kind task.ErrorKind, err error) {
 	if s.stopping.Load() {
 		return
 	}
-	if code <= 0 {
-		code = fsm.ErrorCodeUnknown
+	if !kind.IsError() {
+		kind = task.ErrorUnknown
 	}
 	s.mu.Lock()
 	s.finished = true
+	s.metrics = task.TaskLiveMetrics{}
 	s.mu.Unlock()
-	s.cb.OnError(code, err)
+	s.cb.OnError(kind, err)
 }

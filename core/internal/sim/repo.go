@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/domain/task"
 	"github.com/wentf9/kakera/core/ports"
 )
@@ -24,7 +23,6 @@ type RepoOp uint8
 const (
 	RepoOpCreateTask RepoOp = iota + 1
 	RepoOpGetTask
-	RepoOpGetTaskByGID
 	RepoOpFindByInfoHash
 	RepoOpFindByURI
 	RepoOpListTasks
@@ -35,8 +33,6 @@ const (
 	RepoOpBatchUpdateProgress
 	RepoOpDeleteTask
 	RepoOpPurgeStopped
-	RepoOpGetGlobalOptions
-	RepoOpSaveGlobalOptions
 	RepoOpMaxTaskID
 	RepoOpCreateCategory
 	RepoOpGetCategory
@@ -52,30 +48,24 @@ const (
 type RepoFaultHook func(op RepoOp) error
 
 type RepoSnapshot struct {
-	tasks               map[task.TaskID]task.Task
-	categories          map[task.CategoryName]task.Category
-	tags                map[task.TagName]time.Time
-	globalOpts          option.GlobalOptionLayer
-	globalOptsUpdatedAt time.Time
+	tasks      map[task.TaskID]task.Task
+	categories map[task.CategoryName]task.Category
+	tags       map[task.TagName]time.Time
 }
 
 type SimTaskRepo struct {
-	mu                  sync.Mutex
-	tasks               map[task.TaskID]task.Task
-	byGID               map[task.GID]task.TaskID
-	categories          map[task.CategoryName]task.Category
-	tags                map[task.TagName]time.Time
-	globalOpts          option.GlobalOptionLayer
-	globalOptsUpdatedAt time.Time
-	faultHook           RepoFaultHook
-	updateTaskHook      func(*task.Task) error
-	closed              bool
+	mu             sync.Mutex
+	tasks          map[task.TaskID]task.Task
+	categories     map[task.CategoryName]task.Category
+	tags           map[task.TagName]time.Time
+	faultHook      RepoFaultHook
+	updateTaskHook func(*task.Task) error
+	closed         bool
 }
 
 func NewSimTaskRepo() *SimTaskRepo {
 	return &SimTaskRepo{
 		tasks:      make(map[task.TaskID]task.Task),
-		byGID:      make(map[task.GID]task.TaskID),
 		categories: make(map[task.CategoryName]task.Category),
 		tags:       make(map[task.TagName]time.Time),
 	}
@@ -118,11 +108,9 @@ func (r *SimTaskRepo) CrashSnapshot() *RepoSnapshot {
 		copiedCats[name] = c.Clone()
 	}
 	return &RepoSnapshot{
-		tasks:               copied,
-		categories:          copiedCats,
-		tags:                maps.Clone(r.tags),
-		globalOpts:          r.globalOpts.Clone(),
-		globalOptsUpdatedAt: r.globalOptsUpdatedAt,
+		tasks:      copied,
+		categories: copiedCats,
+		tags:       maps.Clone(r.tags),
 	}
 }
 
@@ -134,18 +122,13 @@ func (r *SimTaskRepo) RestoreFromCrash(snap *RepoSnapshot) {
 	defer r.mu.Unlock()
 	r.closed = false
 	r.tasks = make(map[task.TaskID]task.Task)
-	r.byGID = make(map[task.GID]task.TaskID)
 	r.categories = make(map[task.CategoryName]task.Category)
 	r.tags = make(map[task.TagName]time.Time)
 	if snap == nil {
-		r.globalOpts = option.GlobalOptionLayer{}
-		r.globalOptsUpdatedAt = time.Time{}
 		return
 	}
 	for id, t := range snap.tasks {
-		cp := t.Clone()
-		r.tasks[id] = cp
-		r.byGID[cp.GID] = id
+		r.tasks[id] = t.Clone()
 	}
 	for name, c := range snap.categories {
 		r.categories[name] = c.Clone()
@@ -153,8 +136,6 @@ func (r *SimTaskRepo) RestoreFromCrash(snap *RepoSnapshot) {
 	if snap.tags != nil {
 		r.tags = maps.Clone(snap.tags)
 	}
-	r.globalOpts = snap.globalOpts.Clone()
-	r.globalOptsUpdatedAt = snap.globalOptsUpdatedAt
 }
 
 func (r *SimTaskRepo) Reopen() {
@@ -193,16 +174,12 @@ func (r *SimTaskRepo) CreateTask(ctx context.Context, t *task.Task) error {
 	if _, exists := r.tasks[t.ID]; exists {
 		return fmt.Errorf("%w: task id %s already exists", ports.ErrDuplicateTask, t.ID)
 	}
-	if _, exists := r.byGID[t.GID]; exists {
-		return fmt.Errorf("%w: gid %s already exists", ports.ErrDuplicateTask, t.GID)
-	}
 	if err := r.requireTaskCategoryLocked(t); err != nil {
 		return err
 	}
 	stored := prepareStoredTask(t)
 	r.ensureTaskTagsLocked(stored)
 	r.tasks[stored.ID] = stored
-	r.byGID[stored.GID] = stored.ID
 	return nil
 }
 
@@ -223,26 +200,6 @@ func (r *SimTaskRepo) GetTask(ctx context.Context, id task.TaskID) (*task.Task, 
 		return nil, fmt.Errorf("%w: task %s", ports.ErrNotFound, id)
 	}
 	cp := stored.Clone()
-	return &cp, nil
-}
-
-func (r *SimTaskRepo) GetTaskByGID(ctx context.Context, gid task.GID) (*task.Task, error) {
-	if err := r.prepareOp(ctx, RepoOpGetTaskByGID); err != nil {
-		return nil, err
-	}
-	if !gid.IsValid() {
-		return nil, fmt.Errorf("%w: invalid gid", ports.ErrInvalidArgument)
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.closed {
-		return nil, ErrRepoClosed
-	}
-	id, ok := r.byGID[gid]
-	if !ok {
-		return nil, fmt.Errorf("%w: gid %s", ports.ErrNotFound, gid)
-	}
-	cp := r.tasks[id].Clone()
 	return &cp, nil
 }
 
@@ -363,22 +320,14 @@ func (r *SimTaskRepo) UpdateTask(ctx context.Context, t *task.Task) error {
 	if r.closed {
 		return ErrRepoClosed
 	}
-	prev, exists := r.tasks[t.ID]
-	if !exists {
+	if _, exists := r.tasks[t.ID]; !exists {
 		return fmt.Errorf("%w: task %s", ports.ErrNotFound, t.ID)
-	}
-	if ownerID, taken := r.byGID[t.GID]; taken && ownerID != t.ID {
-		return fmt.Errorf("%w: gid %s belongs to task %s", ports.ErrDuplicateTask, t.GID, ownerID)
 	}
 	if err := r.requireTaskCategoryLocked(t); err != nil {
 		return err
 	}
 	stored := prepareStoredTask(t)
 	r.ensureTaskTagsLocked(stored)
-	if !prev.GID.Equal(stored.GID) {
-		delete(r.byGID, prev.GID)
-		r.byGID[stored.GID] = stored.ID
-	}
 	r.tasks[stored.ID] = stored
 	return nil
 }
@@ -459,7 +408,7 @@ func (r *SimTaskRepo) BatchUpdateProgress(ctx context.Context, updates []ports.P
 		if !exists {
 			continue
 		}
-		stored.Progress = stripTransientProgress(u.Progress.Clone())
+		stored.Progress = u.Progress.Clone()
 		if !u.UpdatedAt.IsZero() {
 			stored.UpdatedAt = u.UpdatedAt
 		}
@@ -480,12 +429,10 @@ func (r *SimTaskRepo) DeleteTask(ctx context.Context, id task.TaskID) error {
 	if r.closed {
 		return ErrRepoClosed
 	}
-	stored, exists := r.tasks[id]
-	if !exists {
+	if _, exists := r.tasks[id]; !exists {
 		return fmt.Errorf("%w: task %s", ports.ErrNotFound, id)
 	}
 	delete(r.tasks, id)
-	delete(r.byGID, stored.GID)
 	return nil
 }
 
@@ -502,40 +449,10 @@ func (r *SimTaskRepo) PurgeStopped(ctx context.Context) (int64, error) {
 	for id, t := range r.tasks {
 		if t.State.IsTerminal() {
 			delete(r.tasks, id)
-			delete(r.byGID, t.GID)
 			removed++
 		}
 	}
 	return removed, nil
-}
-
-func (r *SimTaskRepo) GetGlobalOptions(ctx context.Context) (option.GlobalOptionLayer, error) {
-	if err := r.prepareOp(ctx, RepoOpGetGlobalOptions); err != nil {
-		return option.GlobalOptionLayer{}, err
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.closed {
-		return option.GlobalOptionLayer{}, ErrRepoClosed
-	}
-	return r.globalOpts.Clone(), nil
-}
-
-func (r *SimTaskRepo) SaveGlobalOptions(ctx context.Context, opts option.GlobalOptionLayer, updatedAt time.Time) error {
-	if err := r.prepareOp(ctx, RepoOpSaveGlobalOptions); err != nil {
-		return err
-	}
-	if err := opts.ValidateGlobalScope(); err != nil {
-		return fmt.Errorf("%w: %w", ports.ErrInvalidArgument, err)
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.closed {
-		return ErrRepoClosed
-	}
-	r.globalOpts = opts.Clone()
-	r.globalOptsUpdatedAt = updatedAt
-	return nil
 }
 
 func (r *SimTaskRepo) MaxTaskID(ctx context.Context) (task.TaskID, error) {
@@ -588,7 +505,7 @@ func (r *SimTaskRepo) prepareOp(ctx context.Context, op RepoOp) error {
 
 func prepareStoredTask(t *task.Task) task.Task {
 	cp := t.Clone()
-	cp.Progress = stripTransientProgress(cp.Progress)
+	cp.Metrics = task.TaskLiveMetrics{}
 	if len(cp.Tags) == 0 {
 		cp.Tags = nil
 	} else {
@@ -597,14 +514,6 @@ func prepareStoredTask(t *task.Task) task.Task {
 		})
 	}
 	return cp
-}
-
-func stripTransientProgress(p task.TaskProgress) task.TaskProgress {
-	p.DownloadSpeed = 0
-	p.UploadSpeed = 0
-	p.Connections = 0
-	p.NumSeeders = 0
-	return p
 }
 
 func sortTasksByIDAsc(tasks []*task.Task) {

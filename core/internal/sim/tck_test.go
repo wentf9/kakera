@@ -328,11 +328,11 @@ func TestSim_TCK_ProtocolEngine(t *testing.T) {
 		t.Helper()
 		tk := makeSimTask(t, id, task.StateResolving, int64(id), simTCKBaseTime())
 		tk.URIs = []string{uri}
-		opts, err := option.ResolveEffectiveOptions(
-			option.OptionLayer{}, option.OptionLayer{}, option.OptionLayer{}, option.OptionLayer{}, option.OptionLayer{},
+		opts, err := option.Resolve(
+			option.TaskOptions{}, option.CategoryOptions{}, option.DomainOptions{}, option.DefaultGlobalOptions(),
 		)
 		if err != nil {
-			t.Fatalf("ResolveEffectiveOptions: %v", err)
+			t.Fatalf("Resolve: %v", err)
 		}
 		return tk, opts
 	}
@@ -363,7 +363,7 @@ func TestSim_TCK_ProtocolEngine(t *testing.T) {
 								Steps:             3,
 								TotalLength:       4096,
 								TransferError:     ports.ErrFatalRemote,
-								TransferErrorCode: 3,
+								TransferErrorKind: task.ErrorNotFound,
 								ErrorAtStep:       1,
 							}
 						}

@@ -884,15 +884,10 @@ func assertMidStreamRSTAndStall(t *testing.T, clk *sim.SynctestClock, fetcher *s
 
 func makeSimTask(t *testing.T, id task.TaskID, state task.TaskStateKind, order int64, now time.Time) *task.Task {
 	t.Helper()
-	gid, err := task.GIDFromTaskID(id)
-	if err != nil {
-		t.Fatalf("GIDFromTaskID: %v", err)
-	}
 	dir := mustDir(t, "/downloads", pathalg.LocalPathFlavorPOSIX)
 	dest := mustDest(t, "file.bin", pathalg.LocalPathFlavorPOSIX)
 	return &task.Task{
 		ID:         id,
-		GID:        gid,
 		Protocol:   task.ProtocolHTTP,
 		State:      state,
 		QueueOrder: order,
@@ -900,7 +895,7 @@ func makeSimTask(t *testing.T, id task.TaskID, state task.TaskStateKind, order i
 		URIs:       []string{"https://example.com/file.bin"},
 		TargetDir:  dir,
 		Files: []task.TaskFile{{
-			Index:    1,
+			Index:    0,
 			RelPath:  dest,
 			Length:   4096,
 			Selected: true,
@@ -938,9 +933,9 @@ func TestSim_TaskRepoCRUDAndQueries(t *testing.T) {
 		t.Fatalf("duplicate CreateTask = %v, want ErrDuplicateTask", err)
 	}
 
-	got1, err := repo.GetTaskByGID(ctx, t1.GID)
+	got1, err := repo.GetTask(ctx, t1.ID)
 	if err != nil {
-		t.Fatalf("GetTaskByGID: %v", err)
+		t.Fatalf("GetTask: %v", err)
 	}
 	got1.URIs[0] = "https://mutated.example.com"
 	if gotAgain, gerr := repo.GetTask(ctx, t1.ID); gerr != nil || gotAgain.URIs[0] != "https://example.com/file.bin" {
@@ -1004,7 +999,6 @@ func TestSim_TaskRepoAtomicityAndCrashSnapshot(t *testing.T) {
 	}
 
 	_ = repo.UpdateFinalizingPhase(ctx, t2.ID, task.FinalizingPhaseCopying, now)
-	_ = repo.SaveGlobalOptions(ctx, option.GlobalOptionLayer{MaxConcurrentDownloads: algebraic.Some(8)}, now)
 	snap := repo.CrashSnapshot()
 
 	if purged, perr := repo.PurgeStopped(ctx); perr != nil || purged != 1 {
@@ -1020,8 +1014,8 @@ func TestSim_TaskRepoAtomicityAndCrashSnapshot(t *testing.T) {
 	if err != nil || counts[task.StatePending] != 1 || counts[task.StateActive] != 1 || counts[task.StateCompleted] != 1 {
 		t.Fatalf("CountByState after restore = (%v, %v)", counts, err)
 	}
-	if gOpts, gerr := repo.GetGlobalOptions(ctx); gerr != nil || gOpts.MaxConcurrentDownloads.OrElse(0) != 8 {
-		t.Fatalf("GetGlobalOptions after restore = (%+v, %v)", gOpts, gerr)
+	if got2, gerr := repo.GetTask(ctx, t2.ID); gerr != nil || got2.FinalizingPhase != task.FinalizingPhaseCopying {
+		t.Fatalf("GetTask(t2) after restore = (%+v, %v)", got2, gerr)
 	}
 }
 
@@ -1029,9 +1023,10 @@ type recordingSessionCallbacks struct {
 	mu        sync.Mutex
 	resolved  []ports.ResolvedMetadata
 	progress  []task.TaskProgress
+	metrics   []task.TaskLiveMetrics
 	hints     []task.TaskStateKind
 	completed int
-	errCode   int
+	errKind   task.ErrorKind
 	err       error
 	doneCh    chan struct{}
 	once      sync.Once
@@ -1048,9 +1043,10 @@ func (c *recordingSessionCallbacks) OnMetadataResolved(_ context.Context, meta p
 	return nil
 }
 
-func (c *recordingSessionCallbacks) OnProgress(snap task.TaskProgress) {
+func (c *recordingSessionCallbacks) OnProgress(snap task.TaskProgress, metrics task.TaskLiveMetrics) {
 	c.mu.Lock()
 	c.progress = append(c.progress, snap.Clone())
+	c.metrics = append(c.metrics, metrics.Clone())
 	c.mu.Unlock()
 }
 
@@ -1067,9 +1063,9 @@ func (c *recordingSessionCallbacks) OnCompleted() {
 	c.once.Do(func() { close(c.doneCh) })
 }
 
-func (c *recordingSessionCallbacks) OnError(code int, err error) {
+func (c *recordingSessionCallbacks) OnError(kind task.ErrorKind, err error) {
 	c.mu.Lock()
-	c.errCode = code
+	c.errKind = kind
 	c.err = err
 	c.mu.Unlock()
 	c.once.Do(func() { close(c.doneCh) })
@@ -1095,9 +1091,9 @@ func TestSim_ProtocolEngineCompleteAndUpdateOptions(t *testing.T) {
 			t.Fatalf("unexpected Protocol/CanHandle behavior")
 		}
 
-		effOpts, err := option.ResolveEffectiveOptions(option.OptionLayer{}, option.OptionLayer{}, option.OptionLayer{}, option.OptionLayer{}, option.OptionLayer{})
+		effOpts, err := option.Resolve(option.TaskOptions{}, option.CategoryOptions{}, option.DomainOptions{}, option.DefaultGlobalOptions())
 		if err != nil {
-			t.Fatalf("ResolveEffectiveOptions: %v", err)
+			t.Fatalf("Resolve: %v", err)
 		}
 		tk := makeSimTask(t, 1, task.StatePending, 1, clk.Now())
 		cb := newRecordingCallbacks()
@@ -1115,11 +1111,12 @@ func TestSim_ProtocolEngineCompleteAndUpdateOptions(t *testing.T) {
 		simSess := sess.(*sim.SimProtocolSession)
 		<-simSess.Done()
 
-		if cb.completed != 1 || len(cb.resolved) != 1 || len(cb.progress) != 4 {
-			t.Fatalf("callback counts: completed=%d resolved=%d progress=%d", cb.completed, len(cb.resolved), len(cb.progress))
+		if cb.completed != 1 || len(cb.resolved) != 1 || len(cb.progress) != 4 || len(cb.metrics) != 4 || cb.metrics[0].Connections != 1 {
+			t.Fatalf("callback counts: completed=%d resolved=%d progress=%d metrics=%+v", cb.completed, len(cb.resolved), len(cb.progress), cb.metrics)
 		}
-		if sess.Snapshot().CompletedLength != 4096 || simSess.UpdateCount() != 1 || eng.ActiveSessions() != 0 {
-			t.Fatalf("unexpected final session state")
+		finalProg, finalMetrics := sess.Snapshot()
+		if finalProg.CompletedLength != 4096 || !finalMetrics.IsZero() || simSess.UpdateCount() != 1 || eng.ActiveSessions() != 0 {
+			t.Fatalf("unexpected final session state: prog=%+v metrics=%+v", finalProg, finalMetrics)
 		}
 	})
 }
@@ -1129,7 +1126,7 @@ func TestSim_ProtocolEnginePauseCancelAndError(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		clk := sim.NewSynctestClock(time.Date(2026, time.June, 1, 0, 0, 0, 0, time.UTC))
-		effOpts, _ := option.ResolveEffectiveOptions(option.OptionLayer{}, option.OptionLayer{}, option.OptionLayer{}, option.OptionLayer{}, option.OptionLayer{})
+		effOpts, _ := option.Resolve(option.TaskOptions{}, option.CategoryOptions{}, option.DomainOptions{}, option.DefaultGlobalOptions())
 		tk := makeSimTask(t, 2, task.StatePending, 1, clk.Now())
 
 		eng := sim.NewSimProtocolEngine(sim.SimEngineConfig{
@@ -1151,7 +1148,7 @@ func TestSim_ProtocolEnginePauseCancelAndError(t *testing.T) {
 		if err := sess.Pause(t.Context()); err != nil {
 			t.Fatalf("Pause: %v", err)
 		}
-		if eng.ActiveSessions() != 0 || cbPause.completed != 0 || !sess.(*sim.SimProtocolSession).WasPaused() {
+		if _, pauseMetrics := sess.Snapshot(); !pauseMetrics.IsZero() || eng.ActiveSessions() != 0 || cbPause.completed != 0 || !sess.(*sim.SimProtocolSession).WasPaused() {
 			t.Fatalf("Pause did not stop cleanly")
 		}
 
@@ -1159,7 +1156,7 @@ func TestSim_ProtocolEnginePauseCancelAndError(t *testing.T) {
 			StepDelay:         5 * time.Millisecond,
 			Steps:             3,
 			TransferError:     ports.ErrFatalRemote,
-			TransferErrorCode: 3,
+			TransferErrorKind: task.ErrorNotFound,
 			ErrorAtStep:       2,
 		})
 		cbErr := newRecordingCallbacks()
@@ -1169,8 +1166,8 @@ func TestSim_ProtocolEnginePauseCancelAndError(t *testing.T) {
 		}
 		<-cbErr.doneCh
 		<-sessErr.(*sim.SimProtocolSession).Done()
-		if cbErr.errCode != 3 || !errors.Is(cbErr.err, ports.ErrFatalRemote) || eng.ActiveSessions() != 0 {
-			t.Fatalf("expected error (3, ErrFatalRemote), got (%d, %v)", cbErr.errCode, cbErr.err)
+		if cbErr.errKind != task.ErrorNotFound || !errors.Is(cbErr.err, ports.ErrFatalRemote) || eng.ActiveSessions() != 0 {
+			t.Fatalf("expected error (ErrorNotFound, ErrFatalRemote), got (%v, %v)", cbErr.errKind, cbErr.err)
 		}
 	})
 }
@@ -1216,14 +1213,12 @@ func TestSim_EnvDNSProxyAndHookDispatcher(t *testing.T) {
 		defer func() { _ = hooks.Close() }()
 		hooks.SetDeliveryLatency(5 * time.Millisecond)
 
-		gid, _ := task.GIDFromTaskID(7)
 		ev := ports.HookEvent{
 			Hook:         fsm.HookError,
 			TaskID:       7,
-			GID:          gid,
 			Name:         "test.bin",
 			TargetDir:    mustDir(t, "/downloads", pathalg.LocalPathFlavorPOSIX),
-			ErrorCode:    3,
+			ErrorKind:    task.ErrorNotFound,
 			ErrorMessage: "failed https://alice:secret@example.com/f?token=tok123",
 			OccurredAt:   clk.Now(),
 		}
@@ -1407,26 +1402,25 @@ func TestSim_RangeFetcherThrottleRedirectsAndZeroByte(t *testing.T) {
 	})
 }
 
-func TestSim_TaskRepoUpdateGlobalScopeAndFaultHook(t *testing.T) {
+func TestSim_TaskRepoUpdateAndFaultHook(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	ctx := t.Context()
 	now := time.Date(2026, time.June, 1, 12, 0, 0, 0, time.UTC)
 	repo := sim.NewSimTaskRepo()
 	t1 := makeSimTask(t, 10, task.StatePending, 1, now)
+	t1.Metrics = task.TaskLiveMetrics{DownloadSpeed: 1024, Connections: 2}
 	t2 := makeSimTask(t, 20, task.StatePending, 2, now)
 	_ = repo.CreateTask(ctx, t1)
 	_ = repo.CreateTask(ctx, t2)
 
-	conflict := t2.Clone()
-	conflict.GID = t1.GID
-	if err := repo.UpdateTask(ctx, &conflict); !errors.Is(err, ports.ErrDuplicateTask) {
-		t.Fatalf("UpdateTask GID conflict = %v, want ErrDuplicateTask", err)
+	if stored1, err := repo.GetTask(ctx, t1.ID); err != nil || !stored1.Metrics.IsZero() {
+		t.Fatalf("GetTask(t1) should strip transient metrics: err=%v metrics=%+v", err, stored1.Metrics)
 	}
 
-	badGlobal := option.GlobalOptionLayer{Out: algebraic.Some("foo.bin")}
-	if err := repo.SaveGlobalOptions(ctx, badGlobal, now); !errors.Is(err, ports.ErrInvalidArgument) {
-		t.Fatalf("SaveGlobalOptions(Out) = %v, want ErrInvalidArgument", err)
+	missing := makeSimTask(t, 999, task.StatePending, 9, now)
+	if err := repo.UpdateTask(ctx, missing); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("UpdateTask(missing) = %v, want ErrNotFound", err)
 	}
 
 	injected := errors.New("injected disk error")
@@ -1468,7 +1462,7 @@ func TestSim_ProtocolEngineCancelPeersAndHooks(t *testing.T) {
 				}
 			},
 		})
-		effOpts, _ := option.ResolveEffectiveOptions(option.OptionLayer{}, option.OptionLayer{}, option.OptionLayer{}, option.OptionLayer{}, option.OptionLayer{})
+		effOpts, _ := option.Resolve(option.TaskOptions{}, option.CategoryOptions{}, option.DomainOptions{}, option.DefaultGlobalOptions())
 		tk := makeSimTask(t, 50, task.StatePending, 1, clk.Now())
 		tk.Protocol = task.ProtocolBitTorrent
 		tk.URIs = []string{"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"}
@@ -1721,7 +1715,7 @@ func TestSim_TaskRepoTaxonomyCRUDFilterSnapshotAndFaults(t *testing.T) {
 
 	cMovies := &task.Category{
 		Name:      catMovies,
-		Options:   option.CategoryOptionLayer{Dir: algebraic.Some("movies/4k"), Header: algebraic.Some([]string{"X-A: 1"})},
+		Options:   option.CategoryOptions{Dir: algebraic.Some("movies/4k"), Header: algebraic.Some([]string{"X-A: 1"})},
 		CreatedAt: t0,
 		UpdatedAt: t0,
 	}
@@ -1747,7 +1741,7 @@ func TestSim_TaskRepoTaxonomyCRUDFilterSnapshotAndFaults(t *testing.T) {
 
 	if err := repo.UpdateCategory(ctx, &task.Category{
 		Name:      catMovies,
-		Options:   option.CategoryOptionLayer{SeedRatio: algebraic.Some(0.0)},
+		Options:   option.CategoryOptions{SeedRatio: algebraic.Some(0.0)},
 		CreatedAt: t1.Add(time.Hour),
 		UpdatedAt: t1,
 	}); err != nil {
