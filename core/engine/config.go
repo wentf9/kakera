@@ -23,29 +23,30 @@ type PeerInfo = ports.PeerInfo
 
 type ServerInfo = ports.ServerInfo
 
-type FileServers struct {
-	Index   int
-	Servers []ServerInfo
-}
-
 type GlobalStat = events.GlobalStat
 
-type GlobalOptionsSnapshot struct {
-	Global   option.EffectiveGlobalOptions
-	Defaults option.EffectiveTaskOptions
+type GlobalRuntimeSnapshot struct {
+	Options          option.GlobalOptions
+	DefaultTargetDir pathalg.LocalDir
+	DefaultTempDir   algebraic.Option[pathalg.LocalDir]
+	DuplicatePolicy  DuplicatePolicy
 }
 
-func (s GlobalOptionsSnapshot) Clone() GlobalOptionsSnapshot {
-	return GlobalOptionsSnapshot{
-		Global:   s.Global,
-		Defaults: s.Defaults.Clone(),
+func (s GlobalRuntimeSnapshot) Clone() GlobalRuntimeSnapshot {
+	return GlobalRuntimeSnapshot{
+		Options:          s.Options.Clone(),
+		DefaultTargetDir: s.DefaultTargetDir,
+		DefaultTempDir:   s.DefaultTempDir,
+		DuplicatePolicy:  s.DuplicatePolicy,
 	}
 }
 
-func (s GlobalOptionsSnapshot) Redacted() GlobalOptionsSnapshot {
-	return GlobalOptionsSnapshot{
-		Global:   s.Global.Redacted(),
-		Defaults: s.Defaults.Redacted(),
+func (s GlobalRuntimeSnapshot) Redacted() GlobalRuntimeSnapshot {
+	return GlobalRuntimeSnapshot{
+		Options:          s.Options.Redacted(),
+		DefaultTargetDir: s.DefaultTargetDir,
+		DefaultTempDir:   s.DefaultTempDir,
+		DuplicatePolicy:  s.DuplicatePolicy,
 	}
 }
 
@@ -94,62 +95,70 @@ func toSchedulerDuplicatePolicy(p DuplicatePolicy) (scheduler.DuplicatePolicy, e
 	}
 }
 
+func fromSchedulerDuplicatePolicy(p scheduler.DuplicatePolicy) DuplicatePolicy {
+	switch p {
+	case scheduler.DuplicateReject:
+		return DuplicateReject
+	case scheduler.DuplicateSkip:
+		return DuplicateSkip
+	case scheduler.DuplicateAllow:
+		return DuplicateAllow
+	case scheduler.DuplicatePolicyInvalid:
+		return DuplicatePolicyInvalid
+	default:
+		return DuplicatePolicyInvalid
+	}
+}
+
 //kakera:failclosed
-type PositionHow uint8
+type QueueMoveOrigin uint8
 
 const (
-	PositionHowInvalid PositionHow = iota
-	PositionSet
-	PositionCur
-	PositionEnd
+	QueueMoveOriginInvalid QueueMoveOrigin = iota
+	QueueStart
+	QueueCurrent
+	QueueEnd
 )
 
-func (h PositionHow) IsValid() bool {
-	switch h {
-	case PositionSet, PositionCur, PositionEnd:
+func (o QueueMoveOrigin) IsValid() bool {
+	switch o {
+	case QueueStart, QueueCurrent, QueueEnd:
 		return true
 	default:
 		return false
 	}
 }
 
-func (h PositionHow) String() string {
-	switch h {
-	case PositionSet:
-		return "POS_SET"
-	case PositionCur:
-		return "POS_CUR"
-	case PositionEnd:
-		return "POS_END"
+func (o QueueMoveOrigin) String() string {
+	switch o {
+	case QueueStart:
+		return "start"
+	case QueueCurrent:
+		return "current"
+	case QueueEnd:
+		return "end"
 	default:
 		return "invalid"
 	}
 }
 
-func toSchedulerPositionHow(h PositionHow) (scheduler.PositionHow, error) {
-	switch h {
-	case PositionSet:
-		return scheduler.PositionSet, nil
-	case PositionCur:
-		return scheduler.PositionCur, nil
-	case PositionEnd:
-		return scheduler.PositionEnd, nil
+func toSchedulerQueueMoveOrigin(o QueueMoveOrigin) (scheduler.QueueMoveOrigin, error) {
+	switch o {
+	case QueueStart:
+		return scheduler.QueueStart, nil
+	case QueueCurrent:
+		return scheduler.QueueCurrent, nil
+	case QueueEnd:
+		return scheduler.QueueEnd, nil
+	case QueueMoveOriginInvalid:
+		return scheduler.QueueMoveOriginInvalid, fmt.Errorf("%w: invalid queue move origin %v", ErrInvalidOption, o)
 	default:
-		return scheduler.PositionHowInvalid, fmt.Errorf("%w: invalid position mode %v", ErrInvalidOption, h)
+		return scheduler.QueueMoveOriginInvalid, fmt.Errorf("%w: invalid queue move origin %v", ErrInvalidOption, o)
 	}
 }
 
-type StaticLayers struct {
-	EnvCLI         option.GlobalOptionLayer
-	YAML           option.GlobalOptionLayer
-	DomainResolver func(uris []string) option.TaskOptionLayer
-}
-
-type StaticConfigUpdate struct {
-	YAMLLayer        option.GlobalOptionLayer
-	DefaultTargetDir pathalg.LocalDir
-	DefaultTempDir   algebraic.Option[pathalg.LocalDir]
-	DuplicatePolicy  DuplicatePolicy
+type PauseOptions struct {
+	Force bool
 }
 
 type RangeStealConfig struct {
@@ -163,7 +172,7 @@ type RangeStealConfig struct {
 
 type AddURIRequest struct {
 	URIs     []string
-	Options  option.TaskOptionLayer
+	Options  option.TaskOptions
 	Category algebraic.Option[task.CategoryName]
 	Tags     []task.TagName
 	Position algebraic.Option[int]
@@ -176,7 +185,7 @@ type AddURIRequest struct {
 type AddTorrentRequest struct {
 	MetaBlob []byte
 	URIs     []string
-	Options  option.TaskOptionLayer
+	Options  option.TaskOptions
 	Category algebraic.Option[task.CategoryName]
 	Tags     []task.TagName
 	Position algebraic.Option[int]
@@ -197,12 +206,12 @@ type Config struct {
 
 	Hooks ports.HookDispatcher
 
-	StaticLayers          StaticLayers
+	GlobalOptions         algebraic.Option[option.GlobalOptions]
+	DomainResolver        func(uris []string) option.DomainOptions
 	DefaultTempDir        algebraic.Option[pathalg.LocalDir]
 	PartSuffix            string
 	ProgressFlushInterval time.Duration
 	AutoResumeOnBootstrap bool
-	OfflineImport         bool
 	DuplicatePolicy       DuplicatePolicy
 
 	BusConfig        events.SystemBusConfig
@@ -218,7 +227,7 @@ type normalizedConfig struct {
 	streamCfg      events.OperationStreamConfig
 	extraEngines   []ports.ProtocolEngine
 	useBuiltInHTTP bool
-	staticLayers   scheduler.StaticLayers
+	globalOpts     option.GlobalOptions
 	initialRateBps int64
 }
 
@@ -231,7 +240,7 @@ func validateAndNormalizeConfig(cfg Config) (normalizedConfig, error) {
 	if err != nil {
 		return normalizedConfig{}, err
 	}
-	effGlobal, err := validateStaticAndTuning(cfg)
+	globalOpts, err := validateGlobalOptionsAndTuning(cfg)
 	if err != nil {
 		return normalizedConfig{}, err
 	}
@@ -251,12 +260,8 @@ func validateAndNormalizeConfig(cfg Config) (normalizedConfig, error) {
 		streamCfg:      streamCfg,
 		extraEngines:   slices.Clone(cfg.ExtraEngines),
 		useBuiltInHTTP: useHTTP,
-		staticLayers: scheduler.StaticLayers{
-			EnvCLI:         cfg.StaticLayers.EnvCLI.Clone(),
-			YAML:           cfg.StaticLayers.YAML.Clone(),
-			DomainResolver: cfg.StaticLayers.DomainResolver,
-		},
-		initialRateBps: effGlobal.MaxOverallDownloadLimit.BytesPerSec(),
+		globalOpts:     globalOpts,
+		initialRateBps: globalOpts.MaxOverallDownloadLimit.BytesPerSec(),
 	}, nil
 }
 
@@ -296,7 +301,7 @@ func validateEnginesConfig(cfg Config) (bool, error) {
 	if hasFetcher != hasSink {
 		return false, fmt.Errorf("%w: RangeFetcher and DiskSinkFactory must both be provided or both omitted", ErrInvalidConfig)
 	}
-	if !cfg.OfflineImport && !hasFetcher && len(cfg.ExtraEngines) == 0 {
+	if !hasFetcher && len(cfg.ExtraEngines) == 0 {
 		return false, fmt.Errorf("%w: at least one protocol engine must be configured via RangeFetcher+DiskSinkFactory or ExtraEngines", ErrInvalidConfig)
 	}
 	for i, eng := range cfg.ExtraEngines {
@@ -310,28 +315,21 @@ func validateEnginesConfig(cfg Config) (bool, error) {
 	return hasFetcher, nil
 }
 
-func validateStaticAndTuning(cfg Config) (option.EffectiveGlobalOptions, error) {
+func validateGlobalOptionsAndTuning(cfg Config) (option.GlobalOptions, error) {
 	if cfg.ProgressFlushInterval < 0 {
-		return option.EffectiveGlobalOptions{}, fmt.Errorf("%w: negative ProgressFlushInterval %v", ErrInvalidConfig, cfg.ProgressFlushInterval)
+		return option.GlobalOptions{}, fmt.Errorf("%w: negative ProgressFlushInterval %v", ErrInvalidConfig, cfg.ProgressFlushInterval)
 	}
 	if err := validateRangeStealConfig(cfg.RangeStealConfig); err != nil {
-		return option.EffectiveGlobalOptions{}, err
+		return option.GlobalOptions{}, err
 	}
-	if err := cfg.StaticLayers.EnvCLI.ValidateGlobalScope(); err != nil {
-		return option.EffectiveGlobalOptions{}, fmt.Errorf("%w: env/cli static layer: %w", ErrInvalidConfig, err)
+	globalOpts := option.DefaultGlobalOptions()
+	if configured, ok := cfg.GlobalOptions.Get(); ok {
+		if err := configured.Validate(); err != nil {
+			return option.GlobalOptions{}, fmt.Errorf("%w: global options: %w", ErrInvalidConfig, err)
+		}
+		globalOpts = configured.Clone()
 	}
-	if err := cfg.StaticLayers.YAML.ValidateGlobalScope(); err != nil {
-		return option.EffectiveGlobalOptions{}, fmt.Errorf("%w: yaml static layer: %w", ErrInvalidConfig, err)
-	}
-	effGlobal, err := option.ResolveEffectiveGlobalOptions(
-		option.GlobalOptionLayer{},
-		cfg.StaticLayers.EnvCLI,
-		cfg.StaticLayers.YAML,
-	)
-	if err != nil {
-		return option.EffectiveGlobalOptions{}, fmt.Errorf("%w: static global options: %w", ErrInvalidConfig, err)
-	}
-	return effGlobal, nil
+	return globalOpts, nil
 }
 
 func validateRangeStealConfig(rc RangeStealConfig) error {

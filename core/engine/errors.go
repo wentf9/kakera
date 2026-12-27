@@ -24,7 +24,7 @@ var (
 	ErrInvalidURI          = errors.New("engine: invalid uri")
 	ErrInvalidPath         = errors.New("engine: invalid path")
 	ErrInvalidOption       = errors.New("engine: invalid option")
-	ErrInvalidGID          = errors.New("engine: invalid gid")
+	ErrInvalidTaskID       = errors.New("engine: invalid task id")
 	ErrInvalidChecksum     = errors.New("engine: invalid checksum")
 	ErrInvalidConfig       = errors.New("engine: invalid config")
 	ErrIllegalState        = errors.New("engine: illegal state")
@@ -94,8 +94,8 @@ func mapSpecificError(err error) (error, bool) {
 	switch {
 	case errors.Is(err, ErrInvalidChecksum), errors.Is(err, option.ErrInvalidChecksum):
 		return wrapSentinel(ErrInvalidChecksum, err), true
-	case errors.Is(err, ErrInvalidGID), errors.Is(err, task.ErrInvalidGID), errors.Is(err, events.ErrInvalidGID):
-		return wrapSentinel(ErrInvalidGID, err), true
+	case errors.Is(err, ErrInvalidTaskID), errors.Is(err, task.ErrInvalidTaskID), errors.Is(err, events.ErrInvalidTaskID):
+		return wrapSentinel(ErrInvalidTaskID, err), true
 	case errors.Is(err, ErrNotInterruptible), errors.Is(err, scheduler.ErrNotInterruptible), errors.Is(err, fsm.ErrNotInterruptible):
 		return wrapSentinel(ErrNotInterruptible, err), true
 	case errors.Is(err, ErrChecksumMismatch), errors.Is(err, scheduler.ErrChecksumMismatch), errors.Is(err, ports.ErrChecksumMismatch):
@@ -126,9 +126,11 @@ func mapRemoteError(err error) (error, bool) {
 
 func mapTaskAndPathError(err error) (error, bool) {
 	switch {
-	case errors.Is(err, ErrUnsupportedProtocol), errors.Is(err, scheduler.ErrUnsupportedProtocol), errors.Is(err, task.ErrInvalidProtocol):
+	case errors.Is(err, ErrUnsupportedProtocol), errors.Is(err, scheduler.ErrUnsupportedProtocol),
+		errors.Is(err, task.ErrInvalidProtocol), errors.Is(err, task.ErrUnsupportedProtocol):
 		return wrapSentinel(ErrUnsupportedProtocol, err), true
-	case errors.Is(err, ErrInvalidURI), errors.Is(err, scheduler.ErrInvalidURI), errors.Is(err, rangesteal.ErrUnsupportedURI):
+	case errors.Is(err, ErrInvalidURI), errors.Is(err, scheduler.ErrInvalidURI),
+		errors.Is(err, task.ErrInvalidURI), errors.Is(err, rangesteal.ErrUnsupportedURI):
 		return wrapSentinel(ErrInvalidURI, err), true
 	case errors.Is(err, ErrInvalidPath), errors.Is(err, scheduler.ErrInvalidPath), isPathAlgError(err),
 		errors.Is(err, ports.ErrPathEscape), errors.Is(err, ports.ErrFlavorMismatch):
@@ -205,20 +207,20 @@ func isLimiterConfigError(err error) bool {
 
 func isOptionError(err error) bool {
 	return errors.Is(err, option.ErrInvalidOption) ||
-		errors.Is(err, option.ErrOptionScope) ||
-		errors.Is(err, option.ErrForbiddenPassthroughKey) ||
 		errors.Is(err, option.ErrInvalidByteRate) ||
 		errors.Is(err, option.ErrInvalidByteSize) ||
-		errors.Is(err, option.ErrInvalidFileSelection)
+		errors.Is(err, option.ErrInvalidFileSelection) ||
+		errors.Is(err, option.ErrInvalidSeedTime) ||
+		errors.Is(err, option.ErrInvalidProxyOverride)
 }
 
 func isTaskModelError(err error) bool {
 	return errors.Is(err, task.ErrInvalidTask) ||
-		errors.Is(err, task.ErrInvalidTaskID) ||
 		errors.Is(err, task.ErrInvalidInfoHash) ||
 		errors.Is(err, task.ErrInvalidTorrent) ||
 		errors.Is(err, task.ErrInvalidMetalink) ||
 		errors.Is(err, task.ErrInvalidTaskState) ||
+		errors.Is(err, task.ErrInvalidErrorKind) ||
 		errors.Is(err, task.ErrInvalidFinalizingPhase) ||
 		errors.Is(err, task.ErrInvalidCategoryName) ||
 		errors.Is(err, task.ErrInvalidTagName) ||

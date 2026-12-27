@@ -18,19 +18,19 @@ import (
 //kakera:opaque
 //kakera:failclosed
 type Engine struct {
-	lifecycle   *assembly.OpLifecycle
-	sched       *scheduler.Scheduler
-	bus         *events.SystemBus
-	stream      *events.OperationStream
-	hooks       ports.HookDispatcher
-	tasks       *TasksFacade
-	queue       *QueueFacade
-	options     *OptionsFacade
-	stats       *StatsFacade
-	events      *EventsFacade
-	categories  *CategoriesFacade
-	tags        *TagsFacade
-	initialized bool
+	lifecycle     *assembly.OpLifecycle
+	sched         *scheduler.Scheduler
+	bus           *events.SystemBus
+	stream        *events.OperationStream
+	hooks         ports.HookDispatcher
+	tasks         *TasksFacade
+	queue         *QueueFacade
+	runtimeConfig *RuntimeConfigFacade
+	stats         *StatsFacade
+	events        *EventsFacade
+	categories    *CategoriesFacade
+	tags          *TagsFacade
+	initialized   bool
 
 	closeStarted atomic.Bool
 	closeDone    chan struct{}
@@ -118,13 +118,13 @@ func newWithFactory(cfg Config, factory initFactory) (*Engine, error) {
 		StreamBuffer:          nc.streamCfg.Buffer,
 		Hooks:                 nc.cfg.Hooks,
 		GlobalLimiter:         globalLimiter,
-		StaticLayers:          nc.staticLayers,
+		GlobalOptions:         algebraic.Some(nc.globalOpts.Clone()),
+		DomainResolver:        nc.cfg.DomainResolver,
 		DefaultTargetDir:      nc.cfg.DefaultTargetDir,
 		DefaultTempDir:        nc.cfg.DefaultTempDir,
 		PartSuffix:            nc.cfg.PartSuffix,
 		ProgressFlushInterval: nc.cfg.ProgressFlushInterval,
 		AutoResumeOnBootstrap: algebraic.Some(nc.cfg.AutoResumeOnBootstrap),
-		OfflineImport:         nc.cfg.OfflineImport,
 		DuplicatePolicy:       nc.dupPolicy,
 	})
 	if err != nil {
@@ -134,7 +134,7 @@ func newWithFactory(cfg Config, factory initFactory) (*Engine, error) {
 	eng.sched = sched
 	eng.tasks = &TasksFacade{engine: eng}
 	eng.queue = &QueueFacade{engine: eng}
-	eng.options = &OptionsFacade{engine: eng}
+	eng.runtimeConfig = &RuntimeConfigFacade{engine: eng}
 	eng.stats = &StatsFacade{engine: eng}
 	eng.events = &EventsFacade{engine: eng}
 	eng.categories = &CategoriesFacade{engine: eng}
@@ -274,11 +274,11 @@ func (e *Engine) Queue() *QueueFacade {
 	return e.queue
 }
 
-func (e *Engine) Options() *OptionsFacade {
+func (e *Engine) RuntimeConfig() *RuntimeConfigFacade {
 	if !e.IsValid() {
-		return &OptionsFacade{}
+		return &RuntimeConfigFacade{}
 	}
-	return e.options
+	return e.runtimeConfig
 }
 
 func (e *Engine) Stats() *StatsFacade {
