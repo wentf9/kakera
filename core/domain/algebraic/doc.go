@@ -13,3 +13,5 @@ var ErrNilReceiver = errors.New("algebraic: unmarshal receiver must not be nil")
 var ErrNilCallback = errors.New("algebraic: callback must not be nil")
 
 var ErrJSONNullForbidden = errors.New("algebraic: JSON null is forbidden")
+
+var ErrUnsetPatchMarshal = errors.New("algebraic: cannot marshal unset patch without omitzero")

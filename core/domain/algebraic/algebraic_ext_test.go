@@ -2,6 +2,7 @@ package algebraic_test
 
 import (
 	jsonv2 "encoding/json/v2"
+	"errors"
 	"testing"
 	"time"
 
@@ -42,5 +43,49 @@ func TestExternalOpaqueDTOContract(t *testing.T) {
 		!algebraic.EqualNonEmpty(decoded.Mirrors, cfg.Mirrors) ||
 		!decoded.Proxy.IsUnset() {
 		t.Fatalf("external DTO round-trip mismatch: %+v", decoded)
+	}
+}
+
+func TestExternalPatchDTOContract(t *testing.T) {
+	//kakera:dto
+	type samplePatchDTO struct {
+		Timeout algebraic.Patch[algebraic.Duration] `json:"timeout,omitzero"`
+		Proxy   algebraic.Patch[string]             `json:"proxy,omitzero"`
+		Retries algebraic.Patch[int]                `json:"retries,omitzero"`
+	}
+
+	patch := samplePatchDTO{
+		Timeout: algebraic.SetPatch(algebraic.ZeroDuration()),
+		Proxy:   algebraic.ClearPatch[string](),
+		Retries: algebraic.Zero[algebraic.Patch[int]](),
+	}
+
+	raw, err := jsonv2.Marshal(patch, jsonv2.Deterministic(true))
+	if err != nil {
+		t.Fatalf("external Marshal Patch DTO failed: %v", err)
+	}
+	want := `{"timeout":"0s","proxy":null}`
+	if string(raw) != want {
+		t.Fatalf("external Marshal Patch DTO = %s, want %s", raw, want)
+	}
+
+	var decoded samplePatchDTO
+	if err := jsonv2.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("external Unmarshal Patch DTO failed: %v", err)
+	}
+	if !algebraic.EqualPatch(decoded.Timeout, algebraic.SetPatch(algebraic.ZeroDuration())) ||
+		!algebraic.EqualPatch(decoded.Proxy, algebraic.ClearPatch[string]()) ||
+		!decoded.Retries.IsUnset() {
+		t.Fatalf("external Patch DTO round-trip mismatch: %+v", decoded)
+	}
+
+	composed := decoded.Proxy.Compose(algebraic.SetPatch("http://127.0.0.1:8080"))
+	applied := composed.Apply(algebraic.None[string]())
+	if !algebraic.EqualOption(applied, algebraic.Some("http://127.0.0.1:8080")) {
+		t.Fatalf("external Patch Compose/Apply mismatch: %+v", applied)
+	}
+
+	if _, err := jsonv2.Marshal(algebraic.UnsetPatch[string]()); !errors.Is(err, algebraic.ErrUnsetPatchMarshal) {
+		t.Fatalf("external Marshal(UnsetPatch) = %v, want ErrUnsetPatchMarshal", err)
 	}
 }
