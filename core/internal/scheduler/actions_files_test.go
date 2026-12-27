@@ -26,14 +26,14 @@ type btPriorityTestEngine struct {
 	proto    task.Protocol
 	startCh  chan struct{}
 	release  chan struct{}
-	sessions map[task.GID]*btPriorityTestSession
+	sessions map[task.TaskID]*btPriorityTestSession
 }
 
 func newBTPriorityTestEngine(holdStart bool) *btPriorityTestEngine {
 	e := &btPriorityTestEngine{
 		proto:    task.ProtocolBitTorrent,
 		startCh:  make(chan struct{}, 4),
-		sessions: make(map[task.GID]*btPriorityTestSession),
+		sessions: make(map[task.TaskID]*btPriorityTestSession),
 	}
 	if holdStart {
 		e.release = make(chan struct{})
@@ -52,7 +52,7 @@ func (e *btPriorityTestEngine) Start(
 ) (ports.ProtocolSession, error) {
 	sess := &btPriorityTestSession{cb: cb}
 	e.mu.Lock()
-	e.sessions[t.GID] = sess
+	e.sessions[t.ID] = sess
 	rel := e.release
 	e.mu.Unlock()
 	e.startCh <- struct{}{}
@@ -66,10 +66,10 @@ func (e *btPriorityTestEngine) Start(
 	return sess, nil
 }
 
-func (e *btPriorityTestEngine) session(gid task.GID) *btPriorityTestSession {
+func (e *btPriorityTestEngine) session(id task.TaskID) *btPriorityTestSession {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.sessions[gid]
+	return e.sessions[id]
 }
 
 type btPriorityTestSession struct {
@@ -81,8 +81,10 @@ type btPriorityTestSession struct {
 
 func (s *btPriorityTestSession) Pause(context.Context) error  { return nil }
 func (s *btPriorityTestSession) Cancel(context.Context) error { return nil }
-func (s *btPriorityTestSession) Snapshot() task.TaskProgress  { return task.TaskProgress{} }
-func (s *btPriorityTestSession) Peers() []ports.PeerInfo      { return nil }
+func (s *btPriorityTestSession) Snapshot() (task.TaskProgress, task.TaskLiveMetrics) {
+	return task.TaskProgress{}, task.TaskLiveMetrics{}
+}
+func (s *btPriorityTestSession) Peers() []ports.PeerInfo { return nil }
 func (s *btPriorityTestSession) OnFinalized([]task.TaskFile) error {
 	return nil
 }
@@ -169,20 +171,16 @@ func seedBTTaskForPriority(
 	state task.TaskStateKind,
 	files []task.TaskFile,
 	metaBlob []byte,
-) task.GID {
+) task.TaskID {
 	t.Helper()
 	tid := task.TaskID(id)
-	gid, err := task.GIDFromTaskID(tid)
-	if err != nil {
-		t.Fatal(err)
-	}
 	now := clk.Now()
 	uri := "magnet:?xt=urn:btih:0000000000000000000000000000000000000001"
 	if proto != task.ProtocolBitTorrent {
 		uri = "https://example.com/file.bin"
 	}
 	tk := &task.Task{
-		ID: tid, GID: gid, Protocol: proto, State: state,
+		ID: tid, Protocol: proto, State: state,
 		FinalizingPhase: task.FinalizingPhaseNone, QueueOrder: int64(id), Name: "album",
 		URIs: []string{uri}, MetaBlob: slices.Clone(metaBlob), TargetDir: target,
 		Files: slices.Clone(files), CreatedAt: now, UpdatedAt: now,
@@ -193,7 +191,7 @@ func seedBTTaskForPriority(
 	if err := repo.CreateTask(context.Background(), tk); err != nil {
 		t.Fatal(err)
 	}
-	return gid
+	return tid
 }
 
 func TestSetFilePriorities_GuardsAndPadding(t *testing.T) {
@@ -207,12 +205,12 @@ func TestSetFilePriorities_GuardsAndPadding(t *testing.T) {
 
 		padBlob := []byte("d4:infod5:filesld6:lengthi100e4:pathl5:a.bineed4:attr1:p6:lengthi64e4:pathl4:.pad2:64eee4:name5:album12:piece lengthi16384e6:pieces20:01234567890123456789ee")
 		baseFiles := []task.TaskFile{
-			{Index: 1, RelPath: mustDest(t, "album/a.bin", pathalg.LocalPathFlavorPOSIX), Length: 100, Selected: true},
-			{Index: 2, RelPath: mustDest(t, "album/.pad/64", pathalg.LocalPathFlavorPOSIX), Length: 64, Selected: false},
+			{Index: 0, RelPath: mustDest(t, "album/a.bin", pathalg.LocalPathFlavorPOSIX), Length: 100, Selected: true},
+			{Index: 1, RelPath: mustDest(t, "album/.pad/64", pathalg.LocalPathFlavorPOSIX), Length: 64, Selected: false},
 		}
 
 		pausedBT := seedBTTaskForPriority(t, repo, clk, target, 1, task.ProtocolBitTorrent, task.StatePaused, baseFiles, padBlob)
-		httpGID := seedBTTaskForPriority(t, repo, clk, target, 2, task.ProtocolHTTP, task.StatePaused, baseFiles[:1], nil)
+		httpID := seedBTTaskForPriority(t, repo, clk, target, 2, task.ProtocolHTTP, task.StatePaused, baseFiles[:1], nil)
 		noFiles := seedBTTaskForPriority(t, repo, clk, target, 3, task.ProtocolBitTorrent, task.StatePaused, nil, nil)
 		completed := seedBTTaskForPriority(t, repo, clk, target, 4, task.ProtocolBitTorrent, task.StateCompleted, baseFiles, nil)
 		removed := seedBTTaskForPriority(t, repo, clk, target, 5, task.ProtocolBitTorrent, task.StateRemoved, baseFiles, nil)
@@ -220,29 +218,29 @@ func TestSetFilePriorities_GuardsAndPadding(t *testing.T) {
 		verifying := seedBTTaskForPriority(t, repo, clk, target, 7, task.ProtocolBitTorrent, task.StateVerifying, baseFiles, nil)
 		finalizing := seedBTTaskForPriority(t, repo, clk, target, 8, task.ProtocolBitTorrent, task.StateFinalizing, baseFiles, nil)
 
-		if err := sched.SetFilePriorities(ctx, httpGID, map[int]int{1: 1}); !errors.Is(err, scheduler.ErrInvalidOption) {
+		if err := sched.SetFilePriorities(ctx, httpID, map[int]int{0: 1}); !errors.Is(err, scheduler.ErrInvalidOption) {
 			t.Errorf("non-BT err = %v, want ErrInvalidOption", err)
 		}
-		if err := sched.SetFilePriorities(ctx, noFiles, map[int]int{1: 1}); !errors.Is(err, scheduler.ErrIllegalState) {
+		if err := sched.SetFilePriorities(ctx, noFiles, map[int]int{0: 1}); !errors.Is(err, scheduler.ErrIllegalState) {
 			t.Errorf("empty files err = %v, want ErrIllegalState", err)
 		}
 		for _, tc := range []struct {
 			name string
-			gid  task.GID
+			id   task.TaskID
 		}{
 			{"completed", completed}, {"removed", removed}, {"seeding", seeding}, {"verifying", verifying},
 		} {
-			if err := sched.SetFilePriorities(ctx, tc.gid, map[int]int{1: 1}); !errors.Is(err, scheduler.ErrIllegalState) {
+			if err := sched.SetFilePriorities(ctx, tc.id, map[int]int{0: 1}); !errors.Is(err, scheduler.ErrIllegalState) {
 				t.Errorf("%s err = %v, want ErrIllegalState", tc.name, err)
 			}
 		}
-		if err := sched.SetFilePriorities(ctx, finalizing, map[int]int{1: 1}); !errors.Is(err, scheduler.ErrNotInterruptible) {
+		if err := sched.SetFilePriorities(ctx, finalizing, map[int]int{0: 1}); !errors.Is(err, scheduler.ErrNotInterruptible) {
 			t.Errorf("finalizing err = %v, want ErrNotInterruptible", err)
 		}
-		if err := sched.SetFilePriorities(ctx, pausedBT, map[int]int{2: 1}); !errors.Is(err, scheduler.ErrInvalidOption) {
+		if err := sched.SetFilePriorities(ctx, pausedBT, map[int]int{1: 1}); !errors.Is(err, scheduler.ErrInvalidOption) {
 			t.Errorf("padding non-zero err = %v, want ErrInvalidOption", err)
 		}
-		if err := sched.SetFilePriorities(ctx, pausedBT, map[int]int{1: task.FilePriorityHighest}); err != nil {
+		if err := sched.SetFilePriorities(ctx, pausedBT, map[int]int{0: task.FilePriorityHighest}); err != nil {
 			t.Fatalf("pausedBT SetFilePriorities: %v", err)
 		}
 		got, err := repo.GetTask(ctx, task.TaskID(1))
@@ -253,7 +251,7 @@ func TestSetFilePriorities_GuardsAndPadding(t *testing.T) {
 		if err := sched.Shutdown(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		if err := sched.SetFilePriorities(ctx, pausedBT, map[int]int{1: 0}); !errors.Is(err, scheduler.ErrSchedulerClosed) {
+		if err := sched.SetFilePriorities(ctx, pausedBT, map[int]int{0: 0}); !errors.Is(err, scheduler.ErrSchedulerClosed) {
 			t.Errorf("closed scheduler err = %v, want ErrSchedulerClosed", err)
 		}
 	})
@@ -273,22 +271,22 @@ func TestSetFilePriorities_LivePushRollbackMetadataAndPendingFlush(t *testing.T)
 		defer func() { _ = repo.Close() }()
 
 		files := []task.TaskFile{
-			{Index: 1, RelPath: mustDest(t, "album/a.bin", pathalg.LocalPathFlavorPOSIX), Length: 100, Selected: true, Priority: task.FilePriorityHigh},
-			{Index: 2, RelPath: mustDest(t, "album/b.bin", pathalg.LocalPathFlavorPOSIX), Length: 200, Selected: true, Priority: task.FilePriorityLow},
+			{Index: 0, RelPath: mustDest(t, "album/a.bin", pathalg.LocalPathFlavorPOSIX), Length: 100, Selected: true, Priority: task.FilePriorityHigh},
+			{Index: 1, RelPath: mustDest(t, "album/b.bin", pathalg.LocalPathFlavorPOSIX), Length: 200, Selected: true, Priority: task.FilePriorityLow},
 		}
-		gid := seedBTTaskForPriority(t, repo, clk, target, 10, task.ProtocolBitTorrent, task.StatePending, files, nil)
+		id := seedBTTaskForPriority(t, repo, clk, target, 10, task.ProtocolBitTorrent, task.StatePending, files, nil)
 		if err := sched.Bootstrap(ctx); err != nil {
 			t.Fatalf("Bootstrap: %v", err)
 		}
 		<-eng.startCh
 
-		if err := sched.SetFilePriorities(ctx, gid, map[int]int{1: task.FilePriorityHighest}); err != nil {
+		if err := sched.SetFilePriorities(ctx, id, map[int]int{0: task.FilePriorityHighest}); err != nil {
 			t.Fatalf("in-flight start SetFilePriorities: %v", err)
 		}
 		close(eng.release)
 		synctest.Wait()
 
-		sess := eng.session(gid)
+		sess := eng.session(id)
 		if sess == nil {
 			t.Fatal("expected active session")
 		}
@@ -312,7 +310,7 @@ func TestSetFilePriorities_LivePushRollbackMetadataAndPendingFlush(t *testing.T)
 		}
 
 		wrapped.failUpdate.Store(true)
-		if err := sched.SetFilePriorities(ctx, gid, map[int]int{2: task.FilePriorityHigh}); err == nil {
+		if err := sched.SetFilePriorities(ctx, id, map[int]int{1: task.FilePriorityHigh}); err == nil {
 			t.Fatal("expected error from failing repo UpdateTask")
 		}
 		wrapped.failUpdate.Store(false)
@@ -333,23 +331,23 @@ func TestSetFilePriorities_SeedingPendingOptsOmitsFilePriorities(t *testing.T) {
 		defer func() { _ = repo.Close() }()
 
 		files := []task.TaskFile{
-			{Index: 1, RelPath: mustDest(t, "seed/a.bin", pathalg.LocalPathFlavorPOSIX), Length: 100, CompletedLength: 100, Selected: true, Priority: task.FilePriorityHigh},
+			{Index: 0, RelPath: mustDest(t, "seed/a.bin", pathalg.LocalPathFlavorPOSIX), Length: 100, CompletedLength: 100, Selected: true, Priority: task.FilePriorityHigh},
 		}
-		gid := seedBTTaskForPriority(t, repo, clk, target, 11, task.ProtocolBitTorrent, task.StateSeeding, files, nil)
+		id := seedBTTaskForPriority(t, repo, clk, target, 11, task.ProtocolBitTorrent, task.StateSeeding, files, nil)
 		if err := sched.Bootstrap(ctx); err != nil {
 			t.Fatalf("Bootstrap: %v", err)
 		}
 		<-eng.startCh
 
-		var patch option.TaskOptionLayer
-		patch.MaxUploadLimit = algebraic.Some(mustRate(t, 1024))
-		if err := sched.ChangeOption(ctx, gid, patch); err != nil {
-			t.Fatalf("ChangeOption on starting seeding task: %v", err)
+		var patch option.TaskOptionsPatch
+		patch.MaxUploadLimit = algebraic.SetPatch(mustRate(t, 1024))
+		if err := sched.PatchOptions(ctx, id, patch); err != nil {
+			t.Fatalf("PatchOptions on starting seeding task: %v", err)
 		}
 		close(eng.release)
 		synctest.Wait()
 
-		sess := eng.session(gid)
+		sess := eng.session(id)
 		if sess == nil {
 			t.Fatal("expected seeding session")
 		}

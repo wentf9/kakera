@@ -50,16 +50,16 @@ func (s *Scheduler) handleSessionStarted(c ctrlSessionStarted) {
 	}
 	s.removeInFlightStart(c.id, c.gen)
 	if c.err != nil {
-		code := errorCodeFromErr(c.err)
+		kind := errorKindFromErr(c.err)
 		msg := redact.Error(c.err)
 		if err := s.applyTransition(entry, &fsm.InputFatalError{
-			Code:    code,
+			Kind:    kind,
 			Message: msg,
 		}); err != nil {
 			s.enqueuePersistRetry(entry, persistRetryState{
-				kind: persistRetryStartErr,
-				code: code,
-				msg:  msg,
+				kind:    persistRetryStartErr,
+				errKind: kind,
+				msg:     msg,
 			})
 		}
 		return
@@ -126,6 +126,9 @@ func (s *Scheduler) handleSessionMetadata(c ctrlSessionMetadata) error {
 		entry.task.Name = c.meta.Name
 	}
 	entry.task.Files = files
+	if len(entry.task.Metrics.FileCompletedLengths) > 0 && len(entry.task.Metrics.FileCompletedLengths) != len(files) {
+		entry.task.Metrics.FileCompletedLengths = nil
+	}
 	entry.task.Progress.TotalLength = c.meta.TotalLength
 	entry.task.Progress.ETag = c.meta.ETag
 	entry.task.Progress.LastModified = c.meta.LastModified
@@ -195,8 +198,8 @@ func clearTaskProgress(t *task.Task) {
 	t.Progress.Bitfield = nil
 	t.Progress.PieceLength = 0
 	t.Progress.NumPieces = 0
-	t.Progress.FileCompletedLengths = nil
-	t.Progress.VerifiedLength = 0
+	t.Metrics.FileCompletedLengths = nil
+	t.Metrics.VerifiedLength = 0
 	for i := range t.Files {
 		t.Files[i].CompletedLength = 0
 	}
@@ -218,13 +221,13 @@ func syncFileProgress(t *task.Task) {
 		t.Files[0].CompletedLength = completed
 		return
 	}
-	if len(t.Files) > 1 && len(t.Progress.FileCompletedLengths) == len(t.Files) {
+	if len(t.Files) > 1 && len(t.Metrics.FileCompletedLengths) == len(t.Files) {
 		for i := range t.Files {
 			if !t.Files[i].Selected {
 				t.Files[i].CompletedLength = 0
 				continue
 			}
-			completed := max(t.Progress.FileCompletedLengths[i], 0)
+			completed := max(t.Metrics.FileCompletedLengths[i], 0)
 			if t.Files[i].Length >= 0 && completed > t.Files[i].Length {
 				completed = t.Files[i].Length
 			}
@@ -256,7 +259,7 @@ func (s *Scheduler) resolveMetadataFiles(
 			if err := f.Validate(); err != nil {
 				return nil, mapPathErr(err)
 			}
-			if f.Index != i+1 {
+			if f.Index != i {
 				return nil, fmt.Errorf("%w: non-contiguous file index %d", ErrInvalidPath, f.Index)
 			}
 			if f.RelPath.Flavor() != s.cfg.flavor {
@@ -285,7 +288,7 @@ func (s *Scheduler) resolveMetadataFiles(
 		length = task.UnknownLength
 	}
 	return []task.TaskFile{{
-		Index:    1,
+		Index:    0,
 		RelPath:  dest,
 		Length:   length,
 		Selected: true,
@@ -312,8 +315,8 @@ func (s *Scheduler) synthesizeDefaultDest(
 	if rawName == "" {
 		rawName = t.Name
 	}
-	if rawName == "" && len(t.URIs) > 0 {
-		rawName = urlPathBase(t.URIs[0])
+	if rawName == "" {
+		rawName = task.DeriveInitialName("", algebraic.None[string](), t.URIs, s.cfg.flavor, s.cfg.partSuffix)
 	}
 	maxBytes := pathalg.MaxComponentBytes - len(s.cfg.partSuffix)
 	sanitized := pathalg.SanitizeFileNameWithMaxBytesFor(rawName, maxBytes, s.cfg.flavor)
@@ -328,7 +331,7 @@ func (s *Scheduler) handleSessionProgress(c ctrlSessionProgress) {
 	if c.bridge == nil {
 		return
 	}
-	snap, ok := c.bridge.takeProgress()
+	snap, metrics, ok := c.bridge.takeProgress()
 	if !ok {
 		return
 	}
@@ -337,17 +340,26 @@ func (s *Scheduler) handleSessionProgress(c ctrlSessionProgress) {
 		!isRunningTransferState(entry.task.State) || entry.persistRetry != nil {
 		return
 	}
-	s.applyProgressSnapshot(entry, snap)
+	s.applyProgressSnapshot(entry, snap, metrics)
 }
 
-func (s *Scheduler) applyProgressSnapshot(entry *taskEntry, snap task.TaskProgress) {
+func (s *Scheduler) applyProgressSnapshot(entry *taskEntry, snap task.TaskProgress, metrics task.TaskLiveMetrics) {
 	if snap.Validate() != nil {
 		return
 	}
+	metrics = metrics.Clone()
+	metrics.VerifiedLength = 0
 	if entry.task.State == task.StateSeeding {
-		snap.DownloadSpeed = 0
+		metrics.DownloadSpeed = 0
+	}
+	if len(metrics.FileCompletedLengths) > 0 && len(metrics.FileCompletedLengths) != len(entry.task.Files) {
+		metrics.FileCompletedLengths = nil
+	}
+	if metrics.Validate(len(entry.task.Files), entry.task.State) != nil {
+		return
 	}
 	entry.task.Progress = snap.Clone()
+	entry.task.Metrics = metrics
 	syncFileProgress(&entry.task)
 	entry.dirtyProgress = true
 
@@ -355,12 +367,12 @@ func (s *Scheduler) applyProgressSnapshot(entry *taskEntry, snap task.TaskProgre
 		TotalLength:     snap.TotalLength,
 		CompletedLength: snap.CompletedLength,
 		UploadedLength:  snap.UploadedLength,
-		DownloadSpeed:   snap.DownloadSpeed,
-		UploadSpeed:     snap.UploadSpeed,
-		Connections:     snap.Connections,
-		NumSeeders:      snap.NumSeeders,
+		DownloadSpeed:   metrics.DownloadSpeed,
+		UploadSpeed:     metrics.UploadSpeed,
+		Connections:     metrics.Connections,
+		NumSeeders:      metrics.NumSeeders,
 	}
-	if ev, err := events.NewTaskProgressUpdated(s.nextMeta(), entry.task.GID, evSnap); err == nil {
+	if ev, err := events.NewTaskProgressUpdated(s.nextMeta(), entry.task.ID, evSnap); err == nil {
 		s.publishEvent(ev)
 	}
 }
@@ -398,8 +410,8 @@ func (s *Scheduler) handleSessionCompleted(c ctrlSessionCompleted) {
 	}
 	if isRunningTransferState(entry.task.State) {
 		if c.bridge != nil {
-			if snap, hasSnap := c.bridge.takeProgress(); hasSnap {
-				s.applyProgressSnapshot(entry, snap)
+			if snap, metrics, hasSnap := c.bridge.takeProgress(); hasSnap {
+				s.applyProgressSnapshot(entry, snap, metrics)
 			}
 		}
 		_ = s.flushSingleProgress(entry)
@@ -433,16 +445,16 @@ func (s *Scheduler) applySessionCompleted(entry *taskEntry, hasVerifyFlag, verif
 	if !hasVerifyFlag {
 		eff, err := s.resolveTaskOptions(&entry.task)
 		if err != nil {
-			code := errCodeUnknown
+			kind := errorKindFromErr(err)
 			msg := redact.Error(err)
 			if tErr := s.applyTransition(entry, &fsm.InputFatalError{
-				Code:    code,
+				Kind:    kind,
 				Message: msg,
 			}); tErr != nil {
 				s.enqueuePersistRetry(entry, persistRetryState{
-					kind: persistRetrySessionError,
-					code: code,
-					msg:  msg,
+					kind:    persistRetrySessionError,
+					errKind: kind,
+					msg:     msg,
 				})
 			}
 			return
@@ -470,26 +482,26 @@ func (s *Scheduler) handleSessionError(c ctrlSessionError) {
 	}
 	if isRunningTransferState(entry.task.State) {
 		if c.bridge != nil {
-			if snap, hasSnap := c.bridge.takeProgress(); hasSnap {
-				s.applyProgressSnapshot(entry, snap)
+			if snap, metrics, hasSnap := c.bridge.takeProgress(); hasSnap {
+				s.applyProgressSnapshot(entry, snap, metrics)
 			}
 		}
 		_ = s.flushSingleProgress(entry)
 	}
 
-	code := c.code
-	if code <= 0 {
-		code = errorCodeFromErr(c.err)
+	kind := c.kind
+	if !kind.IsError() {
+		kind = errorKindFromErr(c.err)
 	}
 	msg := redact.Error(c.err)
 	if msg == "" {
 		msg = "session error"
 	}
-	if err := s.applyTransition(entry, &fsm.InputFatalError{Code: code, Message: msg}); err != nil {
+	if err := s.applyTransition(entry, &fsm.InputFatalError{Kind: kind, Message: msg}); err != nil {
 		s.enqueuePersistRetry(entry, persistRetryState{
-			kind: persistRetrySessionError,
-			code: code,
-			msg:  msg,
+			kind:    persistRetrySessionError,
+			errKind: kind,
+			msg:     msg,
 		})
 	}
 }
@@ -519,8 +531,8 @@ func (s *Scheduler) handleSessionStopped(c ctrlSessionStopped) {
 		c.gen == entry.lastSessionGen && entry.activeSessionGen == 0 &&
 		canApplyPauseSnapshot(entry.task.State) {
 		entry.task.Progress = c.snap.Clone()
+		entry.task.Metrics = task.TaskLiveMetrics{}
 		syncFileProgress(&entry.task)
-		zeroTransientMetrics(&entry.task.Progress)
 		entry.dirtyProgress = true
 		entry.task.UpdatedAt = s.cfg.clock.Now()
 		if err := s.cfg.repo.UpdateTask(s.persistCtx(), &entry.task); err == nil {
@@ -552,7 +564,7 @@ func (s *Scheduler) handleVerifyProgress(c ctrlVerifyProgress) {
 	if entry.task.Progress.TotalLength >= 0 && verified > entry.task.Progress.TotalLength {
 		verified = entry.task.Progress.TotalLength
 	}
-	entry.task.Progress.VerifiedLength = verified
+	entry.task.Metrics.VerifiedLength = verified
 }
 
 func (s *Scheduler) handleVerifyDone(c ctrlVerifyDone) {
@@ -636,7 +648,7 @@ func (s *Scheduler) handleFinalizeDone(c ctrlFinalizeDone) {
 			})
 			return
 		}
-		s.commitFinalizeFailed(entry, errorCodeFromErr(c.err), redact.Error(c.err))
+		s.commitFinalizeFailed(entry, errorKindFromErr(c.err), redact.Error(c.err))
 		return
 	}
 
@@ -648,18 +660,18 @@ func (s *Scheduler) handleFinalizeDone(c ctrlFinalizeDone) {
 	s.commitFinalizeSucceeded(entry, workDir, seed, c.res)
 }
 
-func (s *Scheduler) commitFinalizeFailed(entry *taskEntry, code int, msg string) {
+func (s *Scheduler) commitFinalizeFailed(entry *taskEntry, kind task.ErrorKind, msg string) {
 	prevSuppress := s.suppressSchedule
 	s.suppressSchedule = true
 	if err := s.applyTransition(entry, &fsm.InputFatalError{
-		Code:    code,
+		Kind:    kind,
 		Message: msg,
 	}); err != nil {
 		s.suppressSchedule = prevSuppress
 		s.enqueuePersistRetry(entry, persistRetryState{
-			kind: persistRetryFinalizeFail,
-			code: code,
-			msg:  msg,
+			kind:    persistRetryFinalizeFail,
+			errKind: kind,
+			msg:     msg,
 		})
 		return
 	}
@@ -755,16 +767,16 @@ func missingFinalizedAwareErr(proto task.Protocol) error {
 }
 
 func (s *Scheduler) failSeedingSession(entry *taskEntry, err error) {
-	code := errorCodeFromErr(err)
+	kind := errorKindFromErr(err)
 	msg := redact.Error(err)
 	if tErr := s.applyTransition(entry, &fsm.InputFatalError{
-		Code:    code,
+		Kind:    kind,
 		Message: msg,
 	}); tErr != nil {
 		s.enqueuePersistRetry(entry, persistRetryState{
-			kind: persistRetrySessionError,
-			code: code,
-			msg:  msg,
+			kind:    persistRetrySessionError,
+			errKind: kind,
+			msg:     msg,
 		})
 	}
 }
@@ -773,8 +785,8 @@ func (s *Scheduler) processDeferredControls(entry *taskEntry) {
 	queued := entry.deferredControls
 	entry.deferredControls = nil
 	for _, d := range queued {
-		if d.hasRemoveOpts {
-			s.dispatchDeferredRemoveWithOptions(entry, d)
+		if d.kind == deferredRemove {
+			s.dispatchDeferredRemove(entry, d)
 			continue
 		}
 		if s.shuttingDown {
@@ -805,13 +817,6 @@ func (s *Scheduler) applyDeferredControl(entry *taskEntry, d deferredControl) er
 			_ = s.applyTransition(entry, &fsm.InputPause{Force: d.force})
 		}
 		return nil
-	case deferredCancel:
-		if entry.task.State.IsTerminal() {
-			return fmt.Errorf("%w: cannot cancel terminal task in state %s", ErrIllegalState, entry.task.State)
-		}
-		return s.applyTransition(entry, &fsm.InputRemove{Force: false})
-	case deferredRemove:
-		return s.applyTransition(entry, &fsm.InputRemove{Force: d.force})
 	default:
 		return ErrIllegalState
 	}
@@ -821,7 +826,7 @@ func (s *Scheduler) rejectDeferredControls(entry *taskEntry, err error) {
 	queued := entry.deferredControls
 	entry.deferredControls = nil
 	for _, d := range queued {
-		if d.hasRemoveOpts {
+		if d.kind == deferredRemove {
 			sendRemoveResult(d.removeReply, removeResult{err: err})
 			continue
 		}

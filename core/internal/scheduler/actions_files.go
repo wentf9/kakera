@@ -37,18 +37,18 @@ func preserveExistingFilePriorities(files, existing []task.TaskFile) {
 	}
 }
 
-func (s *Scheduler) handleSetFilePriorities(ctx context.Context, gid task.GID, priorities map[int]int) error {
+func (s *Scheduler) handleSetFilePriorities(ctx context.Context, id task.TaskID, priorities map[int]int) error {
 	if s.shuttingDown {
 		return ErrSchedulerClosed
 	}
-	entry, err := s.lookupOrLoadEntry(ctx, gid)
+	entry, err := s.lookupOrLoadEntry(ctx, id)
 	if err != nil {
 		return err
 	}
 	if _, deleting := s.pendingFileDeletes[entry.task.ID]; deleting {
-		return fmt.Errorf("%w: task %s is pending file deletion", ErrIllegalState, entry.task.GID)
+		return fmt.Errorf("%w: task %s is pending file deletion", ErrIllegalState, entry.task.ID)
 	}
-	if err := s.rejectIfPendingFileMove(entry.task.ID, entry.task.GID); err != nil {
+	if err := s.rejectIfPendingFileMove(entry.task.ID); err != nil {
 		return err
 	}
 	switch entry.task.State {
@@ -61,7 +61,7 @@ func (s *Scheduler) handleSetFilePriorities(ctx context.Context, gid task.GID, p
 		return fmt.Errorf("%w: cannot change file priorities in state %s", ErrIllegalState, entry.task.State)
 	}
 	if len(entry.task.Files) == 0 {
-		return fmt.Errorf("%w: task %s has no resolved files", ErrIllegalState, entry.task.GID)
+		return fmt.Errorf("%w: task %s has no resolved files", ErrIllegalState, entry.task.ID)
 	}
 	if entry.task.Protocol != task.ProtocolBitTorrent {
 		return fmt.Errorf("%w: file priorities are only supported for BitTorrent tasks", ErrInvalidOption)
