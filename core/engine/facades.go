@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/wentf9/kakera/core/domain/algebraic"
 	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/domain/task"
 	"github.com/wentf9/kakera/core/events"
@@ -80,7 +79,7 @@ func (f *TasksFacade) AddTorrent(ctx context.Context, req AddTorrentRequest) (*t
 	return t, nil
 }
 
-func (f *TasksFacade) Get(ctx context.Context, gid task.GID) (*task.Task, error) {
+func (f *TasksFacade) Get(ctx context.Context, id task.TaskID) (*task.Task, error) {
 	if !f.IsValid() {
 		return nil, ErrEngineClosed
 	}
@@ -90,18 +89,41 @@ func (f *TasksFacade) Get(ctx context.Context, gid task.GID) (*task.Task, error)
 	}
 	defer release()
 
-	if !gid.IsValid() {
-		return nil, fmt.Errorf("%w: empty or malformed gid", ErrInvalidGID)
+	if !id.IsValid() {
+		return nil, fmt.Errorf("%w: empty or malformed task id", ErrInvalidTaskID)
 	}
-	t, err := f.engine.sched.GetTask(runCtx, gid)
+	t, err := f.engine.sched.GetTask(runCtx, id)
 	if err != nil {
 		return nil, f.engine.mapOpErr(runCtx, err)
 	}
 	return t, nil
 }
 
-func (f *TasksFacade) Files(ctx context.Context, gid task.GID) ([]task.TaskFile, error) {
-	t, err := f.Get(ctx, gid)
+func (f *TasksFacade) FindByInfoHash(ctx context.Context, ih task.InfoHash) ([]*task.Task, error) {
+	if !f.IsValid() {
+		return nil, ErrEngineClosed
+	}
+	runCtx, release, err := f.engine.beginOp(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
+	if !ih.IsValid() {
+		return nil, fmt.Errorf("%w: empty or malformed info hash", ErrInvalidOption)
+	}
+	tasks, err := f.engine.sched.FindByInfoHash(runCtx, ih)
+	if err != nil {
+		return nil, f.engine.mapOpErr(runCtx, err)
+	}
+	if len(tasks) == 0 {
+		return []*task.Task{}, nil
+	}
+	return tasks, nil
+}
+
+func (f *TasksFacade) Files(ctx context.Context, id task.TaskID) ([]task.TaskFile, error) {
+	t, err := f.Get(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -111,8 +133,8 @@ func (f *TasksFacade) Files(ctx context.Context, gid task.GID) ([]task.TaskFile,
 	return slices.Clone(t.Files), nil
 }
 
-func (f *TasksFacade) URIs(ctx context.Context, gid task.GID) ([]string, error) {
-	t, err := f.Get(ctx, gid)
+func (f *TasksFacade) URIs(ctx context.Context, id task.TaskID) ([]string, error) {
+	t, err := f.Get(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -122,7 +144,7 @@ func (f *TasksFacade) URIs(ctx context.Context, gid task.GID) ([]string, error) 
 	return slices.Clone(t.URIs), nil
 }
 
-func (f *TasksFacade) Peers(ctx context.Context, gid task.GID) ([]PeerInfo, error) {
+func (f *TasksFacade) Peers(ctx context.Context, id task.TaskID) ([]PeerInfo, error) {
 	if !f.IsValid() {
 		return nil, ErrEngineClosed
 	}
@@ -132,10 +154,10 @@ func (f *TasksFacade) Peers(ctx context.Context, gid task.GID) ([]PeerInfo, erro
 	}
 	defer release()
 
-	if !gid.IsValid() {
-		return nil, fmt.Errorf("%w: empty or malformed gid", ErrInvalidGID)
+	if !id.IsValid() {
+		return nil, fmt.Errorf("%w: empty or malformed task id", ErrInvalidTaskID)
 	}
-	peers, err := f.engine.sched.GetPeers(runCtx, gid)
+	peers, err := f.engine.sched.GetPeers(runCtx, id)
 	if err != nil {
 		return nil, f.engine.mapOpErr(runCtx, err)
 	}
@@ -145,7 +167,7 @@ func (f *TasksFacade) Peers(ctx context.Context, gid task.GID) ([]PeerInfo, erro
 	return slices.Clone(peers), nil
 }
 
-func (f *TasksFacade) Servers(ctx context.Context, gid task.GID) ([]FileServers, error) {
+func (f *TasksFacade) Servers(ctx context.Context, id task.TaskID) ([]ServerInfo, error) {
 	if !f.IsValid() {
 		return nil, ErrEngineClosed
 	}
@@ -155,36 +177,60 @@ func (f *TasksFacade) Servers(ctx context.Context, gid task.GID) ([]FileServers,
 	}
 	defer release()
 
-	if !gid.IsValid() {
-		return nil, fmt.Errorf("%w: empty or malformed gid", ErrInvalidGID)
+	if !id.IsValid() {
+		return nil, fmt.Errorf("%w: empty or malformed task id", ErrInvalidTaskID)
 	}
-	raw, err := f.engine.sched.GetServers(runCtx, gid)
+	raw, err := f.engine.sched.GetServers(runCtx, id)
 	if err != nil {
 		return nil, f.engine.mapOpErr(runCtx, err)
 	}
-	out := make([]FileServers, len(raw))
-	for i, fs := range raw {
-		srvs := slices.Clone(fs.Servers)
-		if srvs == nil {
-			srvs = []ServerInfo{}
-		}
-		out[i] = FileServers{
-			Index:   fs.Index,
-			Servers: srvs,
-		}
+	if len(raw) == 0 {
+		return []ServerInfo{}, nil
 	}
-	return out, nil
+	return slices.Clone(raw), nil
 }
 
-func (f *TasksFacade) Pause(ctx context.Context, gid task.GID) error {
-	return f.pause(ctx, gid, false)
+func (f *TasksFacade) Options(ctx context.Context, id task.TaskID) (option.TaskOptions, error) {
+	if !f.IsValid() {
+		return option.TaskOptions{}, ErrEngineClosed
+	}
+	runCtx, release, err := f.engine.beginOp(ctx)
+	if err != nil {
+		return option.TaskOptions{}, err
+	}
+	defer release()
+
+	if !id.IsValid() {
+		return option.TaskOptions{}, fmt.Errorf("%w: empty or malformed task id", ErrInvalidTaskID)
+	}
+	t, err := f.engine.sched.GetTask(runCtx, id)
+	if err != nil {
+		return option.TaskOptions{}, f.engine.mapOpErr(runCtx, err)
+	}
+	return t.Options.Clone(), nil
 }
 
-func (f *TasksFacade) ForcePause(ctx context.Context, gid task.GID) error {
-	return f.pause(ctx, gid, true)
+func (f *TasksFacade) EffectiveOptions(ctx context.Context, id task.TaskID) (option.EffectiveTaskOptions, error) {
+	if !f.IsValid() {
+		return option.EffectiveTaskOptions{}, ErrEngineClosed
+	}
+	runCtx, release, err := f.engine.beginOp(ctx)
+	if err != nil {
+		return option.EffectiveTaskOptions{}, err
+	}
+	defer release()
+
+	if !id.IsValid() {
+		return option.EffectiveTaskOptions{}, fmt.Errorf("%w: empty or malformed task id", ErrInvalidTaskID)
+	}
+	opts, err := f.engine.sched.GetEffectiveOptions(runCtx, id)
+	if err != nil {
+		return option.EffectiveTaskOptions{}, f.engine.mapOpErr(runCtx, err)
+	}
+	return opts, nil
 }
 
-func (f *TasksFacade) pause(ctx context.Context, gid task.GID, force bool) error {
+func (f *TasksFacade) PatchOptions(ctx context.Context, id task.TaskID, patch option.TaskOptionsPatch) error {
 	if !f.IsValid() {
 		return ErrEngineClosed
 	}
@@ -194,13 +240,16 @@ func (f *TasksFacade) pause(ctx context.Context, gid task.GID, force bool) error
 	}
 	defer release()
 
-	if !gid.IsValid() {
-		return fmt.Errorf("%w: empty or malformed gid", ErrInvalidGID)
+	if !id.IsValid() {
+		return fmt.Errorf("%w: empty or malformed task id", ErrInvalidTaskID)
 	}
-	return f.engine.mapOpErr(runCtx, f.engine.sched.Pause(runCtx, gid, force))
+	if cs, ok := patch.Checksum.Get(); ok && !cs.IsValid() {
+		return fmt.Errorf("%w: empty or unparsed checksum", ErrInvalidChecksum)
+	}
+	return f.engine.mapOpErr(runCtx, f.engine.sched.PatchOptions(runCtx, id, patch))
 }
 
-func (f *TasksFacade) Unpause(ctx context.Context, gid task.GID) error {
+func (f *TasksFacade) Pause(ctx context.Context, id task.TaskID, opts PauseOptions) error {
 	if !f.IsValid() {
 		return ErrEngineClosed
 	}
@@ -210,21 +259,13 @@ func (f *TasksFacade) Unpause(ctx context.Context, gid task.GID) error {
 	}
 	defer release()
 
-	if !gid.IsValid() {
-		return fmt.Errorf("%w: empty or malformed gid", ErrInvalidGID)
+	if !id.IsValid() {
+		return fmt.Errorf("%w: empty or malformed task id", ErrInvalidTaskID)
 	}
-	return f.engine.mapOpErr(runCtx, f.engine.sched.Unpause(runCtx, gid))
+	return f.engine.mapOpErr(runCtx, f.engine.sched.Pause(runCtx, id, opts.Force))
 }
 
-func (f *TasksFacade) PauseAll(ctx context.Context) error {
-	return f.pauseAll(ctx, false)
-}
-
-func (f *TasksFacade) ForcePauseAll(ctx context.Context) error {
-	return f.pauseAll(ctx, true)
-}
-
-func (f *TasksFacade) pauseAll(ctx context.Context, force bool) error {
+func (f *TasksFacade) Resume(ctx context.Context, id task.TaskID) error {
 	if !f.IsValid() {
 		return ErrEngineClosed
 	}
@@ -234,10 +275,13 @@ func (f *TasksFacade) pauseAll(ctx context.Context, force bool) error {
 	}
 	defer release()
 
-	return f.engine.mapOpErr(runCtx, f.engine.sched.PauseAll(runCtx, force))
+	if !id.IsValid() {
+		return fmt.Errorf("%w: empty or malformed task id", ErrInvalidTaskID)
+	}
+	return f.engine.mapOpErr(runCtx, f.engine.sched.Resume(runCtx, id))
 }
 
-func (f *TasksFacade) UnpauseAll(ctx context.Context) error {
+func (f *TasksFacade) PauseAll(ctx context.Context, opts PauseOptions) error {
 	if !f.IsValid() {
 		return ErrEngineClosed
 	}
@@ -247,18 +291,10 @@ func (f *TasksFacade) UnpauseAll(ctx context.Context) error {
 	}
 	defer release()
 
-	return f.engine.mapOpErr(runCtx, f.engine.sched.UnpauseAll(runCtx))
+	return f.engine.mapOpErr(runCtx, f.engine.sched.PauseAll(runCtx, opts.Force))
 }
 
-func (f *TasksFacade) Remove(ctx context.Context, gid task.GID) error {
-	return f.remove(ctx, gid, false)
-}
-
-func (f *TasksFacade) ForceRemove(ctx context.Context, gid task.GID) error {
-	return f.remove(ctx, gid, true)
-}
-
-func (f *TasksFacade) remove(ctx context.Context, gid task.GID, force bool) error {
+func (f *TasksFacade) ResumeAll(ctx context.Context) error {
 	if !f.IsValid() {
 		return ErrEngineClosed
 	}
@@ -268,29 +304,10 @@ func (f *TasksFacade) remove(ctx context.Context, gid task.GID, force bool) erro
 	}
 	defer release()
 
-	if !gid.IsValid() {
-		return fmt.Errorf("%w: empty or malformed gid", ErrInvalidGID)
-	}
-	return f.engine.mapOpErr(runCtx, f.engine.sched.Remove(runCtx, gid, force))
+	return f.engine.mapOpErr(runCtx, f.engine.sched.ResumeAll(runCtx))
 }
 
-func (f *TasksFacade) RemoveDownloadResult(ctx context.Context, gid task.GID) error {
-	if !f.IsValid() {
-		return ErrEngineClosed
-	}
-	runCtx, release, err := f.engine.beginOp(ctx)
-	if err != nil {
-		return err
-	}
-	defer release()
-
-	if !gid.IsValid() {
-		return fmt.Errorf("%w: empty or malformed gid", ErrInvalidGID)
-	}
-	return f.engine.mapOpErr(runCtx, f.engine.sched.RemoveDownloadResult(runCtx, gid))
-}
-
-func (f *TasksFacade) PurgeDownloadResult(ctx context.Context) (int64, error) {
+func (f *TasksFacade) PurgeStopped(ctx context.Context) (int64, error) {
 	if !f.IsValid() {
 		return 0, ErrEngineClosed
 	}
@@ -300,14 +317,14 @@ func (f *TasksFacade) PurgeDownloadResult(ctx context.Context) (int64, error) {
 	}
 	defer release()
 
-	removed, err := f.engine.sched.PurgeDownloadResult(runCtx)
+	removed, err := f.engine.sched.PurgeStopped(runCtx)
 	if err != nil {
 		return 0, f.engine.mapOpErr(runCtx, err)
 	}
 	return removed, nil
 }
 
-func (f *TasksFacade) UpdateURIs(ctx context.Context, gid task.GID, uris []string) error {
+func (f *TasksFacade) UpdateURIs(ctx context.Context, id task.TaskID, uris []string) error {
 	if !f.IsValid() {
 		return ErrEngineClosed
 	}
@@ -317,36 +334,10 @@ func (f *TasksFacade) UpdateURIs(ctx context.Context, gid task.GID, uris []strin
 	}
 	defer release()
 
-	if !gid.IsValid() {
-		return fmt.Errorf("%w: empty or malformed gid", ErrInvalidGID)
+	if !id.IsValid() {
+		return fmt.Errorf("%w: empty or malformed task id", ErrInvalidTaskID)
 	}
-	return f.engine.mapOpErr(runCtx, f.engine.sched.UpdateURIs(runCtx, gid, uris))
-}
-
-func (f *TasksFacade) ChangeURI(
-	ctx context.Context,
-	gid task.GID,
-	fileIndex int,
-	delURIs, addURIs []string,
-	position algebraic.Option[int],
-) (int, int, error) {
-	if !f.IsValid() {
-		return 0, 0, ErrEngineClosed
-	}
-	runCtx, release, err := f.engine.beginOp(ctx)
-	if err != nil {
-		return 0, 0, err
-	}
-	defer release()
-
-	if !gid.IsValid() {
-		return 0, 0, fmt.Errorf("%w: empty or malformed gid", ErrInvalidGID)
-	}
-	deleted, added, err := f.engine.sched.ChangeURI(runCtx, gid, fileIndex, delURIs, addURIs, position)
-	if err != nil {
-		return 0, 0, f.engine.mapOpErr(runCtx, err)
-	}
-	return deleted, added, nil
+	return f.engine.mapOpErr(runCtx, f.engine.sched.UpdateURIs(runCtx, id, uris))
 }
 
 //kakera:opaque
