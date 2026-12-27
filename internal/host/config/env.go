@@ -8,17 +8,14 @@ import (
 	"github.com/wentf9/kakera/core/domain/algebraic"
 	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/domain/redact"
-	"github.com/wentf9/kakera/core/domain/secret"
 	"github.com/wentf9/kakera/core/ports"
-	"github.com/wentf9/kakera/internal/host/sys"
 )
 
 const (
 	EnvListenAddr              = "KAKERA_LISTEN_ADDR"
 	EnvListenPort              = "KAKERA_LISTEN_PORT"
-	EnvRPCSecret               = "KAKERA_RPC_SECRET"
+	EnvSecret                  = "KAKERA_SECRET"
 	EnvCORSAllowOrigin         = "KAKERA_CORS_ALLOW_ORIGIN"
-	EnvAllowOriginAll          = "KAKERA_ALLOW_ORIGIN_ALL"
 	EnvTLSCert                 = "KAKERA_TLS_CERT"
 	EnvTLSKey                  = "KAKERA_TLS_KEY"
 	EnvDir                     = "KAKERA_DIR"
@@ -77,6 +74,10 @@ const (
 )
 
 const (
+	EnvCompatAria2Enabled           = "KAKERA_COMPAT_ARIA2_ENABLED"
+	EnvCompatAria2PathPrefix        = "KAKERA_COMPAT_ARIA2_PATH_PREFIX"
+	EnvCompatAria2Secret            = "KAKERA_COMPAT_ARIA2_SECRET"
+	EnvCompatAria2AllowShutdown     = "KAKERA_COMPAT_ARIA2_ALLOW_SHUTDOWN"
 	EnvCompatQBittorrentEnabled     = "KAKERA_COMPAT_QBITTORRENT_ENABLED"
 	EnvCompatQBittorrentPathPrefix  = "KAKERA_COMPAT_QBITTORRENT_PATH_PREFIX"
 	EnvCompatQBittorrentUsername    = "KAKERA_COMPAT_QBITTORRENT_USERNAME"
@@ -87,326 +88,6 @@ const (
 	EnvCompatTransmissionPassword   = "KAKERA_COMPAT_TRANSMISSION_PASSWORD"
 )
 
-func ApplyEnv(cfg *Config, env ports.EnvPort) error {
-	if cfg == nil {
-		return fmt.Errorf("%w: nil Config", ErrInvalidConfig)
-	}
-	if env == nil {
-		return nil
-	}
-	if err := applyServerEnv(&cfg.Server, env); err != nil {
-		return err
-	}
-	if err := applyStorageEnv(&cfg.Storage, &cfg.EnvCLILayer, env); err != nil {
-		return err
-	}
-	if err := applyLogEnv(&cfg.Log, env); err != nil {
-		return err
-	}
-	if err := applyProxyEnv(&cfg.Proxy, &cfg.EnvCLILayer, cfg.YAMLLayer, env); err != nil {
-		return err
-	}
-	if err := applyNetworkEnv(&cfg.Network, env); err != nil {
-		return err
-	}
-	if err := applyWebUIEnv(&cfg.WebUI, env); err != nil {
-		return err
-	}
-	if err := applyAPIEnv(&cfg.API, env); err != nil {
-		return err
-	}
-	if err := applyCompatEnv(&cfg.Compat, env); err != nil {
-		return err
-	}
-	if err := applyAutomationEnv(&cfg.Automation, env); err != nil {
-		return err
-	}
-	if err := applyStreamingEnv(&cfg.Streaming, env); err != nil {
-		return err
-	}
-	return applyDownloadEnv(&cfg.EnvCLILayer, env)
-}
-
-func applyServerEnv(s *ServerConfig, env ports.EnvPort) error {
-	if v, ok, err := lookupClean(env, EnvListenAddr); err != nil {
-		return err
-	} else if ok {
-		s.ListenAddr = v
-	}
-	if v, ok, err := lookupClean(env, EnvListenPort); err != nil {
-		return err
-	} else if ok {
-		n, convErr := strconv.Atoi(v)
-		if convErr != nil {
-			return envParseErr(EnvListenPort, v, convErr)
-		}
-		s.ListenPort = n
-	}
-	if v, ok := env.LookupEnv(EnvRPCSecret); ok && v != "" {
-		if strings.ContainsAny(v, "\x00\r\n") {
-			return fmt.Errorf("%w: %s must not contain control characters", ErrInvalidConfig, EnvRPCSecret)
-		}
-		s.RPCSecret = secret.New(v)
-	}
-	var originPtr *string
-	if v, ok := env.LookupEnv(EnvCORSAllowOrigin); ok {
-		originPtr = &v
-	}
-	var allowAllPtr *bool
-	if v, ok, err := lookupClean(env, EnvAllowOriginAll); err != nil {
-		return err
-	} else if ok {
-		b, parseErr := strconv.ParseBool(v)
-		if parseErr != nil {
-			return envParseErr(EnvAllowOriginAll, v, parseErr)
-		}
-		allowAllPtr = &b
-	}
-	if err := applyCORSConfig(s, originPtr, allowAllPtr); err != nil {
-		return err
-	}
-	if v, ok, err := lookupClean(env, EnvTLSCert); err != nil {
-		return err
-	} else if ok {
-		s.TLSCert = v
-	}
-	if v, ok, err := lookupClean(env, EnvTLSKey); err != nil {
-		return err
-	} else if ok {
-		s.TLSKey = v
-	}
-	return nil
-}
-
-func applyStorageEnv(st *StorageConfig, layer *option.GlobalOptionLayer, env ports.EnvPort) error {
-	if v, ok := lookupNonEmpty(env, EnvDir); ok {
-		st.Dir = v
-		layer.Dir = algebraic.Some(v)
-	}
-	if v, ok := lookupNonEmpty(env, EnvTempDir); ok {
-		st.TempDir = v
-		layer.TempDir = algebraic.Some(v)
-	}
-	if v, ok := lookupNonEmpty(env, EnvStateDir); ok {
-		st.StateDir = v
-	}
-	if v, ok := lookupNonEmpty(env, EnvDBName); ok {
-		st.DBName = v
-	}
-	if v, ok := lookupNonEmpty(env, EnvPartSuffix); ok {
-		st.PartSuffix = v
-	}
-	if v, ok := lookupNonEmpty(env, EnvDiskBufferBudget); ok {
-		sz, err := option.ParseByteSize(v)
-		if err != nil {
-			return envParseErr(EnvDiskBufferBudget, v, err)
-		}
-		st.DiskBufferBudget = sz
-	}
-	if v, ok := lookupNonEmpty(env, EnvDiskBlockSize); ok {
-		sz, err := option.ParseByteSize(v)
-		if err != nil {
-			return envParseErr(EnvDiskBlockSize, v, err)
-		}
-		st.DiskBlockSize = sz
-	}
-	if v, ok := lookupNonEmpty(env, EnvDuplicatePolicy); ok {
-		st.DuplicatePolicy = strings.ToLower(v)
-	}
-	if v, ok := lookupNonEmpty(env, EnvAutoResume); ok {
-		b, err := strconv.ParseBool(v)
-		if err != nil {
-			return envParseErr(EnvAutoResume, v, err)
-		}
-		st.AutoResume = b
-	}
-	if err := applyStorageMaintenanceEnv(st, env); err != nil {
-		return err
-	}
-	return nil
-}
-
-func applyStorageMaintenanceEnv(st *StorageConfig, env ports.EnvPort) error {
-	if v, ok, err := lookupClean(env, EnvHistoryMaxItems); err != nil {
-		return err
-	} else if ok {
-		n, convErr := strconv.Atoi(v)
-		if convErr != nil {
-			return envParseErr(EnvHistoryMaxItems, v, convErr)
-		}
-		st.HistoryMaxItems = n
-	}
-	if v, ok, err := lookupClean(env, EnvHistoryMaxAgeDays); err != nil {
-		return err
-	} else if ok {
-		n, convErr := strconv.Atoi(v)
-		if convErr != nil {
-			return envParseErr(EnvHistoryMaxAgeDays, v, convErr)
-		}
-		st.HistoryMaxAgeDays = n
-	}
-	if v, ok := lookupNonEmpty(env, EnvHistoryCleanupScope); ok {
-		st.HistoryCleanupScope = strings.ToLower(v)
-	}
-	if v, ok := lookupNonEmpty(env, EnvHistoryCleanupInterval); ok {
-		d, err := algebraic.ParseDuration(v)
-		if err != nil {
-			return envParseErr(EnvHistoryCleanupInterval, v, err)
-		}
-		st.HistoryCleanupInterval = d
-	}
-	if v, ok := lookupNonEmpty(env, EnvDiskSpaceMinFree); ok {
-		sz, err := option.ParseByteSize(v)
-		if err != nil {
-			return envParseErr(EnvDiskSpaceMinFree, v, err)
-		}
-		st.DiskSpaceMinFree = sz
-	}
-	if v, ok := lookupNonEmpty(env, EnvDiskSpaceCheckInterval); ok {
-		d, err := algebraic.ParseDuration(v)
-		if err != nil {
-			return envParseErr(EnvDiskSpaceCheckInterval, v, err)
-		}
-		st.DiskSpaceCheckInterval = d
-	}
-	return nil
-}
-
-func applyLogEnv(l *LogConfig, env ports.EnvPort) error {
-	if v, ok := lookupNonEmpty(env, EnvLogLevel); ok {
-		l.Level = strings.ToLower(v)
-	}
-	if v, ok := lookupNonEmpty(env, EnvLogFormat); ok {
-		l.Format = strings.ToLower(v)
-	}
-	if v, ok := env.LookupEnv(EnvLogFile); ok {
-		l.File = strings.TrimSpace(v)
-	}
-	if v, ok := lookupNonEmpty(env, EnvLogMaxSize); ok {
-		sz, err := option.ParseByteSize(v)
-		if err != nil {
-			return envParseErr(EnvLogMaxSize, v, err)
-		}
-		l.MaxSize = sz
-	}
-	if v, ok := lookupNonEmpty(env, EnvLogMaxBackups); ok {
-		n, err := strconv.Atoi(v)
-		if err != nil {
-			return envParseErr(EnvLogMaxBackups, v, err)
-		}
-		l.MaxBackups = n
-	}
-	return nil
-}
-
-func applyProxyEnv(p *ProxyConfig, envLayer *option.GlobalOptionLayer, yamlLayer option.GlobalOptionLayer, env ports.EnvPort) error {
-	envProxySet := false
-	if v, ok := env.LookupEnv(EnvAllProxy); ok {
-		envProxySet = true
-		target, err := sys.ParseProxyTarget(v)
-		if err != nil {
-			return fmt.Errorf("%w: %s: %w", ErrInvalidConfig, EnvAllProxy, err)
-		}
-		p.Target = target
-		// Shadow lower globalDyn/yaml download.all_proxy with Some("") so FetchOptions.ProxyURL stays empty and routes via ProxyRouter (preserving no_proxy and secret.Box credentials) while higher domain/category/task layers still win.
-		envLayer.AllProxy = algebraic.Some("")
-	}
-	if v, ok := env.LookupEnv(EnvNoProxy); ok {
-		p.NoProxy = splitCommaList(v)
-		if !envProxySet && len(p.NoProxy) > 0 && p.Target.Kind == ports.ProxyKindDirect {
-			if yamlProxy, hasYAML := yamlLayer.AllProxy.Get(); hasYAML && yamlProxy != "" {
-				target, err := parseCredentialFreeDownloadProxy(yamlProxy)
-				if err != nil {
-					return err
-				}
-				p.Target = target
-				envLayer.AllProxy = algebraic.Some("")
-			}
-		}
-	}
-	return nil
-}
-
-func applyNetworkEnv(n *NetworkConfig, env ports.EnvPort) error {
-	if v, ok := env.LookupEnv(EnvDNSServers); ok {
-		if strings.ContainsAny(v, "\x00\r\n") {
-			return fmt.Errorf("%w: %s must not contain control characters", ErrInvalidConfig, EnvDNSServers)
-		}
-		n.DNSServers = splitCommaList(v)
-	}
-	if v, ok := env.LookupEnv(EnvDoHURL); ok {
-		if strings.ContainsAny(v, "\x00\r\n") {
-			return fmt.Errorf("%w: %s must not contain control characters", ErrInvalidConfig, EnvDoHURL)
-		}
-		n.DoHURL = strings.TrimSpace(v)
-	}
-	if v, ok, err := lookupClean(env, EnvIPPreference); err != nil {
-		return err
-	} else if ok {
-		pref, parseErr := sys.ParseIPPreference(v)
-		if parseErr != nil {
-			return fmt.Errorf("%w: %s: %w", ErrInvalidConfig, EnvIPPreference, parseErr)
-		}
-		n.IPPreference = pref
-	}
-	if v, ok, err := lookupClean(env, EnvEnableHTTP3); err != nil {
-		return err
-	} else if ok {
-		b, parseErr := strconv.ParseBool(v)
-		if parseErr != nil {
-			return envParseErr(EnvEnableHTTP3, v, parseErr)
-		}
-		n.EnableHTTP3 = b
-	}
-	if v, ok := env.LookupEnv(EnvNetworkCookiesFile); ok {
-		clean, cleanErr := normalizeOptionalFilePath(EnvNetworkCookiesFile, v)
-		if cleanErr != nil {
-			return cleanErr
-		}
-		n.CookiesFile = clean
-	}
-	if v, ok, err := lookupClean(env, EnvNetworkNetrcEnabled); err != nil {
-		return err
-	} else if ok {
-		b, parseErr := strconv.ParseBool(v)
-		if parseErr != nil {
-			return envParseErr(EnvNetworkNetrcEnabled, v, parseErr)
-		}
-		n.NetrcEnabled = b
-	}
-	if v, ok := env.LookupEnv(EnvNetworkNetrcPath); ok {
-		clean, cleanErr := normalizeOptionalFilePath(EnvNetworkNetrcPath, v)
-		if cleanErr != nil {
-			return cleanErr
-		}
-		n.NetrcPath = clean
-	}
-	return nil
-}
-
-func applyAPIEnv(a *APIConfig, env ports.EnvPort) error {
-	bindings := []struct {
-		key string
-		dst *bool
-	}{
-		{EnvAPIEnabled, &a.Enabled},
-		{EnvEnableMetrics, &a.EnableMetrics},
-		{EnvEnablePprof, &a.EnablePprof},
-	}
-	for _, b := range bindings {
-		if v, ok, err := lookupClean(env, b.key); err != nil {
-			return err
-		} else if ok {
-			parsed, parseErr := strconv.ParseBool(v)
-			if parseErr != nil {
-				return envParseErr(b.key, v, parseErr)
-			}
-			*b.dst = parsed
-		}
-	}
-	return nil
-}
-
 type compatEnvSpec struct {
 	cfgPrefix, enabled, pathPrefix, username, password string
 }
@@ -416,41 +97,6 @@ func compatEnvSpecs() [2]compatEnvSpec {
 		{"compat.qbittorrent", EnvCompatQBittorrentEnabled, EnvCompatQBittorrentPathPrefix, EnvCompatQBittorrentUsername, EnvCompatQBittorrentPassword},
 		{"compat.transmission", EnvCompatTransmissionEnabled, EnvCompatTransmissionPathPrefix, EnvCompatTransmissionUsername, EnvCompatTransmissionPassword},
 	}
-}
-
-func applyCompatEnv(c *CompatConfig, env ports.EnvPort) error {
-	specs := compatEnvSpecs()
-	targets := [2]*CompatProtocolConfig{&c.QBittorrent, &c.Transmission}
-	for i, s := range specs {
-		if err := applyCompatProtocolEnv(targets[i], env, s); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func applyCompatProtocolEnv(dst *CompatProtocolConfig, env ports.EnvPort, s compatEnvSpec) error {
-	if b, ok, err := lookupCompatBoolEnv(env, s.enabled); err != nil {
-		return err
-	} else if ok {
-		dst.Enabled = b
-	}
-	if v, ok, err := lookupCompatNoCtrlEnv(env, s.pathPrefix, false); err != nil {
-		return err
-	} else if ok {
-		dst.PathPrefix = v
-	}
-	if v, ok, err := lookupCompatUsernameEnv(env, s.username); err != nil {
-		return err
-	} else if ok {
-		dst.Username = v
-	}
-	if v, ok, err := lookupCompatNoCtrlEnv(env, s.password, true); err != nil {
-		return err
-	} else if ok {
-		dst.Password = secret.New(v)
-	}
-	return nil
 }
 
 func lookupCompatBoolEnv(env ports.EnvPort, key string) (bool, bool, error) {
@@ -490,35 +136,6 @@ func lookupCompatUsernameEnv(env ports.EnvPort, key string) (string, bool, error
 		return "", false, err
 	}
 	return trimmed, trimmed != "", nil
-}
-
-func applyWebUIEnv(w *WebUIConfig, env ports.EnvPort) error {
-	dirSet := false
-	if v, ok := env.LookupEnv(EnvWebUIDir); ok {
-		if strings.ContainsAny(v, "\x00\r\n") {
-			return fmt.Errorf("%w: %s must not contain control characters", ErrInvalidConfig, EnvWebUIDir)
-		}
-		trimmed := strings.TrimSpace(v)
-		if v != "" && trimmed == "" {
-			return fmt.Errorf("%w: %s must not be whitespace-only", ErrInvalidConfig, EnvWebUIDir)
-		}
-		w.Dir = trimmed
-		if trimmed != "" {
-			dirSet = true
-		}
-	}
-	if v, ok, err := lookupClean(env, EnvWebUI); err != nil {
-		return err
-	} else if ok {
-		b, parseErr := strconv.ParseBool(v)
-		if parseErr != nil {
-			return envParseErr(EnvWebUI, v, parseErr)
-		}
-		w.Enabled = b
-	} else if dirSet {
-		w.Enabled = true
-	}
-	return nil
 }
 
 func applyDownloadEnv(layer *option.GlobalOptionLayer, env ports.EnvPort) error {
