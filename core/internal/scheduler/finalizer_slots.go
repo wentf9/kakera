@@ -69,8 +69,8 @@ func (f *Finalizer) ReserveTaskSlots(t *task.Task) {
 			}
 		}
 		f.claimSlotLocked(t.ID, res)
-		if workDir.IsValid() && t.GID.IsValid() {
-			if step0Part, err := step0PartDestFor(t.GID, tf.Index, tf.RelPath, f.partSuffix); err == nil {
+		if workDir.IsValid() && t.ID.IsValid() {
+			if step0Part, err := step0PartDestFor(t.ID, tf.Index, tf.RelPath, f.partSuffix); err == nil {
 				f.claimSlotLocked(t.ID, slotReservation{
 					slot:    slot,
 					part:    makePartPathKey(workDir, step0Part, flavor),
@@ -251,17 +251,17 @@ type ownTaskSlots struct {
 	parts   map[partPathKey]struct{}
 }
 
-func (f *Finalizer) collectOwnTaskSlots(gid task.GID, files []task.TaskFile, workDir, targetDir pathalg.LocalDir) *ownTaskSlots {
+func (f *Finalizer) collectOwnTaskSlots(id task.TaskID, files []task.TaskFile, workDir, targetDir pathalg.LocalDir) *ownTaskSlots {
 	own := &ownTaskSlots{make(map[targetSlotKey]struct{}, len(files)), make(map[partPathKey]struct{}, len(files)*2)}
 	for _, tf := range files {
 		if tf.Selected {
-			own.record(gid, tf.Index, tf.RelPath, workDir, targetDir, f.partSuffix, f.fs.LocalPathFlavor())
+			own.record(id, tf.Index, tf.RelPath, workDir, targetDir, f.partSuffix, f.fs.LocalPathFlavor())
 		}
 	}
 	return own
 }
 
-func (o *ownTaskSlots) record(gid task.GID, fileIndex int, rel pathalg.LocalRootedDest, workDir, targetDir pathalg.LocalDir, partSuffix string, flavor pathalg.LocalPathFlavor) {
+func (o *ownTaskSlots) record(id task.TaskID, fileIndex int, rel pathalg.LocalRootedDest, workDir, targetDir pathalg.LocalDir, partSuffix string, flavor pathalg.LocalPathFlavor) {
 	if o == nil || !rel.IsValid() {
 		return
 	}
@@ -270,8 +270,8 @@ func (o *ownTaskSlots) record(gid task.GID, fileIndex int, rel pathalg.LocalRoot
 		if p, err := rel.WithSuffix(partSuffix); err == nil {
 			o.parts[makePartPathKey(workDir, p, flavor)] = struct{}{}
 		}
-		if gid.IsValid() {
-			if p, err := step0PartDestFor(gid, fileIndex, rel, partSuffix); err == nil {
+		if id.IsValid() {
+			if p, err := step0PartDestFor(id, fileIndex, rel, partSuffix); err == nil {
 				o.parts[makePartPathKey(workDir, p, flavor)] = struct{}{}
 			}
 		}
@@ -296,9 +296,9 @@ func (o *ownTaskSlots) clashes(altDest, altPart pathalg.LocalRootedDest, workDir
 	return hitT || o.ownsPart(altPart, workDir, targetDir, flavor) || (workDir.IsValid() && hitP && normalizeDirKey(workDir, flavor) == normalizeDirKey(targetDir, flavor))
 }
 
-func (f *Finalizer) stageIntraTaskCollidingPartsLocked(gid task.GID, files []task.TaskFile, workDir, targetDir pathalg.LocalDir, renames *[]step0PartRename) error {
+func (f *Finalizer) stageIntraTaskCollidingPartsLocked(id task.TaskID, files []task.TaskFile, workDir, targetDir pathalg.LocalDir, renames *[]step0PartRename) error {
 	flavor := f.fs.LocalPathFlavor()
-	if !gid.IsValid() || !workDir.IsValid() || !targetDir.IsValid() || normalizeDirKey(workDir, flavor) != normalizeDirKey(targetDir, flavor) {
+	if !id.IsValid() || !workDir.IsValid() || !targetDir.IsValid() || normalizeDirKey(workDir, flavor) != normalizeDirKey(targetDir, flavor) {
 		return nil
 	}
 	ownFinals := make(map[string]struct{}, len(files))
@@ -311,7 +311,7 @@ func (f *Finalizer) stageIntraTaskCollidingPartsLocked(gid task.GID, files []tas
 		if !tf.Selected || !tf.RelPath.IsValid() {
 			continue
 		}
-		if err := f.stageSingleIntraTaskPartLocked(gid, tf, workDir, ownFinals, flavor, renames); err != nil {
+		if err := f.stageSingleIntraTaskPartLocked(id, tf, workDir, ownFinals, flavor, renames); err != nil {
 			return err
 		}
 	}
@@ -319,7 +319,7 @@ func (f *Finalizer) stageIntraTaskCollidingPartsLocked(gid task.GID, files []tas
 }
 
 func (f *Finalizer) stageSingleIntraTaskPartLocked(
-	gid task.GID, tf task.TaskFile, workDir pathalg.LocalDir,
+	id task.TaskID, tf task.TaskFile, workDir pathalg.LocalDir,
 	ownFinals map[string]struct{}, flavor pathalg.LocalPathFlavor, renames *[]step0PartRename,
 ) error {
 	origPart, err := tf.RelPath.WithSuffix(f.partSuffix)
@@ -329,7 +329,7 @@ func (f *Finalizer) stageSingleIntraTaskPartLocked(
 	if _, collides := ownFinals[normalizePathKey(origPart.SlashPath(), flavor)]; !collides {
 		return nil
 	}
-	step0Part, err := step0PartDestFor(gid, tf.Index, tf.RelPath, f.partSuffix)
+	step0Part, err := step0PartDestFor(id, tf.Index, tf.RelPath, f.partSuffix)
 	if err != nil {
 		return mapPathErr(err)
 	}
@@ -367,17 +367,17 @@ func (f *Finalizer) resolveStep0Conflicts(
 	resolvedFiles := slices.Clone(t.Files)
 	var newlyClaimed []slotReservation
 	var renames []step0PartRename
-	if err := f.stageIntraTaskCollidingPartsLocked(t.GID, resolvedFiles, workDir, targetDir, &renames); err != nil {
+	if err := f.stageIntraTaskCollidingPartsLocked(t.ID, resolvedFiles, workDir, targetDir, &renames); err != nil {
 		f.rollbackStep0RenamesLocked(workDir, renames)
 		return nil, nil, nil, err
 	}
-	own := f.collectOwnTaskSlots(t.GID, resolvedFiles, workDir, targetDir)
+	own := f.collectOwnTaskSlots(t.ID, resolvedFiles, workDir, targetDir)
 	flavor := f.fs.LocalPathFlavor()
 	for i, tf := range resolvedFiles {
 		if !tf.Selected {
 			continue
 		}
-		resolvedDest, claimedRes, added, rename, renamed, err := f.prepareFileForStep0Locked(ctx, t.ID, t.GID, tf, workDir, targetDir, opts, &foreignParts, own)
+		resolvedDest, claimedRes, added, rename, renamed, err := f.prepareFileForStep0Locked(ctx, t.ID, tf, workDir, targetDir, opts, &foreignParts, own)
 		if err != nil {
 			f.rollbackStep0RenamesLocked(workDir, renames)
 			f.releaseSlotsLocked(t.ID, newlyClaimed)
@@ -390,7 +390,7 @@ func (f *Finalizer) resolveStep0Conflicts(
 			renames = append(renames, rename)
 		}
 		resolvedFiles[i].RelPath = resolvedDest
-		own.record(t.GID, tf.Index, resolvedDest, workDir, targetDir, f.partSuffix, flavor)
+		own.record(t.ID, tf.Index, resolvedDest, workDir, targetDir, f.partSuffix, flavor)
 		if claimedRes.hasPart {
 			own.parts[claimedRes.part] = struct{}{}
 		}
@@ -476,8 +476,8 @@ func addTaskPartKeys(
 		if p, pErr := tf.RelPath.WithSuffix(partSuffix); pErr == nil {
 			owned[makePartPathKey(workDir, p, flavor)] = struct{}{}
 		}
-		if t.GID.IsValid() {
-			if p, pErr := step0PartDestFor(t.GID, tf.Index, tf.RelPath, partSuffix); pErr == nil {
+		if t.ID.IsValid() {
+			if p, pErr := step0PartDestFor(t.ID, tf.Index, tf.RelPath, partSuffix); pErr == nil {
 				owned[makePartPathKey(workDir, p, flavor)] = struct{}{}
 			}
 		}
@@ -514,7 +514,6 @@ func (f *Finalizer) isForeignPartLocked(
 func (f *Finalizer) prepareFileForStep0Locked(
 	ctx context.Context,
 	taskID task.TaskID,
-	gid task.GID,
 	tf task.TaskFile,
 	workDir, targetDir pathalg.LocalDir,
 	opts option.EffectiveTaskOptions,
@@ -537,8 +536,8 @@ func (f *Finalizer) prepareFileForStep0Locked(
 		return zeroDest, zeroRes, false, zeroRen, false, err
 	}
 	origConflict := targetExists || f.isSlotClaimedByOtherLocked(targetDir, origDest, taskID)
-	if gid.IsValid() {
-		step0Part, sErr := step0PartDestFor(gid, tf.Index, origDest, f.partSuffix)
+	if taskID.IsValid() {
+		step0Part, sErr := step0PartDestFor(taskID, tf.Index, origDest, f.partSuffix)
 		if sErr != nil {
 			return zeroDest, zeroRes, false, zeroRen, false, mapPathErr(sErr)
 		}
@@ -555,7 +554,7 @@ func (f *Finalizer) prepareFileForStep0Locked(
 		return zeroDest, zeroRes, false, zeroRen, false, err
 	}
 	if origPartExists {
-		return f.preparePresentPartStep0Locked(taskID, gid, tf.Index, origDest, origPart, workDir, targetDir, origConflict, opts, own)
+		return f.preparePresentPartStep0Locked(taskID, tf.Index, origDest, origPart, workDir, targetDir, origConflict, opts, own)
 	}
 	if origConflict && !opts.AllowOverwrite && !opts.AutoFileRenaming {
 		return zeroDest, zeroRes, false, zeroRen, false, fmt.Errorf("%w: %s", ErrFileConflict, origDest.SlashPath())
@@ -603,7 +602,6 @@ func (f *Finalizer) prepareExistingStep0PartLocked(
 
 func (f *Finalizer) preparePresentPartStep0Locked(
 	taskID task.TaskID,
-	gid task.GID,
 	fileIndex int,
 	origDest, origPart pathalg.LocalRootedDest,
 	workDir, targetDir pathalg.LocalDir,
@@ -630,7 +628,7 @@ func (f *Finalizer) preparePresentPartStep0Locked(
 	if err != nil {
 		return zeroDest, zeroRes, false, zeroRen, false, err
 	}
-	step0Part, err := step0PartDestFor(gid, fileIndex, origDest, f.partSuffix)
+	step0Part, err := step0PartDestFor(taskID, fileIndex, origDest, f.partSuffix)
 	if err != nil {
 		return zeroDest, zeroRes, false, zeroRen, false, mapPathErr(err)
 	}

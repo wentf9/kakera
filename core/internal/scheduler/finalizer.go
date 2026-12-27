@@ -28,7 +28,7 @@ type FinalizeResult struct {
 
 type Finalizer struct {
 	fs         ports.ScopedRootFS
-	repo       ports.TaskRepo
+	repo       ports.TaskStore
 	clock      ports.Clock
 	partSuffix string
 
@@ -38,7 +38,7 @@ type Finalizer struct {
 	taskSlots    map[task.TaskID][]slotReservation
 }
 
-func NewFinalizer(fs ports.ScopedRootFS, repo ports.TaskRepo, clock ports.Clock, partSuffix string) (*Finalizer, error) {
+func NewFinalizer(fs ports.ScopedRootFS, repo ports.TaskStore, clock ports.Clock, partSuffix string) (*Finalizer, error) {
 	if fs == nil || repo == nil || clock == nil {
 		return nil, fmt.Errorf("%w: Finalizer requires non-nil FS, Repo, and Clock", ErrInvalidConfig)
 	}
@@ -86,12 +86,12 @@ func VerifyTaskChecksumWithProgress(
 		return fmt.Errorf("%w: invalid expected checksum", ErrInvalidOption)
 	}
 	if (len(t.Files) > 1 && t.Protocol != task.ProtocolBitTorrent) || countSelectedFiles(t.Files) > 1 {
-		return fmt.Errorf("%w: task %s has multiple files; single-file checksum is not supported", ErrInvalidOption, t.GID)
+		return fmt.Errorf("%w: task %s has multiple files; single-file checksum is not supported", ErrInvalidOption, t.ID)
 	}
 	workDir := t.TempDir.OrElse(t.TargetDir)
 	selected, ok := firstSelectedFile(t.Files)
 	if !ok {
-		return fmt.Errorf("%w: task %s has no selected file to verify", ports.ErrNotFound, t.GID)
+		return fmt.Errorf("%w: task %s has no selected file to verify", ports.ErrNotFound, t.ID)
 	}
 	partDest, err := selected.RelPath.WithSuffix(partSuffix)
 	if err != nil {
@@ -313,7 +313,7 @@ func (f *Finalizer) CleanupStagingFiles(t *task.Task) error {
 			if !tf.Selected {
 				continue
 			}
-			stageDest, sErr := stagingDestFor(t.GID, tf.Index, tf.RelPath)
+			stageDest, sErr := stagingDestFor(t.ID, tf.Index, tf.RelPath)
 			if sErr != nil {
 				continue
 			}
@@ -341,7 +341,7 @@ func (f *Finalizer) handleAlreadyCommitted(
 		if !tf.Selected {
 			continue
 		}
-		partDest, exists, statErr := resolveTaskPartDest(f.fs, workDir, t.GID, tf, f.partSuffix)
+		partDest, exists, statErr := resolveTaskPartDest(f.fs, workDir, t.ID, tf, f.partSuffix)
 		if statErr == nil && exists && !isOwnTaskFinalPath(t, workDir, partDest, flavor) {
 			cleanupParts = append(cleanupParts, partDest)
 		}
@@ -403,7 +403,7 @@ func (f *Finalizer) sampleCopyingFiles(t *task.Task, workDir, targetDir pathalg.
 		if err := ensureParentDirs(f.fs, targetDir, tf.RelPath); err != nil {
 			return nil, nil, err
 		}
-		partDest, partExists, fromStep0, pErr := resolveTaskPartDestWithSource(f.fs, workDir, t.GID, tf, f.partSuffix)
+		partDest, partExists, fromStep0, pErr := resolveTaskPartDestWithSource(f.fs, workDir, t.ID, tf, f.partSuffix)
 		targetExists, tErr := fileExistsInRoot(f.fs, targetDir, tf.RelPath)
 		if err := errors.Join(pErr, tErr); err != nil {
 			return nil, nil, err
@@ -549,7 +549,7 @@ func (f *Finalizer) executePlans(
 		} else if !errors.Is(err, ports.ErrCrossVolume) {
 			return nil, err
 		}
-		if err := f.copyCrossVolume(ctx, t.GID, workDir, targetDir, p); err != nil {
+		if err := f.copyCrossVolume(ctx, t.ID, workDir, targetDir, p); err != nil {
 			return nil, err
 		}
 		cleanupParts = append(cleanupParts, p.partDest)
@@ -559,11 +559,11 @@ func (f *Finalizer) executePlans(
 
 func (f *Finalizer) copyCrossVolume(
 	ctx context.Context,
-	gid task.GID,
+	id task.TaskID,
 	workDir, targetDir pathalg.LocalDir,
 	p fileCommitPlan,
 ) error {
-	stagingDest, err := stagingDestFor(gid, p.fileIndex, p.finalDest)
+	stagingDest, err := stagingDestFor(id, p.fileIndex, p.finalDest)
 	if err != nil {
 		return mapPathErr(err)
 	}
@@ -617,18 +617,18 @@ func writeSyncRenameInRoot(
 	return nil
 }
 
-func stagingDestFor(gid task.GID, fileIndex int, dest pathalg.LocalRootedDest) (pathalg.LocalRootedDest, error) {
-	name := ".kakera-stage-" + gid.String() + "-" + strconv.Itoa(fileIndex) + ".tmp"
+func stagingDestFor(id task.TaskID, fileIndex int, dest pathalg.LocalRootedDest) (pathalg.LocalRootedDest, error) {
+	name := ".kakera-stage-" + id.String() + "-" + strconv.Itoa(fileIndex) + ".tmp"
 	return dest.WithBase(name)
 }
 
 func step0PartDestFor(
-	gid task.GID,
+	id task.TaskID,
 	fileIndex int,
 	dest pathalg.LocalRootedDest,
 	partSuffix string,
 ) (pathalg.LocalRootedDest, error) {
-	prefix := ".kakera-part-" + gid.String() + "-" + strconv.Itoa(fileIndex)
+	prefix := ".kakera-part-" + id.String() + "-" + strconv.Itoa(fileIndex)
 	name := prefix + partSuffix
 	if len(name) <= pathalg.MaxComponentBytes {
 		if step0Dest, err := dest.WithBase(name); err == nil {
@@ -638,20 +638,20 @@ func step0PartDestFor(
 	return dest.WithBase(prefix + ".part")
 }
 
-func resolveTaskPartDest(fs ports.ScopedRootFS, workDir pathalg.LocalDir, gid task.GID, tf task.TaskFile, partSuffix string) (pathalg.LocalRootedDest, bool, error) {
-	partDest, exists, _, err := resolveTaskPartDestWithSource(fs, workDir, gid, tf, partSuffix)
+func resolveTaskPartDest(fs ports.ScopedRootFS, workDir pathalg.LocalDir, id task.TaskID, tf task.TaskFile, partSuffix string) (pathalg.LocalRootedDest, bool, error) {
+	partDest, exists, _, err := resolveTaskPartDestWithSource(fs, workDir, id, tf, partSuffix)
 	return partDest, exists, err
 }
 
 func resolveTaskPartDestWithSource(
 	fs ports.ScopedRootFS,
 	workDir pathalg.LocalDir,
-	gid task.GID,
+	id task.TaskID,
 	tf task.TaskFile,
 	partSuffix string,
 ) (partDest pathalg.LocalRootedDest, exists, fromStep0 bool, err error) {
-	if gid.IsValid() {
-		if step0Part, sErr := step0PartDestFor(gid, tf.Index, tf.RelPath, partSuffix); sErr == nil {
+	if id.IsValid() {
+		if step0Part, sErr := step0PartDestFor(id, tf.Index, tf.RelPath, partSuffix); sErr == nil {
 			sExists, statErr := fileExistsInRoot(fs, workDir, step0Part)
 			if statErr != nil {
 				return partDest, false, false, statErr

@@ -41,9 +41,6 @@ func (s *Scheduler) handleBootstrap(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if s.cfg.offlineImport {
-		return nil
-	}
 	s.reserveBootstrapFinalizingSlots()
 	if err := s.reconcileBootstrapStagedBTParts(ctx); err != nil {
 		return err
@@ -79,24 +76,10 @@ func (s *Scheduler) bootstrapIdentityAndGlobals(ctx context.Context) error {
 	}
 	s.idGen.Observe(maxID)
 
-	globalDyn, err := s.cfg.repo.GetGlobalOptions(ctx)
-	if err != nil {
-		return mapRepoErr(err)
-	}
-	effGlobal, err := option.ResolveEffectiveGlobalOptions(
-		globalDyn,
-		s.cfg.staticLayers.EnvCLI,
-		s.cfg.staticLayers.YAML,
-	)
-	if err != nil {
-		return mapOptionErr(err)
-	}
-	s.globalDyn = globalDyn
-	s.effGlobal = effGlobal
-	if err := s.globalLimiter.SetLimit(effGlobal.MaxOverallDownloadLimit.BytesPerSec()); err != nil {
+	if err := s.globalLimiter.SetLimit(s.effectiveGlobalDownloadLimit().BytesPerSec()); err != nil {
 		return err
 	}
-	if err := s.applyGlobalUploadLimit(effGlobal.MaxOverallUploadLimit.BytesPerSec()); err != nil {
+	if err := s.applyGlobalUploadLimit(s.globalOpts.MaxOverallUploadLimit.BytesPerSec()); err != nil {
 		return err
 	}
 
@@ -145,7 +128,7 @@ func (s *Scheduler) loadNonTerminalTasks(ctx context.Context) ([]*taskEntry, err
 			}
 			continue
 		}
-		st, err := fsm.RestoreState(t.State, t.ErrorCode, t.ErrorMessage)
+		st, err := fsm.RestoreState(t.State, t.ErrorKind, t.ErrorMessage)
 		if err != nil {
 			return nil, mapFSMErr(err)
 		}
@@ -155,7 +138,6 @@ func (s *Scheduler) loadNonTerminalTasks(ctx context.Context) ([]*taskEntry, err
 			needsBootReconcile: fsm.NeedsRecovery(st),
 		}
 		s.tasks[t.ID] = entry
-		s.byGID[t.GID] = t.ID
 		if entry.needsBootReconcile {
 			toReconcile = append(toReconcile, entry)
 		}
@@ -199,7 +181,7 @@ func (s *Scheduler) reconcileFinalizing(ctx context.Context, entry *taskEntry) e
 	workDir := t.TempDir.OrElse(t.TargetDir)
 	eff, err := s.resolveTaskOptions(t)
 	if err != nil {
-		return s.failFinalizingOnBootstrap(entry, errCodeUnknown, redact.Error(err))
+		return s.failFinalizingOnBootstrap(entry, task.ErrorUnknown, redact.Error(err))
 	}
 	seed := shouldSeedTask(t, eff)
 
@@ -213,13 +195,13 @@ func (s *Scheduler) reconcileFinalizing(ctx context.Context, entry *taskEntry) e
 	case task.FinalizingPhaseCopying:
 		return s.reconcileFinalizingPhaseCopying(ctx, entry, workDir, eff, seed)
 	default:
-		return s.failFinalizingOnBootstrap(entry, errCodeUnknown, fmt.Sprintf("unknown finalizing phase %q", t.FinalizingPhase))
+		return s.failFinalizingOnBootstrap(entry, task.ErrorUnknown, fmt.Sprintf("unknown finalizing phase %q", t.FinalizingPhase))
 	}
 }
 
-func (s *Scheduler) failFinalizingOnBootstrap(entry *taskEntry, code int, msg string) error {
+func (s *Scheduler) failFinalizingOnBootstrap(entry *taskEntry, kind task.ErrorKind, msg string) error {
 	if err := s.applyTransition(entry, &fsm.InputFatalError{
-		Code:    code,
+		Kind:    kind,
 		Message: msg,
 	}); err != nil {
 		return err
@@ -248,12 +230,12 @@ func (s *Scheduler) reconcileFinalizingPhaseNone(
 		if !tf.Selected {
 			continue
 		}
-		ready, err := s.hasPartForPhaseNone(t.ID, t.GID, t.TargetDir, workDir, tf, eff)
+		ready, err := s.hasPartForPhaseNone(t.ID, t.TargetDir, workDir, tf, eff)
 		if err != nil {
 			return err
 		}
 		if !ready {
-			return s.failFinalizingOnBootstrap(entry, errCodeFileIO, "finalizing recovery failed: source .part missing before commit")
+			return s.failFinalizingOnBootstrap(entry, task.ErrorDiskIO, "finalizing recovery failed: source .part missing before commit")
 		}
 	}
 	return s.applyTransition(entry, &fsm.InputRecover{Resume: true})
@@ -261,12 +243,11 @@ func (s *Scheduler) reconcileFinalizingPhaseNone(
 
 func (s *Scheduler) hasPartForPhaseNone(
 	taskID task.TaskID,
-	gid task.GID,
 	targetDir, workDir pathalg.LocalDir,
 	tf task.TaskFile,
 	eff option.EffectiveTaskOptions,
 ) (bool, error) {
-	_, exists, err := resolveTaskPartDest(s.cfg.fs, workDir, gid, tf, s.cfg.partSuffix)
+	_, exists, err := resolveTaskPartDest(s.cfg.fs, workDir, taskID, tf, s.cfg.partSuffix)
 	if err != nil {
 		return false, err
 	}
@@ -302,7 +283,7 @@ func (s *Scheduler) reconcileFinalizingPhaseCopying(
 		return s.reconcileRecoveredSeeding(entry)
 	}
 	if probe.anyMissingBoth {
-		return s.failFinalizingOnBootstrap(entry, errCodeFileIO, "finalizing recovery failed: source .part and target destination are both missing")
+		return s.failFinalizingOnBootstrap(entry, task.ErrorDiskIO, "finalizing recovery failed: source .part and target destination are both missing")
 	}
 	if probe.anyPartExists {
 		return s.applyTransition(entry, &fsm.InputRecover{Resume: true})
@@ -311,7 +292,7 @@ func (s *Scheduler) reconcileFinalizingPhaseCopying(
 	if probe.selectedCount == 1 {
 		if cs, hasCS := eff.Checksum.Get(); hasCS {
 			if vErr := VerifyFileChecksum(ctx, s.cfg.fs, t.TargetDir, probe.singleTarget, cs); vErr != nil {
-				return s.failFinalizingOnBootstrap(entry, errorCodeFromErr(vErr), redact.Error(vErr))
+				return s.failFinalizingOnBootstrap(entry, errorKindFromErr(vErr), redact.Error(vErr))
 			}
 		}
 	}
@@ -372,7 +353,7 @@ func (s *Scheduler) probeFinalizingFiles(t *task.Task, workDir pathalg.LocalDir)
 		}
 		p.selectedCount++
 		p.singleTarget = tf.RelPath
-		_, partExists, err := resolveTaskPartDest(s.cfg.fs, workDir, t.GID, tf, s.cfg.partSuffix)
+		_, partExists, err := resolveTaskPartDest(s.cfg.fs, workDir, t.ID, tf, s.cfg.partSuffix)
 		if err != nil {
 			return finalizingProbe{}, err
 		}
@@ -395,7 +376,7 @@ func (s *Scheduler) collectExistingParts(t *task.Task, workDir pathalg.LocalDir)
 		if !tf.Selected {
 			continue
 		}
-		partDest, exists, statErr := resolveTaskPartDest(s.cfg.fs, workDir, t.GID, tf, s.cfg.partSuffix)
+		partDest, exists, statErr := resolveTaskPartDest(s.cfg.fs, workDir, t.ID, tf, s.cfg.partSuffix)
 		if statErr == nil && exists {
 			if isOwnTaskFinalPath(t, workDir, partDest, s.cfg.flavor) {
 				continue
@@ -613,8 +594,8 @@ func (s *Scheduler) collectForeignUnfinishedPartKeys(excludeID task.TaskID, extr
 			if p, err := tf.RelPath.WithSuffix(s.cfg.partSuffix); err == nil {
 				owned[makePartPathKey(wd, p, flavor)] = struct{}{}
 			}
-			if t.GID.IsValid() {
-				if p, err := step0PartDestFor(t.GID, tf.Index, tf.RelPath, s.cfg.partSuffix); err == nil {
+			if t.ID.IsValid() {
+				if p, err := step0PartDestFor(t.ID, tf.Index, tf.RelPath, s.cfg.partSuffix); err == nil {
 					owned[makePartPathKey(wd, p, flavor)] = struct{}{}
 				}
 			}
@@ -648,8 +629,8 @@ func (s *Scheduler) protectDirectTaskParts(
 		if origPart, err := tf.RelPath.WithSuffix(s.cfg.partSuffix); err == nil {
 			protected[makePartPathKey(workDir, origPart, flavor)] = struct{}{}
 		}
-		if t.GID.IsValid() {
-			if step0Part, err := step0PartDestFor(t.GID, tf.Index, tf.RelPath, s.cfg.partSuffix); err == nil {
+		if t.ID.IsValid() {
+			if step0Part, err := step0PartDestFor(t.ID, tf.Index, tf.RelPath, s.cfg.partSuffix); err == nil {
 				protected[makePartPathKey(workDir, step0Part, flavor)] = struct{}{}
 			}
 		}
@@ -687,7 +668,7 @@ func (s *Scheduler) protectLegacyRenamedTaskParts(
 		if !tf.Selected || !tf.RelPath.IsValid() {
 			continue
 		}
-		if _, exists, rErr := resolveTaskPartDest(s.cfg.fs, workDir, t.GID, tf, s.cfg.partSuffix); rErr == nil && exists {
+		if _, exists, rErr := resolveTaskPartDest(s.cfg.fs, workDir, t.ID, tf, s.cfg.partSuffix); rErr == nil && exists {
 			continue
 		}
 		if renamedPart, found, hErr := s.finalizer.hasAlreadyRenamedConflictPart(t.ID, workDir, t.TargetDir, tf.RelPath, foreignParts); hErr == nil && found {
@@ -760,8 +741,8 @@ func (s *Scheduler) appendPostFinalizePartCandidates(
 			continue
 		}
 		var candidates []pathalg.LocalRootedDest
-		if t.GID.IsValid() {
-			if step0Part, sErr := step0PartDestFor(t.GID, tf.Index, tf.RelPath, s.cfg.partSuffix); sErr == nil {
+		if t.ID.IsValid() {
+			if step0Part, sErr := step0PartDestFor(t.ID, tf.Index, tf.RelPath, s.cfg.partSuffix); sErr == nil {
 				candidates = append(candidates, step0Part)
 			}
 		}

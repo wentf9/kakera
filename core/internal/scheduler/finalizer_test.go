@@ -30,14 +30,9 @@ func makeFinalizerTask(
 	files ...task.TaskFile,
 ) *task.Task {
 	t.Helper()
-	gid, err := task.GIDFromTaskID(id)
-	if err != nil {
-		t.Fatalf("GIDFromTaskID: %v", err)
-	}
 	now := time.Date(2026, time.January, 2, 0, 0, 0, 0, time.UTC)
 	return &task.Task{
 		ID:         id,
-		GID:        gid,
 		Protocol:   task.ProtocolHTTP,
 		State:      task.StateFinalizing,
 		QueueOrder: 1,
@@ -53,15 +48,14 @@ func makeFinalizerTask(
 
 func defaultEffectiveOpts(t *testing.T) option.EffectiveTaskOptions {
 	t.Helper()
-	eff, err := option.ResolveEffectiveOptions(
-		option.TaskOptionLayer{},
-		option.TaskOptionLayer{},
-		option.GlobalOptionLayer{},
-		option.GlobalOptionLayer{},
-		option.GlobalOptionLayer{},
+	eff, err := option.Resolve(
+		option.TaskOptions{},
+		option.CategoryOptions{},
+		option.DomainOptions{},
+		option.DefaultGlobalOptions(),
 	)
 	if err != nil {
-		t.Fatalf("ResolveEffectiveOptions: %v", err)
+		t.Fatalf("option.Resolve: %v", err)
 	}
 	return eff
 }
@@ -85,7 +79,7 @@ func TestFinalizer_SameVolumeAtomicRename(t *testing.T) {
 	writeDurableFile(t, fs, tempDir, partRel, payload)
 
 	tk := makeFinalizerTask(t, 100, algebraic.Some(tempDir), targetDir, task.TaskFile{
-		Index: 1, RelPath: rel, Length: int64(len(payload)), CompletedLength: int64(len(payload)), Selected: true,
+		Index: 0, RelPath: rel, Length: int64(len(payload)), CompletedLength: int64(len(payload)), Selected: true,
 	})
 	if err := repo.CreateTask(ctx, tk); err != nil {
 		t.Fatal(err)
@@ -140,7 +134,7 @@ func TestFinalizer_CrossVolumeCopySyncRenameAndDeferredPartCleanup(t *testing.T)
 	writeDurableFile(t, fs, tempDir, partRel, payload)
 
 	tk := makeFinalizerTask(t, 200, algebraic.Some(tempDir), targetDir, task.TaskFile{
-		Index: 1, RelPath: rel, Length: int64(len(payload)), CompletedLength: int64(len(payload)), Selected: true,
+		Index: 0, RelPath: rel, Length: int64(len(payload)), CompletedLength: int64(len(payload)), Selected: true,
 	})
 	if err := repo.CreateTask(ctx, tk); err != nil {
 		t.Fatal(err)
@@ -188,7 +182,7 @@ func TestFinalizer_ConflictPolicies(t *testing.T) {
 		writeDurableFile(t, fs, targetDir, partRel, []byte("new-download"))
 
 		tk := makeFinalizerTask(t, 301, algebraic.None[pathalg.LocalDir](), targetDir, task.TaskFile{
-			Index: 1, RelPath: rel, Length: 12, CompletedLength: 12, Selected: true,
+			Index: 0, RelPath: rel, Length: 12, CompletedLength: 12, Selected: true,
 		})
 		if err := repo.CreateTask(ctx, tk); err != nil {
 			t.Fatal(err)
@@ -223,7 +217,7 @@ func TestFinalizer_ConflictPolicies(t *testing.T) {
 		writeDurableFile(t, fs, targetDir, partRel, []byte("fresh-content"))
 
 		tk := makeFinalizerTask(t, 302, algebraic.None[pathalg.LocalDir](), targetDir, task.TaskFile{
-			Index: 1, RelPath: rel, Length: 13, CompletedLength: 13, Selected: true,
+			Index: 0, RelPath: rel, Length: 13, CompletedLength: 13, Selected: true,
 		})
 		if err := repo.CreateTask(ctx, tk); err != nil {
 			t.Fatal(err)
@@ -254,7 +248,7 @@ func TestFinalizer_ConflictPolicies(t *testing.T) {
 		writeDurableFile(t, fs, targetDir, partRel, []byte("blocked"))
 
 		tk := makeFinalizerTask(t, 303, algebraic.None[pathalg.LocalDir](), targetDir, task.TaskFile{
-			Index: 1, RelPath: rel, Length: 7, CompletedLength: 7, Selected: true,
+			Index: 0, RelPath: rel, Length: 7, CompletedLength: 7, Selected: true,
 		})
 		if err := repo.CreateTask(ctx, tk); err != nil {
 			t.Fatal(err)
@@ -286,7 +280,7 @@ func TestFinalizer_ChecksumAlgorithmsAndMismatch(t *testing.T) {
 	writeDurableFile(t, fs, dir, partRel, payload)
 
 	tk := makeFinalizerTask(t, 400, algebraic.None[pathalg.LocalDir](), dir, task.TaskFile{
-		Index: 1, RelPath: rel, Length: int64(len(payload)), CompletedLength: int64(len(payload)), Selected: true,
+		Index: 0, RelPath: rel, Length: int64(len(payload)), CompletedLength: int64(len(payload)), Selected: true,
 	})
 
 	md5Sum := md5.Sum(payload)
@@ -310,8 +304,8 @@ func TestFinalizer_ChecksumAlgorithmsAndMismatch(t *testing.T) {
 
 	rel2 := mustDest(t, "second.tar", pathalg.LocalPathFlavorPOSIX)
 	multiNonBT := makeFinalizerTask(t, 401, algebraic.None[pathalg.LocalDir](), dir,
-		task.TaskFile{Index: 1, RelPath: rel, Length: int64(len(payload)), CompletedLength: int64(len(payload)), Selected: true},
-		task.TaskFile{Index: 2, RelPath: rel2, Length: 16, Selected: false},
+		task.TaskFile{Index: 0, RelPath: rel, Length: int64(len(payload)), CompletedLength: int64(len(payload)), Selected: true},
+		task.TaskFile{Index: 1, RelPath: rel2, Length: 16, Selected: false},
 	)
 	multiNonBT.Protocol = task.ProtocolS3
 	if err := scheduler.VerifyTaskChecksum(ctx, fs, ".part", multiNonBT, mustChecksum(t, validSpecs[2])); !errors.Is(err, scheduler.ErrInvalidOption) {
@@ -319,8 +313,8 @@ func TestFinalizer_ChecksumAlgorithmsAndMismatch(t *testing.T) {
 	}
 
 	multiBT := makeFinalizerTask(t, 402, algebraic.None[pathalg.LocalDir](), dir,
-		task.TaskFile{Index: 1, RelPath: rel, Length: int64(len(payload)), CompletedLength: int64(len(payload)), Selected: true},
-		task.TaskFile{Index: 2, RelPath: rel2, Length: 16, CompletedLength: 16, Selected: true},
+		task.TaskFile{Index: 0, RelPath: rel, Length: int64(len(payload)), CompletedLength: int64(len(payload)), Selected: true},
+		task.TaskFile{Index: 1, RelPath: rel2, Length: 16, CompletedLength: 16, Selected: true},
 	)
 	multiBT.Protocol = task.ProtocolBitTorrent
 	if err := scheduler.VerifyTaskChecksum(ctx, fs, ".part", multiBT, mustChecksum(t, validSpecs[2])); !errors.Is(err, scheduler.ErrInvalidOption) {
@@ -349,7 +343,7 @@ func TestFinalizer_CrossVolumeInsufficientSpaceCleansStaging(t *testing.T) {
 	writeDurableFile(t, fs, tempDir, partRel, payload)
 
 	tk := makeFinalizerTask(t, 500, algebraic.Some(tempDir), targetDir, task.TaskFile{
-		Index: 1, RelPath: rel, Length: int64(len(payload)), CompletedLength: int64(len(payload)), Selected: true,
+		Index: 0, RelPath: rel, Length: int64(len(payload)), CompletedLength: int64(len(payload)), Selected: true,
 	})
 	if err := repo.CreateTask(ctx, tk); err != nil {
 		t.Fatal(err)
@@ -362,7 +356,7 @@ func TestFinalizer_CrossVolumeInsufficientSpaceCleansStaging(t *testing.T) {
 	}
 	assertFileExists(t, fs, tempDir, partRel, true)
 	assertFileExists(t, fs, targetDir, rel, false)
-	stageDest := mustDest(t, ".kakera-stage-"+tk.GID.String()+"-1.tmp", pathalg.LocalPathFlavorPOSIX)
+	stageDest := mustDest(t, ".kakera-stage-"+tk.ID.String()+"-0.tmp", pathalg.LocalPathFlavorPOSIX)
 	assertFileExists(t, fs, targetDir, stageDest, false)
 }
 
@@ -386,7 +380,7 @@ func TestFinalizer_CrossVolumeCancelCleansStaging(t *testing.T) {
 	writeDurableFile(t, fs, tempDir, partRel, payload)
 
 	tk := makeFinalizerTask(t, 501, algebraic.Some(tempDir), targetDir, task.TaskFile{
-		Index: 1, RelPath: rel, Length: int64(len(payload)), CompletedLength: int64(len(payload)), Selected: true,
+		Index: 0, RelPath: rel, Length: int64(len(payload)), CompletedLength: int64(len(payload)), Selected: true,
 	})
 	if err := repo.CreateTask(ctx, tk); err != nil {
 		t.Fatal(err)
@@ -405,7 +399,7 @@ func TestFinalizer_CrossVolumeCancelCleansStaging(t *testing.T) {
 	if _, err := fin.Finalize(finCtx, tk, defaultEffectiveOpts(t)); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Finalize(canceled) = %v, want context.Canceled", err)
 	}
-	stageDest := mustDest(t, ".kakera-stage-"+tk.GID.String()+"-1.tmp", pathalg.LocalPathFlavorPOSIX)
+	stageDest := mustDest(t, ".kakera-stage-"+tk.ID.String()+"-0.tmp", pathalg.LocalPathFlavorPOSIX)
 	assertFileExists(t, fs, tempDir, partRel, true)
 	assertFileExists(t, fs, targetDir, rel, false)
 	assertFileExists(t, fs, targetDir, stageDest, false)
@@ -434,9 +428,9 @@ func TestFinalizer_WindowsFlavorMultiFile(t *testing.T) {
 	writeDurableFile(t, fs, tempDir, f3Part, []byte("file-b"))
 
 	tk := makeFinalizerTask(t, 600, algebraic.Some(tempDir), targetDir,
-		task.TaskFile{Index: 1, RelPath: f1, Length: 6, CompletedLength: 6, Selected: true},
-		task.TaskFile{Index: 2, RelPath: f2, Length: 9, CompletedLength: 0, Selected: false},
-		task.TaskFile{Index: 3, RelPath: f3, Length: 6, CompletedLength: 6, Selected: true},
+		task.TaskFile{Index: 0, RelPath: f1, Length: 6, CompletedLength: 6, Selected: true},
+		task.TaskFile{Index: 1, RelPath: f2, Length: 9, CompletedLength: 0, Selected: false},
+		task.TaskFile{Index: 2, RelPath: f3, Length: 6, CompletedLength: 6, Selected: true},
 	)
 	if err := repo.CreateTask(ctx, tk); err != nil {
 		t.Fatal(err)
@@ -479,7 +473,7 @@ func testFinalizerStep0PersistsAtCopying(t *testing.T) {
 	writeDurableFile(t, fs, tempDir, partRel, []byte("downloaded"))
 
 	tk := makeFinalizerTask(t, 701, algebraic.Some(tempDir), targetDir, task.TaskFile{
-		Index: 1, RelPath: rel, Length: 10, CompletedLength: 10, Selected: true,
+		Index: 0, RelPath: rel, Length: 10, CompletedLength: 10, Selected: true,
 	})
 	if err := repo.CreateTask(ctx, tk); err != nil {
 		t.Fatal(err)
@@ -503,7 +497,7 @@ func testFinalizerStep0PersistsAtCopying(t *testing.T) {
 		t.Fatalf("Finalize err = %v, want boom", err)
 	}
 	wantResolved := mustDest(t, "fin-7 (1).bin", pathalg.LocalPathFlavorPOSIX)
-	wantStep0Part := mustDest(t, ".kakera-part-"+tk.GID.String()+"-1.part", pathalg.LocalPathFlavorPOSIX)
+	wantStep0Part := mustDest(t, ".kakera-part-"+tk.ID.String()+"-0.part", pathalg.LocalPathFlavorPOSIX)
 	if len(res.FinalFiles) != 1 || !res.FinalFiles[0].RelPath.Equal(wantResolved) {
 		t.Fatalf("partial res.FinalFiles = %+v, want %s", res.FinalFiles, wantResolved)
 	}
@@ -546,7 +540,7 @@ func testFinalizerStep0IdempotentAfterPartRename(t *testing.T) {
 	writeDurableFile(t, fs, tempDir, wantPart, []byte("downloaded"))
 
 	tk := makeFinalizerTask(t, 702, algebraic.Some(tempDir), targetDir, task.TaskFile{
-		Index: 1, RelPath: rel, Length: 10, CompletedLength: 10, Selected: true,
+		Index: 0, RelPath: rel, Length: 10, CompletedLength: 10, Selected: true,
 	})
 	tk.FinalizingPhase = task.FinalizingPhaseNone
 	if err := repo.CreateTask(ctx, tk); err != nil {
@@ -604,7 +598,7 @@ func TestFinalizer_CopyingPhaseSkipsConflictResolutionOnCrossVolumeRetry(t *test
 			writeDurableFile(t, fs, targetDir, rel, payload)
 
 			tk := makeFinalizerTask(t, task.TaskID(710+i), algebraic.Some(tempDir), targetDir, task.TaskFile{
-				Index: 1, RelPath: rel, Length: int64(len(payload)), CompletedLength: int64(len(payload)), Selected: true,
+				Index: 0, RelPath: rel, Length: int64(len(payload)), CompletedLength: int64(len(payload)), Selected: true,
 			})
 			tk.FinalizingPhase = task.FinalizingPhaseCopying
 			if err := repo.CreateTask(ctx, tk); err != nil {
@@ -635,7 +629,7 @@ func TestFinalizer_CopyingPhaseSkipsConflictResolutionOnCrossVolumeRetry(t *test
 }
 
 type step2ErrTaskRepo struct {
-	ports.TaskRepo
+	ports.TaskStore
 	err error
 }
 
@@ -648,7 +642,7 @@ func (r *step2ErrTaskRepo) UpdateFinalizingPhase(
 	if phase == task.FinalizingPhaseCommitted {
 		return r.err
 	}
-	return r.TaskRepo.UpdateFinalizingPhase(ctx, id, phase, now)
+	return r.TaskStore.UpdateFinalizingPhase(ctx, id, phase, now)
 }
 
 func TestFinalizer_Step2ErrorOmitsCleanupParts(t *testing.T) {
@@ -663,7 +657,7 @@ func TestFinalizer_Step2ErrorOmitsCleanupParts(t *testing.T) {
 	fs.SetVolume(targetDir, "hdd")
 	baseRepo := sim.NewSimTaskRepo()
 	defer func() { _ = baseRepo.Close() }()
-	repo := &step2ErrTaskRepo{TaskRepo: baseRepo, err: errors.New("step2 db error")}
+	repo := &step2ErrTaskRepo{TaskStore: baseRepo, err: errors.New("step2 db error")}
 
 	rel := mustDest(t, "step2-err.bin", pathalg.LocalPathFlavorPOSIX)
 	partRel, _ := rel.WithSuffix(".part")
@@ -671,7 +665,7 @@ func TestFinalizer_Step2ErrorOmitsCleanupParts(t *testing.T) {
 	writeDurableFile(t, fs, tempDir, partRel, payload)
 
 	tk := makeFinalizerTask(t, task.TaskID(720), algebraic.Some(tempDir), targetDir, task.TaskFile{
-		Index: 1, RelPath: rel, Length: int64(len(payload)), CompletedLength: int64(len(payload)), Selected: true,
+		Index: 0, RelPath: rel, Length: int64(len(payload)), CompletedLength: int64(len(payload)), Selected: true,
 	})
 	if err := baseRepo.CreateTask(ctx, tk); err != nil {
 		t.Fatal(err)
@@ -712,12 +706,12 @@ func TestFinalizer_ClaimedSnapshotsExcludeSelfAndCopy(t *testing.T) {
 	sharedRel := mustDest(t, "shared.bin", pathalg.LocalPathFlavorPOSIX)
 	otherRel := mustDest(t, "other.bin", pathalg.LocalPathFlavorPOSIX)
 	t1 := makeFinalizerTask(t, task.TaskID(801), algebraic.Some(tempDir), targetDir, task.TaskFile{
-		Index: 1, RelPath: sharedRel, Length: 4, Selected: true,
+		Index: 0, RelPath: sharedRel, Length: 4, Selected: true,
 	})
 	t2 := makeFinalizerTask(t, task.TaskID(802), algebraic.Some(tempDir), targetDir, task.TaskFile{
-		Index: 1, RelPath: sharedRel, Length: 4, Selected: true,
+		Index: 0, RelPath: sharedRel, Length: 4, Selected: true,
 	}, task.TaskFile{
-		Index: 2, RelPath: otherRel, Length: 4, Selected: true,
+		Index: 1, RelPath: otherRel, Length: 4, Selected: true,
 	})
 
 	fin.ReserveTaskSlots(t1)
@@ -822,7 +816,7 @@ func runFinalizerVerifyingBTNoHijackCase(
 	}
 
 	btTask := makeFinalizerTask(t, baseID, tempOpt, targetDir, task.TaskFile{
-		Index: 1, RelPath: btRel, Length: int64(len(btStagedPayload)), CompletedLength: int64(len(btStagedPayload)), Selected: true,
+		Index: 0, RelPath: btRel, Length: int64(len(btStagedPayload)), CompletedLength: int64(len(btStagedPayload)), Selected: true,
 	})
 	btTask.Protocol = task.ProtocolBitTorrent
 	btTask.State = task.StateVerifying
@@ -832,7 +826,7 @@ func runFinalizerVerifyingBTNoHijackCase(
 	}
 
 	sibling := makeFinalizerTask(t, baseID+1, tempOpt, targetDir, task.TaskFile{
-		Index: 1, RelPath: origRel, Length: int64(len(siblingLegacyPayload)), CompletedLength: int64(len(siblingLegacyPayload)), Selected: true,
+		Index: 0, RelPath: origRel, Length: int64(len(siblingLegacyPayload)), CompletedLength: int64(len(siblingLegacyPayload)), Selected: true,
 	})
 	sibling.FinalizingPhase = task.FinalizingPhaseNone
 	if err := repo.CreateTask(ctx, sibling); err != nil {

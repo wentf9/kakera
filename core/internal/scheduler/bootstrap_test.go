@@ -31,7 +31,7 @@ type finalizingCrashCase struct {
 	writeStaleStage bool
 	checksum        algebraic.Option[option.Checksum]
 	wantState       task.TaskStateKind
-	wantErrCode     int
+	wantErrKind     task.ErrorKind
 }
 
 func TestBootstrap_ReconcileFinalizingAtEveryStep(t *testing.T) {
@@ -69,7 +69,7 @@ func TestBootstrap_ReconcileFinalizingAtEveryStep(t *testing.T) {
 			writeTarget: true,
 			checksum:    badCS,
 			wantState:   task.StateError,
-			wantErrCode: 32,
+			wantErrKind: task.ErrorChecksumMismatch,
 		},
 		{
 			name:        "PhaseCommittedWithLeftoverPart_CrossVolume",
@@ -83,7 +83,7 @@ func TestBootstrap_ReconcileFinalizingAtEveryStep(t *testing.T) {
 			name:        "PhaseCopyingMissingBothPartAndTarget",
 			phase:       task.FinalizingPhaseCopying,
 			wantState:   task.StateError,
-			wantErrCode: 16,
+			wantErrKind: task.ErrorDiskIO,
 		},
 	}
 
@@ -115,7 +115,7 @@ func runFinalizingCrashCase(t *testing.T, tc finalizingCrashCase, payload []byte
 		rel := mustDest(t, "video.mp4", pathalg.LocalPathFlavorPOSIX)
 		partRel, _ := rel.WithSuffix(".part")
 		tk := seedFinalizingTask(t, ctx, repo, tempDir, targetDir, rel, len(payload), tc)
-		stageDest := mustDest(t, ".kakera-stage-"+tk.GID.String()+"-1.tmp", pathalg.LocalPathFlavorPOSIX)
+		stageDest := mustDest(t, ".kakera-stage-"+tk.ID.String()+"-0.tmp", pathalg.LocalPathFlavorPOSIX)
 		seedCrashFiles(t, fs, tempDir, targetDir, partRel, rel, stageDest, payload, tc)
 
 		eng := newControlledEngine(task.ProtocolHTTP, fs, clk)
@@ -139,7 +139,7 @@ func runFinalizingCrashCase(t *testing.T, tc finalizingCrashCase, payload []byte
 		if err := sched.Bootstrap(ctx); err != nil {
 			t.Fatalf("Bootstrap: %v", err)
 		}
-		got := waitTaskState(t, sched, clk, tk.GID, tc.wantState)
+		got := waitTaskState(t, sched, clk, tk.ID, tc.wantState)
 		verifyFinalizingRecoveryOutcome(t, fs, tempDir, targetDir, partRel, rel, stageDest, payload, got, tc)
 	})
 }
@@ -155,7 +155,7 @@ func seedFinalizingTask(
 ) *task.Task {
 	t.Helper()
 	tk := makeFinalizerTask(t, 1001, algebraic.Some(tempDir), targetDir, task.TaskFile{
-		Index: 1, RelPath: rel, Length: int64(length), CompletedLength: int64(length), Selected: true,
+		Index: 0, RelPath: rel, Length: int64(length), CompletedLength: int64(length), Selected: true,
 	})
 	tk.FinalizingPhase = tc.phase
 	tk.Options.Checksum = tc.checksum
@@ -209,8 +209,8 @@ func verifyFinalizingRecoveryOutcome(
 		}
 		return
 	}
-	if tc.wantErrCode != 0 && got.ErrorCode != tc.wantErrCode {
-		t.Fatalf("ErrorCode = %d, want %d (msg=%q)", got.ErrorCode, tc.wantErrCode, got.ErrorMessage)
+	if tc.wantErrKind != task.ErrorNone && got.ErrorKind != tc.wantErrKind {
+		t.Fatalf("ErrorKind = %s, want %s (msg=%q)", got.ErrorKind, tc.wantErrKind, got.ErrorMessage)
 	}
 }
 
@@ -231,7 +231,7 @@ func testBootstrapMissingPartResetsSegments(t *testing.T) {
 
 		targetDir := mustDir(t, "/dl", pathalg.LocalPathFlavorPOSIX)
 		_ = fs.EnsureRoot(targetDir, 0o755)
-		gid := seedActiveTaskInRepo(t, ctx, repo, clk.Now(), 2001, targetDir, "lost-part.bin", 512, 1024)
+		id := seedActiveTaskInRepo(t, ctx, repo, clk.Now(), 2001, targetDir, "lost-part.bin", 512, 1024)
 
 		var observedSegments interval.Set
 		var observedCompleted int64
@@ -262,7 +262,7 @@ func testBootstrapMissingPartResetsSegments(t *testing.T) {
 		if err := sched.Bootstrap(ctx); err != nil {
 			t.Fatalf("Bootstrap: %v", err)
 		}
-		waitTaskState(t, sched, clk, gid, task.StateActive)
+		waitTaskState(t, sched, clk, id, task.StateActive)
 		if !observedSegments.IsEmpty() || observedCompleted != 0 {
 			t.Fatalf("expected missing .part recovery to reset progress, got segs=%v completed=%d",
 				observedSegments.Ranges(), observedCompleted)
@@ -282,7 +282,7 @@ func testBootstrapAutoResumeFalse(t *testing.T) {
 		rel := mustDest(t, "keep.bin", pathalg.LocalPathFlavorPOSIX)
 		partRel, _ := rel.WithSuffix(".part")
 		writeDurableFile(t, fs, targetDir, partRel, make([]byte, 512))
-		gid := seedActiveTaskInRepo(t, ctx, repo, clk.Now(), 2002, targetDir, "keep.bin", 512, 1024)
+		id := seedActiveTaskInRepo(t, ctx, repo, clk.Now(), 2002, targetDir, "keep.bin", 512, 1024)
 
 		eng := newControlledEngine(task.ProtocolHTTP, fs, clk)
 		sched, err := scheduler.New(scheduler.Config{
@@ -302,14 +302,14 @@ func testBootstrapAutoResumeFalse(t *testing.T) {
 		if err := sched.Bootstrap(ctx); err != nil {
 			t.Fatalf("Bootstrap: %v", err)
 		}
-		got, err := sched.GetTask(ctx, gid)
+		got, err := sched.GetTask(ctx, id)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if got.State != task.StatePaused || got.Progress.CompletedLength != 512 {
 			t.Fatalf("unexpected paused recovery task: state=%s completed=%d", got.State, got.Progress.CompletedLength)
 		}
-		if eng.sessionFor(gid) != nil {
+		if eng.sessionFor(id) != nil {
 			t.Fatal("AutoResumeOnBootstrap=false must not start session")
 		}
 	})
@@ -326,12 +326,16 @@ func testBootstrapSnowflakeAndGlobalOptions(t *testing.T) {
 
 		targetDir := mustDir(t, "/dl", pathalg.LocalPathFlavorPOSIX)
 		_ = fs.EnsureRoot(targetDir, 0o755)
-		highID, highGID, btCompletedAt := seedSeedingBTAndGlobals(t, ctx, repo, base, targetDir)
+		highID, btCompletedAt := seedSeedingBTAndGlobals(t, ctx, repo, base, targetDir)
 
 		httpEng := newControlledEngine(task.ProtocolHTTP, fs, clk)
 		httpEng.holdStart = true
 		btEng := newControlledEngine(task.ProtocolBitTorrent, fs, clk)
 		btEng.holdStart = true
+
+		globalOpts := option.DefaultGlobalOptions()
+		globalOpts.MaxOverallDownloadLimit = mustRate(t, 2<<20)
+		globalOpts.MaxConcurrentDownloads = 3
 
 		sched, err := scheduler.New(scheduler.Config{
 			Repo:             repo,
@@ -340,6 +344,7 @@ func testBootstrapSnowflakeAndGlobalOptions(t *testing.T) {
 			Entropy:          sim.NewSeededRand(10),
 			Engines:          []ports.ProtocolEngine{httpEng, btEng},
 			DefaultTargetDir: targetDir,
+			GlobalOptions:    algebraic.Some(globalOpts),
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -355,7 +360,7 @@ func testBootstrapSnowflakeAndGlobalOptions(t *testing.T) {
 		if gotLim := sched.GlobalLimiter().Limit(); gotLim != 2<<20 {
 			t.Fatalf("GlobalLimiter.Limit() = %d, want %d", gotLim, 2<<20)
 		}
-		btGot := waitTaskState(t, sched, clk, highGID, task.StateSeeding)
+		btGot := waitTaskState(t, sched, clk, highID, task.StateSeeding)
 		if comp, ok := btGot.CompletedAt.Get(); !ok || !comp.Equal(btCompletedAt) {
 			t.Fatalf("BT CompletedAt not preserved on bootstrap resume: %v", btGot.CompletedAt)
 		}
@@ -375,21 +380,19 @@ func seedActiveTaskInRepo(
 	targetDir pathalg.LocalDir,
 	name string,
 	completed, total int64,
-) task.GID {
+) task.TaskID {
 	t.Helper()
 	rel := mustDest(t, name, pathalg.LocalPathFlavorPOSIX)
 	segs, _ := interval.New(interval.Range{Start: 0, End: completed})
-	gid, _ := task.GIDFromTaskID(id)
 	tk := &task.Task{
 		ID:         id,
-		GID:        gid,
 		Protocol:   task.ProtocolHTTP,
 		State:      task.StateActive,
 		QueueOrder: 1,
 		Name:       name,
 		URIs:       []string{"https://example.com/" + name},
 		TargetDir:  targetDir,
-		Files:      []task.TaskFile{{Index: 1, RelPath: rel, Length: total, CompletedLength: completed, Selected: true}},
+		Files:      []task.TaskFile{{Index: 0, RelPath: rel, Length: total, CompletedLength: completed, Selected: true}},
 		Progress:   task.TaskProgress{TotalLength: total, CompletedLength: completed, Segments: segs},
 		CreatedAt:  now,
 		UpdatedAt:  now,
@@ -397,7 +400,7 @@ func seedActiveTaskInRepo(
 	if err := repo.CreateTask(ctx, tk); err != nil {
 		t.Fatal(err)
 	}
-	return gid
+	return id
 }
 
 func seedSeedingBTAndGlobals(
@@ -406,18 +409,16 @@ func seedSeedingBTAndGlobals(
 	repo *sim.SimTaskRepo,
 	base time.Time,
 	targetDir pathalg.LocalDir,
-) (task.TaskID, task.GID, time.Time) {
+) (task.TaskID, time.Time) {
 	t.Helper()
 	highGen := task.NewTaskIDGenerator()
 	highID, err := highGen.Next(base.Add(2*time.Hour), sim.NewSeededRand(9))
 	if err != nil {
 		t.Fatal(err)
 	}
-	highGID, _ := task.GIDFromTaskID(highID)
 	btCompletedAt := base.Add(-10 * time.Minute)
 	btTask := &task.Task{
 		ID:          highID,
-		GID:         highGID,
 		Protocol:    task.ProtocolBitTorrent,
 		State:       task.StateSeeding,
 		QueueOrder:  7,
@@ -431,13 +432,7 @@ func seedSeedingBTAndGlobals(
 	if err := repo.CreateTask(ctx, btTask); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.SaveGlobalOptions(ctx, option.GlobalOptionLayer{
-		MaxOverallDownloadLimit: algebraic.Some(mustRate(t, 2<<20)),
-		MaxConcurrentDownloads:  algebraic.Some(3),
-	}, base); err != nil {
-		t.Fatal(err)
-	}
-	return highID, highGID, btCompletedAt
+	return highID, btCompletedAt
 }
 
 var errSimulatedPowerLoss = errors.New("simulated power loss")
@@ -504,7 +499,7 @@ func runBug1CrashBetweenCommittedAndCompleted(t *testing.T, crossVolume bool) {
 		writeDurableFile(t, fs, tempDir, origPart, downloaded)
 
 		tk := makeFinalizerTask(t, 7001, algebraic.Some(tempDir), targetDir, task.TaskFile{
-			Index: 1, RelPath: origRel, Length: int64(len(downloaded)), CompletedLength: int64(len(downloaded)), Selected: true,
+			Index: 0, RelPath: origRel, Length: int64(len(downloaded)), CompletedLength: int64(len(downloaded)), Selected: true,
 		})
 		tk.FinalizingPhase = task.FinalizingPhaseNone
 		tk.Options.AutoFileRenaming = algebraic.Some(true)
@@ -520,7 +515,7 @@ func runBug1CrashBetweenCommittedAndCompleted(t *testing.T, crossVolume bool) {
 		if err := sched2.Bootstrap(ctx); err != nil {
 			t.Fatalf("sched2.Bootstrap: %v", err)
 		}
-		got := waitTaskState(t, sched2, clk, tk.GID, task.StateCompleted)
+		got := waitTaskState(t, sched2, clk, tk.ID, task.StateCompleted)
 		verifyBug1Outcome(t, fs, tempDir, targetDir, origRel, origPart, wantRel, wantPart, preExisting, downloaded, got)
 	})
 }
@@ -614,7 +609,7 @@ func TestBootstrap_Bug1_Step0CrashAfterPartRenameBeforeRepoUpdate(t *testing.T) 
 		writeDurableFile(t, fs, tempDir, wantPart, downloaded)
 
 		tk := makeFinalizerTask(t, 7002, algebraic.Some(tempDir), targetDir, task.TaskFile{
-			Index: 1, RelPath: origRel, Length: int64(len(downloaded)), CompletedLength: int64(len(downloaded)), Selected: true,
+			Index: 0, RelPath: origRel, Length: int64(len(downloaded)), CompletedLength: int64(len(downloaded)), Selected: true,
 		})
 		tk.FinalizingPhase = task.FinalizingPhaseNone
 		tk.Options.AutoFileRenaming = algebraic.Some(true)
@@ -628,7 +623,7 @@ func TestBootstrap_Bug1_Step0CrashAfterPartRenameBeforeRepoUpdate(t *testing.T) 
 		if err := sched.Bootstrap(ctx); err != nil {
 			t.Fatalf("Bootstrap: %v", err)
 		}
-		got := waitTaskState(t, sched, clk, tk.GID, task.StateCompleted)
+		got := waitTaskState(t, sched, clk, tk.ID, task.StateCompleted)
 		if len(got.Files) != 1 || !got.Files[0].RelPath.Equal(wantRel) {
 			t.Fatalf("recovered Files = %+v, want %s", got.Files, wantRel)
 		}
@@ -714,7 +709,7 @@ func runBug2CrossVolumeCrashCase(t *testing.T, id task.TaskID, spec bug2CrashSpe
 		wantRel := mustDest(t, spec.wantRel, pathalg.LocalPathFlavorPOSIX)
 		wantPart, _ := wantRel.WithSuffix(".part")
 		if spec.preExisting {
-			wantPart = mustDest(t, ".kakera-part-"+tkGIDForID(t, id).String()+"-1.part", pathalg.LocalPathFlavorPOSIX)
+			wantPart = mustDest(t, ".kakera-part-"+id.String()+"-0.part", pathalg.LocalPathFlavorPOSIX)
 		}
 		forbidDup := mustDest(t, spec.forbidDupRel, pathalg.LocalPathFlavorPOSIX)
 
@@ -724,7 +719,7 @@ func runBug2CrossVolumeCrashCase(t *testing.T, id task.TaskID, spec bug2CrashSpe
 		writeDurableFile(t, fs, tempDir, origPart, downloadedBytes)
 
 		tk := makeFinalizerTask(t, id, algebraic.Some(tempDir), targetDir, task.TaskFile{
-			Index: 1, RelPath: origRel, Length: int64(len(downloadedBytes)), CompletedLength: int64(len(downloadedBytes)), Selected: true,
+			Index: 0, RelPath: origRel, Length: int64(len(downloadedBytes)), CompletedLength: int64(len(downloadedBytes)), Selected: true,
 		})
 		tk.FinalizingPhase = task.FinalizingPhaseNone
 		tk.Options.AutoFileRenaming = algebraic.Some(spec.autoFileRenaming)
@@ -744,7 +739,7 @@ func runBug2CrossVolumeCrashCase(t *testing.T, id task.TaskID, spec bug2CrashSpe
 		if err := schedFinal.Bootstrap(ctx); err != nil {
 			t.Fatalf("final Bootstrap: %v", err)
 		}
-		got := waitTaskState(t, schedFinal, clk, tk.GID, task.StateCompleted)
+		got := waitTaskState(t, schedFinal, clk, tk.ID, task.StateCompleted)
 		if got.FinalizingPhase != task.FinalizingPhaseNone {
 			t.Fatalf("FinalizingPhase = %q, want none", got.FinalizingPhase)
 		}
@@ -761,7 +756,7 @@ func runBug2CrossVolumeCrashCase(t *testing.T, id task.TaskID, spec bug2CrashSpe
 		}
 		assertFileExists(t, fs, targetDir, forbidDup, false)
 		assertFileExists(t, fs, tempDir, wantPart, false)
-		stageDest := mustDest(t, ".kakera-stage-"+tk.GID.String()+"-1.tmp", pathalg.LocalPathFlavorPOSIX)
+		stageDest := mustDest(t, ".kakera-stage-"+tk.ID.String()+"-0.tmp", pathalg.LocalPathFlavorPOSIX)
 		assertFileExists(t, fs, targetDir, stageDest, false)
 	})
 }
@@ -804,83 +799,7 @@ func runCrashBeforeCommittedRound(
 	fs.CrashAndReopen()
 }
 
-func TestBootstrap_OfflineImportZeroSideEffects(t *testing.T) {
-	defer goleak.VerifyNone(t)
-
-	synctest.Test(t, func(t *testing.T) {
-		ctx := context.Background()
-		clk := sim.NewSynctestClock(time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC))
-		fs := sim.NewSimScopedFSWithClock(pathalg.LocalPathFlavorPOSIX, clk)
-		repo := sim.NewSimTaskRepo()
-		defer func() { _ = repo.Close() }()
-
-		targetDir := mustDir(t, "/dl", pathalg.LocalPathFlavorPOSIX)
-		_ = fs.EnsureRoot(targetDir, 0o755)
-
-		finRel := mustDest(t, "in-flight.bin", pathalg.LocalPathFlavorPOSIX)
-		finPart, _ := finRel.WithSuffix(".part")
-		writeDurableFile(t, fs, targetDir, finPart, []byte("untouched-finalizing-part"))
-
-		finTask := seedOfflinePreExistingTask(t, ctx, repo, 9101, task.ProtocolHTTP, task.StateFinalizing, targetDir,
-			[]string{"https://example.com/fin.bin"}, finRel)
-		actTask := seedOfflinePreExistingTask(t, ctx, repo, 9102, task.ProtocolHTTP, task.StateActive, targetDir,
-			[]string{"https://example.com/act.bin"}, mustDest(t, "act.bin", pathalg.LocalPathFlavorPOSIX))
-		pendTask := seedOfflinePreExistingTask(t, ctx, repo, 9103, task.ProtocolBitTorrent, task.StatePending, targetDir,
-			[]string{"magnet:?xt=urn:btih:1111111111111111111111111111111111111111"}, mustDest(t, "pend.bin", pathalg.LocalPathFlavorPOSIX))
-
-		sched, err := scheduler.New(scheduler.Config{
-			Repo:             repo,
-			FS:               fs,
-			Clock:            clk,
-			Entropy:          sim.NewSeededRand(91),
-			DefaultTargetDir: targetDir,
-			OfflineImport:    true,
-		})
-		if err != nil {
-			t.Fatalf("scheduler.New(OfflineImport): %v", err)
-		}
-		if err := sched.Bootstrap(ctx); err != nil {
-			t.Fatalf("Bootstrap(OfflineImport): %v", err)
-		}
-
-		if _, err := sched.AddURI(ctx, scheduler.AddURIRequest{URIs: []string{"https://example.com/act.bin"}}); !errors.Is(err, scheduler.ErrDuplicateTask) {
-			t.Fatalf("duplicate AddURI err = %v, want ErrDuplicateTask", err)
-		}
-		if _, err := sched.AddURI(ctx, scheduler.AddURIRequest{URIs: []string{"gopher://example.com/bad.bin"}}); !errors.Is(err, scheduler.ErrUnsupportedProtocol) {
-			t.Fatalf("gopher AddURI err = %v, want ErrUnsupportedProtocol", err)
-		}
-
-		addedHTTP, err := sched.AddURI(ctx, scheduler.AddURIRequest{URIs: []string{"https://example.com/new.bin"}})
-		if err != nil {
-			t.Fatalf("AddURI(http): %v", err)
-		}
-		addedPaused, err := sched.AddURI(ctx, scheduler.AddURIRequest{URIs: []string{"https://example.com/paused.bin"}})
-		if err != nil {
-			t.Fatalf("AddURI(paused): %v", err)
-		}
-		if err := sched.Pause(ctx, addedPaused.GID, false); err != nil {
-			t.Fatalf("Pause(imported): %v", err)
-		}
-		addedMagnet, err := sched.AddURI(ctx, scheduler.AddURIRequest{
-			URIs: []string{"magnet:?xt=urn:btih:2222222222222222222222222222222222222222"},
-		})
-		if err != nil {
-			t.Fatalf("AddURI(magnet): %v", err)
-		}
-
-		synctest.Wait()
-		if err := sched.Shutdown(ctx); err != nil {
-			t.Fatalf("Shutdown(OfflineImport): %v", err)
-		}
-
-		assertOfflineTasksUnmodified(t, ctx, repo, fs, targetDir, finPart, finRel, finTask, actTask, pendTask)
-		assertRepoTaskState(t, ctx, repo, addedHTTP.ID, task.ProtocolHTTP, task.StatePending)
-		assertRepoTaskState(t, ctx, repo, addedPaused.ID, task.ProtocolHTTP, task.StatePaused)
-		assertRepoTaskState(t, ctx, repo, addedMagnet.ID, task.ProtocolBitTorrent, task.StatePending)
-	})
-}
-
-func seedOfflinePreExistingTask(
+func seedPreExistingTask(
 	t *testing.T,
 	ctx context.Context,
 	repo *sim.SimTaskRepo,
@@ -892,14 +811,9 @@ func seedOfflinePreExistingTask(
 	rel pathalg.LocalRootedDest,
 ) *task.Task {
 	t.Helper()
-	gid, err := task.GIDFromTaskID(rawID)
-	if err != nil {
-		t.Fatalf("GIDFromTaskID: %v", err)
-	}
 	now := time.Date(2026, 7, 30, 12, 0, 0, 0, time.UTC)
 	tk := &task.Task{
 		ID:              rawID,
-		GID:             gid,
 		Protocol:        proto,
 		State:           state,
 		FinalizingPhase: task.FinalizingPhaseNone,
@@ -908,7 +822,7 @@ func seedOfflinePreExistingTask(
 		URIs:            uris,
 		TargetDir:       targetDir,
 		Files: []task.TaskFile{{
-			Index:    1,
+			Index:    0,
 			RelPath:  rel,
 			Length:   1024,
 			Selected: true,
@@ -920,41 +834,6 @@ func seedOfflinePreExistingTask(
 		t.Fatalf("CreateTask(%d): %v", rawID, err)
 	}
 	return tk
-}
-
-func assertOfflineTasksUnmodified(
-	t *testing.T,
-	ctx context.Context,
-	repo *sim.SimTaskRepo,
-	fs *sim.SimScopedFS,
-	targetDir pathalg.LocalDir,
-	finPart, finRel pathalg.LocalRootedDest,
-	finTask, actTask, pendTask *task.Task,
-) {
-	t.Helper()
-	for _, orig := range []*task.Task{finTask, actTask, pendTask} {
-		got, err := repo.GetTask(ctx, orig.ID)
-		if err != nil {
-			t.Fatalf("GetTask(%d): %v", orig.ID, err)
-		}
-		if got.State != orig.State || !got.UpdatedAt.Equal(orig.UpdatedAt) || got.FinalizingPhase != orig.FinalizingPhase {
-			t.Fatalf("pre-existing task %d mutated during OfflineImport: got (state=%s updated=%v phase=%q), want (%s %v %q)",
-				orig.ID, got.State, got.UpdatedAt, got.FinalizingPhase, orig.State, orig.UpdatedAt, orig.FinalizingPhase)
-		}
-	}
-	assertFileExists(t, fs, targetDir, finPart, true)
-	assertFileExists(t, fs, targetDir, finRel, false)
-}
-
-func assertRepoTaskState(t *testing.T, ctx context.Context, repo *sim.SimTaskRepo, id task.TaskID, wantProto task.Protocol, wantState task.TaskStateKind) {
-	t.Helper()
-	got, err := repo.GetTask(ctx, id)
-	if err != nil {
-		t.Fatalf("GetTask(%d): %v", id, err)
-	}
-	if got.Protocol != wantProto || got.State != wantState {
-		t.Fatalf("task %d = (proto=%s state=%s), want (%s %s)", id, got.Protocol, got.State, wantProto, wantState)
-	}
 }
 
 func TestBootstrap_InterruptedFinalizedRecheck(t *testing.T) {
@@ -978,7 +857,7 @@ func TestBootstrap_InterruptedFinalizedRecheck(t *testing.T) {
 		finRel := mustDest(t, "done.bin", pathalg.LocalPathFlavorPOSIX)
 		finData := bytes.Repeat([]byte("z"), 128)
 		writeDurableFile(t, fs, targetDir, finRel, finData)
-		finTask := seedOfflinePreExistingTask(t, ctx, repo, 9201, task.ProtocolHTTP, task.StateVerifying, targetDir,
+		finTask := seedPreExistingTask(t, ctx, repo, 9201, task.ProtocolHTTP, task.StateVerifying, targetDir,
 			[]string{"https://example.com/done.bin"}, finRel)
 		finTask.Files[0].Length = 128
 		finTask.Files[0].CompletedLength = 128
@@ -990,7 +869,7 @@ func TestBootstrap_InterruptedFinalizedRecheck(t *testing.T) {
 		}
 
 		missRel := mustDest(t, "miss.bin", pathalg.LocalPathFlavorPOSIX)
-		missTask := seedOfflinePreExistingTask(t, ctx, repo, 9202, task.ProtocolHTTP, task.StateVerifying, targetDir,
+		missTask := seedPreExistingTask(t, ctx, repo, 9202, task.ProtocolHTTP, task.StateVerifying, targetDir,
 			[]string{"https://example.com/miss.bin"}, missRel)
 		missTask.Files[0].CompletedLength = 64
 		missTask.Progress.TotalLength = 1024
@@ -1001,7 +880,7 @@ func TestBootstrap_InterruptedFinalizedRecheck(t *testing.T) {
 		partRel := mustDest(t, "haspart.bin", pathalg.LocalPathFlavorPOSIX)
 		partDest, _ := partRel.WithSuffix(".part")
 		writeDurableFile(t, fs, targetDir, partDest, []byte("part"))
-		partTask := seedOfflinePreExistingTask(t, ctx, repo, 9203, task.ProtocolHTTP, task.StateVerifying, targetDir,
+		partTask := seedPreExistingTask(t, ctx, repo, 9203, task.ProtocolHTTP, task.StateVerifying, targetDir,
 			[]string{"https://example.com/haspart.bin"}, partRel)
 		partTask.Files[0].CompletedLength = 64
 		partTask.Progress.TotalLength = 1024
@@ -1025,7 +904,7 @@ func TestBootstrap_InterruptedFinalizedRecheck(t *testing.T) {
 			t.Fatalf("Bootstrap: %v", err)
 		}
 
-		assertBootstrapRecheckResults(t, ctx, sched, clk, fs, hooks, targetDir, finTask.GID, missTask.GID, partTask.GID, doneTime)
+		assertBootstrapRecheckResults(t, ctx, sched, clk, fs, hooks, targetDir, finTask.ID, missTask.ID, partTask.ID, doneTime)
 	})
 }
 
@@ -1037,11 +916,11 @@ func assertBootstrapRecheckResults(
 	fs *sim.SimScopedFS,
 	hooks *sim.SimHookDispatcher,
 	targetDir pathalg.LocalDir,
-	finGID, missGID, partGID task.GID,
+	finID, missID, partID task.TaskID,
 	doneTime time.Time,
 ) {
 	t.Helper()
-	gotFin := waitTaskState(t, sched, clk, finGID, task.StateCompleted)
+	gotFin := waitTaskState(t, sched, clk, finID, task.StateCompleted)
 	if !gotFin.CompletedAt.IsSome() || !gotFin.CompletedAt.OrElse(time.Time{}).Equal(doneTime) {
 		t.Fatalf("CompletedAt = %v, want %v", gotFin.CompletedAt, doneTime)
 	}
@@ -1049,11 +928,11 @@ func assertBootstrapRecheckResults(
 		t.Fatalf("progress lost on restore: file=%d prog=%d", gotFin.Files[0].CompletedLength, gotFin.Progress.CompletedLength)
 	}
 	assertFileExists(t, fs, targetDir, mustDest(t, "done.bin", pathalg.LocalPathFlavorPOSIX), true)
-	gotMiss := waitTaskState(t, sched, clk, missGID, task.StatePaused)
+	gotMiss := waitTaskState(t, sched, clk, missID, task.StatePaused)
 	if gotMiss.Progress.CompletedLength != 0 || gotMiss.Files[0].CompletedLength != 0 {
 		t.Fatalf("missing .part verifying task should reset progress, got %+v", gotMiss.Progress)
 	}
-	gotPart := waitTaskState(t, sched, clk, partGID, task.StatePaused)
+	gotPart := waitTaskState(t, sched, clk, partID, task.StatePaused)
 	if gotPart.Progress.CompletedLength != 64 || gotPart.Files[0].CompletedLength != 64 {
 		t.Fatalf("present .part verifying task should keep progress, got %+v", gotPart.Progress)
 	}
@@ -1061,8 +940,8 @@ func assertBootstrapRecheckResults(
 		t.Fatal(err)
 	}
 	for _, ev := range hooks.DeliveredEvents() {
-		if ev.GID == finGID && ev.Hook == fsm.HookComplete {
-			t.Fatalf("unexpected HookComplete during bootstrap restore for %s", finGID)
+		if ev.TaskID == finID && ev.Hook == fsm.HookComplete {
+			t.Fatalf("unexpected HookComplete during bootstrap restore for %s", finID)
 		}
 	}
 }
@@ -1087,7 +966,7 @@ func TestBootstrap_InterruptedBTRecheckAfterRepairStagingPreservesPartAndClearsC
 		partPayload := bytes.Repeat([]byte("A"), 64)
 		writeDurableFile(t, fs, workDir, partDest, partPayload)
 
-		tk := seedOfflinePreExistingTask(t, ctx, repo, 9210, task.ProtocolBitTorrent, task.StateVerifying, targetDir,
+		tk := seedPreExistingTask(t, ctx, repo, 9210, task.ProtocolBitTorrent, task.StateVerifying, targetDir,
 			[]string{"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"}, rel)
 		tk.TempDir = algebraic.Some(workDir)
 		tk.Files[0].Length = 64
@@ -1123,7 +1002,7 @@ func TestBootstrap_InterruptedBTRecheckAfterRepairStagingPreservesPartAndClearsC
 			t.Fatalf("Bootstrap: %v", err)
 		}
 
-		got := waitTaskState(t, sched, clk, tk.GID, task.StatePaused)
+		got := waitTaskState(t, sched, clk, tk.ID, task.StatePaused)
 		if got.CompletedAt.IsSome() {
 			t.Fatalf("expected CompletedAt cleared after staged repair crash recovery, got %v", got.CompletedAt)
 		}
@@ -1192,15 +1071,15 @@ func seedMultiFilePartialBTRecheckFixture(
 	}
 
 	doneTime := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
-	tk := seedOfflinePreExistingTask(t, ctx, repo, 9220, task.ProtocolBitTorrent, task.StateVerifying, fx.targetDir,
+	tk := seedPreExistingTask(t, ctx, repo, 9220, task.ProtocolBitTorrent, task.StateVerifying, fx.targetDir,
 		[]string{"magnet:?xt=urn:btih:1111111111111111111111111111111111111111"}, fx.f1Rel)
 	tk.TempDir = algebraic.Some(fx.workDir)
 	tk.Files = []task.TaskFile{
-		{Index: 1, RelPath: fx.f1Rel, Length: 32, CompletedLength: 32, Selected: true},
-		{Index: 2, RelPath: fx.f2Rel, Length: 32, CompletedLength: 32, Selected: true},
-		{Index: 3, RelPath: fx.f3Rel, Length: 32, CompletedLength: 0, Selected: false},
-		{Index: 4, RelPath: fx.f4Rel, Length: 32, CompletedLength: 32, Selected: true},
-		{Index: 5, RelPath: fx.f5Rel, Length: 32, CompletedLength: 32, Selected: true},
+		{Index: 0, RelPath: fx.f1Rel, Length: 32, CompletedLength: 32, Selected: true},
+		{Index: 1, RelPath: fx.f2Rel, Length: 32, CompletedLength: 32, Selected: true},
+		{Index: 2, RelPath: fx.f3Rel, Length: 32, CompletedLength: 0, Selected: false},
+		{Index: 3, RelPath: fx.f4Rel, Length: 32, CompletedLength: 32, Selected: true},
+		{Index: 4, RelPath: fx.f5Rel, Length: 32, CompletedLength: 32, Selected: true},
 	}
 	tk.Progress.TotalLength = 128
 	tk.Progress.CompletedLength = 128
@@ -1219,7 +1098,7 @@ func seedMultiFilePartialBTRecheckFixture(
 
 	writeDurableFile(t, fs, fx.workDir, fx.f1Part, fx.p1)
 	writeDurableFile(t, fs, fx.targetDir, fx.f2Rel, fx.p2)
-	f2Step0, err := fx.f2Rel.WithBase(".kakera-part-" + tk.GID.String() + "-2.part")
+	f2Step0, err := fx.f2Rel.WithBase(".kakera-part-" + tk.ID.String() + "-1.part")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1232,7 +1111,7 @@ func seedMultiFilePartialBTRecheckFixture(
 		writeDurableFile(t, fs, fx.workDir, fx.f4Part, []byte("STALE-XVOL"))
 	} else {
 		writeDurableFile(t, fs, fx.workDir, fx.f4Part, fx.p4Keep)
-		other := seedOfflinePreExistingTask(t, ctx, repo, 9221, task.ProtocolHTTP, task.StatePaused, fx.targetDir,
+		other := seedPreExistingTask(t, ctx, repo, 9221, task.ProtocolHTTP, task.StatePaused, fx.targetDir,
 			[]string{"https://example.com/f4.bin"}, fx.f4Rel)
 		other.TempDir = algebraic.Some(fx.workDir)
 		other.Files[0].Length = 32
@@ -1317,7 +1196,7 @@ func testBootstrapMultiFilePartialBTRecheck(t *testing.T, crossVol bool) {
 		if err := sched.Bootstrap(ctx); err != nil {
 			t.Fatalf("retry Bootstrap: %v", err)
 		}
-		got := waitTaskState(t, sched, clk, fx.tk.GID, task.StatePaused)
+		got := waitTaskState(t, sched, clk, fx.tk.ID, task.StatePaused)
 		assertMultiFilePartialBTRecheckResult(t, fs, fx, got, crossVol)
 	})
 }
@@ -1344,7 +1223,7 @@ func TestBootstrap_RemovedBTTaskStagedRepairPartProtection(t *testing.T) {
 		stagedData := bytes.Repeat([]byte("S"), 64)
 		writeDurableFile(t, fs, workDir, stagedPart, stagedData)
 
-		tStaged := seedOfflinePreExistingTask(t, ctx, repo, 9230, task.ProtocolBitTorrent, task.StateRemoved, targetA,
+		tStaged := seedPreExistingTask(t, ctx, repo, 9230, task.ProtocolBitTorrent, task.StateRemoved, targetA,
 			[]string{"magnet:?xt=urn:btih:2222222222222222222222222222222222222222"}, stagedRel)
 		tStaged.TempDir = algebraic.Some(workDir)
 		tStaged.CompletedAt = algebraic.Some(doneTime)
@@ -1353,7 +1232,7 @@ func TestBootstrap_RemovedBTTaskStagedRepairPartProtection(t *testing.T) {
 		}
 
 		writeDurableFile(t, fs, targetOther, stagedRel, bytes.Repeat([]byte("C"), 64))
-		tSibling := seedOfflinePreExistingTask(t, ctx, repo, 9231, task.ProtocolBitTorrent, task.StateCompleted, targetOther,
+		tSibling := seedPreExistingTask(t, ctx, repo, 9231, task.ProtocolBitTorrent, task.StateCompleted, targetOther,
 			[]string{"magnet:?xt=urn:btih:3333333333333333333333333333333333333333"}, stagedRel)
 		tSibling.TempDir = algebraic.Some(workDir)
 		tSibling.CompletedAt = algebraic.Some(doneTime)
@@ -1365,7 +1244,7 @@ func TestBootstrap_RemovedBTTaskStagedRepairPartProtection(t *testing.T) {
 		normPart, _ := normRel.WithSuffix(".part")
 		writeDurableFile(t, fs, targetA, normRel, bytes.Repeat([]byte("N"), 64))
 		writeDurableFile(t, fs, workDir, normPart, bytes.Repeat([]byte("L"), 64))
-		tNorm := seedOfflinePreExistingTask(t, ctx, repo, 9232, task.ProtocolBitTorrent, task.StateRemoved, targetA,
+		tNorm := seedPreExistingTask(t, ctx, repo, 9232, task.ProtocolBitTorrent, task.StateRemoved, targetA,
 			[]string{"magnet:?xt=urn:btih:4444444444444444444444444444444444444444"}, normRel)
 		tNorm.TempDir = algebraic.Some(workDir)
 		tNorm.CompletedAt = algebraic.Some(doneTime)
@@ -1419,7 +1298,7 @@ func seedCrashStagedBTTask(
 ) *task.Task {
 	t.Helper()
 	rel := mustDest(t, fileName, pathalg.LocalPathFlavorPOSIX)
-	tk := seedOfflinePreExistingTask(t, ctx, repo, id, task.ProtocolBitTorrent, state, targetDir,
+	tk := seedPreExistingTask(t, ctx, repo, id, task.ProtocolBitTorrent, state, targetDir,
 		[]string{fmt.Sprintf("magnet:?xt=urn:btih:%040x", uint64(id))}, rel)
 	tk.TempDir = tempDir
 	tk.Files[0].Length = 64
@@ -1464,7 +1343,7 @@ func testBootstrapStagedBTRepairPausedAndPending(t *testing.T) {
 
 		sibRel := mustDest(t, "a.bin", pathalg.LocalPathFlavorPOSIX)
 		writeDurableFile(t, fs, dlSibling, sibRel, bytes.Repeat([]byte("S"), 64))
-		tkSib := seedOfflinePreExistingTask(t, ctx, repo, 9223, task.ProtocolHTTP, task.StateCompleted, dlSibling,
+		tkSib := seedPreExistingTask(t, ctx, repo, 9223, task.ProtocolHTTP, task.StateCompleted, dlSibling,
 			[]string{"https://example.com/a.bin"}, sibRel)
 		tkSib.TempDir = algebraic.Some(workDir)
 		tkSib.CompletedAt = algebraic.Some(doneTime)
@@ -1484,6 +1363,8 @@ func testBootstrapStagedBTRepairPausedAndPending(t *testing.T) {
 		writeDurableFile(t, fs, workDir, normPendingPart, bytes.Repeat([]byte("m"), 64))
 		tkNormPending := seedCrashStagedBTTask(t, ctx, repo, 9225, task.StatePending, dlNormPending, algebraic.Some(workDir), "norm_pending.bin", doneTime)
 
+		globalOpts := option.DefaultGlobalOptions()
+		globalOpts.MaxConcurrentDownloads = 4
 		sched, err := scheduler.New(scheduler.Config{
 			Repo: repo, FS: fs, Clock: clk, Entropy: sim.NewSeededRand(94),
 			Engines: []ports.ProtocolEngine{
@@ -1495,9 +1376,7 @@ func testBootstrapStagedBTRepairPausedAndPending(t *testing.T) {
 			AutoResumeOnBootstrap: algebraic.Some(false),
 			DuplicatePolicy:       scheduler.DuplicateAllow,
 			ProgressFlushInterval: 50 * time.Millisecond,
-			StaticLayers: scheduler.StaticLayers{
-				YAML: option.GlobalOptionLayer{MaxConcurrentDownloads: algebraic.Some(4)},
-			},
+			GlobalOptions:         algebraic.Some(globalOpts),
 		})
 		if err != nil {
 			t.Fatalf("scheduler.New: %v", err)
@@ -1509,8 +1388,8 @@ func testBootstrapStagedBTRepairPausedAndPending(t *testing.T) {
 
 		assertStagedBTRepairTaskRecovered(t, ctx, sched, repo, clk, fs, workDir, tkPaused, pausedPart, payloadPaused, true)
 		assertStagedBTRepairTaskRecovered(t, ctx, sched, repo, clk, fs, workDir, tkPending, pendingPart, payloadPending, false)
-		assertNormalPostFinalizeOrphanCleaned(t, sched, clk, fs, workDir, dlNormPaused, tkNormPaused.GID, normPausedRel, normPausedPart, task.StatePaused)
-		assertNormalPostFinalizeOrphanCleaned(t, sched, clk, fs, workDir, dlNormPending, tkNormPending.GID, normPendingRel, normPendingPart, task.StateSeeding)
+		assertNormalPostFinalizeOrphanCleaned(t, sched, clk, fs, workDir, dlNormPaused, tkNormPaused.ID, normPausedRel, normPausedPart, task.StatePaused)
+		assertNormalPostFinalizeOrphanCleaned(t, sched, clk, fs, workDir, dlNormPending, tkNormPending.ID, normPendingRel, normPendingPart, task.StateSeeding)
 	})
 }
 
@@ -1529,7 +1408,7 @@ func assertStagedBTRepairTaskRecovered(
 ) {
 	t.Helper()
 	if expectPaused {
-		gotPaused := waitTaskState(t, sched, clk, tk.GID, task.StatePaused)
+		gotPaused := waitTaskState(t, sched, clk, tk.ID, task.StatePaused)
 		if gotPaused.CompletedAt.IsSome() || gotPaused.Progress.CompletedLength != 0 || gotPaused.Files[0].CompletedLength != 0 {
 			t.Fatalf("task %d = (CompletedAt=%v done=%d fileDone=%d), want (None, 0, 0)",
 				tk.ID, gotPaused.CompletedAt, gotPaused.Progress.CompletedLength, gotPaused.Files[0].CompletedLength)
@@ -1537,11 +1416,11 @@ func assertStagedBTRepairTaskRecovered(
 		if dbTask, err := repo.GetTask(ctx, tk.ID); err != nil || dbTask.CompletedAt.IsSome() || dbTask.Progress.CompletedLength != 0 {
 			t.Fatalf("repo task %d = (%+v, %v), want CompletedAt=None and CompletedLength=0", tk.ID, dbTask, err)
 		}
-		if err := sched.Unpause(ctx, tk.GID); err != nil {
-			t.Fatalf("Unpause(%d): %v", tk.ID, err)
+		if err := sched.Resume(ctx, tk.ID); err != nil {
+			t.Fatalf("Resume(%d): %v", tk.ID, err)
 		}
 	}
-	gotResolving := waitTaskState(t, sched, clk, tk.GID, task.StateResolving)
+	gotResolving := waitTaskState(t, sched, clk, tk.ID, task.StateResolving)
 	if gotResolving.CompletedAt.IsSome() {
 		t.Fatalf("task %d entered unexpected state/CompletedAt: %+v", tk.ID, gotResolving)
 	}
@@ -1557,12 +1436,12 @@ func assertNormalPostFinalizeOrphanCleaned(
 	clk *sim.SynctestClock,
 	fs *sim.SimScopedFS,
 	workDir, targetDir pathalg.LocalDir,
-	gid task.GID,
+	id task.TaskID,
 	rel, partDest pathalg.LocalRootedDest,
 	wantState task.TaskStateKind,
 ) {
 	t.Helper()
-	got := waitTaskState(t, sched, clk, gid, wantState)
+	got := waitTaskState(t, sched, clk, id, wantState)
 	if got.CompletedAt.IsNone() {
 		t.Fatalf("normal post-finalize %s task unexpectedly lost CompletedAt", wantState)
 	}
@@ -1602,7 +1481,7 @@ func testBootstrapStagedBTRepairSameDir(t *testing.T) {
 			t.Fatalf("Bootstrap: %v", err)
 		}
 
-		got := waitTaskState(t, sched, clk, tk.GID, task.StatePaused)
+		got := waitTaskState(t, sched, clk, tk.ID, task.StatePaused)
 		if got.CompletedAt.IsSome() || got.Progress.CompletedLength != 0 {
 			t.Fatalf("same-dir staged BT task = (CompletedAt=%v done=%d), want (None, 0)", got.CompletedAt, got.Progress.CompletedLength)
 		}
@@ -1666,7 +1545,7 @@ func testBootstrapStagedBTRepairTransientDBFailClosed(t *testing.T) {
 		if err := sched.Bootstrap(ctx); err != nil {
 			t.Fatalf("retry Bootstrap: %v", err)
 		}
-		got := waitTaskState(t, sched, clk, tk.GID, task.StatePaused)
+		got := waitTaskState(t, sched, clk, tk.ID, task.StatePaused)
 		if got.CompletedAt.IsSome() || got.Progress.CompletedLength != 0 {
 			t.Fatalf("expected CompletedAt=None and CompletedLength=0 after retry Bootstrap, got %+v", got)
 		}
@@ -1701,12 +1580,12 @@ func testBootstrapStagedBTRepairCrossTaskOrderIndependent(t *testing.T) {
 
 		writeDurableFile(t, fs, workDir, f1Part, payloadAF1)
 		writeDurableFile(t, fs, targetA, sharedRel, payloadAShared)
-		tkA := seedOfflinePreExistingTask(t, ctx, repo, 9240, task.ProtocolBitTorrent, task.StatePaused, targetA,
+		tkA := seedPreExistingTask(t, ctx, repo, 9240, task.ProtocolBitTorrent, task.StatePaused, targetA,
 			[]string{"magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, f1Rel)
 		tkA.TempDir = algebraic.Some(workDir)
 		tkA.Files = []task.TaskFile{
-			{Index: 1, RelPath: f1Rel, Length: 64, CompletedLength: 64, Selected: true},
-			{Index: 2, RelPath: sharedRel, Length: 64, CompletedLength: 64, Selected: true},
+			{Index: 0, RelPath: f1Rel, Length: 64, CompletedLength: 64, Selected: true},
+			{Index: 1, RelPath: sharedRel, Length: 64, CompletedLength: 64, Selected: true},
 		}
 		tkA.Progress.TotalLength = 128
 		tkA.Progress.CompletedLength = 128
@@ -1735,11 +1614,11 @@ func testBootstrapStagedBTRepairCrossTaskOrderIndependent(t *testing.T) {
 			t.Fatalf("Bootstrap: %v", err)
 		}
 
-		gotA := waitTaskState(t, sched, clk, tkA.GID, task.StatePaused)
+		gotA := waitTaskState(t, sched, clk, tkA.ID, task.StatePaused)
 		if gotA.CompletedAt.IsSome() || gotA.Progress.CompletedLength != 0 || gotA.Files[0].CompletedLength != 0 || gotA.Files[1].CompletedLength != 0 {
 			t.Fatalf("task A = (CompletedAt=%v done=%d files=%+v), want cleared", gotA.CompletedAt, gotA.Progress.CompletedLength, gotA.Files)
 		}
-		gotB := waitTaskState(t, sched, clk, tkB.GID, task.StatePaused)
+		gotB := waitTaskState(t, sched, clk, tkB.ID, task.StatePaused)
 		if gotB.CompletedAt.IsSome() || gotB.Progress.CompletedLength != 0 || gotB.Files[0].CompletedLength != 0 {
 			t.Fatalf("task B = (CompletedAt=%v done=%d files=%+v), want cleared", gotB.CompletedAt, gotB.Progress.CompletedLength, gotB.Files)
 		}
@@ -1782,15 +1661,10 @@ func seedMultiFileNonBTActiveTask(
 	segs interval.Set,
 	totalLen, completedLen int64,
 	etag string,
-) task.GID {
+) task.TaskID {
 	t.Helper()
-	gid, err := task.GIDFromTaskID(id)
-	if err != nil {
-		t.Fatal(err)
-	}
 	tk := &task.Task{
 		ID:         id,
-		GID:        gid,
 		Protocol:   proto,
 		State:      task.StateActive,
 		QueueOrder: int64(id),
@@ -1811,7 +1685,7 @@ func seedMultiFileNonBTActiveTask(
 	if err := repo.CreateTask(ctx, tk); err != nil {
 		t.Fatal(err)
 	}
-	return gid
+	return id
 }
 
 func testBootstrapMultiFileNonBTPreservesProgress(t *testing.T) {
@@ -1839,13 +1713,13 @@ func testBootstrapMultiFileNonBTPreservesProgress(t *testing.T) {
 			t.Fatal(err)
 		}
 		files := []task.TaskFile{
-			{Index: 1, RelPath: f1, Length: 100, CompletedLength: 100, Selected: true},
-			{Index: 2, RelPath: f2, Length: 500, Selected: false},
-			{Index: 3, RelPath: f3, Length: 0, Selected: true},
-			{Index: 4, RelPath: f4, Length: 200, CompletedLength: 80, Selected: true},
-			{Index: 5, RelPath: f5, Length: 300, Selected: true},
+			{Index: 0, RelPath: f1, Length: 100, CompletedLength: 100, Selected: true},
+			{Index: 1, RelPath: f2, Length: 500, Selected: false},
+			{Index: 2, RelPath: f3, Length: 0, Selected: true},
+			{Index: 3, RelPath: f4, Length: 200, CompletedLength: 80, Selected: true},
+			{Index: 4, RelPath: f5, Length: 300, Selected: true},
 		}
-		gid := seedMultiFileNonBTActiveTask(t, ctx, repo, clk.Now(), 9301, task.ProtocolS3, targetDir,
+		id := seedMultiFileNonBTActiveTask(t, ctx, repo, clk.Now(), 9301, task.ProtocolS3, targetDir,
 			"s3://bucket/dir/", files, segs, 600, 180, "manifest:sha256:keep")
 
 		var observedSegs interval.Set
@@ -1872,7 +1746,7 @@ func testBootstrapMultiFileNonBTPreservesProgress(t *testing.T) {
 		if err := sched.Bootstrap(ctx); err != nil {
 			t.Fatalf("Bootstrap: %v", err)
 		}
-		waitTaskState(t, sched, clk, gid, task.StateActive)
+		waitTaskState(t, sched, clk, id, task.StateActive)
 		if !observedSegs.Equal(segs) || observedCompleted != 180 {
 			t.Fatalf("expected multi-file progress preserved, got segs=%v completed=%d", observedSegs.Ranges(), observedCompleted)
 		}
@@ -1901,11 +1775,11 @@ func testBootstrapMultiFileNonBTResetsOnMissingPart(t *testing.T) {
 			t.Fatal(err)
 		}
 		files := []task.TaskFile{
-			{Index: 1, RelPath: f1, Length: 100, CompletedLength: 100, Selected: true},
-			{Index: 2, RelPath: f2, Length: 200, CompletedLength: 80, Selected: true},
-			{Index: 3, RelPath: f3, Length: 300, Selected: true},
+			{Index: 0, RelPath: f1, Length: 100, CompletedLength: 100, Selected: true},
+			{Index: 1, RelPath: f2, Length: 200, CompletedLength: 80, Selected: true},
+			{Index: 2, RelPath: f3, Length: 300, Selected: true},
 		}
-		gid := seedMultiFileNonBTActiveTask(t, ctx, repo, clk.Now(), 9302, task.ProtocolS3, targetDir,
+		id := seedMultiFileNonBTActiveTask(t, ctx, repo, clk.Now(), 9302, task.ProtocolS3, targetDir,
 			"s3://bucket/dir/", files, segs, 600, 180, "manifest:sha256:reset")
 
 		var observedSegs interval.Set
@@ -1932,7 +1806,7 @@ func testBootstrapMultiFileNonBTResetsOnMissingPart(t *testing.T) {
 		if err := sched.Bootstrap(ctx); err != nil {
 			t.Fatalf("Bootstrap: %v", err)
 		}
-		waitTaskState(t, sched, clk, gid, task.StateActive)
+		waitTaskState(t, sched, clk, id, task.StateActive)
 		if !observedSegs.IsEmpty() || observedCompleted != 0 {
 			t.Fatalf("expected missing progressed .part to reset progress, got segs=%v completed=%d",
 				observedSegs.Ranges(), observedCompleted)
@@ -1961,10 +1835,10 @@ func testBootstrapMultiFileNonBTNonContiguous(t *testing.T) {
 			t.Fatal(err)
 		}
 		files := []task.TaskFile{
-			{Index: 1, RelPath: f1, Length: 100, Selected: true},
-			{Index: 2, RelPath: f2, Length: 200, Selected: true},
+			{Index: 0, RelPath: f1, Length: 100, Selected: true},
+			{Index: 1, RelPath: f2, Length: 200, Selected: true},
 		}
-		gid := seedMultiFileNonBTActiveTask(t, ctx, repo, clk.Now(), 9303, task.ProtocolSFTP, targetDir,
+		id := seedMultiFileNonBTActiveTask(t, ctx, repo, clk.Now(), 9303, task.ProtocolSFTP, targetDir,
 			"sftp://host/dir/", files, segs, 300, 40, "manifest:sha256:nc")
 
 		var observedSegs interval.Set
@@ -1989,7 +1863,7 @@ func testBootstrapMultiFileNonBTNonContiguous(t *testing.T) {
 		if err := sched.Bootstrap(ctx); err != nil {
 			t.Fatalf("Bootstrap: %v", err)
 		}
-		waitTaskState(t, sched, clk, gid, task.StateActive)
+		waitTaskState(t, sched, clk, id, task.StateActive)
 		if !observedSegs.Equal(segs) {
 			t.Fatalf("expected non-contiguous f2 progress preserved without f1 .part, got %v", observedSegs.Ranges())
 		}
@@ -2016,19 +1890,19 @@ func testMultiFileNonBTAcceptRangesFalseResume(t *testing.T) {
 			t.Fatal(err)
 		}
 		multiFiles := []task.TaskFile{
-			{Index: 1, RelPath: f1, Length: 100, CompletedLength: 100, Selected: true},
-			{Index: 2, RelPath: f2, Length: 200, Selected: true},
+			{Index: 0, RelPath: f1, Length: 100, CompletedLength: 100, Selected: true},
+			{Index: 1, RelPath: f2, Length: 200, Selected: true},
 		}
-		multiGID := seedMultiFileNonBTActiveTask(t, ctx, repo, clk.Now(), 9304, task.ProtocolWebDAV, targetDir,
+		multiID := seedMultiFileNonBTActiveTask(t, ctx, repo, clk.Now(), 9304, task.ProtocolWebDAV, targetDir,
 			"webdav://host/col/", multiFiles, segs, 300, 100, "manifest:sha256:dav")
 
 		singleRel := mustDest(t, "single.bin", pathalg.LocalPathFlavorPOSIX)
 		singlePart, _ := singleRel.WithSuffix(".part")
 		writeDurableFile(t, fs, targetDir, singlePart, make([]byte, 100))
 		singleFiles := []task.TaskFile{
-			{Index: 1, RelPath: singleRel, Length: 300, CompletedLength: 100, Selected: true},
+			{Index: 0, RelPath: singleRel, Length: 300, CompletedLength: 100, Selected: true},
 		}
-		singleGID := seedMultiFileNonBTActiveTask(t, ctx, repo, clk.Now(), 9305, task.ProtocolWebDAV, targetDir,
+		singleID := seedMultiFileNonBTActiveTask(t, ctx, repo, clk.Now(), 9305, task.ProtocolWebDAV, targetDir,
 			"webdav://host/single.bin", singleFiles, segs, 300, 100, `"etag-single"`)
 
 		eng := sim.NewSimProtocolEngine(sim.SimEngineConfig{
@@ -2061,8 +1935,8 @@ func testMultiFileNonBTAcceptRangesFalseResume(t *testing.T) {
 		if err := sched.Bootstrap(ctx); err != nil {
 			t.Fatalf("Bootstrap: %v", err)
 		}
-		gotMulti := waitTaskState(t, sched, clk, multiGID, task.StateActive)
-		gotSingle := waitTaskState(t, sched, clk, singleGID, task.StateActive)
+		gotMulti := waitTaskState(t, sched, clk, multiID, task.StateActive)
+		gotSingle := waitTaskState(t, sched, clk, singleID, task.StateActive)
 
 		if !gotMulti.Progress.Segments.Equal(segs) || gotMulti.Progress.CompletedLength != 100 {
 			t.Fatalf("multi-file AcceptRanges=false lost progress: segs=%v completed=%d",
@@ -2095,16 +1969,12 @@ func testMultiFileNonBTChecksumFailClosed(t *testing.T) {
 		writeDurableFile(t, fs, targetDir, p2, payloadB)
 
 		csA := sha256Checksum(t, payloadA)
-		gidPaused, err := task.GIDFromTaskID(task.TaskID(9306))
-		if err != nil {
-			t.Fatal(err)
-		}
 		pausedTask := &task.Task{
-			ID: 9306, GID: gidPaused, Protocol: task.ProtocolS3, State: task.StatePaused,
+			ID: 9306, Protocol: task.ProtocolS3, State: task.StatePaused,
 			QueueOrder: 1, Name: "dir", URIs: []string{"s3://bucket/dir/"}, TargetDir: targetDir,
 			Files: []task.TaskFile{
-				{Index: 1, RelPath: f1, Length: int64(len(payloadA)), Selected: true},
-				{Index: 2, RelPath: f2, Length: int64(len(payloadB)), Selected: true},
+				{Index: 0, RelPath: f1, Length: int64(len(payloadA)), Selected: true},
+				{Index: 1, RelPath: f2, Length: int64(len(payloadB)), Selected: true},
 			},
 			Progress:  task.TaskProgress{TotalLength: int64(len(payloadA) + len(payloadB))},
 			CreatedAt: clk.Now(), UpdatedAt: clk.Now(),
@@ -2114,13 +1984,8 @@ func testMultiFileNonBTChecksumFailClosed(t *testing.T) {
 		}
 
 		// Task 9307 already has a pre-existing checksum matching file 1 and finishes immediately -> must fail closed in auto-verify.
-		gidAuto, err := task.GIDFromTaskID(task.TaskID(9307))
-		if err != nil {
-			t.Fatal(err)
-		}
 		autoTask := pausedTask.Clone()
 		autoTask.ID = 9307
-		autoTask.GID = gidAuto
 		autoTask.State = task.StatePending
 		autoTask.QueueOrder = 2
 		autoTask.URIs = []string{"s3://bucket/dir-auto/"}
@@ -2152,11 +2017,11 @@ func testMultiFileNonBTChecksumFailClosed(t *testing.T) {
 		if err := sched.Bootstrap(ctx); err != nil {
 			t.Fatalf("Bootstrap: %v", err)
 		}
-		if err := sched.ChangeOption(ctx, gidPaused, option.TaskOptionLayer{Checksum: algebraic.Some(csA)}); !errors.Is(err, scheduler.ErrInvalidOption) {
-			t.Fatalf("ChangeOption(Checksum) on multi-file S3 = %v, want ErrInvalidOption", err)
+		if err := sched.PatchOptions(ctx, pausedTask.ID, option.TaskOptionsPatch{Checksum: algebraic.SetPatch(csA)}); !errors.Is(err, scheduler.ErrInvalidOption) {
+			t.Fatalf("PatchOptions(Checksum) on multi-file S3 = %v, want ErrInvalidOption", err)
 		}
 
-		gotAuto := waitTaskState(t, sched, clk, gidAuto, task.StateError)
+		gotAuto := waitTaskState(t, sched, clk, autoTask.ID, task.StateError)
 		if gotAuto.CompletedAt.IsSome() {
 			t.Fatalf("expected auto-verify fail-closed on multi-file checksum, got CompletedAt=%v", gotAuto.CompletedAt)
 		}
@@ -2192,7 +2057,7 @@ func testMultiFileNonBTManualRecheckLifecycle(t *testing.T) {
 		tk := seedPausedMultiFileRecheckTask(t, ctx, repo, clk.Now(), targetDir, workDir, f1, f2, f3, int64(len(dataA)), int64(len(dataB)))
 
 		eng := sim.NewSimProtocolEngine(sim.SimEngineConfig{Protocol: task.ProtocolSFTP, Clock: clk})
-		verifyPartialMultiFileRecheck(t, ctx, repo, fs, clk, eng, targetDir, workDir, tk.GID, int64(len(dataA)))
+		verifyPartialMultiFileRecheck(t, ctx, repo, fs, clk, eng, targetDir, workDir, tk.ID, int64(len(dataA)))
 
 		writeDurableFile(t, fs, workDir, p2, nil)
 		writeDurableFile(t, fs, workDir, p3, dataB)
@@ -2207,7 +2072,7 @@ func testMultiFileNonBTManualRecheckLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		verifyFinalizedMultiFileRecheckAndCorruption(t, ctx, repo, fs, clk, eng, targetDir, workDir, tk.GID, f1, f2, f3, dataA, dataB)
+		verifyFinalizedMultiFileRecheckAndCorruption(t, ctx, repo, fs, clk, eng, targetDir, workDir, tk.ID, f1, f2, f3, dataA, dataB)
 	})
 }
 
@@ -2220,18 +2085,14 @@ func seedPausedMultiFileRecheckTask(
 	if err != nil {
 		t.Fatal(err)
 	}
-	gid, err := task.GIDFromTaskID(task.TaskID(9308))
-	if err != nil {
-		t.Fatal(err)
-	}
 	tk := &task.Task{
-		ID: 9308, GID: gid, Protocol: task.ProtocolSFTP, State: task.StatePaused,
+		ID: 9308, Protocol: task.ProtocolSFTP, State: task.StatePaused,
 		QueueOrder: 1, Name: "tree", URIs: []string{"sftp://host/tree/"},
 		TargetDir: targetDir, TempDir: algebraic.Some(workDir),
 		Files: []task.TaskFile{
-			{Index: 1, RelPath: f1, Length: lenA, CompletedLength: lenA, Selected: true},
-			{Index: 2, RelPath: f2, Length: 0, Selected: true},
-			{Index: 3, RelPath: f3, Length: lenB, Selected: true},
+			{Index: 0, RelPath: f1, Length: lenA, CompletedLength: lenA, Selected: true},
+			{Index: 1, RelPath: f2, Length: 0, Selected: true},
+			{Index: 2, RelPath: f3, Length: lenB, Selected: true},
 		},
 		Progress: task.TaskProgress{
 			TotalLength: lenA + lenB, CompletedLength: lenA, Segments: partialSegs, AcceptRanges: true,
@@ -2246,7 +2107,7 @@ func seedPausedMultiFileRecheckTask(
 
 func verifyPartialMultiFileRecheck(
 	t *testing.T, ctx context.Context, repo *sim.SimTaskRepo, fs *sim.SimScopedFS,
-	clk *sim.SynctestClock, eng ports.ProtocolEngine, targetDir, workDir pathalg.LocalDir, gid task.GID, wantCompleted int64,
+	clk *sim.SynctestClock, eng ports.ProtocolEngine, targetDir, workDir pathalg.LocalDir, id task.TaskID, wantCompleted int64,
 ) {
 	t.Helper()
 	sched, err := scheduler.New(scheduler.Config{
@@ -2264,10 +2125,10 @@ func verifyPartialMultiFileRecheck(
 	if err := sched.Bootstrap(ctx); err != nil {
 		t.Fatalf("Bootstrap: %v", err)
 	}
-	if err := sched.Recheck(ctx, gid); err != nil {
+	if err := sched.Recheck(ctx, id); err != nil {
 		t.Fatalf("Recheck(partial): %v", err)
 	}
-	got := waitTaskState(t, sched, clk, gid, task.StatePaused)
+	got := waitTaskState(t, sched, clk, id, task.StatePaused)
 	if got.Progress.CompletedLength != wantCompleted {
 		t.Fatalf("partial recheck altered progress: %+v", got.Progress)
 	}
@@ -2276,7 +2137,7 @@ func verifyPartialMultiFileRecheck(
 func verifyFinalizedMultiFileRecheckAndCorruption(
 	t *testing.T, ctx context.Context, repo *sim.SimTaskRepo, fs *sim.SimScopedFS,
 	clk *sim.SynctestClock, eng ports.ProtocolEngine, targetDir, workDir pathalg.LocalDir,
-	gid task.GID, f1, f2, f3 pathalg.LocalRootedDest, dataA, dataB []byte,
+	id task.TaskID, f1, f2, f3 pathalg.LocalRootedDest, dataA, dataB []byte,
 ) {
 	t.Helper()
 	sched, err := scheduler.New(scheduler.Config{
@@ -2290,10 +2151,10 @@ func verifyFinalizedMultiFileRecheckAndCorruption(
 	if err := sched.Bootstrap(ctx); err != nil {
 		t.Fatalf("Bootstrap2: %v", err)
 	}
-	if err := sched.Recheck(ctx, gid); err != nil {
+	if err := sched.Recheck(ctx, id); err != nil {
 		t.Fatalf("Recheck(complete): %v", err)
 	}
-	gotDone := waitTaskState(t, sched, clk, gid, task.StateCompleted)
+	gotDone := waitTaskState(t, sched, clk, id, task.StateCompleted)
 	if gotDone.CompletedAt.IsNone() {
 		t.Fatal("expected CompletedAt after multi-file recheck finalize")
 	}
@@ -2301,18 +2162,18 @@ func verifyFinalizedMultiFileRecheckAndCorruption(
 		t.Fatal("finalized multi-file contents mismatch")
 	}
 
-	if err := sched.Recheck(ctx, gid); err != nil {
+	if err := sched.Recheck(ctx, id); err != nil {
 		t.Fatalf("Recheck(completed intact): %v", err)
 	}
-	waitTaskState(t, sched, clk, gid, task.StateCompleted)
+	waitTaskState(t, sched, clk, id, task.StateCompleted)
 
 	if err := fs.WithRoot(targetDir, func(root ports.RootHandle) error { return root.Remove(f3) }); err != nil {
 		t.Fatal(err)
 	}
-	if err := sched.Recheck(ctx, gid); err != nil {
+	if err := sched.Recheck(ctx, id); err != nil {
 		t.Fatalf("Recheck(completed missing): %v", err)
 	}
-	gotErr := waitTaskState(t, sched, clk, gid, task.StateError)
+	gotErr := waitTaskState(t, sched, clk, id, task.StateError)
 	if gotErr.CompletedAt.IsSome() || !gotErr.Progress.Segments.IsEmpty() || gotErr.Progress.CompletedLength != 0 {
 		t.Fatalf("failed finalized recheck did not reset state: CompletedAt=%v prog=%+v", gotErr.CompletedAt, gotErr.Progress)
 	}
