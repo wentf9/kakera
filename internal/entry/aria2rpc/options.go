@@ -3,15 +3,354 @@ package aria2rpc
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/wentf9/kakera/core/domain/algebraic"
 	"github.com/wentf9/kakera/core/domain/option"
+	"github.com/wentf9/kakera/core/domain/redact"
 	"github.com/wentf9/kakera/core/engine"
 )
+
+const (
+	optDir                    = "dir"
+	optOut                    = "out"
+	optTempDir                = "temp-dir"
+	optAllProxy               = "all-proxy"
+	optChecksum               = "checksum"
+	optSelectFile             = "select-file"
+	optMaxConnectionPerServer = "max-connection-per-server"
+	optSplit                  = "split"
+	optMinSplitSize           = "min-split-size"
+	optMaxDownloadLimit       = "max-download-limit"
+	optMaxUploadLimit         = "max-upload-limit"
+	optHeader                 = "header"
+	optUserAgent              = "user-agent"
+	optReferer                = "referer"
+	optSeedRatio              = "seed-ratio"
+	optSeedTime               = "seed-time"
+	optMaxTries               = "max-tries"
+	optRetryWait              = "retry-wait"
+	optTimeout                = "timeout"
+	optConnectTimeout         = "connect-timeout"
+	optLowestSpeedLimit       = "lowest-speed-limit"
+	optAutoFileRenaming       = "auto-file-renaming"
+	optAllowOverwrite         = "allow-overwrite"
+	optContinue               = "continue"
+	optCheckCertificate       = "check-certificate"
+	optBTSequential           = "bt-sequential"
+	maxAria2SelectFileLen     = 1 << 16
+)
+
+// MapAria2ToTaskOptions parses Aria2 kebab-case per-task options for task creation into option.TaskOptions.
+func MapAria2ToTaskOptions(raw map[string]any) (option.TaskOptions, error) {
+	patch, err := MapAria2ToTaskOptionsPatch(raw)
+	if err != nil {
+		return option.TaskOptions{}, err
+	}
+	var base option.TaskOptions
+	opts := base.ApplyPatch(patch)
+	if err := opts.Validate(); err != nil {
+		return option.TaskOptions{}, wrapOptionError(err)
+	}
+	return opts, nil
+}
+
+// MapAria2ToTaskOptionsPatch parses Aria2 kebab-case per-task options into option.TaskOptionsPatch.
+// Unknown, global-only, or credential keys fail closed with engine.ErrInvalidOption.
+func MapAria2ToTaskOptionsPatch(raw map[string]any) (option.TaskOptionsPatch, error) {
+	var patch option.TaskOptionsPatch
+	if len(raw) == 0 {
+		return patch, nil
+	}
+	appliers := [3]func(*option.TaskOptionsPatch, string, any) (bool, error){
+		applyTaskPathTransferPatch,
+		applyTaskNetworkIntegrityPatch,
+		applyTaskRetryBehaviorPatch,
+	}
+	for _, k := range slices.Sorted(maps.Keys(raw)) {
+		v := raw[k]
+		matched := false
+		for _, apply := range appliers {
+			ok, err := apply(&patch, k, v)
+			if err != nil {
+				return option.TaskOptionsPatch{}, err
+			}
+			if ok {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			if isForbiddenCredentialKey(k) {
+				return option.TaskOptionsPatch{}, fmt.Errorf("%w: forbidden option %q", engine.ErrInvalidOption, redact.Text(k))
+			}
+			return option.TaskOptionsPatch{}, fmt.Errorf("%w: unsupported task option %q", engine.ErrInvalidOption, redact.Text(k))
+		}
+	}
+	if err := patch.Validate(); err != nil {
+		return option.TaskOptionsPatch{}, wrapOptionError(err)
+	}
+	return patch, nil
+}
+
+func applyTaskPathTransferPatch(p *option.TaskOptionsPatch, key string, val any) (bool, error) {
+	switch key {
+	case optDir:
+		return setTaskPatchFrom(&p.Dir, key, val, optAsString)
+	case optOut:
+		return setTaskPatchFrom(&p.Out, key, val, optAsString)
+	case optTempDir:
+		return setTaskPatchFrom(&p.TempDir, key, val, optAsString)
+	case optMaxConnectionPerServer:
+		return setTaskPatchFrom(&p.MaxConnectionPerServer, key, val, optAsInt)
+	case optSplit:
+		return setTaskPatchFrom(&p.Split, key, val, optAsInt)
+	case optMinSplitSize:
+		return setTaskPatchFrom(&p.MinSplitSize, key, val, optAsByteSize)
+	case optMaxDownloadLimit:
+		return setTaskPatchFrom(&p.MaxDownloadLimit, key, val, optAsByteRate)
+	case optMaxUploadLimit:
+		return setTaskPatchFrom(&p.MaxUploadLimit, key, val, optAsByteRate)
+	default:
+		return false, nil
+	}
+}
+
+func applyTaskNetworkIntegrityPatch(p *option.TaskOptionsPatch, key string, val any) (bool, error) {
+	switch key {
+	case optHeader:
+		lines, err := optAsHeaders(val)
+		if err != nil {
+			return true, err
+		}
+		p.Header = algebraic.SetPatch(lines)
+		return true, nil
+	case optAllProxy:
+		s, err := optAsString(key, val)
+		if err != nil {
+			return true, err
+		}
+		if s == "" {
+			p.ProxyOverride = algebraic.SetPatch(option.DirectProxyOverride())
+			return true, nil
+		}
+		po, err := option.ParseProxyOverride(s)
+		if err != nil {
+			return true, fmt.Errorf("%w: invalid %s", engine.ErrInvalidOption, key)
+		}
+		p.ProxyOverride = algebraic.SetPatch(po)
+		return true, nil
+	case optUserAgent:
+		return setTaskPatchFrom(&p.UserAgent, key, val, optAsString)
+	case optReferer:
+		return setTaskPatchFrom(&p.Referer, key, val, optAsString)
+	case optChecksum:
+		s, err := optAsString(key, val)
+		if err != nil {
+			return true, err
+		}
+		cs, err := option.ParseChecksum(s)
+		if err != nil {
+			return true, fmt.Errorf("%w: %w", engine.ErrInvalidChecksum, err)
+		}
+		p.Checksum = algebraic.SetPatch(cs)
+		return true, nil
+	case optSelectFile:
+		s, err := optAsString(key, val)
+		if err != nil {
+			return true, err
+		}
+		sel, err := parseAria2FileSelection(s)
+		if err != nil {
+			return true, err
+		}
+		p.SelectFile = algebraic.SetPatch(sel)
+		return true, nil
+	case optSeedRatio:
+		return setTaskPatchFrom(&p.SeedRatio, key, val, optAsFloat)
+	case optSeedTime:
+		d, err := optAsMinutesDuration(key, val)
+		if err != nil {
+			return true, err
+		}
+		st, err := option.SeedTimeDuration(d)
+		if err != nil {
+			return true, fmt.Errorf("%w: %w", engine.ErrInvalidOption, err)
+		}
+		p.SeedTime = algebraic.SetPatch(st)
+		return true, nil
+	default:
+		return false, nil
+	}
+}
+
+func applyTaskRetryBehaviorPatch(p *option.TaskOptionsPatch, key string, val any) (bool, error) {
+	switch key {
+	case optMaxTries:
+		return setTaskPatchFrom(&p.MaxTries, key, val, optAsInt)
+	case optRetryWait:
+		return setTaskPatchFrom(&p.RetryWait, key, val, optAsSecondsDuration)
+	case optTimeout:
+		return setTaskPatchFrom(&p.Timeout, key, val, optAsSecondsDuration)
+	case optConnectTimeout:
+		return setTaskPatchFrom(&p.ConnectTimeout, key, val, optAsSecondsDuration)
+	case optLowestSpeedLimit:
+		return setTaskPatchFrom(&p.LowestSpeedLimit, key, val, optAsByteRate)
+	case optAutoFileRenaming:
+		return setTaskPatchFrom(&p.AutoFileRenaming, key, val, optAsBool)
+	case optAllowOverwrite:
+		return setTaskPatchFrom(&p.AllowOverwrite, key, val, optAsBool)
+	case optContinue:
+		return setTaskPatchFrom(&p.Continue, key, val, optAsBool)
+	case optCheckCertificate:
+		return setTaskPatchFrom(&p.CheckCertificate, key, val, optAsBool)
+	case optBTSequential:
+		return setTaskPatchFrom(&p.SequentialDownload, key, val, optAsBool)
+	default:
+		return false, nil
+	}
+}
+
+func setTaskPatchFrom[T any](dst *algebraic.Patch[T], key string, val any, parse func(string, any) (T, error)) (bool, error) {
+	v, err := parse(key, val)
+	if err != nil {
+		return true, err
+	}
+	*dst = algebraic.SetPatch(v)
+	return true, nil
+}
+
+// MapEffectiveTaskOptionsToAria2 projects redacted effective per-task options to Aria2 kebab-case strings.
+func MapEffectiveTaskOptionsToAria2(eff option.EffectiveTaskOptions) map[string]string {
+	safe := eff.Redacted()
+	out := make(map[string]string, 26)
+	setOptStr(out, optDir, safe.Dir)
+	setOptStr(out, optOut, safe.Out)
+	setOptStr(out, optTempDir, safe.TempDir)
+	out[optMaxConnectionPerServer] = strconv.Itoa(safe.MaxConnectionPerServer)
+	out[optSplit] = strconv.Itoa(safe.Split)
+	out[optMinSplitSize] = safe.MinSplitSize.String()
+	out[optMaxDownloadLimit] = safe.MaxDownloadLimit.String()
+	out[optMaxUploadLimit] = safe.MaxUploadLimit.String()
+	if len(safe.Header) > 0 {
+		out[optHeader] = strings.Join(safe.Header, "\n")
+	}
+	if po, ok := safe.ProxyOverride.Get(); ok {
+		if po.IsDirect() {
+			out[optAllProxy] = ""
+		} else if u, ok := po.URL(); ok {
+			out[optAllProxy] = u
+		}
+	}
+	out[optUserAgent] = safe.UserAgent
+	if safe.Referer != "" {
+		out[optReferer] = safe.Referer
+	}
+	if cs, ok := safe.Checksum.Get(); ok && cs.IsValid() {
+		out[optChecksum] = cs.String()
+	}
+	if sel, ok := safe.SelectFile.Get(); ok && sel.IsValid() {
+		out[optSelectFile] = formatAria2FileSelection(sel)
+	}
+	out[optSeedRatio] = formatFloatOption(safe.SeedRatio)
+	if dur, ok := safe.SeedTime.Duration(); ok {
+		out[optSeedTime] = formatMinutesDuration(dur)
+	}
+	out[optMaxTries] = strconv.Itoa(safe.MaxTries)
+	out[optRetryWait] = formatSecondsDuration(safe.RetryWait)
+	out[optTimeout] = formatSecondsDuration(safe.Timeout)
+	out[optConnectTimeout] = formatSecondsDuration(safe.ConnectTimeout)
+	out[optLowestSpeedLimit] = safe.LowestSpeedLimit.String()
+	out[optAutoFileRenaming] = strconv.FormatBool(safe.AutoFileRenaming)
+	out[optAllowOverwrite] = strconv.FormatBool(safe.AllowOverwrite)
+	out[optContinue] = strconv.FormatBool(safe.Continue)
+	out[optCheckCertificate] = strconv.FormatBool(safe.CheckCertificate)
+	out[optBTSequential] = strconv.FormatBool(safe.SequentialDownload)
+	return out
+}
+
+func setOptStr(out map[string]string, key string, opt algebraic.Option[string]) {
+	if v, ok := opt.Get(); ok {
+		out[key] = v
+	}
+}
+
+// parseAria2FileSelection parses Aria2's 1-based [1, MaxSelectableFileCount] select-file grammar into 0-based FileSelection.
+func parseAria2FileSelection(raw string) (option.FileSelection, error) {
+	var zero option.FileSelection
+	if raw == "" || len(raw) > maxAria2SelectFileLen {
+		return zero, fmt.Errorf("%w: invalid select-file", engine.ErrInvalidOption)
+	}
+	parts := strings.Split(raw, ",")
+	ranges := make([]option.IndexRange, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			return zero, fmt.Errorf("%w: empty select-file entry", engine.ErrInvalidOption)
+		}
+		loRaw, hiRaw, isRange := strings.Cut(part, "-")
+		lo, err := parseAria2OneBasedIndex(loRaw)
+		if err != nil {
+			return zero, err
+		}
+		hi := lo
+		if isRange {
+			hi, err = parseAria2OneBasedIndex(hiRaw)
+			if err != nil {
+				return zero, err
+			}
+			if hi < lo {
+				return zero, fmt.Errorf("%w: descending select-file range %d-%d", engine.ErrInvalidOption, lo, hi)
+			}
+		}
+		ranges = append(ranges, option.IndexRange{Lo: lo - 1, Hi: hi - 1})
+	}
+	sel, err := option.FileSelectionFromRanges(ranges)
+	if err != nil {
+		return zero, fmt.Errorf("%w: %w", engine.ErrInvalidOption, err)
+	}
+	return sel, nil
+}
+
+func parseAria2OneBasedIndex(raw string) (int, error) {
+	if raw == "" {
+		return 0, fmt.Errorf("%w: empty select-file index", engine.ErrInvalidOption)
+	}
+	for i := range len(raw) {
+		if raw[i] < '0' || raw[i] > '9' {
+			return 0, fmt.Errorf("%w: invalid select-file index", engine.ErrInvalidOption)
+		}
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 || n > option.MaxSelectableFileCount {
+		return 0, fmt.Errorf("%w: select-file index out of range [1, %d]", engine.ErrInvalidOption, option.MaxSelectableFileCount)
+	}
+	return n, nil
+}
+
+// formatAria2FileSelection converts a 0-based core FileSelection back into Aria2's 1-based select-file syntax.
+func formatAria2FileSelection(sel option.FileSelection) string {
+	ranges := sel.Ranges()
+	if len(ranges) == 0 {
+		return ""
+	}
+	var b []byte
+	for i, r := range ranges {
+		if i > 0 {
+			b = append(b, ',')
+		}
+		b = strconv.AppendInt(b, int64(r.Lo+1), 10)
+		if r.Hi != r.Lo {
+			b = append(b, '-')
+			b = strconv.AppendInt(b, int64(r.Hi+1), 10)
+		}
+	}
+	return string(b)
+}
 
 func isForbiddenCredentialKey(key string) bool {
 	k := strings.ToLower(strings.TrimSpace(key))
@@ -269,18 +608,18 @@ func formatSecondsDuration(d algebraic.Duration) string {
 	return strconv.FormatInt(int64(d.Std()/time.Second), 10)
 }
 
-func extractTaskAddOptions(raw map[string]any) (option.TaskOptionLayer, bool, error) {
+func extractTaskAddOptions(raw map[string]any) (option.TaskOptions, bool, error) {
 	if len(raw) == 0 {
-		return option.TaskOptionLayer{}, false, nil
+		return option.TaskOptions{}, false, nil
 	}
 	pauseVal, hasPause := raw["pause"]
 	if !hasPause {
-		opts, err := MapAria2ToTaskOptionLayer(raw)
+		opts, err := MapAria2ToTaskOptions(raw)
 		return opts, false, err
 	}
 	paused, err := optAsBool("pause", pauseVal)
 	if err != nil {
-		return option.TaskOptionLayer{}, false, err
+		return option.TaskOptions{}, false, err
 	}
 	filtered := make(map[string]any, len(raw)-1)
 	for k, v := range raw {
@@ -289,6 +628,6 @@ func extractTaskAddOptions(raw map[string]any) (option.TaskOptionLayer, bool, er
 		}
 		filtered[k] = v
 	}
-	opts, err := MapAria2ToTaskOptionLayer(filtered)
+	opts, err := MapAria2ToTaskOptions(filtered)
 	return opts, paused, err
 }
