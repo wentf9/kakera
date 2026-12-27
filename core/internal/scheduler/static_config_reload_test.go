@@ -327,40 +327,45 @@ func TestScheduler_SetDynamicDownloadLimit_PersistsAcrossApplyGlobalOptions(t *t
 		}
 
 		// Changing base MaxOverallDownloadLimit via ApplyGlobalOptions keeps dynamic override active.
-		nextGlobal := initGlobal.Clone()
-		nextGlobal.MaxOverallDownloadLimit = mustRate(t, 2000)
-		mustApplyGlobal(t, ctx, h.sched, scheduler.GlobalRuntimeSnapshot{
-			Options:          nextGlobal,
-			DefaultTargetDir: h.targetDir,
-			DefaultTempDir:   algebraic.Some(h.tempDir),
-			DuplicatePolicy:  scheduler.DuplicateReject,
-		})
-		if got := h.sched.GlobalLimiter().Limit(); got != 500 {
-			t.Fatalf("dynamic override lost after ApplyGlobalOptions: got %d, want 500", got)
-		}
-		if stat, err := h.sched.GlobalStat(ctx); err != nil || stat.EffectiveDownloadLimit != 500 {
-			t.Fatalf("GlobalStat = (%+v, %v), want EffectiveDownloadLimit=500", stat, err)
-		}
-		cfgEvs, statEvs = drainGlobalConfigEvents(t, h.sub)
-		if len(cfgEvs) != 1 || !slices.Equal(cfgEvs[0].Keys(), []string{option.KeyMaxOverallDownloadLimit}) {
-			t.Fatalf("ApplyGlobalOptions GlobalConfigChanged = %v", cfgEvs)
-		}
-		if len(statEvs) != 0 {
-			t.Fatalf("effective rate unchanged during dynamic override; expected 0 GlobalStatUpdated, got %v", statEvs)
-		}
-
-		// Clearing dynamic override restores new base limit (2000) and emits GlobalStatUpdated.
-		if err := h.sched.SetDynamicDownloadLimit(ctx, algebraic.None[option.ByteRate]()); err != nil {
-			t.Fatalf("SetDynamicDownloadLimit(None): %v", err)
-		}
-		if got := h.sched.GlobalLimiter().Limit(); got != 2000 {
-			t.Fatalf("GlobalLimiter.Limit() after clear = %d, want 2000", got)
-		}
-		cfgEvs, statEvs = drainGlobalConfigEvents(t, h.sub)
-		if len(cfgEvs) != 0 || len(statEvs) != 1 || statEvs[0].Stat().EffectiveDownloadLimit != 2000 {
-			t.Fatalf("clear dynamic limit events: cfg=%v stat=%v", cfgEvs, statEvs)
-		}
+		assertDynamicLimitPersistsAcrossApplyAndClear(t, ctx, h, initGlobal)
 	})
+}
+
+func assertDynamicLimitPersistsAcrossApplyAndClear(t *testing.T, ctx context.Context, h *staticReloadHarness, initGlobal option.GlobalOptions) {
+	t.Helper()
+	nextGlobal := initGlobal.Clone()
+	nextGlobal.MaxOverallDownloadLimit = mustRate(t, 2000)
+	mustApplyGlobal(t, ctx, h.sched, scheduler.GlobalRuntimeSnapshot{
+		Options:          nextGlobal,
+		DefaultTargetDir: h.targetDir,
+		DefaultTempDir:   algebraic.Some(h.tempDir),
+		DuplicatePolicy:  scheduler.DuplicateReject,
+	})
+	if got := h.sched.GlobalLimiter().Limit(); got != 500 {
+		t.Fatalf("dynamic override lost after ApplyGlobalOptions: got %d, want 500", got)
+	}
+	if stat, err := h.sched.GlobalStat(ctx); err != nil || stat.EffectiveDownloadLimit != 500 {
+		t.Fatalf("GlobalStat = (%+v, %v), want EffectiveDownloadLimit=500", stat, err)
+	}
+	cfgEvs, statEvs := drainGlobalConfigEvents(t, h.sub)
+	if len(cfgEvs) != 1 || !slices.Equal(cfgEvs[0].Keys(), []string{option.KeyMaxOverallDownloadLimit}) {
+		t.Fatalf("ApplyGlobalOptions GlobalConfigChanged = %v", cfgEvs)
+	}
+	if len(statEvs) != 0 {
+		t.Fatalf("effective rate unchanged during dynamic override; expected 0 GlobalStatUpdated, got %v", statEvs)
+	}
+
+	// Clearing dynamic override restores new base limit (2000) and emits GlobalStatUpdated.
+	if err := h.sched.SetDynamicDownloadLimit(ctx, algebraic.None[option.ByteRate]()); err != nil {
+		t.Fatalf("SetDynamicDownloadLimit(None): %v", err)
+	}
+	if got := h.sched.GlobalLimiter().Limit(); got != 2000 {
+		t.Fatalf("GlobalLimiter.Limit() after clear = %d, want 2000", got)
+	}
+	cfgEvs, statEvs = drainGlobalConfigEvents(t, h.sub)
+	if len(cfgEvs) != 0 || len(statEvs) != 1 || statEvs[0].Stat().EffectiveDownloadLimit != 2000 {
+		t.Fatalf("clear dynamic limit events: cfg=%v stat=%v", cfgEvs, statEvs)
+	}
 }
 
 func TestScheduler_ApplyGlobalOptions_MaxConcurrentScheduling(t *testing.T) {
@@ -568,9 +573,33 @@ func TestScheduler_ApplyGlobalOptions_ValidationAndLifecycle(t *testing.T) {
 			{"out-of-range split", scheduler.GlobalRuntimeSnapshot{Options: badSplit, DefaultTargetDir: h.targetDir}, scheduler.ErrInvalidOption},
 			{"zero DefaultTargetDir", scheduler.GlobalRuntimeSnapshot{Options: option.DefaultGlobalOptions(), DefaultTargetDir: zeroDir}, scheduler.ErrInvalidConfig},
 			{"wrong-flavor DefaultTargetDir", scheduler.GlobalRuntimeSnapshot{Options: option.DefaultGlobalOptions(), DefaultTargetDir: winDir}, scheduler.ErrInvalidConfig},
-			{"Some(zero) DefaultTempDir", scheduler.GlobalRuntimeSnapshot{Options: option.DefaultGlobalOptions(), DefaultTargetDir: h.targetDir, DefaultTempDir: algebraic.Some(zeroDir)}, scheduler.ErrInvalidConfig},
-			{"wrong-flavor DefaultTempDir", scheduler.GlobalRuntimeSnapshot{Options: option.DefaultGlobalOptions(), DefaultTargetDir: h.targetDir, DefaultTempDir: algebraic.Some(winDir)}, scheduler.ErrInvalidConfig},
-			{"unknown DuplicatePolicy", scheduler.GlobalRuntimeSnapshot{Options: option.DefaultGlobalOptions(), DefaultTargetDir: h.targetDir, DuplicatePolicy: scheduler.DuplicatePolicy(99)}, scheduler.ErrInvalidConfig},
+			{
+				"Some(zero) DefaultTempDir",
+				scheduler.GlobalRuntimeSnapshot{
+					Options:          option.DefaultGlobalOptions(),
+					DefaultTargetDir: h.targetDir,
+					DefaultTempDir:   algebraic.Some(zeroDir),
+				},
+				scheduler.ErrInvalidConfig,
+			},
+			{
+				"wrong-flavor DefaultTempDir",
+				scheduler.GlobalRuntimeSnapshot{
+					Options:          option.DefaultGlobalOptions(),
+					DefaultTargetDir: h.targetDir,
+					DefaultTempDir:   algebraic.Some(winDir),
+				},
+				scheduler.ErrInvalidConfig,
+			},
+			{
+				"unknown DuplicatePolicy",
+				scheduler.GlobalRuntimeSnapshot{
+					Options:          option.DefaultGlobalOptions(),
+					DefaultTargetDir: h.targetDir,
+					DuplicatePolicy:  scheduler.DuplicatePolicy(99),
+				},
+				scheduler.ErrInvalidConfig,
+			},
 		}
 		for _, tc := range cases {
 			if got := h.sched.ApplyGlobalOptions(ctx, tc.snap); !errors.Is(got, tc.want) {

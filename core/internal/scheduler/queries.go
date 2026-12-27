@@ -71,7 +71,7 @@ func (s *Scheduler) handleFindByInfoHash(ctx context.Context, ih task.InfoHash) 
 		if entryIH, ok := entry.task.InfoHash.Get(); ok && entryIH.Equal(ih) {
 			cp := entry.task.Clone()
 			byID[id] = &cp
-		} else if _, existed := byID[id]; existed {
+		} else {
 			delete(byID, id)
 		}
 	}

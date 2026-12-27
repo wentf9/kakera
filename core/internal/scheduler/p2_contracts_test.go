@@ -83,99 +83,115 @@ func TestScheduler_PatchOptionsThreeStateSetClearUnsetAndActivePathGuards(t *tes
 			t.Fatalf("AddTorrent: %v", err)
 		}
 
-		sel0, err := option.ParseFileSelection("0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		// 1. Set overrides all target fields.
-		if err := sched.PatchOptions(ctx, tk.ID, option.TaskOptionsPatch{
-			Dir:           algebraic.SetPatch("/task/dl"),
-			TempDir:       algebraic.SetPatch("/task/tmp"),
-			Out:           algebraic.SetPatch("custom.bin"),
-			SelectFile:    algebraic.SetPatch(sel0),
-			SeedTime:      algebraic.SetPatch(option.SeedTimeUnlimited()),
-			ProxyOverride: algebraic.SetPatch(option.DirectProxyOverride()),
-			MaxTries:      algebraic.SetPatch(7),
-		}); err != nil {
-			t.Fatalf("PatchOptions(Set): %v", err)
-		}
-		effSet, err := sched.GetEffectiveOptions(ctx, tk.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if d, _ := effSet.Dir.Get(); d != "/task/dl" {
-			t.Fatalf("after Set Dir = %q, want /task/dl", d)
-		}
-		if td, _ := effSet.TempDir.Get(); td != "/task/tmp" {
-			t.Fatalf("after Set TempDir = %q, want /task/tmp", td)
-		}
-		if out, _ := effSet.Out.Get(); out != "custom.bin" {
-			t.Fatalf("after Set Out = %q, want custom.bin", out)
-		}
-		if po, ok := effSet.ProxyOverride.Get(); !effSet.SeedTime.IsUnlimited() || !ok || !po.IsDirect() || effSet.MaxTries != 7 {
-			t.Fatalf("after Set eff = %+v", effSet)
-		}
-
-		// 2. Unset patch leaves all fields untouched.
-		if err := sched.PatchOptions(ctx, tk.ID, option.TaskOptionsPatch{}); err != nil {
-			t.Fatalf("PatchOptions(Unset): %v", err)
-		}
-		effUnset, err := sched.GetEffectiveOptions(ctx, tk.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if effUnset.MaxTries != 7 || !effUnset.SeedTime.IsUnlimited() {
-			t.Fatalf("after Unset eff mutated: %+v", effUnset)
-		}
-
-		// 3. Clear restores inheritance from category while leaving Unset MaxTries=7 intact.
-		if err := sched.PatchOptions(ctx, tk.ID, option.TaskOptionsPatch{
-			Dir:           algebraic.ClearPatch[string](),
-			TempDir:       algebraic.ClearPatch[string](),
-			Out:           algebraic.ClearPatch[string](),
-			SelectFile:    algebraic.ClearPatch[option.FileSelection](),
-			SeedTime:      algebraic.ClearPatch[option.SeedTime](),
-			ProxyOverride: algebraic.ClearPatch[option.ProxyOverride](),
-		}); err != nil {
-			t.Fatalf("PatchOptions(Clear): %v", err)
-		}
-		effCleared, err := sched.GetEffectiveOptions(ctx, tk.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if d, _ := effCleared.Dir.Get(); d != "/cat/dl" {
-			t.Fatalf("after Clear Dir = %q, want /cat/dl", d)
-		}
-		if td, _ := effCleared.TempDir.Get(); td != "/cat/tmp" {
-			t.Fatalf("after Clear TempDir = %q, want /cat/tmp", td)
-		}
-		if effCleared.Out.IsSome() || effCleared.SelectFile.IsSome() {
-			t.Fatalf("after Clear Out/SelectFile must be None: out=%v sel=%v", effCleared.Out, effCleared.SelectFile)
-		}
-		if po, ok := effCleared.ProxyOverride.Get(); !effCleared.SeedTime.Equal(catSeedTime) || !ok || !po.Equal(catProxy) || effCleared.MaxTries != 7 {
-			t.Fatalf("after Clear inheritance mismatch: seedTime=%v proxy=%v maxTries=%d",
-				effCleared.SeedTime, effCleared.ProxyOverride, effCleared.MaxTries)
-		}
-
-		// 4. Active state rejects path Set and Clear patches with ErrIllegalState.
-		if err := sched.Resume(ctx, tk.ID); err != nil {
-			t.Fatalf("Resume: %v", err)
-		}
-		waitTaskState(t, sched, clk, tk.ID, task.StateActive)
-		activeRejectPatches := []option.TaskOptionsPatch{
-			{Dir: algebraic.SetPatch("/other/dl")},
-			{Dir: algebraic.ClearPatch[string]()},
-			{TempDir: algebraic.SetPatch("/other/tmp")},
-			{TempDir: algebraic.ClearPatch[string]()},
-			{Out: algebraic.SetPatch("x.bin")},
-			{Out: algebraic.ClearPatch[string]()},
-		}
-		for i, p := range activeRejectPatches {
-			if err := sched.PatchOptions(ctx, tk.ID, p); !errors.Is(err, scheduler.ErrIllegalState) {
-				t.Fatalf("active path patch[%d] err = %v, want ErrIllegalState", i, err)
-			}
-		}
+		assertPatchOptionsSetAndUnset(t, ctx, sched, tk.ID)
+		assertPatchOptionsClearRestoresCategory(t, ctx, sched, tk.ID, catSeedTime, catProxy)
+		assertPatchOptionsActivePathGuards(t, ctx, sched, clk, tk.ID)
 	})
+}
+
+func assertPatchOptionsSetAndUnset(t *testing.T, ctx context.Context, sched *scheduler.Scheduler, id task.TaskID) {
+	t.Helper()
+	sel0, err := option.ParseFileSelection("0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sched.PatchOptions(ctx, id, option.TaskOptionsPatch{
+		Dir:           algebraic.SetPatch("/task/dl"),
+		TempDir:       algebraic.SetPatch("/task/tmp"),
+		Out:           algebraic.SetPatch("custom.bin"),
+		SelectFile:    algebraic.SetPatch(sel0),
+		SeedTime:      algebraic.SetPatch(option.SeedTimeUnlimited()),
+		ProxyOverride: algebraic.SetPatch(option.DirectProxyOverride()),
+		MaxTries:      algebraic.SetPatch(7),
+	}); err != nil {
+		t.Fatalf("PatchOptions(Set): %v", err)
+	}
+	effSet, err := sched.GetEffectiveOptions(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := effSet.Dir.Get(); d != "/task/dl" {
+		t.Fatalf("after Set Dir = %q, want /task/dl", d)
+	}
+	if td, _ := effSet.TempDir.Get(); td != "/task/tmp" {
+		t.Fatalf("after Set TempDir = %q, want /task/tmp", td)
+	}
+	if out, _ := effSet.Out.Get(); out != "custom.bin" {
+		t.Fatalf("after Set Out = %q, want custom.bin", out)
+	}
+	if po, ok := effSet.ProxyOverride.Get(); !effSet.SeedTime.IsUnlimited() || !ok || !po.IsDirect() || effSet.MaxTries != 7 {
+		t.Fatalf("after Set eff = %+v", effSet)
+	}
+
+	if err := sched.PatchOptions(ctx, id, option.TaskOptionsPatch{}); err != nil {
+		t.Fatalf("PatchOptions(Unset): %v", err)
+	}
+	effUnset, err := sched.GetEffectiveOptions(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if effUnset.MaxTries != 7 || !effUnset.SeedTime.IsUnlimited() {
+		t.Fatalf("after Unset eff mutated: %+v", effUnset)
+	}
+}
+
+func assertPatchOptionsClearRestoresCategory(
+	t *testing.T,
+	ctx context.Context,
+	sched *scheduler.Scheduler,
+	id task.TaskID,
+	catSeedTime option.SeedTime,
+	catProxy option.ProxyOverride,
+) {
+	t.Helper()
+	if err := sched.PatchOptions(ctx, id, option.TaskOptionsPatch{
+		Dir:           algebraic.ClearPatch[string](),
+		TempDir:       algebraic.ClearPatch[string](),
+		Out:           algebraic.ClearPatch[string](),
+		SelectFile:    algebraic.ClearPatch[option.FileSelection](),
+		SeedTime:      algebraic.ClearPatch[option.SeedTime](),
+		ProxyOverride: algebraic.ClearPatch[option.ProxyOverride](),
+	}); err != nil {
+		t.Fatalf("PatchOptions(Clear): %v", err)
+	}
+	effCleared, err := sched.GetEffectiveOptions(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := effCleared.Dir.Get(); d != "/cat/dl" {
+		t.Fatalf("after Clear Dir = %q, want /cat/dl", d)
+	}
+	if td, _ := effCleared.TempDir.Get(); td != "/cat/tmp" {
+		t.Fatalf("after Clear TempDir = %q, want /cat/tmp", td)
+	}
+	if effCleared.Out.IsSome() || effCleared.SelectFile.IsSome() {
+		t.Fatalf("after Clear Out/SelectFile must be None: out=%v sel=%v", effCleared.Out, effCleared.SelectFile)
+	}
+	if po, ok := effCleared.ProxyOverride.Get(); !effCleared.SeedTime.Equal(catSeedTime) || !ok || !po.Equal(catProxy) || effCleared.MaxTries != 7 {
+		t.Fatalf("after Clear inheritance mismatch: seedTime=%v proxy=%v maxTries=%d",
+			effCleared.SeedTime, effCleared.ProxyOverride, effCleared.MaxTries)
+	}
+}
+
+func assertPatchOptionsActivePathGuards(t *testing.T, ctx context.Context, sched *scheduler.Scheduler, clk *sim.SynctestClock, id task.TaskID) {
+	t.Helper()
+	if err := sched.Resume(ctx, id); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	waitTaskState(t, sched, clk, id, task.StateActive)
+	activeRejectPatches := []option.TaskOptionsPatch{
+		{Dir: algebraic.SetPatch("/other/dl")},
+		{Dir: algebraic.ClearPatch[string]()},
+		{TempDir: algebraic.SetPatch("/other/tmp")},
+		{TempDir: algebraic.ClearPatch[string]()},
+		{Out: algebraic.SetPatch("x.bin")},
+		{Out: algebraic.ClearPatch[string]()},
+	}
+	for i, p := range activeRejectPatches {
+		if err := sched.PatchOptions(ctx, id, p); !errors.Is(err, scheduler.ErrIllegalState) {
+			t.Fatalf("active path patch[%d] err = %v, want ErrIllegalState", i, err)
+		}
+	}
 }
 
 func TestScheduler_SeedTimeSemanticsUnlimitedZeroAndDuration(t *testing.T) {
@@ -294,28 +310,33 @@ func TestScheduler_FindByInfoHashMergesActiveMetricsAndTerminalRecords(t *testin
 		if err != nil {
 			t.Fatalf("FindByInfoHash: %v", err)
 		}
-		if len(matches) != 2 {
-			t.Fatalf("len(FindByInfoHash) = %d, want 2 (%+v)", len(matches), matches)
-		}
-		var sawActive, sawTerminal bool
-		for _, m := range matches {
-			switch m.ID {
-			case activeTask.ID:
-				sawActive = true
-				if m.Metrics.DownloadSpeed != 12345 || m.Metrics.Connections != 4 {
-					t.Fatalf("active match missing live metrics: %+v", m.Metrics)
-				}
-			case termTask.ID:
-				sawTerminal = true
-				if !m.Metrics.IsZero() {
-					t.Fatalf("terminal match has non-zero metrics: %+v", m.Metrics)
-				}
-			default:
-				t.Fatalf("unexpected match ID %s", m.ID)
-			}
-		}
-		if !sawActive || !sawTerminal {
-			t.Fatalf("expected both active and terminal matches: sawActive=%v sawTerminal=%v", sawActive, sawTerminal)
-		}
+		assertFindByInfoHashActiveAndTerminal(t, matches, activeTask.ID, termTask.ID)
 	})
+}
+
+func assertFindByInfoHashActiveAndTerminal(t *testing.T, matches []*task.Task, activeID, termID task.TaskID) {
+	t.Helper()
+	if len(matches) != 2 {
+		t.Fatalf("len(FindByInfoHash) = %d, want 2 (%+v)", len(matches), matches)
+	}
+	var sawActive, sawTerminal bool
+	for _, m := range matches {
+		switch m.ID {
+		case activeID:
+			sawActive = true
+			if m.Metrics.DownloadSpeed != 12345 || m.Metrics.Connections != 4 {
+				t.Fatalf("active match missing live metrics: %+v", m.Metrics)
+			}
+		case termID:
+			sawTerminal = true
+			if !m.Metrics.IsZero() {
+				t.Fatalf("terminal match has non-zero metrics: %+v", m.Metrics)
+			}
+		default:
+			t.Fatalf("unexpected match ID %s", m.ID)
+		}
+	}
+	if !sawActive || !sawTerminal {
+		t.Fatalf("expected both active and terminal matches: sawActive=%v sawTerminal=%v", sawActive, sawTerminal)
+	}
 }

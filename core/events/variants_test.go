@@ -143,11 +143,11 @@ func TestEnumStringsAndPolicies(t *testing.T) {
 		name string
 		bp   BackpressurePolicy
 	}{
-		EventKindTaskAdded:            {"task_added", BackpressureBlockWithContext},
-		EventKindTaskStateChanged:     {"task_state_changed", BackpressureBlockWithContext},
-		EventKindTaskProgressUpdated:  {"task_progress_updated", BackpressureCoalesceLatest},
-		EventKindTaskCompleted:        {"task_completed", BackpressureBlockWithContext},
-		EventKindTaskErrored:          {"task_errored", BackpressureBlockWithContext},
+		EventKindTaskAdded:           {"task_added", BackpressureBlockWithContext},
+		EventKindTaskStateChanged:    {"task_state_changed", BackpressureBlockWithContext},
+		EventKindTaskProgressUpdated: {"task_progress_updated", BackpressureCoalesceLatest},
+		EventKindTaskCompleted:       {"task_completed", BackpressureBlockWithContext},
+		EventKindTaskErrored:         {"task_errored", BackpressureBlockWithContext},
 		EventKindTaskRemoved:         {"task_removed", BackpressureBlockWithContext},
 		EventKindGlobalConfigChanged: {"global_config_changed", BackpressureBlockWithContext},
 		EventKindGlobalStatUpdated:   {"global_stat_updated", BackpressureCoalesceLatest},

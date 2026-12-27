@@ -2368,83 +2368,95 @@ func TestRangeSteal_MetricsSeparationProxyOverrideAndZeroBasedFiles(t *testing.T
 	}
 	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				before := goleak.IgnoreCurrent()
-				env := newTestEnv(t, pathalg.LocalPathFlavorPOSIX, sim.SimDiskSinkOptions{})
-				const uri = "https://cdn.test/contract-proxy.bin"
-				payload := tck.DeterministicPayload(uint64(9900+i), 32<<10)
-				env.fetcher.RegisterResource(sim.SimResource{
-					URIs:         []string{uri},
-					TotalLength:  int64(len(payload)),
-					Body:         payload,
-					AcceptRanges: true,
-				})
-
-				var (
-					mu         sync.Mutex
-					probeProxy algebraic.Option[option.ProxyOverride]
-					fetchProxy algebraic.Option[option.ProxyOverride]
-				)
-				fetcher := &hookRangeFetcher{
-					inner: env.fetcher,
-					onProbe: func(ctx context.Context, uris []string, opts ports.FetchOptions) (ports.ResourceMeta, error, bool) {
-						mu.Lock()
-						probeProxy = opts.ProxyOverride
-						mu.Unlock()
-						meta, err := env.fetcher.Probe(ctx, uris, opts)
-						return meta, err, true
-					},
-					onFetchRange: func(ctx context.Context, u string, start, end int64, opts ports.FetchOptions) (io.ReadCloser, error, bool) {
-						mu.Lock()
-						fetchProxy = opts.ProxyOverride
-						mu.Unlock()
-						rc, err := env.fetcher.FetchRange(ctx, u, start, end, opts)
-						return rc, err, true
-					},
-				}
-
-				eng := env.newEngine(t, func(cfg *rangesteal.Config) { cfg.Fetcher = fetcher })
-				opts := defaultEffectiveOptions(t)
-				opts.Split = 1
-				opts.MaxConnectionPerServer = 1
-				opts.ProxyOverride = algebraic.Some(tc.proxy)
-
-				cb := newTestCallbacks()
-				sess, err := eng.Start(context.Background(), makeHTTPTask(t, int64(9900+i), env.dir, []string{uri}), opts, cb)
-				if err != nil {
-					t.Fatalf("Start: %v", err)
-				}
-				cb.waitDone(t)
-				synctest.Wait()
-
-				mu.Lock()
-				gotProbeProxy, gotFetchProxy := probeProxy, fetchProxy
-				mu.Unlock()
-				if p, ok := gotProbeProxy.Get(); !ok || !p.Equal(tc.proxy) {
-					t.Fatalf("Probe ProxyOverride = (%v, %v), want %v", p, ok, tc.proxy)
-				}
-				if p, ok := gotFetchProxy.Get(); !ok || !p.Equal(tc.proxy) {
-					t.Fatalf("FetchRange ProxyOverride = (%v, %v), want %v", p, ok, tc.proxy)
-				}
-
-				cb.mu.Lock()
-				meta := cb.lastMeta.Clone()
-				lastProg := cb.lastProgress.Clone()
-				lastMetrics := cb.lastMetrics.Clone()
-				cb.mu.Unlock()
-				if len(meta.Files) != 1 || meta.Files[0].Index != 0 {
-					t.Fatalf("ResolvedMetadata.Files = %+v, want single file with 0-based Index 0", meta.Files)
-				}
-				if lastProg.CompletedLength != int64(len(payload)) || !lastMetrics.IsZero() {
-					t.Fatalf("terminal OnProgress = (prog=%+v, metrics=%+v), want complete progress & zero metrics", lastProg, lastMetrics)
-				}
-				snap, metrics := sess.Snapshot()
-				if snap.CompletedLength != int64(len(payload)) || !metrics.IsZero() {
-					t.Fatalf("terminal Snapshot = (prog=%+v, metrics=%+v), want complete progress & zero metrics", snap, metrics)
-				}
-				assertNoLeakedHandles(t, env, tc.name)
-				goleak.VerifyNone(t, before)
-			})
+			runProxyOverrideMetricsCase(t, i, tc.name, tc.proxy)
 		})
+	}
+}
+
+func runProxyOverrideMetricsCase(t *testing.T, idx int, name string, proxy option.ProxyOverride) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		before := goleak.IgnoreCurrent()
+		env := newTestEnv(t, pathalg.LocalPathFlavorPOSIX, sim.SimDiskSinkOptions{})
+		const uri = "https://cdn.test/contract-proxy.bin"
+		payload := tck.DeterministicPayload(uint64(9900+idx), 32<<10)
+		env.fetcher.RegisterResource(sim.SimResource{
+			URIs:         []string{uri},
+			TotalLength:  int64(len(payload)),
+			Body:         payload,
+			AcceptRanges: true,
+		})
+
+		var (
+			mu         sync.Mutex
+			probeProxy algebraic.Option[option.ProxyOverride]
+			fetchProxy algebraic.Option[option.ProxyOverride]
+		)
+		fetcher := &hookRangeFetcher{
+			inner: env.fetcher,
+			onProbe: func(ctx context.Context, uris []string, opts ports.FetchOptions) (ports.ResourceMeta, error, bool) {
+				mu.Lock()
+				probeProxy = opts.ProxyOverride
+				mu.Unlock()
+				meta, err := env.fetcher.Probe(ctx, uris, opts)
+				return meta, err, true
+			},
+			onFetchRange: func(ctx context.Context, u string, start, end int64, opts ports.FetchOptions) (io.ReadCloser, error, bool) {
+				mu.Lock()
+				fetchProxy = opts.ProxyOverride
+				mu.Unlock()
+				rc, err := env.fetcher.FetchRange(ctx, u, start, end, opts)
+				return rc, err, true
+			},
+		}
+
+		eng := env.newEngine(t, func(cfg *rangesteal.Config) { cfg.Fetcher = fetcher })
+		opts := defaultEffectiveOptions(t)
+		opts.Split = 1
+		opts.MaxConnectionPerServer = 1
+		opts.ProxyOverride = algebraic.Some(proxy)
+
+		cb := newTestCallbacks()
+		sess, err := eng.Start(context.Background(), makeHTTPTask(t, int64(9900+idx), env.dir, []string{uri}), opts, cb)
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		cb.waitDone(t)
+		synctest.Wait()
+
+		mu.Lock()
+		gotProbeProxy, gotFetchProxy := probeProxy, fetchProxy
+		mu.Unlock()
+		assertProxyOverrideEqual(t, "Probe", gotProbeProxy, proxy)
+		assertProxyOverrideEqual(t, "FetchRange", gotFetchProxy, proxy)
+		assertZeroBasedTerminalMetrics(t, cb, sess, int64(len(payload)))
+		assertNoLeakedHandles(t, env, name)
+		goleak.VerifyNone(t, before)
+	})
+}
+
+func assertProxyOverrideEqual(t *testing.T, label string, got algebraic.Option[option.ProxyOverride], want option.ProxyOverride) {
+	t.Helper()
+	if p, ok := got.Get(); !ok || !p.Equal(want) {
+		t.Fatalf("%s ProxyOverride = (%v, %v), want %v", label, p, ok, want)
+	}
+}
+
+func assertZeroBasedTerminalMetrics(t *testing.T, cb *testCallbacks, sess ports.ProtocolSession, wantLen int64) {
+	t.Helper()
+	cb.mu.Lock()
+	meta := cb.lastMeta.Clone()
+	lastProg := cb.lastProgress.Clone()
+	lastMetrics := cb.lastMetrics.Clone()
+	cb.mu.Unlock()
+	if len(meta.Files) != 1 || meta.Files[0].Index != 0 {
+		t.Fatalf("ResolvedMetadata.Files = %+v, want single file with 0-based Index 0", meta.Files)
+	}
+	if lastProg.CompletedLength != wantLen || !lastMetrics.IsZero() {
+		t.Fatalf("terminal OnProgress = (prog=%+v, metrics=%+v), want complete progress & zero metrics", lastProg, lastMetrics)
+	}
+	snap, metrics := sess.Snapshot()
+	if snap.CompletedLength != wantLen || !metrics.IsZero() {
+		t.Fatalf("terminal Snapshot = (prog=%+v, metrics=%+v), want complete progress & zero metrics", snap, metrics)
 	}
 }

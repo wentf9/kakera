@@ -866,37 +866,47 @@ func TestScheduler_PatchOptionsPreservesDirsWithPartialProgress(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		for _, id := range []task.TaskID{tPartial.ID, tCompleted.ID} {
-			if err := sched.PatchOptions(ctx, id, option.TaskOptionsPatch{
-				MaxDownloadLimit: algebraic.SetPatch(mustRate(t, 4<<20)),
-			}); err != nil {
-				t.Fatalf("PatchOptions(limit on %s): %v", id, err)
-			}
-			got, _ := sched.GetTask(ctx, id)
-			if got.TargetDir.Raw() != "/downloads/movies" || got.TempDir.OrElse(algebraic.Zero[pathalg.LocalDir]()).Raw() != "/tmp/orig" {
-				t.Fatalf("non-path PatchOptions relocated dirs on %s: target=%q temp=%v", id, got.TargetDir.Raw(), got.TempDir)
-			}
-		}
-
-		if err := sched.PatchOptions(ctx, tPartial.ID, option.TaskOptionsPatch{
-			Dir: algebraic.SetPatch("/explicit/dir"),
-		}); err != nil {
-			t.Fatalf("PatchOptions(explicit Dir): %v", err)
-		}
-		got, _ := sched.GetTask(ctx, tPartial.ID)
-		if got.TargetDir.Raw() != "/explicit/dir" || got.TempDir.OrElse(algebraic.Zero[pathalg.LocalDir]()).Raw() != "/tmp/orig" {
-			t.Fatalf("explicit Dir PatchOptions: target=%q temp=%v", got.TargetDir.Raw(), got.TempDir)
-		}
-		if err := sched.PatchOptions(ctx, tPartial.ID, option.TaskOptionsPatch{
-			Dir: algebraic.ClearPatch[string](),
-		}); err != nil {
-			t.Fatalf("PatchOptions(clear Dir): %v", err)
-		}
-		gotCleared, _ := sched.GetTask(ctx, tPartial.ID)
-		if gotCleared.TargetDir.Raw() != "/downloads/movies/v2" || gotCleared.Options.Dir.IsSome() {
-			t.Fatalf("clear Dir PatchOptions: target=%q opt=%v", gotCleared.TargetDir.Raw(), gotCleared.Options.Dir)
-		}
+		assertPatchOptionsDirPreservationAndOverride(t, ctx, sched, tPartial.ID, tCompleted.ID)
 	})
+}
+
+func assertPatchOptionsDirPreservationAndOverride(
+	t *testing.T,
+	ctx context.Context,
+	sched *scheduler.Scheduler,
+	partialID, completedID task.TaskID,
+) {
+	t.Helper()
+	for _, id := range []task.TaskID{partialID, completedID} {
+		if err := sched.PatchOptions(ctx, id, option.TaskOptionsPatch{
+			MaxDownloadLimit: algebraic.SetPatch(mustRate(t, 4<<20)),
+		}); err != nil {
+			t.Fatalf("PatchOptions(limit on %s): %v", id, err)
+		}
+		got, _ := sched.GetTask(ctx, id)
+		if got.TargetDir.Raw() != "/downloads/movies" || got.TempDir.OrElse(algebraic.Zero[pathalg.LocalDir]()).Raw() != "/tmp/orig" {
+			t.Fatalf("non-path PatchOptions relocated dirs on %s: target=%q temp=%v", id, got.TargetDir.Raw(), got.TempDir)
+		}
+	}
+
+	if err := sched.PatchOptions(ctx, partialID, option.TaskOptionsPatch{
+		Dir: algebraic.SetPatch("/explicit/dir"),
+	}); err != nil {
+		t.Fatalf("PatchOptions(explicit Dir): %v", err)
+	}
+	got, _ := sched.GetTask(ctx, partialID)
+	if got.TargetDir.Raw() != "/explicit/dir" || got.TempDir.OrElse(algebraic.Zero[pathalg.LocalDir]()).Raw() != "/tmp/orig" {
+		t.Fatalf("explicit Dir PatchOptions: target=%q temp=%v", got.TargetDir.Raw(), got.TempDir)
+	}
+	if err := sched.PatchOptions(ctx, partialID, option.TaskOptionsPatch{
+		Dir: algebraic.ClearPatch[string](),
+	}); err != nil {
+		t.Fatalf("PatchOptions(clear Dir): %v", err)
+	}
+	gotCleared, _ := sched.GetTask(ctx, partialID)
+	if gotCleared.TargetDir.Raw() != "/downloads/movies/v2" || gotCleared.Options.Dir.IsSome() {
+		t.Fatalf("clear Dir PatchOptions: target=%q opt=%v", gotCleared.TargetDir.Raw(), gotCleared.Options.Dir)
+	}
 }
 
 func TestScheduler_SearchTasksTaxonomyAndQuery(t *testing.T) {
