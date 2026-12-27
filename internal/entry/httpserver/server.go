@@ -45,6 +45,7 @@ type Config struct {
 }
 
 // Server hosts the unified HTTP/TLS listener and route dispatcher.
+// Lock order: reloadMu -> mu. Shutdown and Close never acquire reloadMu.
 //
 //kakera:opaque
 //kakera:failclosed
@@ -56,6 +57,8 @@ type Server struct {
 	logger            *slog.Logger
 	router            *gatewayRouter
 
+	reloadMu sync.Mutex
+
 	mu                  sync.Mutex
 	tlsConfig           *tls.Config
 	starting            bool
@@ -65,6 +68,8 @@ type Server struct {
 	boundAddr           string
 	httpServer          *http.Server
 	dynListener         *dynamicTLSListener
+	drainingServers     map[*http.Server]struct{}
+	closingServers      []*http.Server
 	srvNursery          *conc.Nursery
 
 	shutdownStarted atomic.Bool
@@ -120,6 +125,7 @@ func NewServer(cfg Config) (*Server, error) {
 		logger:            logger,
 		router:            router,
 		tlsConfig:         tlsCfg,
+		drainingServers:   make(map[*http.Server]struct{}),
 		shutdownDone:      make(chan struct{}),
 	}, nil
 }
@@ -351,16 +357,26 @@ func (s *Server) Close() error {
 	s.mu.Lock()
 	s.closed = true
 	s.forceCloseRequested = true
-	httpSrv, dynLn := s.httpServer, s.dynListener
+	servers := s.collectAllServersLocked()
+	dynLn := s.dynListener
 	s.mu.Unlock()
-	if dynLn != nil {
-		_ = dynLn.Close()
-	}
-	if httpSrv != nil {
-		_ = httpSrv.Close()
-	}
+	_ = closeHTTPServers(servers, dynLn)
 	<-s.shutdownDone
 	return nil
+}
+
+func (s *Server) collectAllServersLocked() []*http.Server {
+	servers := make([]*http.Server, 0, 1+len(s.drainingServers)+len(s.closingServers))
+	servers = append(servers, s.closingServers...)
+	if s.httpServer != nil {
+		servers = append(servers, s.httpServer)
+	}
+	for srv := range s.drainingServers {
+		if srv != nil {
+			servers = append(servers, srv)
+		}
+	}
+	return servers
 }
 
 func (s *Server) performShutdown(ctx context.Context, immediate bool) error {
@@ -369,26 +385,17 @@ func (s *Server) performShutdown(ctx context.Context, immediate bool) error {
 	if immediate {
 		s.forceCloseRequested = true
 	}
-	httpSrv, dynLn, srvNursery, force := s.httpServer, s.dynListener, s.srvNursery, s.forceCloseRequested
+	servers := s.collectAllServersLocked()
+	clear(s.drainingServers)
+	s.closingServers = servers
+	dynLn, srvNursery, force := s.dynListener, s.srvNursery, s.forceCloseRequested
 	s.mu.Unlock()
 
 	var errs []error
 	if force {
-		if dynLn != nil {
-			if err := dynLn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
-				errs = append(errs, err)
-			}
-		}
-		if httpSrv != nil {
-			if err := httpSrv.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
-				errs = append(errs, err)
-			}
-		}
-	} else if httpSrv != nil {
-		if err := httpSrv.Shutdown(ctx); err != nil {
-			errs = append(errs, err)
-			_ = httpSrv.Close()
-		}
+		errs = append(errs, closeHTTPServers(servers, dynLn)...)
+	} else {
+		errs = append(errs, shutdownHTTPServers(ctx, servers)...)
 	}
 	if srvNursery != nil {
 		if err := srvNursery.Close(); err != nil {
@@ -396,5 +403,8 @@ func (s *Server) performShutdown(ctx context.Context, immediate bool) error {
 		}
 	}
 	s.router.clearCompatMounts()
+	s.mu.Lock()
+	s.closingServers = nil
+	s.mu.Unlock()
 	return errors.Join(errs...)
 }
