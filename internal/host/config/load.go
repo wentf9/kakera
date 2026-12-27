@@ -5,39 +5,27 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
 	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
 
-	"github.com/wentf9/kakera/core/domain/algebraic"
-	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/domain/pathalg"
 	"github.com/wentf9/kakera/core/domain/redact"
-	"github.com/wentf9/kakera/core/domain/secret"
 	"github.com/wentf9/kakera/core/ports"
 	"github.com/wentf9/kakera/internal/host/sys"
 )
 
 func LoadFromEnv(env ports.EnvPort) (*Config, error) {
-	return BuildConfig(YAMLConfig{}, env)
+	return resolveFromSparse(SparseLayer{}, env)
 }
 
 func LoadFromReader(r io.Reader, env ports.EnvPort) (*Config, error) {
-	if r == nil {
-		return nil, fmt.Errorf("%w: nil YAML reader", ErrInvalidConfig)
-	}
-	rawBytes, err := readBoundedYAML(r)
+	yamlLayer, err := LoadSparseFromReader(r)
 	if err != nil {
 		return nil, err
 	}
-
-	rawCfg, err := decodeStrictYAML(rawBytes)
-	if err != nil {
-		return nil, err
-	}
-	return BuildConfig(rawCfg, env)
+	return resolveFromSparse(yamlLayer, env)
 }
 
 func LoadFromScopedFS(
@@ -46,54 +34,26 @@ func LoadFromScopedFS(
 	dest pathalg.LocalRootedDest,
 	env ports.EnvPort,
 ) (*Config, error) {
-	if fs == nil {
-		return nil, fmt.Errorf("%w: nil ScopedRootFS", ErrInvalidConfig)
-	}
-	if !dir.IsValid() || !dest.IsValid() {
-		return nil, fmt.Errorf("%w: invalid config directory or file path", ErrInvalidConfig)
-	}
-	var rawBytes []byte
-	err := fs.WithRoot(dir, func(root ports.RootHandle) error {
-		rc, openErr := root.OpenRead(dest)
-		if openErr != nil {
-			return openErr
-		}
-		data, readErr := readBoundedYAML(rc)
-		closeErr := rc.Close()
-		if readErr != nil {
-			return readErr
-		}
-		if closeErr != nil {
-			return closeErr
-		}
-		rawBytes = data
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("config: read %q: %w", dest.SlashPath(), err)
-	}
-
-	rawCfg, err := decodeStrictYAML(rawBytes)
+	yamlLayer, err := LoadSparseFromScopedFS(fs, dir, dest)
 	if err != nil {
 		return nil, err
 	}
-	return BuildConfig(rawCfg, env)
+	return resolveFromSparse(yamlLayer, env)
 }
 
-func BuildConfig(raw YAMLConfig, env ports.EnvPort) (*Config, error) {
-	cfg := DefaultConfig()
-	if err := applyYAMLConfig(cfg, &raw); err != nil {
+func resolveFromSparse(yamlLayer SparseLayer, env ports.EnvPort) (*Config, error) {
+	envLayer, err := ParseEnvToSparse(env)
+	if err != nil {
 		return nil, err
 	}
-	if env != nil {
-		if err := ApplyEnv(cfg, env); err != nil {
-			return nil, err
-		}
-	}
-	if err := validateRuntimeConfig(cfg); err != nil {
+	resolved, err := ResolveLayers(LayerStack{
+		YAML: yamlLayer,
+		Env:  envLayer,
+	})
+	if err != nil {
 		return nil, err
 	}
-	return cfg, nil
+	return resolved.Config, nil
 }
 
 func readBoundedYAML(r io.Reader) ([]byte, error) {
@@ -131,268 +91,6 @@ func decodeStrictYAML(rawBytes []byte) (YAMLConfig, error) {
 	return rawCfg, nil
 }
 
-func applyYAMLConfig(cfg *Config, raw *YAMLConfig) error {
-	if err := applyYAMLServer(&cfg.Server, &raw.Server); err != nil {
-		return err
-	}
-	if err := applyYAMLStorage(&cfg.Storage, &raw.Storage); err != nil {
-		return err
-	}
-	if err := applyYAMLLog(&cfg.Log, &raw.Log); err != nil {
-		return err
-	}
-	hasYAMLProxy := strings.TrimSpace(raw.Proxy.AllProxy) != "" || len(raw.Proxy.Rules) > 0
-	if err := applyYAMLProxy(&cfg.Proxy, &raw.Proxy); err != nil {
-		return err
-	}
-	if err := applyYAMLSchedule(&cfg.Schedule, &raw.Schedule); err != nil {
-		return err
-	}
-	if err := applyYAMLNetwork(&cfg.Network, &raw.Network); err != nil {
-		return err
-	}
-	if err := applyYAMLBitTorrent(&cfg.BT, &raw.BT); err != nil {
-		return err
-	}
-	if err := applyYAMLHooks(&cfg.Hooks, &raw.Hooks); err != nil {
-		return err
-	}
-	if err := applyYAMLWebUI(&cfg.WebUI, &raw.WebUI); err != nil {
-		return err
-	}
-	applyYAMLAPI(&cfg.API, &raw.API)
-	if err := applyYAMLCompat(&cfg.Compat, &raw.Compat); err != nil {
-		return err
-	}
-	if err := applyYAMLAutomation(&cfg.Automation, &raw.Automation); err != nil {
-		return err
-	}
-	if err := applyYAMLStreaming(&cfg.Streaming, &raw.Streaming); err != nil {
-		return err
-	}
-	if err := applyYAMLExtProto(&cfg.ExtProto, &raw.ExtProto); err != nil {
-		return err
-	}
-	layer, err := YAMLToOptionLayer(raw.Download)
-	if err != nil {
-		return err
-	}
-	if err := layer.ValidateGlobalScope(); err != nil {
-		return fmt.Errorf("%w: download global scope: %w", ErrInvalidConfig, err)
-	}
-	if err := reconcileYAMLDownloadProxy(cfg, &layer, hasYAMLProxy); err != nil {
-		return err
-	}
-	cfg.YAMLLayer = layer
-	if cfg.Storage.Dir == "" {
-		if d, ok := layer.Dir.Get(); ok {
-			cfg.Storage.Dir = d
-		}
-	}
-	if cfg.Storage.TempDir == "" {
-		if td, ok := layer.TempDir.Get(); ok {
-			cfg.Storage.TempDir = td
-		}
-	}
-	return nil
-}
-
-func applyYAMLServer(dst *ServerConfig, src *YAMLServerConfig) error {
-	if src.ListenAddr != "" {
-		if strings.ContainsAny(src.ListenAddr, "\x00\r\n") {
-			return fmt.Errorf("%w: server.listen_addr must not contain control characters", ErrInvalidConfig)
-		}
-		dst.ListenAddr = strings.TrimSpace(src.ListenAddr)
-	}
-	if src.ListenPort != nil {
-		dst.ListenPort = *src.ListenPort
-	}
-	if src.RPCSecret != "" {
-		if strings.ContainsAny(src.RPCSecret, "\x00\r\n") {
-			return fmt.Errorf("%w: server.rpc_secret must not contain control characters", ErrInvalidConfig)
-		}
-		dst.RPCSecret = secret.New(src.RPCSecret)
-	}
-	if err := applyCORSConfig(dst, src.CORSAllowOrigin, src.AllowOriginAll); err != nil {
-		return err
-	}
-	if src.TLSCert != "" {
-		dst.TLSCert = src.TLSCert
-	}
-	if src.TLSKey != "" {
-		dst.TLSKey = src.TLSKey
-	}
-	return nil
-}
-
-func applyCORSConfig(dst *ServerConfig, origin *string, allowAll *bool) error {
-	if origin != nil && strings.ContainsAny(*origin, "\x00\r\n") {
-		return fmt.Errorf("%w: server.cors_allow_origin must not contain control characters", ErrInvalidConfig)
-	}
-	switch {
-	case origin != nil && allowAll != nil:
-		val := strings.TrimSpace(*origin)
-		if *allowAll && val != "*" {
-			return fmt.Errorf("%w: server.allow_origin_all=true conflicts with server.cors_allow_origin=%q", ErrInvalidConfig, val)
-		}
-		if !*allowAll && val == "*" {
-			return fmt.Errorf("%w: server.allow_origin_all=false conflicts with server.cors_allow_origin=\"*\"", ErrInvalidConfig)
-		}
-		dst.CORSAllowOrigin = val
-		dst.AllowOriginAll = *allowAll
-	case origin != nil:
-		val := strings.TrimSpace(*origin)
-		dst.CORSAllowOrigin = val
-		dst.AllowOriginAll = val == "*"
-	case allowAll != nil:
-		dst.AllowOriginAll = *allowAll
-		if *allowAll {
-			dst.CORSAllowOrigin = "*"
-		} else {
-			dst.CORSAllowOrigin = ""
-		}
-	}
-	return nil
-}
-
-func applyYAMLStorage(dst *StorageConfig, src *YAMLStorageConfig) error {
-	if src.Dir != "" {
-		dst.Dir = src.Dir
-	}
-	if src.TempDir != "" {
-		dst.TempDir = src.TempDir
-	}
-	if src.StateDir != "" {
-		dst.StateDir = src.StateDir
-	}
-	if src.DBName != "" {
-		dst.DBName = src.DBName
-	}
-	if src.PartSuffix != "" {
-		dst.PartSuffix = src.PartSuffix
-	}
-	if src.DiskBufferBudget != "" {
-		sz, err := option.ParseByteSize(strings.TrimSpace(src.DiskBufferBudget))
-		if err != nil {
-			return fmt.Errorf("%w: storage.disk_buffer_budget: %w", ErrInvalidConfig, err)
-		}
-		dst.DiskBufferBudget = sz
-	}
-	if src.DiskBlockSize != "" {
-		sz, err := option.ParseByteSize(strings.TrimSpace(src.DiskBlockSize))
-		if err != nil {
-			return fmt.Errorf("%w: storage.disk_block_size: %w", ErrInvalidConfig, err)
-		}
-		dst.DiskBlockSize = sz
-	}
-	if src.DuplicatePolicy != "" {
-		dst.DuplicatePolicy = strings.ToLower(strings.TrimSpace(src.DuplicatePolicy))
-	}
-	if src.AutoResume != nil {
-		dst.AutoResume = *src.AutoResume
-	}
-	if src.HistoryMaxItems != nil {
-		dst.HistoryMaxItems = *src.HistoryMaxItems
-	}
-	if src.HistoryMaxAgeDays != nil {
-		dst.HistoryMaxAgeDays = *src.HistoryMaxAgeDays
-	}
-	if src.HistoryCleanupScope != "" {
-		dst.HistoryCleanupScope = strings.ToLower(strings.TrimSpace(src.HistoryCleanupScope))
-	}
-	if src.HistoryCleanupInterval != nil {
-		dst.HistoryCleanupInterval = *src.HistoryCleanupInterval
-	}
-	if src.DiskSpaceMinFree != "" {
-		sz, err := option.ParseByteSize(strings.TrimSpace(src.DiskSpaceMinFree))
-		if err != nil {
-			return fmt.Errorf("%w: storage.disk_space_min_free: %w", ErrInvalidConfig, err)
-		}
-		dst.DiskSpaceMinFree = sz
-	}
-	if src.DiskSpaceCheckInterval != nil {
-		dst.DiskSpaceCheckInterval = *src.DiskSpaceCheckInterval
-	}
-	return nil
-}
-
-func applyYAMLLog(dst *LogConfig, src *YAMLLogConfig) error {
-	if src.Level != "" {
-		dst.Level = strings.ToLower(strings.TrimSpace(src.Level))
-	}
-	if src.Format != "" {
-		dst.Format = strings.ToLower(strings.TrimSpace(src.Format))
-	}
-	if src.File != "" {
-		dst.File = src.File
-	}
-	if src.MaxSize != "" {
-		sz, err := option.ParseByteSize(strings.TrimSpace(src.MaxSize))
-		if err != nil {
-			return fmt.Errorf("%w: log.max_size: %w", ErrInvalidConfig, err)
-		}
-		dst.MaxSize = sz
-	}
-	if src.MaxBackups != nil {
-		dst.MaxBackups = *src.MaxBackups
-	}
-	return nil
-}
-
-func applyYAMLProxy(dst *ProxyConfig, src *YAMLProxyConfig) error {
-	if src.AllProxy != "" {
-		target, err := sys.ParseProxyTarget(src.AllProxy)
-		if err != nil {
-			return fmt.Errorf("%w: proxy.all_proxy: %w", ErrInvalidConfig, err)
-		}
-		dst.Target = target
-	}
-	if len(src.NoProxy) > 0 {
-		dst.NoProxy = slices.Clone(src.NoProxy)
-	}
-	if err := applyYAMLProxyRules(dst, src); err != nil {
-		return err
-	}
-	return nil
-}
-
-func reconcileYAMLDownloadProxy(cfg *Config, layer *option.OptionLayer, hasYAMLProxy bool) error {
-	proxyStr, ok := layer.AllProxy.Get()
-	if !ok {
-		return nil
-	}
-	if proxyStr != "" {
-		target, err := parseCredentialFreeDownloadProxy(proxyStr)
-		if err != nil {
-			return err
-		}
-		if hasYAMLProxy {
-			layer.AllProxy = algebraic.None[string]()
-			return nil
-		}
-		if len(cfg.Proxy.NoProxy) > 0 {
-			cfg.Proxy.Target = target
-			layer.AllProxy = algebraic.None[string]()
-		}
-		return nil
-	}
-	if hasYAMLProxy {
-		layer.AllProxy = algebraic.None[string]()
-	}
-	return nil
-}
-
-func parseCredentialFreeDownloadProxy(rawProxy string) (ports.ProxyTarget, error) {
-	target, err := sys.ParseProxyTarget(rawProxy)
-	if err != nil {
-		return ports.ProxyTarget{}, fmt.Errorf("%w: download.all_proxy: %w", ErrInvalidConfig, err)
-	}
-	if target.Username != "" || target.Password.IsValid() {
-		return ports.ProxyTarget{}, fmt.Errorf("%w: download.all_proxy must not contain credentials in global config; use proxy.all_proxy instead", ErrInvalidConfig)
-	}
-	return target, nil
-}
-
 func validateRuntimeConfig(cfg *Config) error {
 	if err := validateServerConfig(&cfg.Server); err != nil {
 		return err
@@ -424,6 +122,9 @@ func validateRuntimeConfig(cfg *Config) error {
 	if err := validateCompatConfig(&cfg.Compat); err != nil {
 		return err
 	}
+	if err := validateCompatNonLoopbackAuth(&cfg.Server, &cfg.Compat); err != nil {
+		return err
+	}
 	if err := validateAutomationConfig(&cfg.Automation); err != nil {
 		return err
 	}
@@ -433,21 +134,8 @@ func validateRuntimeConfig(cfg *Config) error {
 	if err := validateExtProtoConfig(&cfg.ExtProto); err != nil {
 		return err
 	}
-	if err := cfg.YAMLLayer.ValidateGlobalScope(); err != nil {
-		return fmt.Errorf("%w: yaml download layer: %w", ErrInvalidConfig, err)
-	}
-	if proxyStr, ok := cfg.YAMLLayer.AllProxy.Get(); ok && proxyStr != "" {
-		if _, err := parseCredentialFreeDownloadProxy(proxyStr); err != nil {
-			return err
-		}
-	}
-	if err := cfg.EnvCLILayer.ValidateGlobalScope(); err != nil {
-		return fmt.Errorf("%w: env download layer: %w", ErrInvalidConfig, err)
-	}
-	if proxyStr, ok := cfg.EnvCLILayer.AllProxy.Get(); ok && proxyStr != "" {
-		if _, err := parseCredentialFreeDownloadProxy(proxyStr); err != nil {
-			return err
-		}
+	if err := cfg.Download.Validate(); err != nil {
+		return fmt.Errorf("%w: download: %w", ErrInvalidConfig, err)
 	}
 	return nil
 }
