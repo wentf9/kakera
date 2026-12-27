@@ -27,6 +27,7 @@ func TestSecretGuard(t *testing.T) {
 		"github.com/wentf9/kakera/internal/entry/api",
 		"github.com/wentf9/kakera/internal/entry/aria2rpc",
 		"github.com/wentf9/kakera/internal/entry/cli",
+		"github.com/wentf9/kakera/internal/entry/httpserver",
 		"github.com/wentf9/kakera/internal/host/config",
 		"github.com/wentf9/kakera/internal/host/automation",
 		"github.com/wentf9/kakera/internal/host/automation_test",

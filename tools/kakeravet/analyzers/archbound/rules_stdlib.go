@@ -134,8 +134,8 @@ func checkEntryStdlibImport(subpath string, isTest bool, impPath string) (string
 	if impPath == "embed" && subpath != "internal/entry/webui" {
 		return fmt.Sprintf("only internal/entry/webui may import \"embed\" (forbidden in %s)", subpath), false
 	}
-	if !isTest && impPath == "crypto/tls" && subpath != "internal/entry/aria2rpc" && subpath != "internal/entry/api" {
-		return fmt.Sprintf("crypto/tls is only allowed in aria2rpc/api entry packages (forbidden in %s)", subpath), false
+	if !isTest && impPath == "crypto/tls" && subpath != "internal/entry/httpserver" && subpath != "internal/entry/aria2rpc" && subpath != "internal/entry/api" {
+		return fmt.Sprintf("crypto/tls is only allowed in httpserver/aria2rpc/api entry packages (forbidden in %s)", subpath), false
 	}
 	if !isTest && (isOSFamily(impPath) || impPath == "path/filepath") {
 		return fmt.Sprintf("internal/entry/* production code is forbidden from importing OS filesystem stdlib %q", impPath), false

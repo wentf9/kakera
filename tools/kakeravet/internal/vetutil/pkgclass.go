@@ -278,7 +278,8 @@ func classifyRootSubpath(subpath string) PackageClass {
 		"internal/host/automation",
 		"internal/host/sys":
 		return ClassHost
-	case "internal/entry/aria2rpc",
+	case "internal/entry/httpserver",
+		"internal/entry/aria2rpc",
 		"internal/entry/api",
 		"internal/entry/compat",
 		"internal/entry/qbittorrent",
@@ -338,6 +339,7 @@ func AllowSecretPlaintext(info PkgInfo) bool {
 	}
 	switch info.Subpath {
 	case "core/domain/secret",
+		"internal/entry/httpserver",
 		"internal/entry/aria2rpc",
 		"internal/host/config",
 		"internal/host/httpauth",

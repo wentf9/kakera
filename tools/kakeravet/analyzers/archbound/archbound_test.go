@@ -352,6 +352,20 @@ func TestArchBoundAnalysis(t *testing.T) {
 			"",
 		}, "\n"),
 
+		"github.com/wentf9/kakera/internal/entry/httpserver/server.go": strings.Join([]string{
+			"package httpserver",
+			"import (",
+			`	"crypto/tls"`,
+			`	"os" // want "archbound: internal/entry/\\* production code is forbidden from importing OS filesystem stdlib"`,
+			`	"github.com/coder/websocket" // want "archbound: package .* is forbidden from importing external dependency"`,
+			`	"github.com/wentf9/kakera/core/conc"`,
+			`	"github.com/wentf9/kakera/internal/host/config" // want "archbound: layer internal/entry is forbidden from importing internal/host"`,
+			`	"github.com/wentf9/kakera/internal/routeprefix"`,
+			")",
+			"func Start() { var _ *tls.Config; _ = os.ErrNotExist; websocket.Accept(); _ = conc.Run; config.Load(); _ = routeprefix.Validate(\"/compat/aria2\") }",
+			"",
+		}, "\n"),
+
 		"github.com/wentf9/kakera/internal/entry/aria2rpc/rpc.go": strings.Join([]string{
 			"package aria2rpc",
 			"import (",
@@ -425,6 +439,7 @@ func TestArchBoundAnalysis(t *testing.T) {
 		"github.com/wentf9/kakera/internal/host/engine/dash",
 		"github.com/wentf9/kakera/internal/host/engine/extproto",
 		"github.com/wentf9/kakera/internal/host/automation",
+		"github.com/wentf9/kakera/internal/entry/httpserver",
 		"github.com/wentf9/kakera/internal/entry/aria2rpc",
 		"github.com/wentf9/kakera/internal/entry/tui",
 		"github.com/wentf9/kakera/cmd/kakera",

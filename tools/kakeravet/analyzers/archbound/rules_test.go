@@ -221,6 +221,23 @@ func TestCheckImportCoreLayerMatrix(t *testing.T) {
 func TestCheckImportEntryHostCmdTestToolScripts(t *testing.T) {
 	const mod = vetutil.RootModule
 	runImportCases(t, []importCase{
+		{name: "entry_httpserver_allows_tls", pkgPath: mod + "/internal/entry/httpserver", impPath: "crypto/tls", wantOK: true},
+		{name: "entry_httpserver_allows_routeprefix", pkgPath: mod + "/internal/entry/httpserver", impPath: mod + "/internal/routeprefix", wantOK: true},
+		{name: "entry_httpserver_allows_conc", pkgPath: mod + "/internal/entry/httpserver", impPath: mod + "/core/conc", wantOK: true},
+		{name: "entry_httpserver_allows_domain_secret", pkgPath: mod + "/internal/entry/httpserver", impPath: mod + "/core/domain/secret", wantOK: true},
+		{name: "entry_httpserver_allows_domain_redact", pkgPath: mod + "/internal/entry/httpserver", impPath: mod + "/core/domain/redact", wantOK: true},
+		{name: "entry_httpserver_denies_host_config", pkgPath: mod + "/internal/entry/httpserver", impPath: mod + "/internal/host/config", wantOK: false},
+		{name: "entry_httpserver_denies_host_sqlite", pkgPath: mod + "/internal/entry/httpserver", impPath: mod + "/internal/host/storage/sqlite", wantOK: false},
+		{name: "entry_httpserver_denies_ports", pkgPath: mod + "/internal/entry/httpserver", impPath: mod + "/core/ports", wantOK: false},
+		{name: "entry_httpserver_denies_os_prod", pkgPath: mod + "/internal/entry/httpserver", impPath: "os", wantOK: false},
+		{name: "entry_httpserver_denies_filepath_prod", pkgPath: mod + "/internal/entry/httpserver", impPath: "path/filepath", wantOK: false},
+		{name: "entry_httpserver_denies_embed", pkgPath: mod + "/internal/entry/httpserver", impPath: "embed", wantOK: false},
+		{name: "entry_httpserver_denies_websocket", pkgPath: mod + "/internal/entry/httpserver", impPath: "github.com/coder/websocket", wantOK: false},
+		{name: "entry_httpserver_test_denies_websocket", pkgPath: mod + "/internal/entry/httpserver", isTest: true, impPath: "github.com/coder/websocket", wantOK: false},
+		{name: "entry_httpserver_test_allows_goleak", pkgPath: mod + "/internal/entry/httpserver", isTest: true, impPath: "go.uber.org/goleak", wantOK: true},
+		{name: "cmd_allows_httpserver", pkgPath: mod + "/cmd/kakera", impPath: mod + "/internal/entry/httpserver", wantOK: true},
+		{name: "host_config_denies_httpserver", pkgPath: mod + "/internal/host/config", impPath: mod + "/internal/entry/httpserver", wantOK: false},
+
 		{name: "entry_aria2rpc_allows_engine", pkgPath: mod + "/internal/entry/aria2rpc", impPath: mod + "/core/engine", wantOK: true},
 		{name: "entry_aria2rpc_allows_events", pkgPath: mod + "/internal/entry/aria2rpc", impPath: mod + "/core/events", wantOK: true},
 		{name: "entry_aria2rpc_allows_domain", pkgPath: mod + "/internal/entry/aria2rpc", impPath: mod + "/core/domain/task", wantOK: true},

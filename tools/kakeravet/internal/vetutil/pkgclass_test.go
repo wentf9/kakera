@@ -168,6 +168,12 @@ func TestClassifyPackageAndWhitelists(t *testing.T) {
 		},
 		{name: "host_sys_ext_test", pkgPath: root + "/internal/host/sys_test", wantClass: vetutil.ClassHost, wantSubpath: "internal/host/sys", wantRepo: true, wantExtTest: true},
 
+		{name: "entry_httpserver", pkgPath: root + "/internal/entry/httpserver", wantClass: vetutil.ClassEntry, wantSubpath: "internal/entry/httpserver", wantRepo: true, wantAllowSecret: true},
+		{
+			name: "entry_httpserver_ext_test", pkgPath: root + "/internal/entry/httpserver_test",
+			wantClass: vetutil.ClassEntry, wantSubpath: "internal/entry/httpserver",
+			wantRepo: true, wantExtTest: true,
+		},
 		{name: "entry_aria2rpc", pkgPath: root + "/internal/entry/aria2rpc", wantClass: vetutil.ClassEntry, wantSubpath: "internal/entry/aria2rpc", wantRepo: true, wantAllowSecret: true},
 		{name: "entry_api", pkgPath: root + "/internal/entry/api", wantClass: vetutil.ClassEntry, wantSubpath: "internal/entry/api", wantRepo: true},
 		{name: "entry_compat", pkgPath: root + "/internal/entry/compat", wantClass: vetutil.ClassEntry, wantSubpath: "internal/entry/compat", wantRepo: true},
@@ -212,6 +218,10 @@ func TestClassifyPackageAndWhitelists(t *testing.T) {
 			wantRepo: true,
 		},
 		{name: "unregistered_entry_rogue", pkgPath: root + "/internal/entry/rogue", wantClass: vetutil.ClassUnknown, wantSubpath: "internal/entry/rogue", wantRepo: true},
+		{
+			name: "unregistered_entry_httpserver_subpkg", pkgPath: root + "/internal/entry/httpserver/subpkg",
+			wantClass: vetutil.ClassUnknown, wantSubpath: "internal/entry/httpserver/subpkg", wantRepo: true,
+		},
 		{name: "unregistered_entry_compat_subpkg", pkgPath: root + "/internal/entry/compat/subpkg", wantClass: vetutil.ClassUnknown, wantSubpath: "internal/entry/compat/subpkg", wantRepo: true},
 		{name: "unregistered_routeprefix_subpkg", pkgPath: root + "/internal/routeprefix/subpkg", wantClass: vetutil.ClassUnknown, wantSubpath: "internal/routeprefix/subpkg", wantRepo: true},
 		{name: "unregistered_routeprefix_prefix_spoof", pkgPath: root + "/internal/routeprefixx", wantClass: vetutil.ClassUnknown, wantSubpath: "internal/routeprefixx", wantRepo: true},

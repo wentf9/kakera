@@ -107,6 +107,7 @@ func ruleSG03UnredactedCredentialLog() SeamRule {
 			"internal/host/config",
 			"internal/host/hook",
 			"internal/host/automation",
+			"internal/entry/httpserver",
 			"internal/entry/aria2rpc",
 			"internal/entry/api",
 			"internal/entry/compat",
