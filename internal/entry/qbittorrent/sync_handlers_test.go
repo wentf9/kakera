@@ -28,23 +28,29 @@ func TestSyncMaindata_MonotonicRIDFreeSpaceAndState(t *testing.T) {
 	var queriedDir string
 
 	fb := &fakeQBBackend{
-		globalDyn: option.GlobalOptionLayer{
-			Dir:                     algebraic.Some("/downloads"),
-			MaxOverallDownloadLimit: algebraic.Some(dlRate),
-			MaxOverallUploadLimit:   algebraic.Some(upRate),
+		globalSnap: engine.GlobalRuntimeSnapshot{
+			Options:          option.DefaultGlobalOptions(),
+			DefaultTargetDir: mustQBDir(t, "/downloads"),
 		},
-		globalStat: engine.GlobalStat{DownloadSpeed: 4000, UploadSpeed: 1000},
+		globalInit: true,
+		globalStat: engine.GlobalStat{
+			DownloadSpeed:          4000,
+			UploadSpeed:            1000,
+			EffectiveDownloadLimit: dlRate.BytesPerSec(),
+			EffectiveUploadLimit:   upRate.BytesPerSec(),
+		},
 		tasks: []*task.Task{
 			{
-				ID: 30, GID: mustQBGID(t, 30), Protocol: task.ProtocolBitTorrent, State: task.StateSeeding,
+				ID: 30, Protocol: task.ProtocolBitTorrent, State: task.StateSeeding,
 				Name: "Ubuntu.ISO", InfoHash: algebraic.Some(ih), TargetDir: mustQBDir(t, "/downloads"),
 				Category:  algebraic.Some(mustQBCat(t, "linux")),
-				Progress:  task.TaskProgress{TotalLength: 2000, CompletedLength: 2000, UploadedLength: 3000, UploadSpeed: 1000},
+				Progress:  task.TaskProgress{TotalLength: 2000, CompletedLength: 2000, UploadedLength: 3000},
+				Metrics:   task.TaskLiveMetrics{UploadSpeed: 1000},
 				CreatedAt: now.Add(-time.Hour), CompletedAt: algebraic.Some(now.Add(-10 * time.Minute)),
 			},
 		},
 		categories: []engine.CategorySummary{
-			{Category: task.Category{Name: mustQBCat(t, "linux"), Options: option.CategoryOptionLayer{Dir: algebraic.Some("/downloads/linux")}}, TaskCount: 1},
+			{Category: task.Category{Name: mustQBCat(t, "linux"), Options: option.CategoryOptions{Dir: algebraic.Some("/downloads/linux")}}, TaskCount: 1},
 		},
 		tags: []task.TagSummary{
 			{Name: mustQBTag(t, "iso"), TaskCount: 1},
@@ -54,7 +60,8 @@ func TestSyncMaindata_MonotonicRIDFreeSpaceAndState(t *testing.T) {
 	var diskErr error
 	var freeBytes uint64 = 50_000_000_000
 	h, err := newHandlerWithBackend(Config{
-		Clock: func() time.Time { return now },
+		PathPrefix: DefaultPathPrefix,
+		Clock:      func() time.Time { return now },
 		DiskSpaceFunc: func(_ context.Context, dir string) (uint64, error) {
 			queriedDir = dir
 			return freeBytes, diskErr
@@ -64,8 +71,10 @@ func TestSyncMaindata_MonotonicRIDFreeSpaceAndState(t *testing.T) {
 		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
 
-	// Flip alt speed mode to verify server_state.use_alt_speed_limits reflects it.
-	doAuthedReq(h, "", http.MethodPost, "/api/v2/transfer/toggleSpeedLimitsMode", nil)
+	// toggleSpeedLimitsMode returns 501; sync/maindata always reports use_alt_speed_limits=false and reflects EffectiveDownloadLimit.
+	if rec := doAuthedReq(h, "", http.MethodPost, "/api/v2/transfer/toggleSpeedLimitsMode", nil); rec.Code != http.StatusNotImplemented {
+		t.Fatalf("toggleSpeedLimitsMode = %d, want 501", rec.Code)
+	}
 
 	rec1 := doAuthedReq(h, "", http.MethodGet, "/api/v2/sync/maindata?rid=0", nil)
 	var md1 syncMaindataDTO
@@ -73,12 +82,12 @@ func TestSyncMaindata_MonotonicRIDFreeSpaceAndState(t *testing.T) {
 		t.Fatalf("sync/maindata(1) = (%d, %q)", rec1.Code, rec1.Body.String())
 	}
 	if md1.RID != 1 || !md1.FullUpdate || queriedDir != "/downloads" ||
-		len(md1.Torrents) != 1 || md1.Torrents[ih.String()].Name != "Ubuntu.ISO" ||
+		len(md1.Torrents) != 1 || md1.Torrents[ih.String()].Name != "Ubuntu.ISO" || md1.Torrents[ih.String()].AutoTMM ||
 		md1.Categories["linux"].SavePath != "/downloads/linux" || !slices.Equal(md1.Tags, []string{"iso"}) ||
 		md1.ServerState["free_space_on_disk"] != float64(50_000_000_000) || md1.ServerState["global_ratio"] != "1.50" ||
 		md1.ServerState["dl_info_speed"] != float64(4000) || md1.ServerState["up_info_speed"] != float64(1000) ||
 		md1.ServerState["dl_rate_limit"] != float64(1_000_000) || md1.ServerState["up_rate_limit"] != float64(250_000) ||
-		md1.ServerState["connection_status"] != "connected" || md1.ServerState["use_alt_speed_limits"] != true ||
+		md1.ServerState["connection_status"] != "connected" || md1.ServerState["use_alt_speed_limits"] != false ||
 		md1.ServerState["all"+"time_dl"] != float64(2000) || md1.ServerState["all"+"time_ul"] != float64(3000) {
 		t.Fatalf("sync/maindata(1) mismatch: %+v", md1)
 	}
@@ -119,19 +128,19 @@ func TestSyncTorrentPeers_IPv4IPv6SanitizationAndErrors(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	ih := mustQBIH(t, "6666666666666666666666666666666666666666")
-	gid := mustQBGID(t, 40)
+	tid := task.TaskID(40)
 	fb := &fakeQBBackend{
 		tasks: []*task.Task{
-			{ID: 40, GID: gid, Protocol: task.ProtocolBitTorrent, State: task.StateActive, InfoHash: algebraic.Some(ih), TargetDir: mustQBDir(t, "/dl")},
+			{ID: tid, Protocol: task.ProtocolBitTorrent, State: task.StateActive, InfoHash: algebraic.Some(ih), TargetDir: mustQBDir(t, "/dl")},
 		},
-		peers: map[task.GID][]engine.PeerInfo{
-			gid: {
+		peers: map[task.TaskID][]engine.PeerInfo{
+			tid: {
 				{IP: "203.0.113.5", Port: 51413, PeerID: "-qB4670-\xff\x00abc", Seeder: true, DownloadSpeed: 8192, UploadSpeed: 0, AmChoking: true, PeerChoking: false},
 				{IP: "2001:db8::1", Port: 6881, PeerID: "-TR4060-", Seeder: false, DownloadSpeed: 0, UploadSpeed: 4096, AmChoking: false, PeerChoking: true},
 			},
 		},
 	}
-	h, err := newHandlerWithBackend(Config{}, fb)
+	h, err := newHandlerWithBackend(Config{PathPrefix: DefaultPathPrefix}, fb)
 	if err != nil {
 		t.Fatalf("newHandlerWithBackend: %v", err)
 	}

@@ -176,12 +176,12 @@ func parseAddShareLimits(ratioRaw, seedTimeRaw string, opts *option.TaskOptions)
 		if err != nil || v < -2 || v > math.MaxInt64/int64(time.Minute) {
 			return fmt.Errorf("%w: invalid seedingTimeLimit", ErrBadRequest)
 		}
-		switch {
-		case v == -2:
+		switch v {
+		case -2:
 			// inherit global
-		case v == -1:
+		case -1:
 			opts.SeedTime = algebraic.Some(option.SeedTimeUnlimited())
-		case v == 0:
+		case 0:
 			st, sErr := option.SeedTimeDuration(algebraic.ZeroDuration())
 			if sErr != nil {
 				return fmt.Errorf("%w: %w", ErrBadRequest, sErr)

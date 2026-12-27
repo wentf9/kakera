@@ -14,7 +14,6 @@ import (
 
 	"go.uber.org/goleak"
 
-	"github.com/wentf9/kakera/core/domain/algebraic"
 	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/engine"
 )
@@ -51,7 +50,7 @@ func TestTorrentsAdd_MultipartFilesOptionsRenameAndDuplicate(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	fb := &fakeQBBackend{}
-	h, err := newHandlerWithBackend(Config{}, fb)
+	h, err := newHandlerWithBackend(Config{PathPrefix: DefaultPathPrefix}, fb)
 	if err != nil {
 		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
@@ -82,11 +81,13 @@ func TestTorrentsAdd_MultipartFilesOptionsRenameAndDuplicate(t *testing.T) {
 		t.Fatalf("addedTors = %d, want 1", len(fb.addedTors))
 	}
 	req := fb.addedTors[0]
+	st120, okST := req.Options.SeedTime.Get()
+	dur120, okDur := st120.Duration()
 	if req.Options.Dir.OrElse("") != "/downloads/movies" || !req.Paused || req.Position.OrElse(-1) != 0 ||
 		req.Options.MaxDownloadLimit.OrElse(option.UnlimitedByteRate()).BytesPerSec() != 1000000 ||
 		req.Options.MaxUploadLimit.OrElse(option.UnlimitedByteRate()).BytesPerSec() != 250000 ||
 		req.Options.SeedRatio.OrElse(-1) != 2.5 ||
-		req.Options.SeedTime.OrElse(algebraic.ZeroDuration()).Std() != 120*time.Minute ||
+		!okST || !okDur || dur120.Std() != 120*time.Minute ||
 		!req.Options.SequentialDownload.OrElse(false) || len(req.Tags) != 2 {
 		t.Fatalf("add torrent request options mismatch: %+v", req)
 	}
@@ -124,6 +125,7 @@ func TestTorrentsAdd_MagnetHTTPFetchCookieAndSeedLimits(t *testing.T) {
 
 	fb := &fakeQBBackend{}
 	h, err := newHandlerWithBackend(Config{
+		PathPrefix: DefaultPathPrefix,
 		TorrentFetcher: func(_ context.Context, rawURL, cookie string) ([]byte, error) {
 			gotURL, gotCookie = rawURL, cookie
 			return fetchedBlob, nil
@@ -133,7 +135,7 @@ func TestTorrentsAdd_MagnetHTTPFetchCookieAndSeedLimits(t *testing.T) {
 		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
 
-	// urlencoded magnet + HTTP .torrent URL with cookie, ratioLimit=-1 (unlimited 0.0), seedingTimeLimit=-1 (None per #77).
+	// urlencoded magnet + HTTP .torrent URL with cookie, ratioLimit=-1 (0.0), seedingTimeLimit=-1 (SeedTimeUnlimited).
 	magnet := "magnet:?xt=urn:btih:1111111111111111111111111111111111111111&dn=Show"
 	torURL := "https://indexer.example/download.torrent?passkey=" + passkey
 	rec := doAuthedReq(h, "", http.MethodPost, "/api/v2/torrents/add", url.Values{
@@ -153,11 +155,12 @@ func TestTorrentsAdd_MagnetHTTPFetchCookieAndSeedLimits(t *testing.T) {
 		t.Fatalf("added = (uris=%d, tors=%d), want (1, 1)", len(fb.addedURIs), len(fb.addedTors))
 	}
 	uReq := fb.addedURIs[0]
-	if !uReq.Paused || uReq.Options.SeedRatio.OrElse(-1) != 0.0 || uReq.Options.SeedTime.IsSome() {
+	stUnlim, hasUnlim := uReq.Options.SeedTime.Get()
+	if !uReq.Paused || uReq.Options.SeedRatio.OrElse(-1) != 0.0 || !hasUnlim || !stUnlim.IsUnlimited() {
 		t.Fatalf("ratioLimit=-1 / seedingTimeLimit=-1 mismatch: ratio=%v time=%v", uReq.Options.SeedRatio, uReq.Options.SeedTime)
 	}
 
-	// seedingTimeLimit=0 explicitly sets Some(0); ratioLimit=-2 leaves SeedRatio=None.
+	// seedingTimeLimit=0 explicitly sets Some(SeedTimeDuration(0)); ratioLimit=-2 leaves SeedRatio=None.
 	rec0 := doAuthedReq(h, "", http.MethodPost, "/api/v2/torrents/add", url.Values{
 		"urls":             {magnet},
 		"ratioLimit":       {"-2"},
@@ -167,8 +170,18 @@ func TestTorrentsAdd_MagnetHTTPFetchCookieAndSeedLimits(t *testing.T) {
 		t.Fatalf("add(seedTime=0) = (%d, %q)", rec0.Code, rec0.Body.String())
 	}
 	uReq0 := fb.addedURIs[1]
-	if uReq0.Options.SeedRatio.IsSome() || !uReq0.Options.SeedTime.IsSome() || uReq0.Options.SeedTime.OrElse(algebraic.ZeroDuration()).Std() != 0 {
+	st0, hasST0 := uReq0.Options.SeedTime.Get()
+	dur0, hasDur0 := st0.Duration()
+	if uReq0.Options.SeedRatio.IsSome() || !hasST0 || !hasDur0 || dur0.Std() != 0 {
 		t.Fatalf("ratioLimit=-2 / seedingTimeLimit=0 mismatch: ratio=%v time=%v", uReq0.Options.SeedRatio, uReq0.Options.SeedTime)
+	}
+
+	// seedingTimeLimit < -2 returns 400.
+	if recBad := doAuthedReq(h, "", http.MethodPost, "/api/v2/torrents/add", url.Values{
+		"urls":             {magnet},
+		"seedingTimeLimit": {"-3"},
+	}); recBad.Code != http.StatusBadRequest {
+		t.Fatalf("seedingTimeLimit=-3 = %d, want 400", recBad.Code)
 	}
 
 	// Multipart request carrying urls-only (common in *arr clients) also works.
@@ -190,6 +203,7 @@ func TestTorrentsAdd_ErrorsAndEdgeCases(t *testing.T) {
 
 	fb := &fakeQBBackend{}
 	h, err := newHandlerWithBackend(Config{
+		PathPrefix: DefaultPathPrefix,
 		TorrentFetcher: func(_ context.Context, _, _ string) ([]byte, error) {
 			return nil, errors.New("403 forbidden https://pt.example/" + passkey)
 		},
@@ -219,7 +233,7 @@ func TestTorrentsAdd_ErrorsAndEdgeCases(t *testing.T) {
 	if r := doAuthedReq(h, "", http.MethodPost, "/api/v2/torrents/add", url.Values{"urls": {torURL}}); r.Code != http.StatusUnsupportedMediaType || strings.Contains(r.Body.String(), passkey) {
 		t.Fatalf("failed fetch add = (%d, %q), want 415 without passkey", r.Code, r.Body.String())
 	}
-	hNoFetch, err := newHandlerWithBackend(Config{}, fb)
+	hNoFetch, err := newHandlerWithBackend(Config{PathPrefix: DefaultPathPrefix}, fb)
 	if err != nil {
 		t.Fatalf("newHandlerWithBackend(noFetch): %v", err)
 	}

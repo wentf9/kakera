@@ -31,8 +31,8 @@ func (h *Handler) batchActionHandler(skipIllegalState bool, fn func(context.Cont
 
 func (h *Handler) handleToggleSequentialDownload(w http.ResponseWriter, r *http.Request) {
 	h.batchActionHandler(true, func(ctx context.Context, t *task.Task) error {
-		return h.backend.ChangeTaskOption(ctx, t.GID, option.TaskOptionLayer{
-			SequentialDownload: algebraic.Some(!t.Options.SequentialDownload.OrElse(false)),
+		return h.backend.PatchOptions(ctx, t.ID, option.TaskOptionsPatch{
+			SequentialDownload: algebraic.SetPatch(!t.Options.SequentialDownload.OrElse(false)),
 		})
 	})(w, r)
 }
@@ -49,7 +49,7 @@ func (h *Handler) handleTorrentsDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	opts := engine.RemoveOptions{Force: true, Purge: true, DeleteFiles: deleteFiles}
 	h.runResolvedBatch(w, r, false, func(ctx context.Context, t *task.Task) error {
-		_, rErr := h.backend.RemoveWithOptions(ctx, t.GID, opts)
+		_, rErr := h.backend.Remove(ctx, t.ID, opts)
 		return rErr
 	})
 }
@@ -95,22 +95,22 @@ func (h *Handler) applyFilePriority(ctx context.Context, t *task.Task, indices [
 		if err != nil {
 			return err
 		}
-		return h.backend.ChangeTaskOption(ctx, t.GID, option.TaskOptionLayer{SelectFile: algebraic.Some(sel)})
+		return h.backend.PatchOptions(ctx, t.ID, option.TaskOptionsPatch{SelectFile: algebraic.SetPatch(sel)})
 	}
 	if needsFileSelection(t.Files, indices) {
 		sel, err := buildUpdatedSelection(t.Files, indices, true)
 		if err != nil {
 			return err
 		}
-		if err := h.backend.ChangeTaskOption(ctx, t.GID, option.TaskOptionLayer{SelectFile: algebraic.Some(sel)}); err != nil {
+		if err := h.backend.PatchOptions(ctx, t.ID, option.TaskOptionsPatch{SelectFile: algebraic.SetPatch(sel)}); err != nil {
 			return err
 		}
 	}
 	prios := make(map[int]int, len(indices))
 	for _, idx := range indices {
-		prios[oneBasedFileIndex(t.Files[idx], idx)] = mappedPrio
+		prios[idx] = mappedPrio
 	}
-	return h.backend.SetFilePriorities(ctx, t.GID, prios)
+	return h.backend.SetFilePriorities(ctx, t.ID, prios)
 }
 
 func (h *Handler) speedLimitHandler(upload bool) http.HandlerFunc {
@@ -124,14 +124,14 @@ func (h *Handler) speedLimitHandler(upload bool) http.HandlerFunc {
 			writeEngineError(w, err)
 			return
 		}
-		var layer option.TaskOptionLayer
+		var patch option.TaskOptionsPatch
 		if upload {
-			layer.MaxUploadLimit = algebraic.Some(rate)
+			patch.MaxUploadLimit = algebraic.SetPatch(rate)
 		} else {
-			layer.MaxDownloadLimit = algebraic.Some(rate)
+			patch.MaxDownloadLimit = algebraic.SetPatch(rate)
 		}
 		h.runResolvedBatch(w, r, false, func(ctx context.Context, t *task.Task) error {
-			return h.backend.ChangeTaskOption(ctx, t.GID, layer.Clone())
+			return h.backend.PatchOptions(ctx, t.ID, patch.Clone())
 		})
 	}
 }
@@ -141,8 +141,8 @@ func (h *Handler) handleTorrentSetShareLimits(w http.ResponseWriter, r *http.Req
 		writeEngineError(w, err)
 		return
 	}
-	var layer option.TaskOptionLayer
-	if err := parseAddShareLimits(r.PostFormValue("ratioLimit"), r.PostFormValue("seedingTimeLimit"), &layer); err != nil {
+	patch, err := parseShareLimitsPatch(r.PostFormValue("ratioLimit"), r.PostFormValue("seedingTimeLimit"))
+	if err != nil {
 		writeEngineError(w, err)
 		return
 	}
@@ -153,50 +153,73 @@ func (h *Handler) handleTorrentSetShareLimits(w http.ResponseWriter, r *http.Req
 		}
 	}
 	h.runResolvedBatch(w, r, false, func(ctx context.Context, t *task.Task) error {
-		if layer.IsEmpty() {
+		if patch.IsEmpty() {
 			return nil
 		}
-		return h.backend.ChangeTaskOption(ctx, t.GID, layer.Clone())
+		return h.backend.PatchOptions(ctx, t.ID, patch.Clone())
 	})
 }
 
-func (h *Handler) handleSetForceStart(w http.ResponseWriter, r *http.Request) {
-	if err := h.parseForm(w, r); err != nil {
-		writeEngineError(w, err)
-		return
-	}
-	val, err := parseStrictBoolForm(r.PostFormValue("value"), "value")
-	if err != nil {
-		writeEngineError(w, err)
-		return
-	}
-	h.runResolvedBatch(w, r, true, func(ctx context.Context, t *task.Task) error {
-		if !val || t.State != task.StatePaused {
-			return nil
+func parseShareLimitsPatch(ratioRaw, seedTimeRaw string) (option.TaskOptionsPatch, error) {
+	var patch option.TaskOptionsPatch
+	if raw := strings.TrimSpace(ratioRaw); raw != "" {
+		v, err := strconv.ParseFloat(raw, 64)
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+			return option.TaskOptionsPatch{}, fmt.Errorf("%w: invalid ratioLimit", ErrBadRequest)
 		}
-		return h.backend.Unpause(ctx, t.GID)
-	})
+		switch {
+		case v >= 0:
+			patch.SeedRatio = algebraic.SetPatch(v)
+		case v == -1:
+			patch.SeedRatio = algebraic.SetPatch(0.0)
+		case v == -2:
+			patch.SeedRatio = algebraic.ClearPatch[float64]()
+		default:
+			return option.TaskOptionsPatch{}, fmt.Errorf("%w: invalid ratioLimit", ErrBadRequest)
+		}
+	}
+	if raw := strings.TrimSpace(seedTimeRaw); raw != "" {
+		v, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || v < -2 || v > math.MaxInt64/int64(time.Minute) {
+			return option.TaskOptionsPatch{}, fmt.Errorf("%w: invalid seedingTimeLimit", ErrBadRequest)
+		}
+		switch v {
+		case -2:
+			patch.SeedTime = algebraic.ClearPatch[option.SeedTime]()
+		case -1:
+			patch.SeedTime = algebraic.SetPatch(option.SeedTimeUnlimited())
+		case 0:
+			st, sErr := option.SeedTimeDuration(algebraic.ZeroDuration())
+			if sErr != nil {
+				return option.TaskOptionsPatch{}, fmt.Errorf("%w: %w", ErrBadRequest, sErr)
+			}
+			patch.SeedTime = algebraic.SetPatch(st)
+		default:
+			st, sErr := option.SeedTimeDuration(algebraic.FromStdDuration(time.Duration(v) * time.Minute))
+			if sErr != nil {
+				return option.TaskOptionsPatch{}, fmt.Errorf("%w: %w", ErrBadRequest, sErr)
+			}
+			patch.SeedTime = algebraic.SetPatch(st)
+		}
+	}
+	return patch, nil
 }
 
-func (h *Handler) handleSetAutoManagement(w http.ResponseWriter, r *http.Request) {
-	if err := h.parseForm(w, r); err != nil {
-		writeEngineError(w, err)
-		return
-	}
-	if _, err := parseStrictBoolForm(r.PostFormValue("enable"), "enable"); err != nil {
-		writeEngineError(w, err)
-		return
-	}
-	h.runResolvedBatch(w, r, false, func(context.Context, *task.Task) error { return nil })
+func (h *Handler) handleSetForceStart(w http.ResponseWriter, _ *http.Request) {
+	writeText(w, http.StatusNotImplemented, "Not Implemented")
 }
 
-func (h *Handler) queuePriorityHandler(pos int, how engine.PositionHow, descending bool) http.HandlerFunc {
+func (h *Handler) handleSetAutoManagement(w http.ResponseWriter, _ *http.Request) {
+	writeText(w, http.StatusNotImplemented, "Not Implemented")
+}
+
+func (h *Handler) queuePriorityHandler(pos int, origin engine.QueueMoveOrigin, descending bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if err := h.parseForm(w, r); err != nil {
 			writeEngineError(w, err)
 			return
 		}
-		tasks, err := compat.ResolveBTTasksByHashes(r.Context(), h.backend, []string{r.PostFormValue("hashes")})
+		tasks, err := compat.ResolveBTTasksByHashes(r.Context(), h.backend, r.PostFormValue("hashes"))
 		if err != nil {
 			writeEngineError(w, err)
 			return
@@ -209,7 +232,7 @@ func (h *Handler) queuePriorityHandler(pos int, how engine.PositionHow, descendi
 			return cmp.Compare(a.QueueOrder, b.QueueOrder)
 		})
 		for _, t := range ordered {
-			if _, err := h.backend.ChangePosition(r.Context(), t.GID, pos, how); err != nil && !isIgnorableActionErr(err) {
+			if _, err := h.backend.MovePosition(r.Context(), t.ID, pos, origin); err != nil && !isIgnorableActionErr(err) {
 				writeEngineError(w, err)
 				return
 			}
@@ -228,14 +251,14 @@ func (h *Handler) handleSetLocation(w http.ResponseWriter, r *http.Request) {
 		writeEngineError(w, fmt.Errorf("%w: location is required", ErrBadRequest))
 		return
 	}
-	tasks, err := compat.ResolveBTTasksByHashes(r.Context(), h.backend, []string{r.PostFormValue("hashes")})
+	tasks, err := compat.ResolveBTTasksByHashes(r.Context(), h.backend, r.PostFormValue("hashes"))
 	if err != nil {
 		writeEngineError(w, err)
 		return
 	}
 	req := engine.MoveLocationRequest{Dir: loc, MoveFiles: true, AutoResume: true}
 	for _, t := range tasks {
-		if _, err := h.backend.MoveLocation(r.Context(), t.GID, req); err != nil {
+		if _, err := h.backend.MoveLocation(r.Context(), t.ID, req); err != nil {
 			writeEngineError(w, err)
 			return
 		}
@@ -258,7 +281,7 @@ func (h *Handler) handleRenameTorrent(w http.ResponseWriter, r *http.Request) {
 		writeEngineError(w, err)
 		return
 	}
-	if _, err := h.backend.RenameTask(r.Context(), t.GID, name); err != nil {
+	if _, err := h.backend.RenameTask(r.Context(), t.ID, name); err != nil {
 		writeEngineError(w, err)
 		return
 	}
@@ -280,7 +303,7 @@ func (h *Handler) handleRenamePath(w http.ResponseWriter, r *http.Request) {
 		writeEngineError(w, err)
 		return
 	}
-	if _, err := h.backend.RenamePath(r.Context(), t.GID, engine.RenamePathRequest{
+	if _, err := h.backend.RenamePath(r.Context(), t.ID, engine.RenamePathRequest{
 		OldPath: oldPath, NewPath: newPath, AutoResume: true,
 	}); err != nil {
 		writeEngineError(w, err)
@@ -290,7 +313,7 @@ func (h *Handler) handleRenamePath(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) runResolvedBatch(w http.ResponseWriter, r *http.Request, skipIllegalState bool, fn func(context.Context, *task.Task) error) {
-	tasks, err := compat.ResolveBTTasksByHashes(r.Context(), h.backend, []string{r.PostFormValue("hashes")})
+	tasks, err := compat.ResolveBTTasksByHashes(r.Context(), h.backend, r.PostFormValue("hashes"))
 	if err != nil {
 		writeEngineError(w, err)
 		return
@@ -339,7 +362,7 @@ func parsePipeFileIDs(raw string) ([]int, error) {
 	var out []int
 	for part := range strings.SplitSeq(trimmed, "|") {
 		idx, err := strconv.Atoi(strings.TrimSpace(part))
-		if err != nil || idx < 0 || idx >= option.MaxSelectableFileIndex {
+		if err != nil || idx < 0 || idx > option.MaxSelectableFileIndex {
 			return nil, fmt.Errorf("%w: invalid file id", ErrBadRequest)
 		}
 		out = append(out, idx)
@@ -366,27 +389,20 @@ func buildUpdatedSelection(files []task.TaskFile, indices []int, selectedVal boo
 	for _, idx := range indices {
 		flags[idx] = selectedVal
 	}
-	var parts []string
+	var selected []int
 	for i, ok := range flags {
 		if ok {
-			parts = append(parts, strconv.Itoa(oneBasedFileIndex(files[i], i)))
+			selected = append(selected, i)
 		}
 	}
-	if len(parts) == 0 {
+	if len(selected) == 0 {
 		return zero, fmt.Errorf("%w: at least one file must remain selected", ErrBadRequest)
 	}
-	sel, err := option.ParseFileSelection(strings.Join(parts, ","))
+	sel, err := option.FileSelectionFromIndices(selected)
 	if err != nil {
 		return zero, fmt.Errorf("%w: %w", ErrBadRequest, err)
 	}
 	return sel, nil
-}
-
-func oneBasedFileIndex(f task.TaskFile, pos int) int {
-	if f.Index > 0 {
-		return f.Index
-	}
-	return pos + 1
 }
 
 func parseSpeedLimitForm(raw string) (option.ByteRate, error) {

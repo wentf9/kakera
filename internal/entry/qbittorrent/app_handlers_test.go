@@ -43,18 +43,25 @@ func TestAppEndpoints_VersionBuildInfoSavePathAndAuthGuard(t *testing.T) {
 
 	dlRate, _ := option.NewByteRate(2_000_000)
 	upRate, _ := option.NewByteRate(500_000)
+	st90m, _ := option.SeedTimeDuration(algebraic.FromStdDuration(90 * time.Minute))
+	opts := option.DefaultGlobalOptions()
+	opts.MaxOverallDownloadLimit = dlRate
+	opts.MaxOverallUploadLimit = upRate
+	opts.MaxConcurrentDownloads = 8
+	opts.SeedRatio = 2.5
+	opts.SeedTime = st90m
+
 	fb := &fakeQBBackend{
-		globalDyn: option.GlobalOptionLayer{
-			Dir:                     algebraic.Some("/downloads/media"),
-			TempDir:                 algebraic.Some("/downloads/incomplete"),
-			MaxOverallDownloadLimit: algebraic.Some(dlRate),
-			MaxOverallUploadLimit:   algebraic.Some(upRate),
-			MaxConcurrentDownloads:  algebraic.Some(8),
-			SeedRatio:               algebraic.Some(2.5),
-			SeedTime:                algebraic.Some(algebraic.FromStdDuration(90 * time.Minute)),
+		globalSnap: engine.GlobalRuntimeSnapshot{
+			Options:          opts,
+			DefaultTargetDir: mustQBDir(t, "/downloads/media"),
+			DefaultTempDir:   algebraic.Some(mustQBDir(t, "/downloads/incomplete")),
 		},
+		globalInit: true,
 	}
 	h, err := newHandlerWithBackend(Config{
+		GlobalConfig: fb,
+		PathPrefix:   DefaultPathPrefix,
 		Credentials:  compat.Credentials{Username: "admin", Password: secret.New("secret")},
 		BuildVersion: "2.1.0-test",
 		BTRuntimeInfoFunc: func() compat.BTRuntimeInfo {
@@ -100,17 +107,22 @@ func TestAppEndpoints_VersionBuildInfoSavePathAndAuthGuard(t *testing.T) {
 		t.Fatalf("app/defaultSavePath = (%d, %q)", rec.Code, rec.Body.String())
 	}
 
-	// buildInfo JSON.
+	// buildInfo JSON: exact 2 keys only (kakera_version, bitness: 64) with zero spoofed qt/libtorrent/boost/openssl/zlib.
 	biRec := doAuthedReq(h, sid, http.MethodGet, "/api/v2/app/buildInfo", nil)
-	var bi buildInfoDTO
-	if biRec.Code != http.StatusOK || jsonv2.Unmarshal(biRec.Body.Bytes(), &bi) != nil {
+	var biRaw map[string]any
+	if biRec.Code != http.StatusOK || jsonv2.Unmarshal(biRec.Body.Bytes(), &biRaw) != nil {
 		t.Fatalf("app/buildInfo = (%d, %q)", biRec.Code, biRec.Body.String())
 	}
-	if bi.Bitness != 64 || bi.KakeraVersion != "2.1.0-test" || bi.Qt == "" || bi.Libtorrent == "" {
-		t.Fatalf("unexpected buildInfo: %+v", bi)
+	if len(biRaw) != 2 || biRaw["kakera_version"] != "2.1.0-test" || biRaw["bitness"] != float64(64) {
+		t.Fatalf("buildInfo must contain exact 2 keys (kakera_version, bitness=64), got %+v", biRaw)
+	}
+	for _, spoofed := range []string{"qt", "libtorrent", "boost", "openssl", "zlib"} {
+		if _, exists := biRaw[spoofed]; exists {
+			t.Fatalf("buildInfo must not spoof %q: %+v", spoofed, biRaw)
+		}
 	}
 
-	// preferences JSON projection.
+	// preferences JSON projection (AutoTMMEnabled must be false).
 	prefRec := doAuthedReq(h, sid, http.MethodGet, "/api/v2/app/preferences", nil)
 	var pref preferencesDTO
 	if prefRec.Code != http.StatusOK || jsonv2.Unmarshal(prefRec.Body.Bytes(), &pref) != nil {
@@ -122,8 +134,16 @@ func TestAppEndpoints_VersionBuildInfoSavePathAndAuthGuard(t *testing.T) {
 		!pref.QueueingEnabled || !pref.MaxRatioEnabled || pref.MaxRatio != 2.5 ||
 		!pref.MaxSeedingTimeEnabled || pref.MaxSeedingTime != 90 || pref.MaxRatioAct != 0 ||
 		!pref.DHT || !pref.PEX || pref.LSD || pref.ListenPort != 51413 ||
-		!pref.AutoTMMEnabled || pref.TorrentContentLayout != "Original" || !pref.CreateSubfolderEnabled || pref.StartPausedEnabled {
+		pref.AutoTMMEnabled || pref.TorrentContentLayout != "Original" || !pref.CreateSubfolderEnabled || pref.StartPausedEnabled {
 		t.Fatalf("unexpected preferences: %+v", pref)
+	}
+
+	// Authenticated setPreferences propagates callerAuthenticated=true to GlobalConfigBridge.
+	if rec := doAuthedReq(h, sid, http.MethodPost, "/api/v2/app/setPreferences", url.Values{"json": {`{"dl_limit":123456}`}}); rec.Code != http.StatusOK {
+		t.Fatalf("authed setPreferences = (%d, %q)", rec.Code, rec.Body.String())
+	}
+	if !fb.lastPatchAuthed {
+		t.Fatal("authenticated setPreferences must pass callerAuthenticated=true to GlobalConfigBridge")
 	}
 }
 
@@ -131,18 +151,18 @@ func TestAppSetPreferences_RoundtripAndValidation(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	fb := &fakeQBBackend{}
-	h, err := newHandlerWithBackend(Config{}, fb)
+	h, err := newHandlerWithBackend(Config{PathPrefix: DefaultPathPrefix, GlobalConfig: fb}, fb)
 	if err != nil {
 		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
 
-	// Update global options and verify roundtrip via GET /api/v2/app/preferences.
+	// Update global options in no-auth mode (callerAuthenticated=false) and verify roundtrip.
 	patchJSON := `{"save_path":"/data/torrents","temp_path":"/data/tmp","dl_limit":1048576,"up_limit":262144,` +
 		`"max_active_downloads":12,"max_ratio_enabled":true,"max_ratio":1.75,` +
 		`"max_seeding_time_enabled":true,"max_seeding_time":120,"ignored_ui_key":true}`
 	rec := doAuthedReq(h, "", http.MethodPost, "/api/v2/app/setPreferences", url.Values{"json": {patchJSON}})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("setPreferences valid = (%d, %q)", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK || fb.lastPatchAuthed {
+		t.Fatalf("setPreferences valid = (%d, authed=%v, %q)", rec.Code, fb.lastPatchAuthed, rec.Body.String())
 	}
 
 	prefRec := doAuthedReq(h, "", http.MethodGet, "/api/v2/app/preferences", nil)
@@ -150,27 +170,31 @@ func TestAppSetPreferences_RoundtripAndValidation(t *testing.T) {
 	if err := jsonv2.Unmarshal(prefRec.Body.Bytes(), &pref); err != nil {
 		t.Fatalf("unmarshal preferences: %v", err)
 	}
-	if pref.SavePath != "/data/torrents" || pref.TempPath != "/data/tmp" || pref.DLLimit != 1048576 || pref.UPLimit != 262144 ||
+	if pref.SavePath != "/data/torrents" || !pref.TempPathEnabled || pref.TempPath != "/data/tmp" ||
+		pref.DLLimit != 1048576 || pref.UPLimit != 262144 ||
 		pref.MaxActiveDownloads != 12 || !pref.MaxRatioEnabled || pref.MaxRatio != 1.75 || !pref.MaxSeedingTimeEnabled || pref.MaxSeedingTime != 120 {
 		t.Fatalf("roundtrip preferences mismatch: %+v", pref)
 	}
 
-	// Disable ratio & seeding time limits: SeedRatio becomes 0.0 (unlimited), while SeedTime MUST stay None (never Some(0)).
-	fb.lastChanged = option.GlobalOptionLayer{}
-	disableJSON := `{"max_ratio_enabled":false,"max_ratio":5.0,"max_seeding_time_enabled":false,"max_seeding_time":60,"dl_limit":-1,"up_limit":0,"temp_path_enabled":false,"temp_path":""}`
+	// Disable temp_path, ratio & seeding time: temp_dir="" clears temp dir, seed_time="unlimited" truly clears SeedTime!
+	disableJSON := `{"max_ratio_enabled":false,"max_ratio":5.0,"max_seeding_time_enabled":false,"max_seeding_time":60,"dl_limit":-1,"up_limit":0,"temp_path_enabled":false,"temp_path":"/ignored"}`
 	if rec := doAuthedReq(h, "", http.MethodPost, "/api/v2/app/setPreferences", url.Values{"json": {disableJSON}}); rec.Code != http.StatusOK {
 		t.Fatalf("setPreferences disable limits = (%d, %q)", rec.Code, rec.Body.String())
 	}
-	if fb.lastChanged.SeedTime.IsSome() {
-		t.Fatalf("max_seeding_time_enabled=false must NOT write SeedTime=Some(...), got %v", fb.lastChanged.SeedTime)
+	if rawTemp, ok := fb.lastPatch.Get("storage.temp_dir"); !ok || string(rawTemp) != `""` {
+		t.Fatalf("temp_path_enabled=false must patch storage.temp_dir=\"\", got (%q, %v)", string(rawTemp), ok)
+	}
+	if rawST, ok := fb.lastPatch.Get("download.seed_time"); !ok || string(rawST) != `"unlimited"` {
+		t.Fatalf("max_seeding_time_enabled=false must patch download.seed_time=\"unlimited\", got (%q, %v)", string(rawST), ok)
 	}
 	prefRec = doAuthedReq(h, "", http.MethodGet, "/api/v2/app/preferences", nil)
 	_ = jsonv2.Unmarshal(prefRec.Body.Bytes(), &pref)
-	if pref.MaxRatioEnabled || pref.MaxRatio != -1 || pref.DLLimit != 0 || pref.UPLimit != 0 {
+	if pref.TempPathEnabled || pref.TempPath != "" || pref.MaxRatioEnabled || pref.MaxRatio != -1 ||
+		pref.MaxSeedingTimeEnabled || pref.MaxSeedingTime != -1 || pref.DLLimit != 0 || pref.UPLimit != 0 {
 		t.Fatalf("disabled limits projection mismatch: %+v", pref)
 	}
 
-	// Invalid payloads -> 400 Bad Request.
+	// Invalid payloads -> 400 Bad Request (including max_active_downloads > MaxConcurrentDownloadsCap).
 	for _, bad := range []string{
 		"",
 		"not-json",
@@ -178,6 +202,7 @@ func TestAppSetPreferences_RoundtripAndValidation(t *testing.T) {
 		"[]",
 		`{"save_path":"   "}`,
 		`{"max_active_downloads":0}`,
+		`{"max_active_downloads":999999}`,
 		`{"max_seeding_time":9223372036854775807}`,
 	} {
 		if r := doAuthedReq(h, "", http.MethodPost, "/api/v2/app/setPreferences", url.Values{"json": {bad}}); r.Code != http.StatusBadRequest {
@@ -185,10 +210,21 @@ func TestAppSetPreferences_RoundtripAndValidation(t *testing.T) {
 		}
 	}
 
-	// Engine errors map cleanly via MapEngineError.
-	fb.setOptErr = engine.ErrEngineClosed
-	if r := doAuthedReq(h, "", http.MethodPost, "/api/v2/app/setPreferences", url.Values{"json": {`{"dl_limit":100}`}}); r.Code != http.StatusServiceUnavailable {
-		t.Fatalf("closed engine setPreferences = %d, want 503", r.Code)
+	// Bridge errors map cleanly via MapEngineError; nil GlobalConfig fails closed with 503.
+	fb.applyPatchErr = compat.ErrConfigForbidden
+	if r := doAuthedReq(h, "", http.MethodPost, "/api/v2/app/setPreferences", url.Values{"json": {`{"dl_limit":100}`}}); r.Code != http.StatusForbidden {
+		t.Fatalf("forbidden setPreferences = %d, want 403", r.Code)
+	}
+	fb.applyPatchErr = nil
+	hNoBridge, err := newHandlerWithBackend(Config{PathPrefix: DefaultPathPrefix}, fb)
+	if err != nil {
+		t.Fatalf("newHandlerWithBackend(noBridge): %v", err)
+	}
+	if r := doAuthedReq(hNoBridge, "", http.MethodPost, "/api/v2/app/setPreferences", url.Values{"json": {`{"dl_limit":100}`}}); r.Code != http.StatusServiceUnavailable {
+		t.Fatalf("nil bridge setPreferences = %d, want 503", r.Code)
+	}
+	if r := doAuthedReq(hNoBridge, "", http.MethodPost, "/api/v2/transfer/setDownloadLimit", url.Values{"limit": {"100"}}); r.Code != http.StatusServiceUnavailable {
+		t.Fatalf("nil bridge setDownloadLimit = %d, want 503", r.Code)
 	}
 }
 
@@ -196,85 +232,117 @@ func TestAppPreferences_SeedTimeContract(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	fb := &fakeQBBackend{}
-	h, err := newHandlerWithBackend(Config{}, fb)
+	h, err := newHandlerWithBackend(Config{PathPrefix: DefaultPathPrefix, GlobalConfig: fb}, fb)
 	if err != nil {
 		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
 	var pref preferencesDTO
 
-	// Negative max_seeding_time or max_seeding_time=0 without max_seeding_time_enabled=true must NOT write SeedTime=Some(0).
+	// #77 guard: negative max_seeding_time or max_seeding_time=0 without max_seeding_time_enabled=true must NOT write "0s".
 	for _, payload := range []string{`{"max_seeding_time":-1}`, `{"max_seeding_time_enabled":true,"max_seeding_time":-1}`, `{"max_seeding_time":0}`} {
-		fb.lastChanged = option.GlobalOptionLayer{}
+		fb.lastPatch = compat.GlobalConfigPatch{}
 		if r := doAuthedReq(h, "", http.MethodPost, "/api/v2/app/setPreferences", url.Values{"json": {payload}}); r.Code != http.StatusOK {
 			t.Fatalf("setPreferences(%s) = %d, want 200", payload, r.Code)
 		}
-		if fb.lastChanged.SeedTime.IsSome() {
-			t.Fatalf("setPreferences(%s) unexpectedly wrote SeedTime=%v", payload, fb.lastChanged.SeedTime)
+		if _, hasST := fb.lastPatch.Get("download.seed_time"); hasST {
+			t.Fatalf("setPreferences(%s) unexpectedly patched download.seed_time", payload)
 		}
 	}
-	// Explicit max_seeding_time_enabled=true + max_seeding_time=0 writes Some(ZeroDuration()) and projects as enabled=true, 0.
-	fb.lastChanged = option.GlobalOptionLayer{}
+	// Explicit max_seeding_time_enabled=true + max_seeding_time=0 writes "0s" and projects as enabled=true, 0.
+	fb.lastPatch = compat.GlobalConfigPatch{}
 	if r := doAuthedReq(h, "", http.MethodPost, "/api/v2/app/setPreferences", url.Values{"json": {`{"max_seeding_time_enabled":true,"max_seeding_time":0}`}}); r.Code != http.StatusOK {
 		t.Fatalf("setPreferences(enabled=true, 0) = %d", r.Code)
 	}
-	if st, ok := fb.lastChanged.SeedTime.Get(); !ok || st.Std() != 0 {
-		t.Fatalf("expected SeedTime=Some(0), got (%v, %v)", st, ok)
+	if rawST, ok := fb.lastPatch.Get("download.seed_time"); !ok || string(rawST) != `"0s"` {
+		t.Fatalf("expected download.seed_time=\"0s\", got (%q, %v)", string(rawST), ok)
 	}
 	prefRec := doAuthedReq(h, "", http.MethodGet, "/api/v2/app/preferences", nil)
 	_ = jsonv2.Unmarshal(prefRec.Body.Bytes(), &pref)
 	if !pref.MaxSeedingTimeEnabled || pref.MaxSeedingTime != 0 {
-		t.Fatalf("SeedTime=Some(0) projection = (enabled=%v, min=%d), want (true, 0)", pref.MaxSeedingTimeEnabled, pref.MaxSeedingTime)
+		t.Fatalf("SeedTime(0s) projection = (enabled=%v, min=%d), want (true, 0)", pref.MaxSeedingTimeEnabled, pref.MaxSeedingTime)
 	}
-	// Sub-minute positive SeedTime (30s) projects as enabled=true, min=1 (never 0); None projects as enabled=false, -1.
-	fb.globalDyn.SeedTime = algebraic.Some(algebraic.FromStdDuration(30 * time.Second))
+	// Sub-minute positive SeedTime (30s) projects as enabled=true, min=1; Unlimited projects as enabled=false, -1.
+	st30s, _ := option.SeedTimeDuration(algebraic.FromStdDuration(30 * time.Second))
+	fb.globalSnap.Options.SeedTime = st30s
 	prefRec = doAuthedReq(h, "", http.MethodGet, "/api/v2/app/preferences", nil)
 	_ = jsonv2.Unmarshal(prefRec.Body.Bytes(), &pref)
 	if !pref.MaxSeedingTimeEnabled || pref.MaxSeedingTime != 1 {
-		t.Fatalf("SeedTime=Some(30s) projection = (enabled=%v, min=%d), want (true, 1)", pref.MaxSeedingTimeEnabled, pref.MaxSeedingTime)
+		t.Fatalf("SeedTime(30s) projection = (enabled=%v, min=%d), want (true, 1)", pref.MaxSeedingTimeEnabled, pref.MaxSeedingTime)
 	}
-	fb.globalDyn.SeedTime = algebraic.None[algebraic.Duration]()
+	fb.globalSnap.Options.SeedTime = option.SeedTimeUnlimited()
 	prefRec = doAuthedReq(h, "", http.MethodGet, "/api/v2/app/preferences", nil)
 	_ = jsonv2.Unmarshal(prefRec.Body.Bytes(), &pref)
 	if pref.MaxSeedingTimeEnabled || pref.MaxSeedingTime != -1 {
-		t.Fatalf("SeedTime=None projection = (enabled=%v, min=%d), want (false, -1)", pref.MaxSeedingTimeEnabled, pref.MaxSeedingTime)
+		t.Fatalf("SeedTimeUnlimited projection = (enabled=%v, min=%d), want (false, -1)", pref.MaxSeedingTimeEnabled, pref.MaxSeedingTime)
 	}
 }
 
-func TestTransferEndpoints_InfoSpeedLimitsAndToggle(t *testing.T) {
+func TestTransferEndpoints_EffectiveLimitsAndHonest501(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
+	baseDL, _ := option.NewByteRate(2_000_000)
+	baseUL, _ := option.NewByteRate(1_000_000)
+	opts := option.DefaultGlobalOptions()
+	opts.MaxOverallDownloadLimit = baseDL
+	opts.MaxOverallUploadLimit = baseUL
+
 	fb := &fakeQBBackend{
-		globalStat: engine.GlobalStat{DownloadSpeed: 1500, UploadSpeed: 700},
+		globalSnap: engine.GlobalRuntimeSnapshot{Options: opts, DefaultTargetDir: mustQBDir(t, "/downloads")},
+		globalInit: true,
+		// Effective limits differ from persistent baseline (e.g. schedule active).
+		globalStat: engine.GlobalStat{
+			DownloadSpeed:          1500,
+			UploadSpeed:            700,
+			EffectiveDownloadLimit: 256_000,
+			EffectiveUploadLimit:   64_000,
+		},
 		tasks: []*task.Task{
-			{Protocol: task.ProtocolBitTorrent, State: task.StateActive, Progress: task.TaskProgress{CompletedLength: 1000, UploadedLength: 300}},
-			{Protocol: task.ProtocolBitTorrent, State: task.StateSeeding, Progress: task.TaskProgress{CompletedLength: 2500, UploadedLength: 900}},
-			{Protocol: task.ProtocolBitTorrent, State: task.StateRemoved, Progress: task.TaskProgress{CompletedLength: 9999, UploadedLength: 9999}},
-			{Protocol: task.ProtocolHTTP, State: task.StateActive, Progress: task.TaskProgress{CompletedLength: 8888, UploadedLength: 0}},
+			{ID: 1, Protocol: task.ProtocolBitTorrent, State: task.StateActive, Progress: task.TaskProgress{CompletedLength: 1000, UploadedLength: 300}},
+			{ID: 2, Protocol: task.ProtocolBitTorrent, State: task.StateSeeding, Progress: task.TaskProgress{CompletedLength: 2500, UploadedLength: 900}},
+			{ID: 3, Protocol: task.ProtocolBitTorrent, State: task.StateRemoved, Progress: task.TaskProgress{CompletedLength: 9999, UploadedLength: 9999}},
+			{ID: 4, Protocol: task.ProtocolHTTP, State: task.StateActive, Progress: task.TaskProgress{CompletedLength: 8888, UploadedLength: 0}},
 		},
 	}
-	h, err := newHandlerWithBackend(Config{}, fb)
+	h, err := newHandlerWithBackend(Config{PathPrefix: DefaultPathPrefix, GlobalConfig: fb}, fb)
 	if err != nil {
 		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
 
-	// speedLimitsMode starts "0", toggles to "1", and back to "0".
+	// speedLimitsMode always returns "0"; toggleSpeedLimitsMode returns honest 501 Not Implemented.
 	if rec := doAuthedReq(h, "", http.MethodGet, "/api/v2/transfer/speedLimitsMode", nil); rec.Code != http.StatusOK || rec.Body.String() != "0" {
-		t.Fatalf("initial speedLimitsMode = (%d, %q), want (200, 0)", rec.Code, rec.Body.String())
+		t.Fatalf("speedLimitsMode = (%d, %q), want (200, 0)", rec.Code, rec.Body.String())
 	}
-	if rec := doAuthedReq(h, "", http.MethodPost, "/api/v2/transfer/toggleSpeedLimitsMode", nil); rec.Code != http.StatusOK {
-		t.Fatalf("toggleSpeedLimitsMode(1) = %d, want 200", rec.Code)
+	if rec := doAuthedReq(h, "", http.MethodPost, "/api/v2/transfer/toggleSpeedLimitsMode", nil); rec.Code != http.StatusNotImplemented {
+		t.Fatalf("toggleSpeedLimitsMode = %d, want 501", rec.Code)
 	}
-	if rec := doAuthedReq(h, "", http.MethodGet, "/api/v2/transfer/speedLimitsMode", nil); rec.Code != http.StatusOK || rec.Body.String() != "1" {
-		t.Fatalf("toggled speedLimitsMode = (%d, %q), want (200, 1)", rec.Code, rec.Body.String())
-	}
-	if rec := doAuthedReq(h, "", http.MethodPost, "/api/v2/transfer/toggleSpeedLimitsMode", nil); rec.Code != http.StatusOK {
-		t.Fatalf("toggleSpeedLimitsMode(2) = %d, want 200", rec.Code)
-	}
-	if rec := doAuthedReq(h, "", http.MethodGet, "/api/v2/transfer/speedLimitsMode", nil); rec.Body.String() != "0" {
-		t.Fatalf("re-toggled speedLimitsMode = %q, want 0", rec.Body.String())
+	if rec := doAuthedReq(h, "", http.MethodGet, "/api/v2/transfer/speedLimitsMode", nil); rec.Code != http.StatusOK || rec.Body.String() != "0" {
+		t.Fatalf("speedLimitsMode after 501 toggle = (%d, %q), want (200, 0)", rec.Code, rec.Body.String())
 	}
 
-	// setDownloadLimit / downloadLimit / setUploadLimit / uploadLimit roundtrip.
+	// transfer/downloadLimit, transfer/uploadLimit, transfer/info reflect Effective*Limit while app/preferences reports persistent baseline.
+	if rec := doAuthedReq(h, "", http.MethodGet, "/api/v2/transfer/downloadLimit", nil); rec.Code != http.StatusOK || rec.Body.String() != "256000" {
+		t.Fatalf("downloadLimit = (%d, %q), want (200, 256000)", rec.Code, rec.Body.String())
+	}
+	if rec := doAuthedReq(h, "", http.MethodGet, "/api/v2/transfer/uploadLimit", nil); rec.Code != http.StatusOK || rec.Body.String() != "64000" {
+		t.Fatalf("uploadLimit = (%d, %q), want (200, 64000)", rec.Code, rec.Body.String())
+	}
+	infoRec := doAuthedReq(h, "", http.MethodGet, "/api/v2/transfer/info", nil)
+	var info transferInfoDTO
+	if infoRec.Code != http.StatusOK || jsonv2.Unmarshal(infoRec.Body.Bytes(), &info) != nil {
+		t.Fatalf("transfer/info = (%d, %q)", infoRec.Code, infoRec.Body.String())
+	}
+	if info.ConnectionStatus != "connected" || info.DLInfoSpeed != 1500 || info.UPInfoSpeed != 700 ||
+		info.DLInfoData != 3500 || info.UPInfoData != 1200 || info.DLRateLimit != 256_000 || info.UPRateLimit != 64_000 {
+		t.Fatalf("unexpected transfer/info: %+v", info)
+	}
+	prefRec := doAuthedReq(h, "", http.MethodGet, "/api/v2/app/preferences", nil)
+	var pref preferencesDTO
+	_ = jsonv2.Unmarshal(prefRec.Body.Bytes(), &pref)
+	if pref.DLLimit != 2_000_000 || pref.UPLimit != 1_000_000 {
+		t.Fatalf("app/preferences must report persistent baseline (2000000/1000000), got (%d/%d)", pref.DLLimit, pref.UPLimit)
+	}
+
+	// setDownloadLimit / setUploadLimit patch via GlobalConfigBridge; negative clamps to 0; non-numeric -> 400.
 	if rec := doAuthedReq(h, "", http.MethodPost, "/api/v2/transfer/setDownloadLimit", url.Values{"limit": {"524288"}}); rec.Code != http.StatusOK {
 		t.Fatalf("setDownloadLimit = (%d, %q)", rec.Code, rec.Body.String())
 	}
@@ -284,22 +352,6 @@ func TestTransferEndpoints_InfoSpeedLimitsAndToggle(t *testing.T) {
 	if rec := doAuthedReq(h, "", http.MethodPost, "/api/v2/transfer/setUploadLimit", url.Values{"limit": {"131072"}}); rec.Code != http.StatusOK {
 		t.Fatalf("setUploadLimit = (%d, %q)", rec.Code, rec.Body.String())
 	}
-	if rec := doAuthedReq(h, "", http.MethodGet, "/api/v2/transfer/uploadLimit", nil); rec.Code != http.StatusOK || rec.Body.String() != "131072" {
-		t.Fatalf("uploadLimit = (%d, %q), want (200, 131072)", rec.Code, rec.Body.String())
-	}
-
-	// transfer/info sums only non-removed BT tasks and reflects limits + speeds.
-	infoRec := doAuthedReq(h, "", http.MethodGet, "/api/v2/transfer/info", nil)
-	var info transferInfoDTO
-	if infoRec.Code != http.StatusOK || jsonv2.Unmarshal(infoRec.Body.Bytes(), &info) != nil {
-		t.Fatalf("transfer/info = (%d, %q)", infoRec.Code, infoRec.Body.String())
-	}
-	if info.ConnectionStatus != "connected" || info.DLInfoSpeed != 1500 || info.UPInfoSpeed != 700 ||
-		info.DLInfoData != 3500 || info.UPInfoData != 1200 || info.DLRateLimit != 524288 || info.UPRateLimit != 131072 {
-		t.Fatalf("unexpected transfer/info: %+v", info)
-	}
-
-	// Negative limit clamps to unlimited (0); non-numeric limit -> 400.
 	if rec := doAuthedReq(h, "", http.MethodPost, "/api/v2/transfer/setDownloadLimit", url.Values{"limit": {"-1"}}); rec.Code != http.StatusOK {
 		t.Fatalf("setDownloadLimit(-1) = %d, want 200", rec.Code)
 	}

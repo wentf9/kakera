@@ -45,15 +45,6 @@ func mustQBIH(t *testing.T, hexStr string) task.InfoHash {
 	return ih
 }
 
-func mustQBGID(t *testing.T, id task.TaskID) task.GID {
-	t.Helper()
-	g, err := task.GIDFromTaskID(id)
-	if err != nil {
-		t.Fatalf("GIDFromTaskID(%d): %v", id, err)
-	}
-	return g
-}
-
 func mustQBCat(t *testing.T, raw string) task.CategoryName {
 	t.Helper()
 	c, err := task.ParseCategoryName(raw)
@@ -83,9 +74,9 @@ func TestMapTaskState_AllStates(t *testing.T) {
 	}{
 		{"completed", &task.Task{State: task.StateCompleted}, "pausedUP"},
 		{"finalizing", &task.Task{State: task.StateFinalizing}, "moving"},
-		{"seeding_active", &task.Task{State: task.StateSeeding, Progress: task.TaskProgress{UploadSpeed: 10}}, "uploading"},
+		{"seeding_active", &task.Task{State: task.StateSeeding, Metrics: task.TaskLiveMetrics{UploadSpeed: 10}}, "uploading"},
 		{"seeding_stalled", &task.Task{State: task.StateSeeding}, "stalledUP"},
-		{"active_downloading", &task.Task{State: task.StateActive, Progress: task.TaskProgress{DownloadSpeed: 10}}, "downloading"},
+		{"active_downloading", &task.Task{State: task.StateActive, Metrics: task.TaskLiveMetrics{DownloadSpeed: 10}}, "downloading"},
 		{"active_stalled", &task.Task{State: task.StateActive}, "stalledDL"},
 		{"resolving", &task.Task{State: task.StateResolving}, "metaDL"},
 		{"verifying_dl", &task.Task{State: task.StateVerifying, Progress: task.TaskProgress{TotalLength: 100, CompletedLength: 50}}, "checkingDL"},
@@ -119,49 +110,64 @@ func TestTorrentsInfo_FieldsRedactionAndSeedTimeContract(t *testing.T) {
 	ih1 := mustQBIH(t, "1111111111111111111111111111111111111111")
 	ih2 := mustQBIH(t, "2222222222222222222222222222222222222222")
 	ih3 := mustQBIH(t, "3333333333333333333333333333333333333333")
+	ih4 := mustQBIH(t, "4444444444444444444444444444444444444444")
+
+	st0, _ := option.SeedTimeDuration(algebraic.ZeroDuration())
+	st30s, _ := option.SeedTimeDuration(algebraic.FromStdDuration(30 * time.Second))
+	st60m, _ := option.SeedTimeDuration(algebraic.FromStdDuration(60 * time.Minute))
+	gOpts := option.DefaultGlobalOptions()
+	gOpts.SeedRatio = 2.0
+	gOpts.SeedTime = st60m
 
 	fb := &fakeQBBackend{
-		globalDyn: option.GlobalOptionLayer{
-			SeedRatio: algebraic.Some(2.0),
-			SeedTime:  algebraic.Some(algebraic.FromStdDuration(60 * time.Minute)),
-		},
+		globalSnap: engine.GlobalRuntimeSnapshot{Options: gOpts, DefaultTargetDir: mustQBDir(t, "/downloads")},
+		globalInit: true,
 		tasks: []*task.Task{
 			{
-				ID: 1, GID: mustQBGID(t, 1), Protocol: task.ProtocolBitTorrent, State: task.StateCompleted,
+				ID: 1, Protocol: task.ProtocolBitTorrent, State: task.StateCompleted,
 				Name: "Movie.2026", InfoHash: algebraic.Some(ih1), MetaBlob: metaBlob,
 				TargetDir: mustQBDir(t, "/downloads"),
-				Files:     []task.TaskFile{{Index: 1, RelPath: mustQBDest(t, "Movie/movie.mkv"), Length: 1000, CompletedLength: 1000, Selected: true}},
+				Files:     []task.TaskFile{{Index: 0, RelPath: mustQBDest(t, "Movie/movie.mkv"), Length: 1000, CompletedLength: 1000, Selected: true}},
 				Category:  algebraic.Some(mustQBCat(t, "movies")),
 				Tags:      []task.TagName{mustQBTag(t, "hd"), mustQBTag(t, "pt")},
-				Options: option.TaskOptionLayer{
+				Options: option.TaskOptions{
 					MaxDownloadLimit:   algebraic.Some(dlLim),
 					MaxUploadLimit:     algebraic.Some(upLim),
 					SeedRatio:          algebraic.Some(0.0), // explicit unlimited -> -1
-					SeedTime:           algebraic.Some(algebraic.ZeroDuration()),
+					SeedTime:           algebraic.Some(st0),
 					SequentialDownload: algebraic.Some(true),
 				},
-				Progress:    task.TaskProgress{TotalLength: 1000, CompletedLength: 950, UploadedLength: 2000, Connections: 12, NumSeeders: 4},
+				Progress:    task.TaskProgress{TotalLength: 1000, CompletedLength: 950, UploadedLength: 2000},
+				Metrics:     task.TaskLiveMetrics{Connections: 12, NumSeeders: 4},
 				CreatedAt:   created,
 				CompletedAt: algebraic.Some(completed),
 			},
 			{
-				ID: 2, GID: mustQBGID(t, 2), Protocol: task.ProtocolBitTorrent, State: task.StateFinalizing,
+				ID: 2, Protocol: task.ProtocolBitTorrent, State: task.StateFinalizing,
 				Name: "Finalizing.Show", InfoHash: algebraic.Some(ih2),
 				TargetDir: mustQBDir(t, "/downloads"),
-				Options:   option.TaskOptionLayer{SeedTime: algebraic.Some(algebraic.FromStdDuration(30 * time.Second))},
+				Options:   option.TaskOptions{SeedTime: algebraic.Some(st30s)},
 				Progress:  task.TaskProgress{TotalLength: 1000, CompletedLength: 1000},
 				CreatedAt: created,
 			},
 			{
-				ID: 3, GID: mustQBGID(t, 3), Protocol: task.ProtocolBitTorrent, State: task.StateResolving,
+				ID: 3, Protocol: task.ProtocolBitTorrent, State: task.StateResolving,
 				Name: "Magnet.UnknownSize", InfoHash: algebraic.Some(ih3),
 				TargetDir: mustQBDir(t, "/downloads"),
 				Progress:  task.TaskProgress{TotalLength: task.UnknownLength, CompletedLength: 0},
 				CreatedAt: created,
 			},
+			{
+				ID: 4, Protocol: task.ProtocolBitTorrent, State: task.StateSeeding,
+				Name: "Unlimited.SeedTime", InfoHash: algebraic.Some(ih4),
+				TargetDir: mustQBDir(t, "/downloads"),
+				Options:   option.TaskOptions{SeedTime: algebraic.Some(option.SeedTimeUnlimited())},
+				Progress:  task.TaskProgress{TotalLength: 1000, CompletedLength: 1000},
+				CreatedAt: created,
+			},
 		},
 	}
-	h, err := newHandlerWithBackend(Config{Clock: func() time.Time { return now }}, fb)
+	h, err := newHandlerWithBackend(Config{PathPrefix: DefaultPathPrefix, Clock: func() time.Time { return now }}, fb)
 	if err != nil {
 		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
@@ -171,17 +177,18 @@ func TestTorrentsInfo_FieldsRedactionAndSeedTimeContract(t *testing.T) {
 		t.Fatalf("torrents/info = (%d, %q)", rec.Code, rec.Body.String())
 	}
 	var items []torrentInfoDTO
-	if err := jsonv2.Unmarshal(rec.Body.Bytes(), &items); err != nil || len(items) != 3 {
+	if err := jsonv2.Unmarshal(rec.Body.Bytes(), &items); err != nil || len(items) != 4 {
 		t.Fatalf("unmarshal = (%d, %v)", len(items), err)
 	}
 
-	// Task 1: completed -> pausedUP, progress 1.0, redacted magnet/tracker, SeedRatio=-1, SeedTime=Some(0)->0.
+	// Task 1: completed -> pausedUP, AutoTMM=false, progress 1.0, redacted magnet/tracker, SeedRatio=-1, SeedTime=Some(0)->0.
 	m := items[0]
-	if m.State != "pausedUP" || m.Progress != 1.0 || m.AmountLeft != 0 || m.Completed != 1000 ||
+	if m.State != "pausedUP" || m.AutoTMM || m.Progress != 1.0 || m.AmountLeft != 0 || m.Completed != 1000 ||
 		m.ETA != qbInfiniteETA || m.Ratio != 2.0 || m.Category != "movies" || m.Tags != "hd, pt" ||
 		m.ContentPath != "/downloads/Movie/movie.mkv" || m.RootPath != "/downloads/Movie" ||
 		m.DLLimit != 500_000 || m.UPLimit != 100_000 || !m.SeqDL || m.TimeActive != 600 || m.SeedingTime != 120 ||
 		m.RatioLimit != -1 || m.MaxRatio != -1 || m.SeedingTimeLimit != 0 || m.MaxSeedingTime != 0 ||
+		m.NumSeeds != 4 || m.NumLeechs != 8 ||
 		m.InfoHashV1 != ih1.String() || m.CompletionOn != completed.Unix() {
 		t.Fatalf("completed task DTO mismatch: %+v", m)
 	}
@@ -202,6 +209,12 @@ func TestTorrentsInfo_FieldsRedactionAndSeedTimeContract(t *testing.T) {
 	if mag.State != "metaDL" || mag.Size != 0 || mag.TotalSize != 0 || mag.SeedingTimeLimit != -2 || mag.MaxSeedingTime != 60 {
 		t.Fatalf("unknown-size task DTO mismatch: %+v", mag)
 	}
+
+	// Task 4: task-level SeedTimeUnlimited overrides finite global 60m -> (-1, -1).
+	unlim := items[3]
+	if unlim.SeedingTimeLimit != -1 || unlim.MaxSeedingTime != -1 {
+		t.Fatalf("unlimited task SeedTime DTO mismatch: (%d, %d), want (-1, -1)", unlim.SeedingTimeLimit, unlim.MaxSeedingTime)
+	}
 }
 
 func TestTorrentsInfo_FilterCategoryTagHashesSortAndPagination(t *testing.T) {
@@ -216,38 +229,40 @@ func TestTorrentsInfo_FilterCategoryTagHashesSortAndPagination(t *testing.T) {
 	fb := &fakeQBBackend{
 		tasks: []*task.Task{
 			{
-				ID: 1, GID: mustQBGID(t, 1), Protocol: task.ProtocolBitTorrent, State: task.StateActive,
+				ID: 1, Protocol: task.ProtocolBitTorrent, State: task.StateActive,
 				Name: "Beta", InfoHash: algebraic.Some(ihA), TargetDir: mustQBDir(t, "/dl"),
 				Category: algebraic.Some(mustQBCat(t, "tv")), Tags: []task.TagName{mustQBTag(t, "sonarr")},
-				Progress:  task.TaskProgress{TotalLength: 200, CompletedLength: 100, DownloadSpeed: 50},
+				Progress:  task.TaskProgress{TotalLength: 200, CompletedLength: 100},
+				Metrics:   task.TaskLiveMetrics{DownloadSpeed: 50},
 				CreatedAt: now.Add(-3 * time.Minute),
 			},
 			{
-				ID: 2, GID: mustQBGID(t, 2), Protocol: task.ProtocolBitTorrent, State: task.StateSeeding,
+				ID: 2, Protocol: task.ProtocolBitTorrent, State: task.StateSeeding,
 				Name: "Alpha", InfoHash: algebraic.Some(ihB), TargetDir: mustQBDir(t, "/dl"),
 				Category:  algebraic.Some(mustQBCat(t, "tv")),
-				Progress:  task.TaskProgress{TotalLength: 500, CompletedLength: 500, UploadSpeed: 20},
+				Progress:  task.TaskProgress{TotalLength: 500, CompletedLength: 500},
+				Metrics:   task.TaskLiveMetrics{UploadSpeed: 20},
 				CreatedAt: now.Add(-2 * time.Minute), CompletedAt: algebraic.Some(now.Add(-time.Minute)),
 			},
 			{
-				ID: 3, GID: mustQBGID(t, 3), Protocol: task.ProtocolBitTorrent, State: task.StatePaused,
+				ID: 3, Protocol: task.ProtocolBitTorrent, State: task.StatePaused,
 				Name: "Gamma", InfoHash: algebraic.Some(ihC), TargetDir: mustQBDir(t, "/dl"),
 				Progress:  task.TaskProgress{TotalLength: 300, CompletedLength: 50},
 				CreatedAt: now.Add(-time.Minute),
 			},
 			{
-				ID: 4, GID: mustQBGID(t, 4), Protocol: task.ProtocolBitTorrent, State: task.StateError,
+				ID: 4, Protocol: task.ProtocolBitTorrent, State: task.StateError,
 				Name: "Delta", InfoHash: algebraic.Some(ihD), TargetDir: mustQBDir(t, "/dl"),
 				Progress:  task.TaskProgress{TotalLength: 100, CompletedLength: 0},
 				CreatedAt: now,
 			},
 			{
-				ID: 5, GID: mustQBGID(t, 5), Protocol: task.ProtocolHTTP, State: task.StateActive,
+				ID: 5, Protocol: task.ProtocolHTTP, State: task.StateActive,
 				Name: "HTTPExcluded", TargetDir: mustQBDir(t, "/dl"),
 			},
 		},
 	}
-	h, err := newHandlerWithBackend(Config{Clock: func() time.Time { return now }}, fb)
+	h, err := newHandlerWithBackend(Config{PathPrefix: DefaultPathPrefix, Clock: func() time.Time { return now }}, fb)
 	if err != nil {
 		t.Fatalf("newHandlerWithBackend: %v", err)
 	}

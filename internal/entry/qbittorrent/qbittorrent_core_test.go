@@ -24,7 +24,14 @@ import (
 
 func newTestHandler(t *testing.T, cfg Config) *Handler {
 	t.Helper()
-	h, err := newHandlerWithBackend(cfg, &fakeQBBackend{})
+	fb := &fakeQBBackend{}
+	if cfg.PathPrefix == "" {
+		cfg.PathPrefix = DefaultPathPrefix
+	}
+	if cfg.GlobalConfig == nil {
+		cfg.GlobalConfig = fb
+	}
+	h, err := newHandlerWithBackend(cfg, fb)
 	if err != nil {
 		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
@@ -63,10 +70,10 @@ func TestNewHandler_ValidationAndFailClosed(t *testing.T) {
 	if _, err := newHandlerWithBackend(Config{}, nil); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("nil backend err = %v, want ErrInvalidConfig", err)
 	}
-	if _, err := newHandlerWithBackend(Config{MaxBodyBytes: -1}, &fakeQBBackend{}); !errors.Is(err, ErrInvalidConfig) {
+	if _, err := newHandlerWithBackend(Config{PathPrefix: DefaultPathPrefix, MaxBodyBytes: -1}, &fakeQBBackend{}); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("negative MaxBodyBytes err = %v, want ErrInvalidConfig", err)
 	}
-	if _, err := newHandlerWithBackend(Config{CORSAllowOrigin: "https://a\r\nb"}, &fakeQBBackend{}); !errors.Is(err, ErrInvalidConfig) {
+	if _, err := newHandlerWithBackend(Config{PathPrefix: DefaultPathPrefix, CORSAllowOrigin: "https://a\r\nb"}, &fakeQBBackend{}); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("control-char CORS err = %v, want ErrInvalidConfig", err)
 	}
 
@@ -109,7 +116,7 @@ func TestMapEngineError_All20SentinelsPrecedenceAndRedaction(t *testing.T) {
 	}{
 		{"ErrEngineClosed", engine.ErrEngineClosed, http.StatusServiceUnavailable, "engine closed"},
 		{"ErrInvalidChecksum", engine.ErrInvalidChecksum, http.StatusBadRequest, "invalid checksum"},
-		{"ErrInvalidGID", engine.ErrInvalidGID, http.StatusBadRequest, "invalid gid"},
+		{"ErrInvalidTaskID", engine.ErrInvalidTaskID, http.StatusBadRequest, "invalid task id"},
 		{"ErrNotInterruptible", engine.ErrNotInterruptible, http.StatusConflict, "not interruptible"},
 		{"ErrInsufficientSpace", engine.ErrInsufficientSpace, http.StatusInsufficientStorage, "insufficient disk space"},
 		{"ErrChecksumMismatch", engine.ErrChecksumMismatch, http.StatusUnprocessableEntity, "checksum mismatch"},
@@ -127,6 +134,12 @@ func TestMapEngineError_All20SentinelsPrecedenceAndRedaction(t *testing.T) {
 		{"ErrIllegalState", engine.ErrIllegalState, http.StatusConflict, "illegal state"},
 		{"ErrInvalidConfig", engine.ErrInvalidConfig, http.StatusBadRequest, "invalid config"},
 		{"ErrInvalidOption", engine.ErrInvalidOption, http.StatusBadRequest, "invalid option"},
+		{"ErrConfigBridgeClosed", compat.ErrConfigBridgeClosed, http.StatusServiceUnavailable, "config bridge closed"},
+		{"ErrConfigForbidden", compat.ErrConfigForbidden, http.StatusForbidden, "forbidden"},
+		{"ErrConfigReadOnly", compat.ErrConfigReadOnly, http.StatusForbidden, "read-only"},
+		{"ErrConfigLocked", compat.ErrConfigLocked, http.StatusConflict, "config locked"},
+		{"ErrConfigInvalid", compat.ErrConfigInvalid, http.StatusBadRequest, "invalid config"},
+		{"ErrConfigInvalidPath", compat.ErrConfigInvalidPath, http.StatusBadRequest, "invalid path"},
 		{"ErrUnauthorized", ErrUnauthorized, http.StatusUnauthorized, "unauthorized"},
 		{"ErrForbidden", ErrForbidden, http.StatusForbidden, "Forbidden"},
 		{"ErrBadRequest", ErrBadRequest, http.StatusBadRequest, "bad request"},
@@ -211,16 +224,16 @@ func TestSessionStore_SlidingTTLExpiryAndEviction(t *testing.T) {
 	}
 }
 
-func TestAuthLoginLogoutMiddlewareAndFallbackSecret(t *testing.T) {
+func TestAuthLoginLogoutMiddleware(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	now := time.Date(2026, time.December, 25, 12, 0, 0, 0, time.UTC)
 	h := newTestHandler(t, Config{
 		Credentials: compat.Credentials{
-			Username:       "admin",
-			FallbackSecret: secret.New("rpc-fallback"),
+			Username: "admin",
+			Password: secret.New("qb-secret"),
 		},
-		PathPrefix:      "/qb",
+		PathPrefix:      "/compat/qb",
 		CORSAllowOrigin: "https://sonarr.local",
 		Clock:           func() time.Time { return now },
 	})
@@ -248,13 +261,13 @@ func TestAuthLoginLogoutMiddlewareAndFallbackSecret(t *testing.T) {
 		t.Fatalf("bad login = (%d, %q, cookie=%v)", badRec.Code, badRec.Body.String(), findCookie(badRec, "SID"))
 	}
 
-	// Valid fallback login -> 200 Ok. + HttpOnly SameSite=Strict Path=/qb/ cookie.
-	okRec := doLogin(h, "192.0.2.10:1234", "admin", "rpc-fallback")
+	// Valid login -> 200 Ok. + HttpOnly SameSite=Strict Path=/compat/qb/ cookie.
+	okRec := doLogin(h, "192.0.2.10:1234", "admin", "qb-secret")
 	sidCookie := findCookie(okRec, "SID")
 	if okRec.Code != http.StatusOK || okRec.Body.String() != "Ok." || sidCookie == nil {
 		t.Fatalf("valid login = (%d, %q, cookie=%v)", okRec.Code, okRec.Body.String(), sidCookie)
 	}
-	if !sidCookie.HttpOnly || sidCookie.SameSite != http.SameSiteStrictMode || sidCookie.Path != "/qb/" || sidCookie.Secure {
+	if !sidCookie.HttpOnly || sidCookie.SameSite != http.SameSiteStrictMode || sidCookie.Path != "/compat/qb/" || sidCookie.Secure {
 		t.Fatalf("unexpected cookie attributes: %+v", sidCookie)
 	}
 
@@ -273,7 +286,7 @@ func TestAuthLoginLogoutMiddlewareAndFallbackSecret(t *testing.T) {
 	logoutRec := httptest.NewRecorder()
 	h.ServeHTTP(logoutRec, logoutReq)
 	cleared := findCookie(logoutRec, "SID")
-	if logoutRec.Code != http.StatusOK || cleared == nil || cleared.MaxAge != -1 || cleared.Path != "/qb/" {
+	if logoutRec.Code != http.StatusOK || cleared == nil || cleared.MaxAge != -1 || cleared.Path != "/compat/qb/" {
 		t.Fatalf("logout = (%d, cookie=%+v)", logoutRec.Code, cleared)
 	}
 
@@ -332,6 +345,7 @@ func TestAuthIPBanAndRotation(t *testing.T) {
 	// UpdateRuntime with rotated password invalidates SID immediately.
 	if err := h.UpdateRuntime(RuntimeUpdate{
 		Credentials: compat.Credentials{Username: "admin", Password: secret.New("pass2")},
+		PathPrefix:  DefaultPathPrefix,
 	}); err != nil {
 		t.Fatalf("UpdateRuntime(rotated creds): %v", err)
 	}
@@ -346,7 +360,7 @@ func TestAuthIPBanAndRotation(t *testing.T) {
 	if bigRec.Code != http.StatusBadRequest {
 		t.Fatalf("oversized login status = %d, want 400", bigRec.Code)
 	}
-	if err := h.UpdateRuntime(RuntimeUpdate{CORSAllowOrigin: "bad\norigin"}); !errors.Is(err, ErrInvalidConfig) {
+	if err := h.UpdateRuntime(RuntimeUpdate{PathPrefix: DefaultPathPrefix, CORSAllowOrigin: "bad\norigin"}); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("bad CORS UpdateRuntime err = %v, want ErrInvalidConfig", err)
 	}
 }
@@ -358,17 +372,20 @@ func TestAuthNoAuthTLSAndShutdown(t *testing.T) {
 		Credentials: compat.Credentials{Username: "admin", Password: secret.New("pass1")},
 	})
 
-	// Shutdown is idempotent, invalidates handler, and fails closed.
+	// Shutdown is idempotent, invalidates handler, and fails closed on resolveCallerAuth.
 	if err := h.Shutdown(context.Background()); err != nil {
 		t.Fatalf("Shutdown(1): %v", err)
 	}
 	if err := h.Shutdown(context.Background()); err != nil {
 		t.Fatalf("Shutdown(2): %v", err)
 	}
-	if h.IsValid() || !h.isAuthRequired() {
-		t.Fatal("post-Shutdown handler must be invalid and keep authRequired fail-closed")
+	if h.IsValid() {
+		t.Fatal("post-Shutdown handler must be invalid")
 	}
-	if err := h.UpdateRuntime(RuntimeUpdate{}); !errors.Is(err, ErrHandlerClosed) {
+	if authed, err := h.resolveCallerAuth(httptest.NewRequest(http.MethodGet, "/api/v2/app/version", nil)); authed || !errors.Is(err, ErrForbidden) {
+		t.Fatalf("post-Shutdown resolveCallerAuth = (%v, %v), want (false, ErrForbidden)", authed, err)
+	}
+	if err := h.UpdateRuntime(RuntimeUpdate{PathPrefix: DefaultPathPrefix}); !errors.Is(err, ErrHandlerClosed) {
 		t.Fatalf("post-Shutdown UpdateRuntime err = %v, want ErrHandlerClosed", err)
 	}
 	closedRec := httptest.NewRecorder()
@@ -416,7 +433,16 @@ func TestPathPrefixValidation(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	badPrefixes := []string{
+		"",
+		"/",
 		"   ",
+		"/qb/",
+		"qb",
+		"/api",
+		"/api/qb",
+		"/healthz",
+		"/metrics",
+		"/debug/qb",
 		"/qb bad",
 		"/qb\tbad",
 		"/qb\r\nSet-Cookie: a=1",
@@ -431,7 +457,7 @@ func TestPathPrefixValidation(t *testing.T) {
 		"/qb//a",
 		"//",
 	}
-	h := newTestHandler(t, Config{PathPrefix: "/qb"})
+	h := newTestHandler(t, Config{PathPrefix: DefaultPathPrefix})
 	for _, bad := range badPrefixes {
 		if _, err := newHandlerWithBackend(Config{PathPrefix: bad}, &fakeQBBackend{}); !errors.Is(err, ErrInvalidConfig) {
 			t.Errorf("newHandlerWithBackend(PathPrefix=%q) err = %v, want ErrInvalidConfig", bad, err)
@@ -440,7 +466,7 @@ func TestPathPrefixValidation(t *testing.T) {
 			t.Errorf("UpdateRuntime(PathPrefix=%q) err = %v, want ErrInvalidConfig", bad, err)
 		}
 	}
-	for _, good := range []string{"", "/", "/qb", "/qb/", "/arr/qb"} {
+	for _, good := range []string{"/qb", "/arr/qb", DefaultPathPrefix} {
 		if err := h.UpdateRuntime(RuntimeUpdate{PathPrefix: good}); err != nil {
 			t.Errorf("UpdateRuntime(PathPrefix=%q) unexpected err: %v", good, err)
 		}
@@ -485,6 +511,7 @@ func TestConcurrentLoginAndCredentialRotation_NoStaleSID(t *testing.T) {
 	oldSIDs := runConcurrentLogins(t, h, "198.51.100", "old-pass", func() {
 		if err := h.UpdateRuntime(RuntimeUpdate{
 			Credentials: compat.Credentials{Username: "admin", Password: secret.New("new-pass")},
+			PathPrefix:  DefaultPathPrefix,
 		}); err != nil {
 			t.Errorf("UpdateRuntime: %v", err)
 		}

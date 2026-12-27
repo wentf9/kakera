@@ -16,13 +16,8 @@ import (
 
 type (
 	buildInfoDTO struct {
-		Qt            string `json:"qt"`
-		Libtorrent    string `json:"libtorrent"`
-		Boost         string `json:"boost"`
-		OpenSSL       string `json:"openssl"`
-		Zlib          string `json:"zlib"`
-		Bitness       int    `json:"bitness"`
 		KakeraVersion string `json:"kakera_version"`
+		Bitness       int    `json:"bitness"`
 	}
 	preferencesDTO struct {
 		SavePath               string  `json:"save_path"`
@@ -82,22 +77,22 @@ func (h *Handler) handleWebAPIVersion(w http.ResponseWriter, _ *http.Request) {
 
 func (h *Handler) handleBuildInfo(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, buildInfoDTO{
-		Qt: "6.7.2", Libtorrent: "2.0.10.0", Boost: "1.85.0",
-		OpenSSL: "3.3.1", Zlib: "1.3.1", Bitness: 64, KakeraVersion: h.buildVersion,
+		KakeraVersion: h.buildVersion,
+		Bitness:       64,
 	})
 }
 
 func (h *Handler) handleDefaultSavePath(w http.ResponseWriter, r *http.Request) {
-	snap, err := h.backend.GetEffectiveGlobalOptions(r.Context())
+	snap, err := h.backend.GlobalOptions(r.Context())
 	if err != nil {
 		writeEngineError(w, err)
 		return
 	}
-	writeText(w, http.StatusOK, snap.Defaults.Dir.OrElse(""))
+	writeText(w, http.StatusOK, snap.DefaultTargetDir.Raw())
 }
 
 func (h *Handler) handleGetPreferences(w http.ResponseWriter, r *http.Request) {
-	snap, err := h.backend.GetEffectiveGlobalOptions(r.Context())
+	snap, err := h.backend.GlobalOptions(r.Context())
 	if err != nil {
 		writeEngineError(w, err)
 		return
@@ -106,33 +101,37 @@ func (h *Handler) handleGetPreferences(w http.ResponseWriter, r *http.Request) {
 	if h.btRuntimeInfoFunc != nil {
 		btInfo = h.btRuntimeInfoFunc()
 	}
-	tempDir := snap.Defaults.TempDir.OrElse("")
-	maxRatioEnabled, maxRatio := snap.Defaults.SeedRatio > 0, -1.0
+	tempDir := ""
+	if td, ok := snap.DefaultTempDir.Get(); ok {
+		tempDir = td.Raw()
+	}
+	maxRatioEnabled, maxRatio := snap.Options.SeedRatio > 0, -1.0
 	if maxRatioEnabled {
-		maxRatio = snap.Defaults.SeedRatio
+		maxRatio = snap.Options.SeedRatio
 	}
 	maxSeedEnabled, maxSeedMin := false, int64(-1)
-	if st, ok := snap.Defaults.SeedTime.Get(); ok {
+	if d, ok := snap.Options.SeedTime.Duration(); ok {
 		maxSeedEnabled = true
-		if d := st.Std(); d <= 0 {
-			maxSeedMin = 0
-		} else {
-			maxSeedMin = max(int64(d/time.Minute), 1)
-		}
+		maxSeedMin = durationToSeedMinutes(d.Std())
 	}
-	maxConc := snap.Global.MaxConcurrentDownloads
+	maxConc := snap.Options.MaxConcurrentDownloads
 	writeJSON(w, http.StatusOK, preferencesDTO{
-		SavePath: snap.Defaults.Dir.OrElse(""), TempPathEnabled: tempDir != "", TempPath: tempDir,
-		DLLimit: snap.Global.MaxOverallDownloadLimit.BytesPerSec(), UPLimit: snap.Global.MaxOverallUploadLimit.BytesPerSec(),
+		SavePath: snap.DefaultTargetDir.Raw(), TempPathEnabled: tempDir != "", TempPath: tempDir,
+		DLLimit: snap.Options.MaxOverallDownloadLimit.BytesPerSec(), UPLimit: snap.Options.MaxOverallUploadLimit.BytesPerSec(),
 		MaxActiveDownloads: maxConc, MaxActiveTorrents: maxConc, MaxActiveUploads: maxConc,
 		QueueingEnabled: true, MaxRatioEnabled: maxRatioEnabled, MaxRatio: maxRatio,
 		MaxSeedingTimeEnabled: maxSeedEnabled, MaxSeedingTime: maxSeedMin, MaxRatioAct: 0,
 		DHT: btInfo.EnableDHT, PEX: btInfo.EnablePEX, LSD: btInfo.EnableLPD, ListenPort: btInfo.ListenPort,
-		AutoTMMEnabled: true, TorrentContentLayout: "Original", CreateSubfolderEnabled: true, StartPausedEnabled: false,
+		AutoTMMEnabled: false, TorrentContentLayout: "Original", CreateSubfolderEnabled: true, StartPausedEnabled: false,
 	})
 }
 
 func (h *Handler) handleSetPreferences(w http.ResponseWriter, r *http.Request) {
+	callerAuthed, err := h.resolveCallerAuth(r)
+	if err != nil {
+		writeEngineError(w, err)
+		return
+	}
 	if err := h.parseForm(w, r); err != nil {
 		writeEngineError(w, err)
 		return
@@ -147,13 +146,17 @@ func (h *Handler) handleSetPreferences(w http.ResponseWriter, r *http.Request) {
 		writeEngineError(w, fmt.Errorf("%w: invalid preferences json", ErrBadRequest))
 		return
 	}
-	layer, err := buildGlobalOptionLayerFromPatch(&p)
+	patch, err := buildGlobalConfigPatchFromPrefs(&p)
 	if err != nil {
 		writeEngineError(w, err)
 		return
 	}
-	if !layer.IsEmpty() {
-		if err := h.backend.ChangeGlobalOption(r.Context(), layer); err != nil {
+	if !patch.IsEmpty() {
+		if h.globalConfig == nil {
+			writeEngineError(w, compat.ErrConfigBridgeClosed)
+			return
+		}
+		if err := h.globalConfig.ApplyPatch(r.Context(), patch, false, callerAuthed); err != nil {
 			writeEngineError(w, err)
 			return
 		}
@@ -161,56 +164,84 @@ func (h *Handler) handleSetPreferences(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-func buildGlobalOptionLayerFromPatch(p *preferencesPatch) (option.GlobalOptionLayer, error) {
-	var layer option.GlobalOptionLayer
+func buildGlobalConfigPatchFromPrefs(p *preferencesPatch) (compat.GlobalConfigPatch, error) {
+	var patch compat.GlobalConfigPatch
 	if p.SavePath != nil {
 		trimmed := strings.TrimSpace(*p.SavePath)
 		if trimmed == "" {
-			return option.GlobalOptionLayer{}, fmt.Errorf("%w: save_path must not be empty", ErrBadRequest)
+			return compat.GlobalConfigPatch{}, fmt.Errorf("%w: save_path must not be empty", ErrBadRequest)
 		}
-		layer.Dir = algebraic.Some(trimmed)
+		if err := patch.SetString("storage.dir", trimmed); err != nil {
+			return compat.GlobalConfigPatch{}, err
+		}
 	}
-	if p.TempPath != nil && (p.TempPathEnabled == nil || *p.TempPathEnabled) {
+	if p.TempPathEnabled != nil && !*p.TempPathEnabled {
+		if err := patch.SetString("storage.temp_dir", ""); err != nil {
+			return compat.GlobalConfigPatch{}, err
+		}
+	} else if p.TempPath != nil {
 		if trimmed := strings.TrimSpace(*p.TempPath); trimmed != "" {
-			layer.TempDir = algebraic.Some(trimmed)
+			if err := patch.SetString("storage.temp_dir", trimmed); err != nil {
+				return compat.GlobalConfigPatch{}, err
+			}
 		}
 	}
+	if err := applyTransferAndQueuePrefs(&patch, p); err != nil {
+		return compat.GlobalConfigPatch{}, err
+	}
+	if err := applySeedPrefs(&patch, p); err != nil {
+		return compat.GlobalConfigPatch{}, err
+	}
+	return patch, nil
+}
+
+func applyTransferAndQueuePrefs(patch *compat.GlobalConfigPatch, p *preferencesPatch) error {
 	if p.DLLimit != nil {
 		rate, err := parseClampByteRate(*p.DLLimit)
 		if err != nil {
-			return option.GlobalOptionLayer{}, err
+			return err
 		}
-		layer.MaxOverallDownloadLimit = algebraic.Some(rate)
+		if err := patch.SetByteRate("download.max_overall_download_limit", rate); err != nil {
+			return err
+		}
 	}
 	if p.UPLimit != nil {
 		rate, err := parseClampByteRate(*p.UPLimit)
 		if err != nil {
-			return option.GlobalOptionLayer{}, err
+			return err
 		}
-		layer.MaxOverallUploadLimit = algebraic.Some(rate)
+		if err := patch.SetByteRate("download.max_overall_upload_limit", rate); err != nil {
+			return err
+		}
 	}
 	if p.MaxActiveDownloads != nil {
-		if *p.MaxActiveDownloads <= 0 {
-			return option.GlobalOptionLayer{}, fmt.Errorf("%w: max_active_downloads must be > 0", ErrBadRequest)
+		if *p.MaxActiveDownloads <= 0 || *p.MaxActiveDownloads > option.MaxConcurrentDownloadsCap {
+			return fmt.Errorf("%w: max_active_downloads must be in [1, %d]", ErrBadRequest, option.MaxConcurrentDownloadsCap)
 		}
-		layer.MaxConcurrentDownloads = algebraic.Some(*p.MaxActiveDownloads)
+		if err := patch.SetInt("download.max_concurrent_downloads", *p.MaxActiveDownloads); err != nil {
+			return err
+		}
 	}
-	if err := applySeedPatch(&layer, p); err != nil {
-		return option.GlobalOptionLayer{}, err
-	}
-	return layer, nil
+	return nil
 }
 
-func applySeedPatch(layer *option.GlobalOptionLayer, p *preferencesPatch) error {
+func applySeedPrefs(patch *compat.GlobalConfigPatch, p *preferencesPatch) error {
 	if p.MaxRatioEnabled != nil && !*p.MaxRatioEnabled {
-		layer.SeedRatio = algebraic.Some(0.0)
+		if err := patch.SetFloat("download.seed_ratio", 0.0); err != nil {
+			return err
+		}
 	} else if p.MaxRatio != nil {
 		if math.IsNaN(*p.MaxRatio) || math.IsInf(*p.MaxRatio, 0) {
 			return fmt.Errorf("%w: invalid max_ratio", ErrBadRequest)
 		}
-		layer.SeedRatio = algebraic.Some(max(*p.MaxRatio, 0.0))
+		if err := patch.SetFloat("download.seed_ratio", max(*p.MaxRatio, 0.0)); err != nil {
+			return err
+		}
 	}
-	if (p.MaxSeedingTimeEnabled != nil && !*p.MaxSeedingTimeEnabled) || p.MaxSeedingTime == nil {
+	if p.MaxSeedingTimeEnabled != nil && !*p.MaxSeedingTimeEnabled {
+		return patch.SetSeedTime("download.seed_time", option.SeedTimeUnlimited())
+	}
+	if p.MaxSeedingTime == nil {
 		return nil
 	}
 	const maxMin = math.MaxInt64 / int64(time.Minute)
@@ -222,21 +253,24 @@ func applySeedPatch(layer *option.GlobalOptionLayer, p *preferencesPatch) error 
 		return nil
 	case *p.MaxSeedingTime == 0:
 		if p.MaxSeedingTimeEnabled != nil && *p.MaxSeedingTimeEnabled {
-			layer.SeedTime = algebraic.Some(algebraic.ZeroDuration())
+			st, err := option.SeedTimeDuration(algebraic.ZeroDuration())
+			if err != nil {
+				return fmt.Errorf("%w: %w", ErrBadRequest, err)
+			}
+			return patch.SetSeedTime("download.seed_time", st)
 		}
 	default:
-		layer.SeedTime = algebraic.Some(algebraic.FromStdDuration(time.Duration(*p.MaxSeedingTime) * time.Minute))
+		st, err := option.SeedTimeDuration(algebraic.FromStdDuration(time.Duration(*p.MaxSeedingTime) * time.Minute))
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrBadRequest, err)
+		}
+		return patch.SetSeedTime("download.seed_time", st)
 	}
 	return nil
 }
 
 func (h *Handler) handleTransferInfo(w http.ResponseWriter, r *http.Request) {
 	stat, err := h.backend.GlobalStat(r.Context())
-	if err != nil {
-		writeEngineError(w, err)
-		return
-	}
-	snap, err := h.backend.GetEffectiveGlobalOptions(r.Context())
 	if err != nil {
 		writeEngineError(w, err)
 		return
@@ -253,27 +287,17 @@ func (h *Handler) handleTransferInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, transferInfoDTO{
 		ConnectionStatus: "connected", DHTNodes: 0,
-		DLInfoData: dlData, DLInfoSpeed: stat.DownloadSpeed, DLRateLimit: snap.Global.MaxOverallDownloadLimit.BytesPerSec(),
-		UPInfoData: upData, UPInfoSpeed: stat.UploadSpeed, UPRateLimit: snap.Global.MaxOverallUploadLimit.BytesPerSec(),
+		DLInfoData: dlData, DLInfoSpeed: stat.DownloadSpeed, DLRateLimit: stat.EffectiveDownloadLimit,
+		UPInfoData: upData, UPInfoSpeed: stat.UploadSpeed, UPRateLimit: stat.EffectiveUploadLimit,
 	})
 }
 
 func (h *Handler) handleSpeedLimitsMode(w http.ResponseWriter, _ *http.Request) {
-	h.mu.RLock()
-	alt := h.altSpeedMode
-	h.mu.RUnlock()
-	if alt {
-		writeText(w, http.StatusOK, "1")
-		return
-	}
 	writeText(w, http.StatusOK, "0")
 }
 
 func (h *Handler) handleToggleSpeedLimitsMode(w http.ResponseWriter, _ *http.Request) {
-	h.mu.Lock()
-	h.altSpeedMode = !h.altSpeedMode
-	h.mu.Unlock()
-	w.WriteHeader(http.StatusOK)
+	writeText(w, http.StatusNotImplemented, "Not Implemented")
 }
 
 func (h *Handler) handleDownloadLimit(w http.ResponseWriter, r *http.Request) {
@@ -285,14 +309,14 @@ func (h *Handler) handleUploadLimit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) writeSpeedLimit(w http.ResponseWriter, r *http.Request, upload bool) {
-	snap, err := h.backend.GetEffectiveGlobalOptions(r.Context())
+	stat, err := h.backend.GlobalStat(r.Context())
 	if err != nil {
 		writeEngineError(w, err)
 		return
 	}
-	bps := snap.Global.MaxOverallDownloadLimit.BytesPerSec()
+	bps := stat.EffectiveDownloadLimit
 	if upload {
-		bps = snap.Global.MaxOverallUploadLimit.BytesPerSec()
+		bps = stat.EffectiveUploadLimit
 	}
 	writeText(w, http.StatusOK, strconv.FormatInt(bps, 10))
 }
@@ -306,6 +330,11 @@ func (h *Handler) handleSetUploadLimit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) setSpeedLimit(w http.ResponseWriter, r *http.Request, upload bool) {
+	callerAuthed, err := h.resolveCallerAuth(r)
+	if err != nil {
+		writeEngineError(w, err)
+		return
+	}
 	if err := h.parseForm(w, r); err != nil {
 		writeEngineError(w, err)
 		return
@@ -321,13 +350,20 @@ func (h *Handler) setSpeedLimit(w http.ResponseWriter, r *http.Request, upload b
 		writeEngineError(w, err)
 		return
 	}
-	var layer option.GlobalOptionLayer
-	if upload {
-		layer.MaxOverallUploadLimit = algebraic.Some(rate)
-	} else {
-		layer.MaxOverallDownloadLimit = algebraic.Some(rate)
+	if h.globalConfig == nil {
+		writeEngineError(w, compat.ErrConfigBridgeClosed)
+		return
 	}
-	if err := h.backend.ChangeGlobalOption(r.Context(), layer); err != nil {
+	var patch compat.GlobalConfigPatch
+	key := "download.max_overall_download_limit"
+	if upload {
+		key = "download.max_overall_upload_limit"
+	}
+	if err := patch.SetByteRate(key, rate); err != nil {
+		writeEngineError(w, err)
+		return
+	}
+	if err := h.globalConfig.ApplyPatch(r.Context(), patch, false, callerAuthed); err != nil {
 		writeEngineError(w, err)
 		return
 	}

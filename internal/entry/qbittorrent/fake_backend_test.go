@@ -2,6 +2,7 @@ package qbittorrent
 
 import (
 	"context"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"maps"
 	"slices"
@@ -13,51 +14,63 @@ import (
 	"github.com/wentf9/kakera/core/domain/pathalg"
 	"github.com/wentf9/kakera/core/domain/task"
 	"github.com/wentf9/kakera/core/engine"
+	"github.com/wentf9/kakera/internal/entry/compat"
 )
 
 type fakeQBBackend struct {
 	mu           sync.Mutex
 	nextID       int64
 	tasks        []*task.Task
-	trackers     map[task.GID][]engine.TrackerInfo
-	peers        map[task.GID][]engine.PeerInfo
+	trackers     map[task.TaskID][]engine.TrackerInfo
+	peers        map[task.TaskID][]engine.PeerInfo
 	categories   []engine.CategorySummary
 	tags         []task.TagSummary
-	globalDyn    option.GlobalOptionLayer
+	globalSnap   engine.GlobalRuntimeSnapshot
+	globalInit   bool
 	globalStat   engine.GlobalStat
-	searchErr    error
-	getOptErr    error
-	setOptErr    error
-	statErr      error
-	trackersErr  error
-	peersErr     error
-	catsErr      error
-	tagsErr      error
-	addURIErr    error
-	addTorErr    error
-	renameErr    error
-	lastChanged  option.GlobalOptionLayer
+	pinEffLimits bool
+
+	searchCalls       int
+	findInfoHashCalls int
+	getCalls          int
+	applyPatchCalls   int
+	lastPatch         compat.GlobalConfigPatch
+	lastPatchTemp     bool
+	lastPatchAuthed   bool
+
+	searchErr     error
+	getOptErr     error
+	applyPatchErr error
+	statErr       error
+	trackersErr   error
+	peersErr      error
+	catsErr       error
+	tagsErr       error
+	addURIErr     error
+	addTorErr     error
+	renameErr     error
+
 	addedURIs    []engine.AddURIRequest
 	addedTors    []engine.AddTorrentRequest
-	renamedTasks map[task.GID]string
+	renamedTasks map[task.TaskID]string
 
-	pauseErr      map[task.GID]error
-	unpauseErr    map[task.GID]error
+	pauseErr      map[task.TaskID]error
+	resumeErr     map[task.TaskID]error
 	removeErr     error
-	recheckErr    map[task.GID]error
-	reannounceErr map[task.GID]error
-	changeOptErr  error
+	recheckErr    map[task.TaskID]error
+	reannounceErr map[task.TaskID]error
+	patchOptErr   error
 	filePrioErr   error
-	changePosErr  map[task.GID]error
+	movePosErr    map[task.TaskID]error
 	moveLocErr    error
 	renamePathErr error
 
-	pausedGIDs     []task.GID
-	unpausedGIDs   []task.GID
+	pausedIDs      []task.TaskID
+	resumedIDs     []task.TaskID
 	removedCalls   []fakeRemoveCall
-	recheckedGIDs  []task.GID
-	reannounced    []task.GID
-	taskOptCalls   []fakeTaskOptCall
+	recheckedIDs   []task.TaskID
+	reannounced    []task.TaskID
+	taskPatchCalls []fakeTaskPatchCall
 	filePrioCalls  []fakeFilePrioCall
 	queuePosCalls  []fakeQueuePosCall
 	moveLocCalls   []fakeMoveLocCall
@@ -66,37 +79,209 @@ type fakeQBBackend struct {
 
 type (
 	fakeRemoveCall struct {
-		gid  task.GID
+		id   task.TaskID
 		opts engine.RemoveOptions
 	}
-	fakeTaskOptCall struct {
-		gid   task.GID
-		layer option.TaskOptionLayer
+	fakeTaskPatchCall struct {
+		id    task.TaskID
+		patch option.TaskOptionsPatch
 	}
 	fakeFilePrioCall struct {
-		gid   task.GID
+		id    task.TaskID
 		prios map[int]int
 	}
 	fakeQueuePosCall struct {
-		gid task.GID
-		pos int
-		how engine.PositionHow
+		id     task.TaskID
+		pos    int
+		origin engine.QueueMoveOrigin
 	}
 	fakeMoveLocCall struct {
-		gid task.GID
+		id  task.TaskID
 		req engine.MoveLocationRequest
 	}
 	fakeRenamePathCall struct {
-		gid task.GID
+		id  task.TaskID
 		req engine.RenamePathRequest
 	}
 )
 
-func (f *fakeQBBackend) nextGIDLocked() (task.TaskID, task.GID) {
+var (
+	_ qbBackend                 = (*fakeQBBackend)(nil)
+	_ compat.GlobalConfigBridge = (*fakeQBBackend)(nil)
+)
+
+func (f *fakeQBBackend) ensureGlobalInitLocked() {
+	if f.globalInit {
+		return
+	}
+	f.globalInit = true
+	if !f.globalSnap.Options.SeedTime.IsValid() {
+		def := option.DefaultGlobalOptions()
+		if f.globalSnap.Options.MaxConcurrentDownloads > 0 {
+			def.MaxConcurrentDownloads = f.globalSnap.Options.MaxConcurrentDownloads
+		}
+		if f.globalSnap.Options.MaxOverallDownloadLimit.BytesPerSec() > 0 {
+			def.MaxOverallDownloadLimit = f.globalSnap.Options.MaxOverallDownloadLimit
+		}
+		if f.globalSnap.Options.MaxOverallUploadLimit.BytesPerSec() > 0 {
+			def.MaxOverallUploadLimit = f.globalSnap.Options.MaxOverallUploadLimit
+		}
+		if f.globalSnap.Options.SeedRatio > 0 {
+			def.SeedRatio = f.globalSnap.Options.SeedRatio
+		}
+		f.globalSnap.Options = def
+	}
+	if !f.globalSnap.DefaultTargetDir.IsValid() {
+		d, _ := pathalg.ParseLocalDirFor("/downloads", pathalg.LocalPathFlavorPOSIX)
+		f.globalSnap.DefaultTargetDir = d
+	}
+}
+
+func (f *fakeQBBackend) nextIDLocked() task.TaskID {
 	f.nextID++
-	id := task.TaskID(1000 + f.nextID)
-	gid, _ := task.GIDFromTaskID(id)
-	return id, gid
+	return task.TaskID(1000 + f.nextID)
+}
+
+func (f *fakeQBBackend) Snapshot(_ context.Context) (compat.GlobalConfigSnapshot, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.getOptErr != nil {
+		return compat.GlobalConfigSnapshot{}, f.getOptErr
+	}
+	f.ensureGlobalInitLocked()
+	tempDir := ""
+	if td, ok := f.globalSnap.DefaultTempDir.Get(); ok {
+		tempDir = td.Raw()
+	}
+	return compat.GlobalConfigSnapshot{
+		Download: f.globalSnap.Options.Clone(),
+		Dir:      f.globalSnap.DefaultTargetDir.Raw(),
+		TempDir:  tempDir,
+	}, nil
+}
+
+func (f *fakeQBBackend) ApplyPatch(_ context.Context, patch compat.GlobalConfigPatch, temporary, callerAuthenticated bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.applyPatchCalls++
+	f.lastPatch = patch.Clone()
+	f.lastPatchTemp = temporary
+	f.lastPatchAuthed = callerAuthenticated
+	if f.applyPatchErr != nil {
+		return f.applyPatchErr
+	}
+	f.ensureGlobalInitLocked()
+	for _, k := range patch.Keys() {
+		raw, _ := patch.Get(k)
+		if err := f.applySinglePatchKeyLocked(k, raw); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func decodeFakeJSON[T any](raw []byte, dst *T) error {
+	if err := jsonv2.Unmarshal(raw, dst); err != nil {
+		return fmt.Errorf("%w: %w", compat.ErrConfigInvalid, err)
+	}
+	return nil
+}
+
+func (f *fakeQBBackend) applyStoragePatchKeyLocked(key string, raw []byte) error {
+	var dir string
+	if err := decodeFakeJSON(raw, &dir); err != nil {
+		return err
+	}
+	if key == "storage.temp_dir" && dir == "" {
+		f.globalSnap.DefaultTempDir = algebraic.None[pathalg.LocalDir]()
+		return nil
+	}
+	d, err := pathalg.ParseLocalDirFor(dir, pathalg.LocalPathFlavorPOSIX)
+	if err != nil {
+		return fmt.Errorf("%w: %w", compat.ErrConfigInvalidPath, err)
+	}
+	if key == "storage.dir" {
+		f.globalSnap.DefaultTargetDir = d
+	} else {
+		f.globalSnap.DefaultTempDir = algebraic.Some(d)
+	}
+	return nil
+}
+
+func (f *fakeQBBackend) applySinglePatchKeyLocked(key string, raw []byte) error {
+	switch key {
+	case "storage.dir", "storage.temp_dir":
+		return f.applyStoragePatchKeyLocked(key, raw)
+	case "download.max_overall_download_limit":
+		var r option.ByteRate
+		if err := decodeFakeJSON(raw, &r); err != nil {
+			return err
+		}
+		f.globalSnap.Options.MaxOverallDownloadLimit = r
+		if !f.pinEffLimits {
+			f.globalStat.EffectiveDownloadLimit = r.BytesPerSec()
+		}
+	case "download.max_overall_upload_limit":
+		var r option.ByteRate
+		if err := decodeFakeJSON(raw, &r); err != nil {
+			return err
+		}
+		f.globalSnap.Options.MaxOverallUploadLimit = r
+		if !f.pinEffLimits {
+			f.globalStat.EffectiveUploadLimit = r.BytesPerSec()
+		}
+	case "download.max_concurrent_downloads":
+		return decodeFakeJSON(raw, &f.globalSnap.Options.MaxConcurrentDownloads)
+	case "download.seed_ratio":
+		return decodeFakeJSON(raw, &f.globalSnap.Options.SeedRatio)
+	case "download.seed_time":
+		return decodeFakeJSON(raw, &f.globalSnap.Options.SeedTime)
+	}
+	return nil
+}
+
+func (f *fakeQBBackend) Search(_ context.Context, _ engine.TaskFilter) (engine.SearchResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.searchCalls++
+	if f.searchErr != nil {
+		return engine.SearchResult{}, f.searchErr
+	}
+	return engine.SearchResult{Items: f.tasks, Total: len(f.tasks)}, nil
+}
+
+func (f *fakeQBBackend) Get(_ context.Context, id task.TaskID) (*task.Task, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.getCalls++
+	if f.searchErr != nil {
+		return nil, f.searchErr
+	}
+	for _, t := range f.tasks {
+		if t != nil && t.ID == id {
+			return t, nil
+		}
+	}
+	return nil, engine.ErrNotFound
+}
+
+func (f *fakeQBBackend) FindByInfoHash(_ context.Context, ih task.InfoHash) ([]*task.Task, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.findInfoHashCalls++
+	if f.searchErr != nil {
+		return nil, f.searchErr
+	}
+	var out []*task.Task
+	for _, t := range f.tasks {
+		if t == nil {
+			continue
+		}
+		if cur, ok := t.InfoHash.Get(); ok && cur.Equal(ih) {
+			out = append(out, t)
+		}
+	}
+	return out, nil
 }
 
 func (f *fakeQBBackend) AddURI(_ context.Context, req engine.AddURIRequest) (*task.Task, error) {
@@ -106,14 +291,14 @@ func (f *fakeQBBackend) AddURI(_ context.Context, req engine.AddURIRequest) (*ta
 		return nil, f.addURIErr
 	}
 	f.addedURIs = append(f.addedURIs, req)
-	id, gid := f.nextGIDLocked()
+	id := f.nextIDLocked()
 	dir, _ := pathalg.ParseLocalDirFor(req.Options.Dir.OrElse("/downloads"), pathalg.LocalPathFlavorPOSIX)
 	state := task.StateActive
 	if req.Paused {
 		state = task.StatePaused
 	}
 	t := &task.Task{
-		ID: id, GID: gid, Protocol: task.ProtocolBitTorrent, State: state,
+		ID: id, Protocol: task.ProtocolBitTorrent, State: state,
 		Name: "magnet-task", URIs: slices.Clone(req.URIs), TargetDir: dir,
 		Options: req.Options.Clone(), Category: req.Category, Tags: slices.Clone(req.Tags),
 	}
@@ -138,14 +323,14 @@ func (f *fakeQBBackend) AddTorrent(_ context.Context, req engine.AddTorrentReque
 		}
 	}
 	f.addedTors = append(f.addedTors, req)
-	id, gid := f.nextGIDLocked()
+	id := f.nextIDLocked()
 	dir, _ := pathalg.ParseLocalDirFor(req.Options.Dir.OrElse("/downloads"), pathalg.LocalPathFlavorPOSIX)
 	state := task.StateActive
 	if req.Paused {
 		state = task.StatePaused
 	}
 	t := &task.Task{
-		ID: id, GID: gid, Protocol: task.ProtocolBitTorrent, State: state,
+		ID: id, Protocol: task.ProtocolBitTorrent, State: state,
 		Name: meta.Name, InfoHash: algebraic.Some(meta.InfoHash), MetaBlob: slices.Clone(req.MetaBlob),
 		TargetDir: dir, Options: req.Options.Clone(), Category: req.Category, Tags: slices.Clone(req.Tags),
 	}
@@ -154,7 +339,7 @@ func (f *fakeQBBackend) AddTorrent(_ context.Context, req engine.AddTorrentReque
 	return &cp, nil
 }
 
-func (f *fakeQBBackend) RenameTask(_ context.Context, gid task.GID, name string) (*task.Task, error) {
+func (f *fakeQBBackend) RenameTask(_ context.Context, id task.TaskID, name string) (*task.Task, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.renameErr != nil {
@@ -164,12 +349,12 @@ func (f *fakeQBBackend) RenameTask(_ context.Context, gid task.GID, name string)
 		return nil, engine.ErrInvalidOption
 	}
 	if f.renamedTasks == nil {
-		f.renamedTasks = make(map[task.GID]string)
+		f.renamedTasks = make(map[task.TaskID]string)
 	}
 	for _, t := range f.tasks {
-		if t.GID == gid {
+		if t.ID == id {
 			t.Name = strings.TrimSpace(name)
-			f.renamedTasks[gid] = t.Name
+			f.renamedTasks[id] = t.Name
 			cp := t.Clone()
 			return &cp, nil
 		}
@@ -177,22 +362,22 @@ func (f *fakeQBBackend) RenameTask(_ context.Context, gid task.GID, name string)
 	return nil, engine.ErrNotFound
 }
 
-func (f *fakeQBBackend) Trackers(_ context.Context, gid task.GID) ([]engine.TrackerInfo, error) {
+func (f *fakeQBBackend) Trackers(_ context.Context, id task.TaskID) ([]engine.TrackerInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.trackersErr != nil {
 		return nil, f.trackersErr
 	}
-	return f.trackers[gid], nil
+	return f.trackers[id], nil
 }
 
-func (f *fakeQBBackend) Peers(_ context.Context, gid task.GID) ([]engine.PeerInfo, error) {
+func (f *fakeQBBackend) Peers(_ context.Context, id task.TaskID) ([]engine.PeerInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.peersErr != nil {
 		return nil, f.peersErr
 	}
-	return f.peers[gid], nil
+	return f.peers[id], nil
 }
 
 func (f *fakeQBBackend) ListCategories(_ context.Context) ([]engine.CategorySummary, error) {
@@ -234,7 +419,7 @@ func (f *fakeQBBackend) CreateCategory(_ context.Context, req engine.CreateCateg
 	return sum, nil
 }
 
-func (f *fakeQBBackend) PatchCategory(_ context.Context, name task.CategoryName, patch engine.CategoryOptionPatch) (engine.CategorySummary, error) {
+func (f *fakeQBBackend) PatchCategory(_ context.Context, name task.CategoryName, patch option.CategoryOptionsPatch) (engine.CategorySummary, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.catsErr != nil {
@@ -242,12 +427,7 @@ func (f *fakeQBBackend) PatchCategory(_ context.Context, name task.CategoryName,
 	}
 	for i := range f.categories {
 		if f.categories[i].Category.Name == name {
-			if slices.Contains(patch.ClearKeys, option.KeyDir) {
-				f.categories[i].Category.Options.Dir = algebraic.None[string]()
-			}
-			if d, ok := patch.Layer.Dir.Get(); ok {
-				f.categories[i].Category.Options.Dir = algebraic.Some(d)
-			}
+			f.categories[i].Category.Options = f.categories[i].Category.Options.ApplyPatch(patch)
 			return f.categories[i].Clone(), nil
 		}
 	}
@@ -269,14 +449,14 @@ func (f *fakeQBBackend) DeleteCategory(_ context.Context, name task.CategoryName
 	return 0, engine.ErrNotFound
 }
 
-func (f *fakeQBBackend) SetTaskCategory(_ context.Context, gid task.GID, category algebraic.Option[task.CategoryName]) (*task.Task, error) {
+func (f *fakeQBBackend) SetTaskCategory(_ context.Context, id task.TaskID, category algebraic.Option[task.CategoryName]) (*task.Task, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.catsErr != nil {
 		return nil, f.catsErr
 	}
 	for _, t := range f.tasks {
-		if t.GID == gid {
+		if t.ID == id {
 			t.Category = category
 			cp := t.Clone()
 			return &cp, nil
@@ -323,14 +503,14 @@ func (f *fakeQBBackend) DeleteTag(_ context.Context, name task.TagName) (int64, 
 	return 0, engine.ErrNotFound
 }
 
-func (f *fakeQBBackend) SetTaskTags(_ context.Context, gid task.GID, tags []task.TagName) (*task.Task, error) {
+func (f *fakeQBBackend) SetTaskTags(_ context.Context, id task.TaskID, tags []task.TagName) (*task.Task, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.tagsErr != nil {
 		return nil, f.tagsErr
 	}
 	for _, t := range f.tasks {
-		if t.GID == gid {
+		if t.ID == id {
 			t.Tags = slices.Clone(tags)
 			cp := t.Clone()
 			return &cp, nil
@@ -339,14 +519,14 @@ func (f *fakeQBBackend) SetTaskTags(_ context.Context, gid task.GID, tags []task
 	return nil, engine.ErrNotFound
 }
 
-func (f *fakeQBBackend) AddTaskTags(_ context.Context, gid task.GID, tags []task.TagName) (*task.Task, error) {
+func (f *fakeQBBackend) AddTaskTags(_ context.Context, id task.TaskID, tags []task.TagName) (*task.Task, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.tagsErr != nil {
 		return nil, f.tagsErr
 	}
 	for _, t := range f.tasks {
-		if t.GID == gid {
+		if t.ID == id {
 			for _, tg := range tags {
 				if !slices.Contains(t.Tags, tg) {
 					t.Tags = append(t.Tags, tg)
@@ -359,14 +539,14 @@ func (f *fakeQBBackend) AddTaskTags(_ context.Context, gid task.GID, tags []task
 	return nil, engine.ErrNotFound
 }
 
-func (f *fakeQBBackend) RemoveTaskTags(_ context.Context, gid task.GID, tags []task.TagName) (*task.Task, error) {
+func (f *fakeQBBackend) RemoveTaskTags(_ context.Context, id task.TaskID, tags []task.TagName) (*task.Task, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.tagsErr != nil {
 		return nil, f.tagsErr
 	}
 	for _, t := range f.tasks {
-		if t.GID == gid {
+		if t.ID == id {
 			t.Tags = slices.DeleteFunc(t.Tags, func(tg task.TagName) bool { return slices.Contains(tags, tg) })
 			cp := t.Clone()
 			return &cp, nil
@@ -375,64 +555,14 @@ func (f *fakeQBBackend) RemoveTaskTags(_ context.Context, gid task.GID, tags []t
 	return nil, engine.ErrNotFound
 }
 
-func (f *fakeQBBackend) Search(_ context.Context, _ engine.TaskFilter) (engine.SearchResult, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.searchErr != nil {
-		return engine.SearchResult{}, f.searchErr
-	}
-	return engine.SearchResult{Items: f.tasks, Total: len(f.tasks)}, nil
-}
-
-func (f *fakeQBBackend) GetEffectiveGlobalOptions(_ context.Context) (engine.GlobalOptionsSnapshot, error) {
+func (f *fakeQBBackend) GlobalOptions(_ context.Context) (engine.GlobalRuntimeSnapshot, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.getOptErr != nil {
-		return engine.GlobalOptionsSnapshot{}, f.getOptErr
+		return engine.GlobalRuntimeSnapshot{}, f.getOptErr
 	}
-	gl, err := option.ResolveEffectiveGlobalOptions(f.globalDyn, option.GlobalOptionLayer{}, option.GlobalOptionLayer{})
-	if err != nil {
-		return engine.GlobalOptionsSnapshot{}, err
-	}
-	def, err := option.ResolveEffectiveOptions(option.TaskOptionLayer{}, option.OptionLayer{}, f.globalDyn, option.OptionLayer{}, option.OptionLayer{})
-	if err != nil {
-		return engine.GlobalOptionsSnapshot{}, err
-	}
-	return engine.GlobalOptionsSnapshot{Global: gl, Defaults: def}, nil
-}
-
-func (f *fakeQBBackend) ChangeGlobalOption(_ context.Context, layer option.GlobalOptionLayer) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.setOptErr != nil {
-		return f.setOptErr
-	}
-	if err := layer.ValidateGlobalScope(); err != nil {
-		return fmt.Errorf("%w: %w", engine.ErrInvalidOption, err)
-	}
-	f.lastChanged = layer.Clone()
-	if v, ok := layer.Dir.Get(); ok {
-		f.globalDyn.Dir = algebraic.Some(v)
-	}
-	if v, ok := layer.TempDir.Get(); ok {
-		f.globalDyn.TempDir = algebraic.Some(v)
-	}
-	if v, ok := layer.MaxOverallDownloadLimit.Get(); ok {
-		f.globalDyn.MaxOverallDownloadLimit = algebraic.Some(v)
-	}
-	if v, ok := layer.MaxOverallUploadLimit.Get(); ok {
-		f.globalDyn.MaxOverallUploadLimit = algebraic.Some(v)
-	}
-	if v, ok := layer.MaxConcurrentDownloads.Get(); ok {
-		f.globalDyn.MaxConcurrentDownloads = algebraic.Some(v)
-	}
-	if v, ok := layer.SeedRatio.Get(); ok {
-		f.globalDyn.SeedRatio = algebraic.Some(v)
-	}
-	if v, ok := layer.SeedTime.Get(); ok {
-		f.globalDyn.SeedTime = algebraic.Some(v)
-	}
-	return nil
+	f.ensureGlobalInitLocked()
+	return f.globalSnap.Clone(), nil
 }
 
 func (f *fakeQBBackend) GlobalStat(_ context.Context) (engine.GlobalStat, error) {
@@ -444,76 +574,74 @@ func (f *fakeQBBackend) GlobalStat(_ context.Context) (engine.GlobalStat, error)
 	return f.globalStat, nil
 }
 
-func (f *fakeQBBackend) Pause(_ context.Context, gid task.GID) error {
+func (f *fakeQBBackend) Pause(_ context.Context, id task.TaskID, _ engine.PauseOptions) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err := f.pauseErr[gid]; err != nil {
+	if err := f.pauseErr[id]; err != nil {
 		return err
 	}
-	f.pausedGIDs = append(f.pausedGIDs, gid)
+	f.pausedIDs = append(f.pausedIDs, id)
 	return nil
 }
 
-func (f *fakeQBBackend) Unpause(_ context.Context, gid task.GID) error {
+func (f *fakeQBBackend) Resume(_ context.Context, id task.TaskID) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err := f.unpauseErr[gid]; err != nil {
+	if err := f.resumeErr[id]; err != nil {
 		return err
 	}
-	f.unpausedGIDs = append(f.unpausedGIDs, gid)
+	f.resumedIDs = append(f.resumedIDs, id)
 	return nil
 }
 
-func (f *fakeQBBackend) RemoveWithOptions(_ context.Context, gid task.GID, opts engine.RemoveOptions) (engine.RemoveResult, error) {
+func (f *fakeQBBackend) Remove(_ context.Context, id task.TaskID, opts engine.RemoveOptions) (engine.RemoveResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.removeErr != nil {
 		return engine.RemoveResult{}, f.removeErr
 	}
-	f.removedCalls = append(f.removedCalls, fakeRemoveCall{gid: gid, opts: opts})
-	f.tasks = slices.DeleteFunc(f.tasks, func(t *task.Task) bool { return t.GID == gid })
+	f.removedCalls = append(f.removedCalls, fakeRemoveCall{id: id, opts: opts})
+	f.tasks = slices.DeleteFunc(f.tasks, func(t *task.Task) bool { return t.ID == id })
 	return engine.RemoveResult{}, nil
 }
 
-func (f *fakeQBBackend) Recheck(_ context.Context, gid task.GID) error {
+func (f *fakeQBBackend) Recheck(_ context.Context, id task.TaskID) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err := f.recheckErr[gid]; err != nil {
+	if err := f.recheckErr[id]; err != nil {
 		return err
 	}
-	f.recheckedGIDs = append(f.recheckedGIDs, gid)
+	f.recheckedIDs = append(f.recheckedIDs, id)
 	return nil
 }
 
-func (f *fakeQBBackend) Reannounce(_ context.Context, gid task.GID) error {
+func (f *fakeQBBackend) Reannounce(_ context.Context, id task.TaskID) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err := f.reannounceErr[gid]; err != nil {
+	if err := f.reannounceErr[id]; err != nil {
 		return err
 	}
-	f.reannounced = append(f.reannounced, gid)
+	f.reannounced = append(f.reannounced, id)
 	return nil
 }
 
-func (f *fakeQBBackend) ChangeTaskOption(_ context.Context, gid task.GID, layer option.TaskOptionLayer) error {
+func (f *fakeQBBackend) PatchOptions(_ context.Context, id task.TaskID, patch option.TaskOptionsPatch) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.changeOptErr != nil {
-		return f.changeOptErr
+	if f.patchOptErr != nil {
+		return f.patchOptErr
 	}
-	f.taskOptCalls = append(f.taskOptCalls, fakeTaskOptCall{gid: gid, layer: layer.Clone()})
+	f.taskPatchCalls = append(f.taskPatchCalls, fakeTaskPatchCall{id: id, patch: patch.Clone()})
 	for _, t := range f.tasks {
-		if t.GID != gid {
+		if t.ID != id {
 			continue
 		}
-		if v, ok := layer.SequentialDownload.Get(); ok {
-			t.Options.SequentialDownload = algebraic.Some(v)
-		}
-		if sel, ok := layer.SelectFile.Get(); ok {
+		t.Options = t.Options.ApplyPatch(patch)
+		if sel, ok := patch.SelectFile.Get(); ok {
 			for i := range t.Files {
 				idx := t.Files[i].Index
-				if idx <= 0 {
-					idx = i + 1
+				if idx < 0 {
+					idx = i
 				}
 				t.Files[i].Selected = sel.Contains(idx)
 			}
@@ -522,35 +650,35 @@ func (f *fakeQBBackend) ChangeTaskOption(_ context.Context, gid task.GID, layer 
 	return nil
 }
 
-func (f *fakeQBBackend) SetFilePriorities(_ context.Context, gid task.GID, priorities map[int]int) error {
+func (f *fakeQBBackend) SetFilePriorities(_ context.Context, id task.TaskID, priorities map[int]int) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.filePrioErr != nil {
 		return f.filePrioErr
 	}
-	f.filePrioCalls = append(f.filePrioCalls, fakeFilePrioCall{gid: gid, prios: maps.Clone(priorities)})
+	f.filePrioCalls = append(f.filePrioCalls, fakeFilePrioCall{id: id, prios: maps.Clone(priorities)})
 	return nil
 }
 
-func (f *fakeQBBackend) ChangePosition(_ context.Context, gid task.GID, pos int, how engine.PositionHow) (int, error) {
+func (f *fakeQBBackend) MovePosition(_ context.Context, id task.TaskID, pos int, origin engine.QueueMoveOrigin) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err := f.changePosErr[gid]; err != nil {
+	if err := f.movePosErr[id]; err != nil {
 		return 0, err
 	}
-	f.queuePosCalls = append(f.queuePosCalls, fakeQueuePosCall{gid: gid, pos: pos, how: how})
+	f.queuePosCalls = append(f.queuePosCalls, fakeQueuePosCall{id: id, pos: pos, origin: origin})
 	return pos, nil
 }
 
-func (f *fakeQBBackend) MoveLocation(_ context.Context, gid task.GID, req engine.MoveLocationRequest) (*task.Task, error) {
+func (f *fakeQBBackend) MoveLocation(_ context.Context, id task.TaskID, req engine.MoveLocationRequest) (*task.Task, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.moveLocErr != nil {
 		return nil, f.moveLocErr
 	}
-	f.moveLocCalls = append(f.moveLocCalls, fakeMoveLocCall{gid: gid, req: req})
+	f.moveLocCalls = append(f.moveLocCalls, fakeMoveLocCall{id: id, req: req})
 	for _, t := range f.tasks {
-		if t.GID == gid {
+		if t.ID == id {
 			cp := t.Clone()
 			return &cp, nil
 		}
@@ -558,15 +686,15 @@ func (f *fakeQBBackend) MoveLocation(_ context.Context, gid task.GID, req engine
 	return nil, engine.ErrNotFound
 }
 
-func (f *fakeQBBackend) RenamePath(_ context.Context, gid task.GID, req engine.RenamePathRequest) (*task.Task, error) {
+func (f *fakeQBBackend) RenamePath(_ context.Context, id task.TaskID, req engine.RenamePathRequest) (*task.Task, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.renamePathErr != nil {
 		return nil, f.renamePathErr
 	}
-	f.renamePathCall = append(f.renamePathCall, fakeRenamePathCall{gid: gid, req: req})
+	f.renamePathCall = append(f.renamePathCall, fakeRenamePathCall{id: id, req: req})
 	for _, t := range f.tasks {
-		if t.GID == gid {
+		if t.ID == id {
 			cp := t.Clone()
 			return &cp, nil
 		}

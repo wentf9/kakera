@@ -19,10 +19,10 @@ func TestTaxonomyCategories_LifecycleAndErrors(t *testing.T) {
 	ih := mustQBIH(t, "7777777777777777777777777777777777777777")
 	fb := &fakeQBBackend{
 		tasks: []*task.Task{
-			{ID: 50, GID: mustQBGID(t, 50), Protocol: task.ProtocolBitTorrent, State: task.StateActive, InfoHash: algebraic.Some(ih), TargetDir: mustQBDir(t, "/dl")},
+			{ID: 50, Protocol: task.ProtocolBitTorrent, State: task.StateActive, InfoHash: algebraic.Some(ih), TargetDir: mustQBDir(t, "/dl")},
 		},
 	}
-	h, err := newHandlerWithBackend(Config{}, fb)
+	h, err := newHandlerWithBackend(Config{PathPrefix: DefaultPathPrefix}, fb)
 	if err != nil {
 		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
@@ -96,10 +96,10 @@ func TestTaxonomyTags_Lifecycle(t *testing.T) {
 	ih := mustQBIH(t, "8888888888888888888888888888888888888888")
 	fb := &fakeQBBackend{
 		tasks: []*task.Task{
-			{ID: 60, GID: mustQBGID(t, 60), Protocol: task.ProtocolBitTorrent, State: task.StateActive, InfoHash: algebraic.Some(ih), TargetDir: mustQBDir(t, "/dl")},
+			{ID: 60, Protocol: task.ProtocolBitTorrent, State: task.StateActive, InfoHash: algebraic.Some(ih), TargetDir: mustQBDir(t, "/dl")},
 		},
 	}
-	h, err := newHandlerWithBackend(Config{}, fb)
+	h, err := newHandlerWithBackend(Config{PathPrefix: DefaultPathPrefix}, fb)
 	if err != nil {
 		t.Fatalf("newHandlerWithBackend: %v", err)
 	}

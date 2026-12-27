@@ -53,7 +53,7 @@ func TestTorrentPropertiesAndTrackers_PrivateBEP27AndRedaction(t *testing.T) {
 	const passkey = "cafebabedeadbeef9988776655443322"
 	privIH := mustQBIH(t, "1111111111111111111111111111111111111111")
 	pubIH := mustQBIH(t, "2222222222222222222222222222222222222222")
-	privGID, pubGID := mustQBGID(t, 10), mustQBGID(t, 11)
+	privID, pubID := task.TaskID(10), task.TaskID(11)
 
 	privBlob := buildValidTorrentBlob(t, "https://pt.example/"+passkey+"/announce", "secret token=abc123", true, 262144, 1048576)
 	pubBlob := buildValidTorrentBlob(t, "https://pub.example/announce", "public release", false, 65536, 131072)
@@ -61,26 +61,26 @@ func TestTorrentPropertiesAndTrackers_PrivateBEP27AndRedaction(t *testing.T) {
 	fb := &fakeQBBackend{
 		tasks: []*task.Task{
 			{
-				ID: 10, GID: privGID, Protocol: task.ProtocolBitTorrent, State: task.StateActive,
+				ID: privID, Protocol: task.ProtocolBitTorrent, State: task.StateActive,
 				Name: "PrivateShow", InfoHash: algebraic.Some(privIH), MetaBlob: privBlob,
 				TargetDir: mustQBDir(t, "/downloads"),
 				Progress: task.TaskProgress{
 					TotalLength: 1048576, CompletedLength: 524288, UploadedLength: 262144,
-					DownloadSpeed: 1024, UploadSpeed: 512, Connections: 10, NumSeeders: 3,
 					PieceLength: 262144, NumPieces: 4, Bitfield: []byte{0b1010_0000},
 				},
+				Metrics:   task.TaskLiveMetrics{DownloadSpeed: 1024, UploadSpeed: 512, Connections: 10, NumSeeders: 3},
 				CreatedAt: now.Add(-5 * time.Minute),
 			},
 			{
-				ID: 11, GID: pubGID, Protocol: task.ProtocolBitTorrent, State: task.StateCompleted,
+				ID: pubID, Protocol: task.ProtocolBitTorrent, State: task.StateCompleted,
 				Name: "PublicISO", InfoHash: algebraic.Some(pubIH), MetaBlob: pubBlob,
 				TargetDir: mustQBDir(t, "/downloads"),
 				Progress:  task.TaskProgress{TotalLength: 131072, CompletedLength: 131072, PieceLength: 65536, NumPieces: 2, Bitfield: []byte{0b1100_0000}},
 				CreatedAt: now.Add(-10 * time.Minute), CompletedAt: algebraic.Some(now.Add(-time.Minute)),
 			},
 		},
-		trackers: map[task.GID][]engine.TrackerInfo{
-			privGID: {
+		trackers: map[task.TaskID][]engine.TrackerInfo{
+			privID: {
 				{
 					URL:  "https://pt.example/" + passkey + "/announce?passkey=" + passkey,
 					Tier: 0, Status: engine.TrackerStatusWorking, NumPeers: 12, NumSeeds: 8, NumLeeches: 4,
@@ -88,13 +88,14 @@ func TestTorrentPropertiesAndTrackers_PrivateBEP27AndRedaction(t *testing.T) {
 				},
 				{URL: "https://backup.example/announce", Tier: 1, Status: engine.TrackerStatusNotWorking, Message: "timeout"},
 			},
-			pubGID: {
+			pubID: {
 				{URL: "https://pub.example/announce", Tier: 0, Status: engine.TrackerStatusNotContacted},
 			},
 		},
 	}
 	h, err := newHandlerWithBackend(Config{
-		Clock: func() time.Time { return now },
+		PathPrefix: DefaultPathPrefix,
+		Clock:      func() time.Time { return now },
 		BTRuntimeInfoFunc: func() compat.BTRuntimeInfo {
 			return compat.BTRuntimeInfo{ListenPort: 6881, EnableDHT: true, EnablePEX: true, EnableLPD: false}
 		},
@@ -160,24 +161,25 @@ func TestTorrentFilesAndPieceStates(t *testing.T) {
 	fb := &fakeQBBackend{
 		tasks: []*task.Task{
 			{
-				ID: 20, GID: mustQBGID(t, 20), Protocol: task.ProtocolBitTorrent, State: task.StateActive,
+				ID: 20, Protocol: task.ProtocolBitTorrent, State: task.StateActive,
 				Name: "Season1", InfoHash: algebraic.Some(ih), TargetDir: mustQBDir(t, "/downloads"),
 				Files: []task.TaskFile{
-					{Index: 1, RelPath: mustQBDest(t, "S1/ep01.mkv"), Length: 1000, CompletedLength: 500, Selected: true, Priority: task.FilePriorityHighest},
-					{Index: 2, RelPath: mustQBDest(t, "S1/ep02.mkv"), Length: 1000, CompletedLength: 1000, Selected: true, Priority: task.FilePriorityHigh},
-					{Index: 3, RelPath: mustQBDest(t, "S1/ep03.mkv"), Length: 1000, CompletedLength: 0, Selected: true, Priority: task.FilePriorityLow},
-					{Index: 4, RelPath: mustQBDest(t, "S1/sample.mkv"), Length: 500, CompletedLength: 0, Selected: false, Priority: task.FilePriorityNormal},
+					{Index: 0, RelPath: mustQBDest(t, "S1/ep01.mkv"), Length: 1000, CompletedLength: 200, Selected: true, Priority: task.FilePriorityHighest},
+					{Index: 1, RelPath: mustQBDest(t, "S1/ep02.mkv"), Length: 1000, CompletedLength: 1000, Selected: true, Priority: task.FilePriorityHigh},
+					{Index: 2, RelPath: mustQBDest(t, "S1/ep03.mkv"), Length: 1000, CompletedLength: 0, Selected: true, Priority: task.FilePriorityLow},
+					{Index: 3, RelPath: mustQBDest(t, "S1/sample.mkv"), Length: 500, CompletedLength: 0, Selected: false, Priority: task.FilePriorityNormal},
 				},
 				Progress: task.TaskProgress{TotalLength: 3500, PieceLength: 1000, NumPieces: 4, Bitfield: []byte{0b1011_0000}},
+				Metrics:  task.TaskLiveMetrics{FileCompletedLengths: []int64{500, 1000, 0, 0}},
 			},
 			{
-				ID: 21, GID: mustQBGID(t, 21), Protocol: task.ProtocolBitTorrent, State: task.StateCompleted,
+				ID: 21, Protocol: task.ProtocolBitTorrent, State: task.StateCompleted,
 				Name: "Done", InfoHash: algebraic.Some(ihDone), TargetDir: mustQBDir(t, "/downloads"),
 				Progress: task.TaskProgress{TotalLength: 2000, PieceLength: 1000, NumPieces: 2, Bitfield: []byte{0x00}},
 			},
 		},
 	}
-	h, err := newHandlerWithBackend(Config{}, fb)
+	h, err := newHandlerWithBackend(Config{PathPrefix: DefaultPathPrefix}, fb)
 	if err != nil {
 		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
