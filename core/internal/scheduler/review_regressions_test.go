@@ -25,13 +25,13 @@ import (
 type manualCallbackEngine struct {
 	proto    task.Protocol
 	mu       sync.Mutex
-	sessions map[task.GID]*manualCallbackSession
+	sessions map[task.TaskID]*manualCallbackSession
 }
 
 func newManualCallbackEngine(proto task.Protocol) *manualCallbackEngine {
 	return &manualCallbackEngine{
 		proto:    proto,
-		sessions: make(map[task.GID]*manualCallbackSession),
+		sessions: make(map[task.TaskID]*manualCallbackSession),
 	}
 }
 
@@ -46,19 +46,19 @@ func (e *manualCallbackEngine) Start(
 ) (ports.ProtocolSession, error) {
 	sess := &manualCallbackSession{cb: cb}
 	e.mu.Lock()
-	e.sessions[t.GID] = sess
+	e.sessions[t.ID] = sess
 	e.mu.Unlock()
 	return sess, nil
 }
 
-func (e *manualCallbackEngine) waitSession(t *testing.T, gid task.GID) *manualCallbackSession {
+func (e *manualCallbackEngine) waitSession(t *testing.T, id task.TaskID) *manualCallbackSession {
 	t.Helper()
 	synctest.Wait()
 	e.mu.Lock()
-	sess := e.sessions[gid]
+	sess := e.sessions[id]
 	e.mu.Unlock()
 	if sess == nil {
-		t.Fatalf("expected manual session for gid %s to start", gid)
+		t.Fatalf("expected manual session for task %s to start", id)
 	}
 	return sess
 }
@@ -72,9 +72,11 @@ var _ ports.FinalizedAwareSession = (*manualCallbackSession)(nil)
 func (s *manualCallbackSession) Pause(_ context.Context) error             { return nil }
 func (s *manualCallbackSession) Cancel(_ context.Context) error            { return nil }
 func (s *manualCallbackSession) UpdateOptions(_ ports.SessionUpdate) error { return nil }
-func (s *manualCallbackSession) Snapshot() task.TaskProgress               { return task.TaskProgress{} }
-func (s *manualCallbackSession) Peers() []ports.PeerInfo                   { return nil }
-func (s *manualCallbackSession) OnFinalized(_ []task.TaskFile) error       { return nil }
+func (s *manualCallbackSession) Snapshot() (task.TaskProgress, task.TaskLiveMetrics) {
+	return task.TaskProgress{}, task.TaskLiveMetrics{}
+}
+func (s *manualCallbackSession) Peers() []ports.PeerInfo             { return nil }
+func (s *manualCallbackSession) OnFinalized(_ []task.TaskFile) error { return nil }
 
 func TestScheduler_MetadataResetOnETagChangeAndShrink(t *testing.T) {
 	defer goleak.VerifyNone(t)
@@ -106,10 +108,10 @@ func testMetadataResetETagChange(t *testing.T) {
 		if err := sched.Bootstrap(ctx); err != nil {
 			t.Fatalf("Bootstrap: %v", err)
 		}
-		if err := sched.Unpause(ctx, tk.GID); err != nil {
-			t.Fatalf("Unpause: %v", err)
+		if err := sched.Resume(ctx, tk.ID); err != nil {
+			t.Fatalf("Resume: %v", err)
 		}
-		sess := eng.waitSession(t, tk.GID)
+		sess := eng.waitSession(t, tk.ID)
 
 		err := sess.cb.OnMetadataResolved(ctx, ports.ResolvedMetadata{
 			Name:         "etag.bin",
@@ -161,10 +163,10 @@ func testMetadataExplicitResetFlag(t *testing.T) {
 		if err := sched.Bootstrap(ctx); err != nil {
 			t.Fatalf("Bootstrap: %v", err)
 		}
-		if err := sched.Unpause(ctx, tk.GID); err != nil {
-			t.Fatalf("Unpause: %v", err)
+		if err := sched.Resume(ctx, tk.ID); err != nil {
+			t.Fatalf("Resume: %v", err)
 		}
-		sess := eng.waitSession(t, tk.GID)
+		sess := eng.waitSession(t, tk.ID)
 
 		err := sess.cb.OnMetadataResolved(ctx, ports.ResolvedMetadata{
 			Name:          "reset.bin",
@@ -212,10 +214,10 @@ func testMetadataRemoteShrinkSparse(t *testing.T) {
 		if err := sched.Bootstrap(ctx); err != nil {
 			t.Fatalf("Bootstrap: %v", err)
 		}
-		if err := sched.Unpause(ctx, tk.GID); err != nil {
-			t.Fatalf("Unpause: %v", err)
+		if err := sched.Resume(ctx, tk.ID); err != nil {
+			t.Fatalf("Resume: %v", err)
 		}
-		sess := eng.waitSession(t, tk.GID)
+		sess := eng.waitSession(t, tk.ID)
 
 		err := sess.cb.OnMetadataResolved(ctx, ports.ResolvedMetadata{
 			Name:         "shrink.bin",
@@ -252,20 +254,15 @@ func seedPausedResumeTask(
 	etag string,
 ) *task.Task {
 	t.Helper()
-	gid, err := task.GIDFromTaskID(id)
-	if err != nil {
-		t.Fatalf("GIDFromTaskID: %v", err)
-	}
 	tk := &task.Task{
 		ID:         id,
-		GID:        gid,
 		Protocol:   task.ProtocolHTTP,
 		State:      task.StatePaused,
 		QueueOrder: 1,
 		Name:       rel.Base(),
 		URIs:       []string{"https://example.com/" + rel.Base()},
 		TargetDir:  targetDir,
-		Files:      []task.TaskFile{{Index: 1, RelPath: rel, Length: total, CompletedLength: completed, Selected: true}},
+		Files:      []task.TaskFile{{Index: 0, RelPath: rel, Length: total, CompletedLength: completed, Selected: true}},
 		Progress: task.TaskProgress{
 			TotalLength:     total,
 			CompletedLength: completed,
@@ -358,8 +355,10 @@ func (s *gatingSinkSession) Cancel(_ context.Context) error {
 }
 
 func (s *gatingSinkSession) UpdateOptions(_ ports.SessionUpdate) error { return nil }
-func (s *gatingSinkSession) Snapshot() task.TaskProgress               { return s.pausedSnap.Clone() }
-func (s *gatingSinkSession) Peers() []ports.PeerInfo                   { return nil }
+func (s *gatingSinkSession) Snapshot() (task.TaskProgress, task.TaskLiveMetrics) {
+	return s.pausedSnap.Clone(), task.TaskLiveMetrics{}
+}
+func (s *gatingSinkSession) Peers() []ports.PeerInfo { return nil }
 
 func TestScheduler_PauseImmediateUnpauseSerializesSessionsAndFlushes(t *testing.T) {
 	defer goleak.VerifyNone(t)
@@ -390,14 +389,14 @@ func TestScheduler_PauseImmediateUnpauseSerializesSessionsAndFlushes(t *testing.
 		if err != nil {
 			t.Fatalf("AddURI: %v", err)
 		}
-		waitTaskState(t, sched, clk, added.GID, task.StateActive)
+		waitTaskState(t, sched, clk, added.ID, task.StateActive)
 		synctest.Wait()
 
-		if err := sched.Pause(ctx, added.GID, false); err != nil {
+		if err := sched.Pause(ctx, added.ID, false); err != nil {
 			t.Fatalf("Pause: %v", err)
 		}
-		if err := sched.Unpause(ctx, added.GID); err != nil {
-			t.Fatalf("Unpause: %v", err)
+		if err := sched.Resume(ctx, added.ID); err != nil {
+			t.Fatalf("Resume: %v", err)
 		}
 		synctest.Wait()
 
@@ -409,14 +408,14 @@ func TestScheduler_PauseImmediateUnpauseSerializesSessionsAndFlushes(t *testing.
 		}
 
 		close(eng.pauseGate)
-		waitTaskState(t, sched, clk, added.GID, task.StateActive)
+		waitTaskState(t, sched, clk, added.ID, task.StateActive)
 		synctest.Wait()
 
 		if got := eng.startCount.Load(); got != 2 {
 			t.Fatalf("startCount after old session stopped = %d, want 2", got)
 		}
 		if maxOpen := eng.maxConcurrentSinks.Load(); maxOpen != 1 {
-			t.Fatalf("maxConcurrentOpenSinks across Pause+Unpause = %d, want 1", maxOpen)
+			t.Fatalf("maxConcurrentOpenSinks across Pause+Resume = %d, want 1", maxOpen)
 		}
 
 		eng.mu.Lock()
@@ -427,7 +426,7 @@ func TestScheduler_PauseImmediateUnpauseSerializesSessionsAndFlushes(t *testing.
 				secondStartProg.CompletedLength, secondStartProg.Segments.Ranges())
 		}
 
-		if err := sched.Pause(ctx, added.GID, false); err != nil {
+		if err := sched.Pause(ctx, added.ID, false); err != nil {
 			t.Fatalf("second Pause: %v", err)
 		}
 		synctest.Wait()
@@ -470,8 +469,10 @@ type trackableSession struct {
 func (s *trackableSession) Pause(_ context.Context) error             { s.paused.Store(true); return nil }
 func (s *trackableSession) Cancel(_ context.Context) error            { s.canceled.Store(true); return nil }
 func (s *trackableSession) UpdateOptions(_ ports.SessionUpdate) error { return nil }
-func (s *trackableSession) Snapshot() task.TaskProgress               { return task.TaskProgress{} }
-func (s *trackableSession) Peers() []ports.PeerInfo                   { return nil }
+func (s *trackableSession) Snapshot() (task.TaskProgress, task.TaskLiveMetrics) {
+	return task.TaskProgress{}, task.TaskLiveMetrics{}
+}
+func (s *trackableSession) Peers() []ports.PeerInfo { return nil }
 
 func TestScheduler_ShutdownDuringInFlightStartCancelsOrphanSession(t *testing.T) {
 	defer goleak.VerifyNone(t)
@@ -565,7 +566,7 @@ func TestScheduler_UnknownLengthUpdatesFileLengthOnCompletion(t *testing.T) {
 		if err != nil {
 			t.Fatalf("AddURI: %v", err)
 		}
-		sess := eng.waitSession(t, added.GID)
+		sess := eng.waitSession(t, added.ID)
 
 		if err := sess.cb.OnMetadataResolved(ctx, ports.ResolvedMetadata{
 			Name:         "stream.bin",
@@ -585,10 +586,10 @@ func TestScheduler_UnknownLengthUpdatesFileLengthOnCompletion(t *testing.T) {
 			TotalLength:     int64(len(payload)),
 			CompletedLength: int64(len(payload)),
 			Segments:        segs,
-		})
+		}, task.TaskLiveMetrics{})
 		sess.cb.OnCompleted()
 
-		got := waitTaskState(t, sched, clk, added.GID, task.StateCompleted)
+		got := waitTaskState(t, sched, clk, added.ID, task.StateCompleted)
 		if got.Progress.TotalLength != 32768 {
 			t.Fatalf("Progress.TotalLength = %d, want 32768", got.Progress.TotalLength)
 		}
@@ -605,7 +606,7 @@ func TestScheduler_UnknownLengthUpdatesFileLengthOnCompletion(t *testing.T) {
 	})
 }
 
-func TestScheduler_GetEffectiveGlobalOptions(t *testing.T) {
+func TestScheduler_GetGlobalRuntimeSnapshot(t *testing.T) {
 	defer goleak.VerifyNone(t)
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.Background()
@@ -627,95 +628,60 @@ func TestScheduler_GetEffectiveGlobalOptions(t *testing.T) {
 			Engines:          []ports.ProtocolEngine{newControlledEngine(task.ProtocolHTTP, fs, clk)},
 			DefaultTargetDir: defaultTarget,
 			DefaultTempDir:   algebraic.Some(defaultTemp),
-			StaticLayers: scheduler.StaticLayers{
-				YAML: option.GlobalOptionLayer{
-					Split:             algebraic.Some(4),
-					UserAgent:         algebraic.Some("yaml-agent"),
-					LegacyPassthrough: map[string]string{"enable-mmap": "false", "file-allocation": "none"},
-				},
-				EnvCLI: option.GlobalOptionLayer{
-					MaxConnectionPerServer: algebraic.Some(8),
-					LegacyPassthrough:      map[string]string{"disk-cache": "32M", "file-allocation": "falloc"},
-				},
-			},
+			GlobalOptions: globalOptsWith(func(g *option.GlobalOptions) {
+				g.Split = 4
+				g.MaxConnectionPerServer = 8
+				g.UserAgent = "yaml-agent"
+			}),
 		})
 		if err != nil {
 			t.Fatalf("scheduler.New: %v", err)
 		}
 		defer func() { _ = sched.Shutdown(ctx) }()
 
-		snap, err := sched.GetEffectiveGlobalOptions(ctx)
+		snap, err := sched.GetGlobalRuntimeSnapshot(ctx)
 		if err != nil {
-			t.Fatalf("GetEffectiveGlobalOptions: %v", err)
+			t.Fatalf("GetGlobalRuntimeSnapshot: %v", err)
 		}
-		assertInitialGlobalSnapshot(t, snap, defaultTarget, defaultTemp)
+		if snap.Options.Split != 4 {
+			t.Fatalf("initial Split = %d, want 4", snap.Options.Split)
+		}
+		if snap.Options.MaxConnectionPerServer != 8 {
+			t.Fatalf("initial MaxConnectionPerServer = %d, want 8", snap.Options.MaxConnectionPerServer)
+		}
+		if snap.Options.UserAgent != "yaml-agent" {
+			t.Fatalf("initial UserAgent = %q, want yaml-agent", snap.Options.UserAgent)
+		}
+		if !snap.DefaultTargetDir.Equal(defaultTarget) {
+			t.Fatalf("initial DefaultTargetDir = %s, want %s", snap.DefaultTargetDir, defaultTarget)
+		}
+		if td, ok := snap.DefaultTempDir.Get(); !ok || !td.Equal(defaultTemp) {
+			t.Fatalf("initial DefaultTempDir = (%v, %v), want %s", td, ok, defaultTemp)
+		}
 
-		snap.Defaults.LegacyPassthrough["mutated"] = "bad"
-
-		if err := sched.ChangeGlobalOption(ctx, option.GlobalOptionLayer{
-			MaxConcurrentDownloads: algebraic.Some(12),
-			MaxConnectionPerServer: algebraic.Some(16),
-			Split:                  algebraic.Some(10),
-			Dir:                    algebraic.Some("/override/out"),
-			LegacyPassthrough:      map[string]string{"bt-save-metadata": "true", "enable-mmap": "true", "file-allocation": "prealloc"},
+		overrideTarget := mustDir(t, "/override/out", pathalg.LocalPathFlavorPOSIX)
+		if err := applyGlobalOptsMutate(t, ctx, sched, func(s *scheduler.GlobalRuntimeSnapshot) {
+			s.Options.MaxConcurrentDownloads = 12
+			s.Options.MaxConnectionPerServer = 16
+			s.Options.Split = 10
+			s.DefaultTargetDir = overrideTarget
 		}); err != nil {
-			t.Fatalf("ChangeGlobalOption: %v", err)
+			t.Fatalf("ApplyGlobalOptions: %v", err)
 		}
-		snap2, err := sched.GetEffectiveGlobalOptions(ctx)
+		snap2, err := sched.GetGlobalRuntimeSnapshot(ctx)
 		if err != nil {
-			t.Fatalf("GetEffectiveGlobalOptions after update: %v", err)
+			t.Fatalf("GetGlobalRuntimeSnapshot after update: %v", err)
 		}
-		assertUpdatedGlobalSnapshot(t, snap2, defaultTemp)
+		if snap2.Options.MaxConcurrentDownloads != 12 {
+			t.Fatalf("updated MaxConcurrentDownloads = %d, want 12", snap2.Options.MaxConcurrentDownloads)
+		}
+		if !snap2.DefaultTargetDir.Equal(overrideTarget) {
+			t.Fatalf("updated DefaultTargetDir = %s, want %s", snap2.DefaultTargetDir, overrideTarget)
+		}
+		if snap2.Options.Split != 10 {
+			t.Fatalf("updated Split = %d, want 10", snap2.Options.Split)
+		}
 	})
-}
-
-func assertInitialGlobalSnapshot(
-	t *testing.T,
-	snap scheduler.GlobalOptionsSnapshot,
-	defaultTarget, defaultTemp pathalg.LocalDir,
-) {
-	t.Helper()
-	if snap.Global.MaxConcurrentDownloads != option.DefaultMaxConcurrentDownloads {
-		t.Fatalf("MaxConcurrentDownloads = %d, want %d", snap.Global.MaxConcurrentDownloads, option.DefaultMaxConcurrentDownloads)
-	}
-	if snap.Defaults.Split != 4 || snap.Defaults.MaxConnectionPerServer != 8 || snap.Defaults.UserAgent != "yaml-agent" {
-		t.Fatalf("unexpected static defaults: split=%d maxConn=%d ua=%q",
-			snap.Defaults.Split, snap.Defaults.MaxConnectionPerServer, snap.Defaults.UserAgent)
-	}
-	if dir, ok := snap.Defaults.Dir.Get(); !ok || dir != defaultTarget.Raw() {
-		t.Fatalf("Defaults.Dir = %v, want %s", snap.Defaults.Dir, defaultTarget.Raw())
-	}
-	if td, ok := snap.Defaults.TempDir.Get(); !ok || td != defaultTemp.Raw() {
-		t.Fatalf("Defaults.TempDir = %v, want %s", snap.Defaults.TempDir, defaultTemp.Raw())
-	}
-	lp := snap.Defaults.LegacyPassthrough
-	if lp["enable-mmap"] != "false" || lp["disk-cache"] != "32M" || lp["file-allocation"] != "falloc" {
-		t.Fatalf("unexpected LegacyPassthrough: %v", lp)
-	}
-}
-
-func assertUpdatedGlobalSnapshot(t *testing.T, snap scheduler.GlobalOptionsSnapshot, defaultTemp pathalg.LocalDir) {
-	t.Helper()
-	if snap.Global.MaxConcurrentDownloads != 12 {
-		t.Fatalf("MaxConcurrentDownloads = %d, want 12", snap.Global.MaxConcurrentDownloads)
-	}
-	if dir, ok := snap.Defaults.Dir.Get(); !ok || dir != "/override/out" {
-		t.Fatalf("Defaults.Dir = %v, want /override/out", snap.Defaults.Dir)
-	}
-	if td, ok := snap.Defaults.TempDir.Get(); !ok || td != defaultTemp.Raw() {
-		t.Fatalf("Defaults.TempDir = %v, want %s", snap.Defaults.TempDir, defaultTemp.Raw())
-	}
-	if snap.Defaults.MaxConnectionPerServer != 8 || snap.Defaults.Split != 10 {
-		t.Fatalf("precedence mismatch (EnvCLI > globalDyn > YAML): maxConn=%d split=%d",
-			snap.Defaults.MaxConnectionPerServer, snap.Defaults.Split)
-	}
-	lp := snap.Defaults.LegacyPassthrough
-	if lp["enable-mmap"] != "true" || lp["disk-cache"] != "32M" || lp["bt-save-metadata"] != "true" || lp["file-allocation"] != "falloc" {
-		t.Fatalf("unexpected updated LegacyPassthrough: %v", lp)
-	}
-	if _, leaked := lp["mutated"]; leaked {
-		t.Fatal("mutating prior snapshot leaked into scheduler state")
-	}
 }
 
 func TestFinalizer_ZeroValueFailClosed(t *testing.T) {
@@ -725,7 +691,7 @@ func TestFinalizer_ZeroValueFailClosed(t *testing.T) {
 	dir := mustDir(t, "/dl", pathalg.LocalPathFlavorPOSIX)
 	rel := mustDest(t, "a.bin", pathalg.LocalPathFlavorPOSIX)
 	tk := makeFinalizerTask(t, 9100, algebraic.None[pathalg.LocalDir](), dir, task.TaskFile{
-		Index: 1, RelPath: rel, Length: 1, CompletedLength: 1, Selected: true,
+		Index: 0, RelPath: rel, Length: 1, CompletedLength: 1, Selected: true,
 	})
 	if _, err := zeroFin.Finalize(ctx, tk, defaultEffectiveOpts(t)); !errors.Is(err, scheduler.ErrInvalidConfig) {
 		t.Fatalf("zero Finalizer.Finalize err = %v, want ErrInvalidConfig", err)
@@ -771,7 +737,7 @@ func TestScheduler_FinalizingIgnoresConcurrentBTSessionError(t *testing.T) {
 		if err != nil {
 			t.Fatalf("AddURI: %v", err)
 		}
-		sess := btEng.waitSession(t, added.GID)
+		sess := btEng.waitSession(t, added.ID)
 		payload := []byte("bt-finalizing-guard-payload")
 		rel := mustDest(t, "iso.bin", pathalg.LocalPathFlavorPOSIX)
 		partRel, _ := rel.WithSuffix(".part")
@@ -781,7 +747,7 @@ func TestScheduler_FinalizingIgnoresConcurrentBTSessionError(t *testing.T) {
 			Name:        "iso.bin",
 			TotalLength: int64(len(payload)),
 			Files: []task.TaskFile{{
-				Index: 1, RelPath: rel, Length: int64(len(payload)), Selected: true,
+				Index: 0, RelPath: rel, Length: int64(len(payload)), Selected: true,
 			}},
 		}); err != nil {
 			t.Fatalf("OnMetadataResolved: %v", err)
@@ -789,13 +755,13 @@ func TestScheduler_FinalizingIgnoresConcurrentBTSessionError(t *testing.T) {
 		sess.cb.OnCompleted()
 		<-finEntered
 
-		sess.cb.OnError(1, errors.New("transient peer error during finalizing"))
+		sess.cb.OnError(task.ErrorUnknown, errors.New("transient peer error during finalizing"))
 		synctest.Wait()
 
 		close(releaseFin)
-		got := waitTaskState(t, sched, clk, added.GID, task.StateSeeding)
-		if got.ErrorCode != 0 {
-			t.Fatalf("unexpected ErrorCode=%d after finalizing", got.ErrorCode)
+		got := waitTaskState(t, sched, clk, added.ID, task.StateSeeding)
+		if got.ErrorKind != task.ErrorNone {
+			t.Fatalf("unexpected ErrorKind=%v after finalizing", got.ErrorKind)
 		}
 	})
 }
@@ -804,8 +770,8 @@ type slotReservationHarness struct {
 	sched       *scheduler.Scheduler
 	clk         *sim.SynctestClock
 	eng         *gatingSinkEngine
-	g1          task.GID
-	g2          task.GID
+	id1         task.TaskID
+	id2         task.TaskID
 	releaseGate func()
 	cleanup     func()
 }
@@ -831,9 +797,9 @@ func setupGatingSlotReservationHarness(t *testing.T, ctx context.Context) slotRe
 		Entropy:          sim.NewSeededRand(79),
 		Engines:          []ports.ProtocolEngine{eng},
 		DefaultTargetDir: targetDir,
-		StaticLayers: scheduler.StaticLayers{
-			YAML: option.GlobalOptionLayer{MaxConcurrentDownloads: algebraic.Some(1)},
-		},
+		GlobalOptions: globalOptsWith(func(g *option.GlobalOptions) {
+			g.MaxConcurrentDownloads = 1
+		}),
 	})
 	if err != nil {
 		t.Fatalf("scheduler.New: %v", err)
@@ -847,16 +813,16 @@ func setupGatingSlotReservationHarness(t *testing.T, ctx context.Context) slotRe
 	}
 	t1 := mustAddTestURI(t, ctx, sched, "https://example.com/one.bin")
 	t2 := mustAddTestURI(t, ctx, sched, "https://example.com/two.bin")
-	waitTaskState(t, sched, clk, t1.GID, task.StateActive)
+	waitTaskState(t, sched, clk, t1.ID, task.StateActive)
 	synctest.Wait()
 
 	if err := sched.PauseAll(ctx, false); err != nil {
 		cleanup()
 		t.Fatalf("PauseAll: %v", err)
 	}
-	if err := sched.UnpauseAll(ctx); err != nil {
+	if err := sched.ResumeAll(ctx); err != nil {
 		cleanup()
-		t.Fatalf("UnpauseAll: %v", err)
+		t.Fatalf("ResumeAll: %v", err)
 	}
 	synctest.Wait()
 
@@ -868,8 +834,8 @@ func setupGatingSlotReservationHarness(t *testing.T, ctx context.Context) slotRe
 		sched:       sched,
 		clk:         clk,
 		eng:         eng,
-		g1:          t1.GID,
-		g2:          t2.GID,
+		id1:         t1.ID,
+		id2:         t2.ID,
 		releaseGate: releaseGate,
 		cleanup:     cleanup,
 	}
@@ -884,8 +850,8 @@ func TestScheduler_SlotReservationOnPauseAllUnpauseAllAndSlowPause(t *testing.T)
 			defer h.cleanup()
 
 			h.releaseGate()
-			waitTaskState(t, h.sched, h.clk, h.g1, task.StateActive)
-			if got, err := h.sched.GetTask(ctx, h.g2); err != nil || got.State != task.StatePending {
+			waitTaskState(t, h.sched, h.clk, h.id1, task.StateActive)
+			if got, err := h.sched.GetTask(ctx, h.id2); err != nil || got.State != task.StatePending {
 				t.Fatalf("t2 state = (%v, %v), want Pending", got, err)
 			}
 			if got := h.eng.startCount.Load(); got != 2 {
@@ -899,10 +865,10 @@ func TestScheduler_SlotReservationOnPauseAllUnpauseAllAndSlowPause(t *testing.T)
 			h := setupGatingSlotReservationHarness(t, ctx)
 			defer h.cleanup()
 
-			if err := h.sched.Pause(ctx, h.g1, false); err != nil {
-				t.Fatalf("Pause(g1): %v", err)
+			if err := h.sched.Pause(ctx, h.id1, false); err != nil {
+				t.Fatalf("Pause(id1): %v", err)
 			}
-			waitTaskState(t, h.sched, h.clk, h.g2, task.StateActive)
+			waitTaskState(t, h.sched, h.clk, h.id2, task.StateActive)
 		})
 	})
 	t.Run("ChangePositionAheadOfDrainingUnblocksNextImmediately", func(t *testing.T) {
@@ -911,10 +877,10 @@ func TestScheduler_SlotReservationOnPauseAllUnpauseAllAndSlowPause(t *testing.T)
 			h := setupGatingSlotReservationHarness(t, ctx)
 			defer h.cleanup()
 
-			if _, err := h.sched.ChangePosition(ctx, h.g2, 0, scheduler.PositionSet); err != nil {
-				t.Fatalf("ChangePosition(g2, 0): %v", err)
+			if _, err := h.sched.MovePosition(ctx, h.id2, 0, scheduler.QueueStart); err != nil {
+				t.Fatalf("MovePosition(id2, 0): %v", err)
 			}
-			waitTaskState(t, h.sched, h.clk, h.g2, task.StateActive)
+			waitTaskState(t, h.sched, h.clk, h.id2, task.StateActive)
 		})
 	})
 	t.Run("ClampsReservedSlotsAcrossMultipleDrainingTasks", testSlotReservationClampsMultipleDraining)
@@ -950,15 +916,15 @@ func testSlotReservationClampsMultipleDraining(t *testing.T) {
 		}()
 
 		t1 := mustAddTestURI(t, ctx, sched, "https://example.com/c1.bin")
-		waitTaskState(t, sched, clk, t1.GID, task.StateActive)
-		mustPauseTask(t, ctx, sched, t1.GID)
+		waitTaskState(t, sched, clk, t1.ID, task.StateActive)
+		mustPauseTask(t, ctx, sched, t1.ID)
 		t2 := mustAddTestURI(t, ctx, sched, "https://example.com/c2.bin")
-		waitTaskState(t, sched, clk, t2.GID, task.StateActive)
-		mustPauseTask(t, ctx, sched, t2.GID)
+		waitTaskState(t, sched, clk, t2.ID, task.StateActive)
+		mustPauseTask(t, ctx, sched, t2.ID)
 		t3 := mustAddURI(t, ctx, sched, scheduler.AddURIRequest{URIs: []string{"https://example.com/c3.bin"}, Paused: true})
 
-		if err := sched.UnpauseAll(ctx); err != nil {
-			t.Fatalf("UnpauseAll: %v", err)
+		if err := sched.ResumeAll(ctx); err != nil {
+			t.Fatalf("ResumeAll: %v", err)
 		}
 		synctest.Wait()
 		if got := eng.startCount.Load(); got != 2 {
@@ -971,18 +937,18 @@ func testSlotReservationClampsMultipleDraining(t *testing.T) {
 			t.Fatalf("t2 or t3 stole slot while t1 still draining: startCount=%d, want 2", got)
 		}
 
-		mustPauseTask(t, ctx, sched, t1.GID)
-		waitTaskState(t, sched, clk, t2.GID, task.StateActive)
-		assertTaskStateNow(t, ctx, sched, t3.GID, task.StatePending)
+		mustPauseTask(t, ctx, sched, t1.ID)
+		waitTaskState(t, sched, clk, t2.ID, task.StateActive)
+		assertTaskStateNow(t, ctx, sched, t3.ID, task.StatePending)
 		if got := eng.startCount.Load(); got != 3 {
 			t.Fatalf("startCount after repausing t1 = %d, want 3", got)
 		}
 	})
 }
 
-func mustPauseTask(t *testing.T, ctx context.Context, sched *scheduler.Scheduler, gid task.GID) {
+func mustPauseTask(t *testing.T, ctx context.Context, sched *scheduler.Scheduler, id task.TaskID) {
 	t.Helper()
-	if err := sched.Pause(ctx, gid, false); err != nil {
-		t.Fatalf("Pause(%s): %v", gid, err)
+	if err := sched.Pause(ctx, id, false); err != nil {
+		t.Fatalf("Pause(%s): %v", id, err)
 	}
 }

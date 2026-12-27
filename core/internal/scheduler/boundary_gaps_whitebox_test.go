@@ -26,8 +26,10 @@ type stubBTSession struct {
 func (s *stubBTSession) Pause(context.Context) error             { s.pauseCalls.Add(1); return nil }
 func (s *stubBTSession) Cancel(context.Context) error            { s.cancelCalls.Add(1); return nil }
 func (s *stubBTSession) UpdateOptions(ports.SessionUpdate) error { return nil }
-func (s *stubBTSession) Snapshot() task.TaskProgress             { return task.TaskProgress{} }
-func (s *stubBTSession) Peers() []ports.PeerInfo                 { return nil }
+func (s *stubBTSession) Snapshot() (task.TaskProgress, task.TaskLiveMetrics) {
+	return task.TaskProgress{}, task.TaskLiveMetrics{}
+}
+func (s *stubBTSession) Peers() []ports.PeerInfo { return nil }
 
 func TestRegression_FinalizeExitReleasesSlotsAndRegistersStopBeforeScheduling(t *testing.T) {
 	defer goleak.VerifyNone(t)
@@ -56,13 +58,10 @@ func runBGSCH01OrderCase(t *testing.T, succeeded bool) {
 		rel1, _ := pathalg.ParseLocalRootedDestFor("one.bin", pathalg.LocalPathFlavorPOSIX)
 		rel2, _ := pathalg.ParseLocalRootedDestFor("two.bin", pathalg.LocalPathFlavorPOSIX)
 
-		gid1, _ := task.GIDFromTaskID(9901)
-		gid2, _ := task.GIDFromTaskID(9902)
 		now := u.cfg.clock.Now()
 
 		t1 := &task.Task{
 			ID:              9901,
-			GID:             gid1,
 			Protocol:        task.ProtocolBitTorrent,
 			State:           task.StateFinalizing,
 			FinalizingPhase: task.FinalizingPhaseCommitted,
@@ -70,20 +69,19 @@ func runBGSCH01OrderCase(t *testing.T, succeeded bool) {
 			Name:            "one.bin",
 			URIs:            []string{"magnet:?xt=urn:btih:5555555555555555555555555555555555555555"},
 			TargetDir:       targetDir,
-			Files:           []task.TaskFile{{Index: 1, RelPath: rel1, Length: 10, CompletedLength: 10, Selected: true}},
+			Files:           []task.TaskFile{{Index: 0, RelPath: rel1, Length: 10, CompletedLength: 10, Selected: true}},
 			CreatedAt:       now,
 			UpdatedAt:       now,
 		}
 		t2 := &task.Task{
 			ID:         9902,
-			GID:        gid2,
 			Protocol:   task.ProtocolHTTP,
 			State:      task.StatePending,
 			QueueOrder: 2,
 			Name:       "two.bin",
 			URIs:       []string{"https://example.com/two.bin"},
 			TargetDir:  targetDir,
-			Files:      []task.TaskFile{{Index: 1, RelPath: rel2, Length: 10, Selected: true}},
+			Files:      []task.TaskFile{{Index: 0, RelPath: rel2, Length: 10, Selected: true}},
 			CreatedAt:  now,
 			UpdatedAt:  now,
 		}
@@ -94,8 +92,8 @@ func runBGSCH01OrderCase(t *testing.T, succeeded bool) {
 			t.Fatal(err)
 		}
 
-		st1, _ := fsm.RestoreState(task.StateFinalizing, 0, "")
-		st2, _ := fsm.RestoreState(task.StatePending, 0, "")
+		st1, _ := fsm.RestoreState(task.StateFinalizing, task.ErrorNone, "")
+		st2, _ := fsm.RestoreState(task.StatePending, task.ErrorNone, "")
 		sess1 := &stubBTSession{}
 		e1 := &taskEntry{
 			task:              *t1,
@@ -109,9 +107,7 @@ func runBGSCH01OrderCase(t *testing.T, succeeded bool) {
 			fsmState: st2,
 		}
 		u.tasks[t1.ID] = e1
-		u.byGID[t1.GID] = t1.ID
 		u.tasks[t2.ID] = e2
-		u.byGID[t2.GID] = t2.ID
 		u.finalizer.ReserveTaskSlots(t1)
 
 		var updates int
@@ -141,7 +137,7 @@ func runBGSCH01OrderCase(t *testing.T, succeeded bool) {
 		if succeeded {
 			u.commitFinalizeSucceeded(e1, targetDir, false, FinalizeResult{FinalFiles: t1.Files})
 		} else {
-			u.commitFinalizeFailed(e1, 16, "missing part")
+			u.commitFinalizeFailed(e1, task.ErrorDiskIO, "missing part")
 		}
 		synctest.Wait()
 
@@ -210,18 +206,16 @@ func TestFinalizer_Step2ErrorWrapsAndReturnsCleanupPartsForScheduler(t *testing.
 		t.Fatal(err)
 	}
 
-	gid, _ := task.GIDFromTaskID(9961)
 	now := clk.Now()
 	tk := &task.Task{
 		ID:        9961,
-		GID:       gid,
 		Protocol:  task.ProtocolHTTP,
 		State:     task.StateFinalizing,
 		Name:      rel.Base(),
 		URIs:      []string{"https://example.com/step2-wrap.bin"},
 		TempDir:   algebraic.Some(tempDir),
 		TargetDir: targetDir,
-		Files:     []task.TaskFile{{Index: 1, RelPath: rel, Length: int64(len(payload)), CompletedLength: int64(len(payload)), Selected: true}},
+		Files:     []task.TaskFile{{Index: 0, RelPath: rel, Length: int64(len(payload)), CompletedLength: int64(len(payload)), Selected: true}},
 		CreatedAt: now,
 		UpdatedAt: now,
 	}

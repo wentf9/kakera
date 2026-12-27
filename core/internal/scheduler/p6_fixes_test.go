@@ -23,13 +23,13 @@ import (
 
 type finalizedAwareEngine struct {
 	mu       sync.Mutex
-	sessions map[task.GID]*finalizedAwareSession
-	onFinal  func(gid task.GID, files []task.TaskFile) error
+	sessions map[task.TaskID]*finalizedAwareSession
+	onFinal  func(id task.TaskID, files []task.TaskFile) error
 }
 
-func newFinalizedAwareEngine(onFinal func(gid task.GID, files []task.TaskFile) error) *finalizedAwareEngine {
+func newFinalizedAwareEngine(onFinal func(id task.TaskID, files []task.TaskFile) error) *finalizedAwareEngine {
 	return &finalizedAwareEngine{
-		sessions: make(map[task.GID]*finalizedAwareSession),
+		sessions: make(map[task.TaskID]*finalizedAwareSession),
 		onFinal:  onFinal,
 	}
 }
@@ -46,32 +46,32 @@ func (e *finalizedAwareEngine) Start(
 	cb ports.SessionCallbacks,
 ) (ports.ProtocolSession, error) {
 	sess := &finalizedAwareSession{
-		gid:     t.GID,
+		id:      t.ID,
 		cb:      cb,
 		onFinal: e.onFinal,
 	}
 	e.mu.Lock()
-	e.sessions[t.GID] = sess
+	e.sessions[t.ID] = sess
 	e.mu.Unlock()
 	return sess, nil
 }
 
-func (e *finalizedAwareEngine) waitSession(t *testing.T, gid task.GID) *finalizedAwareSession {
+func (e *finalizedAwareEngine) waitSession(t *testing.T, id task.TaskID) *finalizedAwareSession {
 	t.Helper()
 	synctest.Wait()
 	e.mu.Lock()
-	sess := e.sessions[gid]
+	sess := e.sessions[id]
 	e.mu.Unlock()
 	if sess == nil {
-		t.Fatalf("expected finalizedAwareSession for gid %s", gid)
+		t.Fatalf("expected finalizedAwareSession for task %s", id)
 	}
 	return sess
 }
 
 type finalizedAwareSession struct {
-	gid     task.GID
+	id      task.TaskID
 	cb      ports.SessionCallbacks
-	onFinal func(gid task.GID, files []task.TaskFile) error
+	onFinal func(id task.TaskID, files []task.TaskFile) error
 
 	mu            sync.Mutex
 	finalizedCnt  int
@@ -89,8 +89,10 @@ func (s *finalizedAwareSession) Cancel(_ context.Context) error {
 	return nil
 }
 func (s *finalizedAwareSession) UpdateOptions(_ ports.SessionUpdate) error { return nil }
-func (s *finalizedAwareSession) Snapshot() task.TaskProgress               { return task.TaskProgress{} }
-func (s *finalizedAwareSession) Peers() []ports.PeerInfo                   { return nil }
+func (s *finalizedAwareSession) Snapshot() (task.TaskProgress, task.TaskLiveMetrics) {
+	return task.TaskProgress{}, task.TaskLiveMetrics{}
+}
+func (s *finalizedAwareSession) Peers() []ports.PeerInfo { return nil }
 
 func (s *finalizedAwareSession) OnFinalized(finalFiles []task.TaskFile) error {
 	s.mu.Lock()
@@ -99,7 +101,7 @@ func (s *finalizedAwareSession) OnFinalized(finalFiles []task.TaskFile) error {
 	fn := s.onFinal
 	s.mu.Unlock()
 	if fn != nil {
-		return fn(s.gid, finalFiles)
+		return fn(s.id, finalFiles)
 	}
 	return nil
 }
@@ -131,8 +133,8 @@ func TestScheduler_FinalizedAwareSessionReceivesRenamedFilesAfterRepoCommit(t *t
 			repoFilesAtCB  []task.TaskFile
 			finalFilesAtCB []task.TaskFile
 		)
-		btEng := newFinalizedAwareEngine(func(gid task.GID, files []task.TaskFile) error {
-			stored, err := repo.GetTaskByGID(ctx, gid)
+		btEng := newFinalizedAwareEngine(func(id task.TaskID, files []task.TaskFile) error {
+			stored, err := repo.GetTask(ctx, id)
 			if err != nil {
 				return err
 			}
@@ -153,19 +155,19 @@ func TestScheduler_FinalizedAwareSessionReceivesRenamedFilesAfterRepoCommit(t *t
 		if err != nil {
 			t.Fatalf("AddURI: %v", err)
 		}
-		sess := btEng.waitSession(t, added.GID)
+		sess := btEng.waitSession(t, added.ID)
 		if err := sess.cb.OnMetadataResolved(ctx, ports.ResolvedMetadata{
 			Name:        "movie.mkv",
 			TotalLength: int64(len(downloaded)),
 			Files: []task.TaskFile{{
-				Index: 1, RelPath: origRel, Length: int64(len(downloaded)), Selected: true,
+				Index: 0, RelPath: origRel, Length: int64(len(downloaded)), Selected: true,
 			}},
 		}); err != nil {
 			t.Fatalf("OnMetadataResolved: %v", err)
 		}
 		sess.cb.OnCompleted()
 
-		got := waitTaskState(t, sched, clk, added.GID, task.StateSeeding)
+		got := waitTaskState(t, sched, clk, added.ID, task.StateSeeding)
 		synctest.Wait()
 
 		mu.Lock()
@@ -208,7 +210,7 @@ func TestScheduler_FinalizedAwareSessionErrorTransitionsToError(t *testing.T) {
 		partRel, _ := rel.WithSuffix(".part")
 		writeDurableFile(t, fs, targetDir, partRel, []byte("seed-error-payload"))
 
-		btEng := newFinalizedAwareEngine(func(_ task.GID, _ []task.TaskFile) error {
+		btEng := newFinalizedAwareEngine(func(_ task.TaskID, _ []task.TaskFile) error {
 			return errors.New("enter seeding mode failed")
 		})
 		sched := newRecoveryScheduler(t, repo, fs, clk, targetDir, btEng)
@@ -220,20 +222,20 @@ func TestScheduler_FinalizedAwareSessionErrorTransitionsToError(t *testing.T) {
 		if err != nil {
 			t.Fatalf("AddURI: %v", err)
 		}
-		sess := btEng.waitSession(t, added.GID)
+		sess := btEng.waitSession(t, added.ID)
 		if err := sess.cb.OnMetadataResolved(ctx, ports.ResolvedMetadata{
 			Name:        "fail-seed.bin",
 			TotalLength: 18,
 			Files: []task.TaskFile{{
-				Index: 1, RelPath: rel, Length: 18, Selected: true,
+				Index: 0, RelPath: rel, Length: 18, Selected: true,
 			}},
 		}); err != nil {
 			t.Fatalf("OnMetadataResolved: %v", err)
 		}
 		sess.cb.OnCompleted()
 
-		got := waitTaskState(t, sched, clk, added.GID, task.StateError)
-		if got.ErrorCode <= 0 || got.ErrorMessage == "" {
+		got := waitTaskState(t, sched, clk, added.ID, task.StateError)
+		if !got.ErrorKind.IsError() || got.ErrorMessage == "" {
 			t.Fatalf("expected non-empty error state after OnFinalized error, got %+v", got)
 		}
 		synctest.Wait()
@@ -289,28 +291,32 @@ func TestScheduler_TaskStateChangedCarriesProtocolMetadata(t *testing.T) {
 		}
 		defer func() { _ = sched.Shutdown(ctx) }()
 
+		zeroSeed, err := option.SeedTimeDuration(algebraic.FromStdDuration(0))
+		if err != nil {
+			t.Fatalf("SeedTimeDuration(0): %v", err)
+		}
 		added, err := sched.AddURI(ctx, scheduler.AddURIRequest{
 			URIs: []string{"magnet:?xt=urn:btih:cccccccccccccccccccccccccccccccccccccccc"},
-			Options: option.TaskOptionLayer{
-				SeedTime: algebraic.Some(algebraic.FromStdDuration(0)),
+			Options: option.TaskOptions{
+				SeedTime: algebraic.Some(zeroSeed),
 			},
 		})
 		if err != nil {
 			t.Fatalf("AddURI: %v", err)
 		}
-		sess := btEng.waitSession(t, added.GID)
+		sess := btEng.waitSession(t, added.ID)
 		if err := sess.cb.OnMetadataResolved(ctx, ports.ResolvedMetadata{
 			Name:        "non-seeding.iso",
 			TotalLength: 16,
 			Files: []task.TaskFile{{
-				Index: 1, RelPath: rel, Length: 16, Selected: true,
+				Index: 0, RelPath: rel, Length: 16, Selected: true,
 			}},
 		}); err != nil {
 			t.Fatalf("OnMetadataResolved: %v", err)
 		}
 		sess.cb.OnCompleted()
 
-		waitTaskState(t, sched, clk, added.GID, task.StateCompleted)
+		waitTaskState(t, sched, clk, added.ID, task.StateCompleted)
 		synctest.Wait()
 		if err := sched.Shutdown(ctx); err != nil {
 			t.Fatalf("Shutdown: %v", err)
@@ -323,11 +329,11 @@ func TestScheduler_TaskStateChangedCarriesProtocolMetadata(t *testing.T) {
 		if finalizedCalls != 0 {
 			t.Fatalf("non-seeding BT task must not call OnFinalized, got %d calls", finalizedCalls)
 		}
-		assertBTStateChangedEvents(t, ctx, sub, added.GID)
+		assertBTStateChangedEvents(t, ctx, sub, added.ID)
 	})
 }
 
-func assertBTStateChangedEvents(t *testing.T, ctx context.Context, sub *events.SystemSubscription, gid task.GID) {
+func assertBTStateChangedEvents(t *testing.T, ctx context.Context, sub *events.SystemSubscription, id task.TaskID) {
 	t.Helper()
 	sawFinToCompletedBT := false
 	for ev, iterErr := range sub.All(ctx) {
@@ -335,7 +341,7 @@ func assertBTStateChangedEvents(t *testing.T, ctx context.Context, sub *events.S
 			t.Fatalf("sub.All: %v", iterErr)
 		}
 		sc, ok := ev.(*events.TaskStateChanged)
-		if !ok || !sc.GID().Equal(gid) {
+		if !ok || sc.TaskID() != id {
 			continue
 		}
 		if sc.Protocol() != task.ProtocolBitTorrent {

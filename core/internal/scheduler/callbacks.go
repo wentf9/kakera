@@ -531,8 +531,11 @@ func (s *Scheduler) handleSessionStopped(c ctrlSessionStopped) {
 		c.gen == entry.lastSessionGen && entry.activeSessionGen == 0 &&
 		canApplyPauseSnapshot(entry.task.State) {
 		entry.task.Progress = c.snap.Clone()
-		entry.task.Metrics = task.TaskLiveMetrics{}
+		entry.task.Metrics = task.TaskLiveMetrics{
+			FileCompletedLengths: slices.Clone(c.fileCompletedLengths),
+		}
 		syncFileProgress(&entry.task)
+		entry.task.Metrics = task.TaskLiveMetrics{}
 		entry.dirtyProgress = true
 		entry.task.UpdatedAt = s.cfg.clock.Now()
 		if err := s.cfg.repo.UpdateTask(s.persistCtx(), &entry.task); err == nil {

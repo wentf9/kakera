@@ -69,30 +69,30 @@ func TestVerifyDrain_PauseUnpauseReschedulesAfterVerifierExit(t *testing.T) {
 		}
 		defer func() { _ = sched.Shutdown(context.Background()) }()
 
-		var layer option.TaskOptionLayer
-		layer.Out = algebraic.Some("vd.bin")
-		layer.Checksum = algebraic.Some(sha256Checksum(t, payload))
+		var opts option.TaskOptions
+		opts.Out = algebraic.Some("vd.bin")
+		opts.Checksum = algebraic.Some(sha256Checksum(t, payload))
 		tk, err := sched.AddURI(ctx, scheduler.AddURIRequest{
 			URIs:    []string{"https://example.com/vd.bin"},
-			Options: layer,
+			Options: opts,
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		waitTaskState(t, sched, clk, tk.GID, task.StateVerifying)
+		waitTaskState(t, sched, clk, tk.ID, task.StateVerifying)
 		<-readEntered
 		synctest.Wait()
 
-		if err := sched.Pause(ctx, tk.GID, false); err != nil {
+		if err := sched.Pause(ctx, tk.ID, false); err != nil {
 			t.Fatalf("Pause: %v", err)
 		}
-		if err := sched.Unpause(ctx, tk.GID); err != nil {
-			t.Fatalf("Unpause: %v", err)
+		if err := sched.Resume(ctx, tk.ID); err != nil {
+			t.Fatalf("Resume: %v", err)
 		}
 		synctest.Wait()
 
-		got, err := sched.GetTask(ctx, tk.GID)
+		got, err := sched.GetTask(ctx, tk.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -102,7 +102,7 @@ func TestVerifyDrain_PauseUnpauseReschedulesAfterVerifierExit(t *testing.T) {
 
 		close(releaseRead)
 		synctest.Wait()
-		waitTaskState(t, sched, clk, tk.GID, task.StateCompleted)
+		waitTaskState(t, sched, clk, tk.ID, task.StateCompleted)
 	})
 }
 

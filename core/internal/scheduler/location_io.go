@@ -13,7 +13,7 @@ import (
 )
 
 type FileMovePlan struct {
-	GID          task.GID
+	TaskID       task.TaskID
 	SrcDir       pathalg.LocalDir
 	DstDir       pathalg.LocalDir
 	PartSuffix   string
@@ -104,7 +104,7 @@ func moveSingleFileItem(ctx context.Context, fs ports.ScopedRootFS, plan FileMov
 		RemoveEmptyParentSubdirs(fs, plan.DstDir, []pathalg.LocalRootedDest{it.dest})
 		return rErr
 	}
-	if err := copyFileAcrossDirs(ctx, fs, plan.GID, it.fileIndex, plan.SrcDir, plan.DstDir, it.dest); err != nil {
+	if err := copyFileAcrossDirs(ctx, fs, plan.TaskID, it.fileIndex, plan.SrcDir, plan.DstDir, it.dest); err != nil {
 		RemoveEmptyParentSubdirs(fs, plan.DstDir, []pathalg.LocalRootedDest{it.dest})
 		return err
 	}
@@ -121,7 +121,7 @@ func collectFileMoveItems(fs ports.ScopedRootFS, plan FileMovePlan) ([]fileMoveI
 		}
 		dest := tf.RelPath
 		if !plan.PostFinalize {
-			partDest, exists, err := resolveTaskPartDest(fs, plan.SrcDir, plan.GID, tf, plan.PartSuffix)
+			partDest, exists, err := resolveTaskPartDest(fs, plan.SrcDir, plan.TaskID, tf, plan.PartSuffix)
 			if err != nil {
 				return nil, err
 			}
@@ -139,10 +139,10 @@ func collectFileMoveItems(fs ports.ScopedRootFS, plan FileMovePlan) ([]fileMoveI
 }
 
 func copyFileAcrossDirs(
-	ctx context.Context, fs ports.ScopedRootFS, gid task.GID, fileIndex int,
+	ctx context.Context, fs ports.ScopedRootFS, id task.TaskID, fileIndex int,
 	srcDir, dstDir pathalg.LocalDir, dest pathalg.LocalRootedDest,
 ) error {
-	stagingDest, err := stagingDestFor(gid, fileIndex, dest)
+	stagingDest, err := stagingDestFor(id, fileIndex, dest)
 	if err != nil {
 		return mapPathErr(err)
 	}

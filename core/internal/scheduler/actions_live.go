@@ -18,7 +18,7 @@ type (
 	}
 	ctrlFinishRecording struct {
 		ctx   context.Context
-		gid   task.GID
+		id    task.TaskID
 		reply chan liveStopSessionResult
 	}
 	reqPrecheckAddURIs struct {
@@ -33,15 +33,15 @@ func (reqPrecheckAddURIs) isSchedReq()   {}
 
 // FinishRecording 通知正在录制的直播会话优雅收尾并交付已录数据。
 // 仅在 Actor 循环内校验状态并提取会话句柄，实际调用在 Actor 循环外执行以免阻塞调度器。
-func (s *Scheduler) FinishRecording(ctx context.Context, gid task.GID) error {
+func (s *Scheduler) FinishRecording(ctx context.Context, id task.TaskID) error {
 	if err := s.checkOpen(ctx); err != nil {
 		return err
 	}
-	if !gid.IsValid() {
-		return fmt.Errorf("%w: invalid gid", ErrNotFound)
+	if !id.IsValid() {
+		return fmt.Errorf("%w: invalid task id", ErrNotFound)
 	}
 	res, err := sendCtrlVal(ctx, s, func(reply chan liveStopSessionResult) schedCtrl {
-		return ctrlFinishRecording{ctx: ctx, gid: gid, reply: reply}
+		return ctrlFinishRecording{ctx: ctx, id: id, reply: reply}
 	})
 	if err := firstErr(err, res.err); err != nil {
 		return err
@@ -76,7 +76,7 @@ func (s *Scheduler) invokeSessionFinishRecording(ctx context.Context, sess ports
 	return nil
 }
 
-func (s *Scheduler) handleResolveFinishRecording(ctx context.Context, gid task.GID) liveStopSessionResult {
+func (s *Scheduler) handleResolveFinishRecording(ctx context.Context, id task.TaskID) liveStopSessionResult {
 	if s.shuttingDown {
 		return liveStopSessionResult{err: ErrSchedulerClosed}
 	}
@@ -84,14 +84,12 @@ func (s *Scheduler) handleResolveFinishRecording(ctx context.Context, gid task.G
 		t     *task.Task
 		entry *taskEntry
 	)
-	if id, ok := s.byGID[gid]; ok {
-		if e, exists := s.tasks[id]; exists {
-			entry = e
-			t = &e.task
-		}
+	if e, exists := s.tasks[id]; exists {
+		entry = e
+		t = &e.task
 	}
 	if t == nil {
-		loaded, err := s.cfg.repo.GetTaskByGID(ctx, gid)
+		loaded, err := s.cfg.repo.GetTask(ctx, id)
 		if err != nil {
 			return liveStopSessionResult{err: mapRepoErr(err)}
 		}
@@ -99,7 +97,7 @@ func (s *Scheduler) handleResolveFinishRecording(ctx context.Context, gid task.G
 	}
 	if entry == nil || entry.session == nil {
 		return liveStopSessionResult{
-			err: fmt.Errorf("%w: task %s has no active live session", ErrIllegalState, gid),
+			err: fmt.Errorf("%w: task %s has no active live session", ErrIllegalState, id),
 		}
 	}
 	switch entry.task.State {
@@ -107,17 +105,17 @@ func (s *Scheduler) handleResolveFinishRecording(ctx context.Context, gid task.G
 	case task.StatePending, task.StateVerifying, task.StateFinalizing, task.StateSeeding,
 		task.StatePaused, task.StateCompleted, task.StateError, task.StateRemoved:
 		return liveStopSessionResult{
-			err: fmt.Errorf("%w: cannot finish recording task %s in state %s", ErrIllegalState, gid, entry.task.State),
+			err: fmt.Errorf("%w: cannot finish recording task %s in state %s", ErrIllegalState, id, entry.task.State),
 		}
 	default:
 		return liveStopSessionResult{
-			err: fmt.Errorf("%w: cannot finish recording task %s in state %s", ErrIllegalState, gid, entry.task.State),
+			err: fmt.Errorf("%w: cannot finish recording task %s in state %s", ErrIllegalState, id, entry.task.State),
 		}
 	}
 	liveSess, ok := entry.session.(ports.LiveStoppableSession)
 	if !ok {
 		return liveStopSessionResult{
-			err: fmt.Errorf("%w: task %s (%s) session does not support finish recording", ErrUnsupportedProtocol, gid, t.Protocol),
+			err: fmt.Errorf("%w: task %s (%s) session does not support finish recording", ErrUnsupportedProtocol, id, t.Protocol),
 		}
 	}
 	return liveStopSessionResult{sess: liveSess}
@@ -199,7 +197,7 @@ func (s *Scheduler) precheckSingleAddURI(ctx context.Context, req AddURIRequest,
 	if _, err := s.validateURIsAndSelectProtocol(req.URIs); err != nil {
 		return err
 	}
-	if err := req.Options.ValidateTaskScope(); err != nil {
+	if err := req.Options.Validate(); err != nil {
 		return mapOptionErr(err)
 	}
 	if _, err := s.validateAndNormalizeTaskTaxonomy(req.Category, req.Tags); err != nil {

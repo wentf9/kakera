@@ -13,26 +13,26 @@ const maxTaskDisplayNameBytes = 512
 
 type ctrlRenameTask struct {
 	ctx   context.Context
-	gid   task.GID
+	id    task.TaskID
 	name  string
 	reply chan taskResult
 }
 
 func (ctrlRenameTask) isSchedCtrl() {}
 
-func (s *Scheduler) RenameTask(ctx context.Context, gid task.GID, name string) (*task.Task, error) {
+func (s *Scheduler) RenameTask(ctx context.Context, id task.TaskID, name string) (*task.Task, error) {
 	if err := s.checkOpen(ctx); err != nil {
 		return nil, err
 	}
-	if !gid.IsValid() {
-		return nil, fmt.Errorf("%w: invalid gid", ErrNotFound)
+	if !id.IsValid() {
+		return nil, fmt.Errorf("%w: invalid task id", ErrNotFound)
 	}
 	trimmed, err := validateTaskDisplayName(name)
 	if err != nil {
 		return nil, err
 	}
 	res, err := sendCtrlVal(ctx, s, func(reply chan taskResult) schedCtrl {
-		return ctrlRenameTask{ctx: ctx, gid: gid, name: trimmed, reply: reply}
+		return ctrlRenameTask{ctx: ctx, id: id, name: trimmed, reply: reply}
 	})
 	return res.task, firstErr(err, res.err)
 }
@@ -53,11 +53,11 @@ func validateTaskDisplayName(raw string) (string, error) {
 	return trimmed, nil
 }
 
-func (s *Scheduler) handleRenameTask(ctx context.Context, gid task.GID, name string) (*task.Task, error) {
+func (s *Scheduler) handleRenameTask(ctx context.Context, id task.TaskID, name string) (*task.Task, error) {
 	if s.shuttingDown {
 		return nil, ErrSchedulerClosed
 	}
-	entry, err := s.lookupOrLoadEntry(ctx, gid)
+	entry, err := s.lookupOrLoadEntry(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -65,12 +65,12 @@ func (s *Scheduler) handleRenameTask(ctx context.Context, gid task.GID, name str
 		return nil, fmt.Errorf("%w: cannot rename task while finalizing", ErrNotInterruptible)
 	}
 	if entry.task.State == task.StateRemoved {
-		return nil, fmt.Errorf("%w: cannot rename removed task %s", ErrIllegalState, gid)
+		return nil, fmt.Errorf("%w: cannot rename removed task %s", ErrIllegalState, id)
 	}
 	if _, deleting := s.pendingFileDeletes[entry.task.ID]; deleting {
-		return nil, fmt.Errorf("%w: task %s is pending file deletion", ErrIllegalState, entry.task.GID)
+		return nil, fmt.Errorf("%w: task %s is pending file deletion", ErrIllegalState, entry.task.ID)
 	}
-	if err := s.rejectIfPendingFileMove(entry.task.ID, entry.task.GID); err != nil {
+	if err := s.rejectIfPendingFileMove(entry.task.ID); err != nil {
 		return nil, err
 	}
 	candidate := entry.task.Clone()

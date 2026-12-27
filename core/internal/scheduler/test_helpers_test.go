@@ -50,6 +50,26 @@ func mustRate(t *testing.T, bps int64) option.ByteRate {
 	return r
 }
 
+func globalOptsWith(mutate func(*option.GlobalOptions)) algebraic.Option[option.GlobalOptions] {
+	g := option.DefaultGlobalOptions()
+	if mutate != nil {
+		mutate(&g)
+	}
+	return algebraic.Some(g)
+}
+
+func applyGlobalOptsMutate(t *testing.T, ctx context.Context, sched *scheduler.Scheduler, mutate func(*scheduler.GlobalRuntimeSnapshot)) error {
+	t.Helper()
+	snap, err := sched.GetGlobalRuntimeSnapshot(ctx)
+	if err != nil {
+		return err
+	}
+	if mutate != nil {
+		mutate(&snap)
+	}
+	return sched.ApplyGlobalOptions(ctx, snap)
+}
+
 func mustChecksum(t *testing.T, spec string) option.Checksum {
 	t.Helper()
 	c, err := option.ParseChecksum(spec)
@@ -137,8 +157,8 @@ type controlledEngine struct {
 	holdStart    bool
 	panicOnStart bool
 	startErr     error
-	sessions     map[task.GID]*controlledSession
-	startedOrder []task.GID
+	sessions     map[task.TaskID]*controlledSession
+	startedOrder []task.TaskID
 }
 
 func newControlledEngine(proto task.Protocol, fs *sim.SimScopedFS, clk ports.Clock) *controlledEngine {
@@ -154,7 +174,7 @@ func newControlledEngine(proto task.Protocol, fs *sim.SimScopedFS, clk ports.Clo
 		payloadByURI: make(map[string][]byte),
 		defaultBytes: []byte("Kakera-default-payload-bytes"),
 		steps:        2,
-		sessions:     make(map[task.GID]*controlledSession),
+		sessions:     make(map[task.TaskID]*controlledSession),
 	}
 }
 
@@ -176,10 +196,10 @@ func (e *controlledEngine) setPayload(uri string, data []byte) {
 	e.mu.Unlock()
 }
 
-func (e *controlledEngine) sessionFor(gid task.GID) *controlledSession {
+func (e *controlledEngine) sessionFor(id task.TaskID) *controlledSession {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.sessions[gid]
+	return e.sessions[id]
 }
 
 func (e *controlledEngine) Start(
@@ -229,8 +249,8 @@ func (e *controlledEngine) Start(
 	}
 
 	e.mu.Lock()
-	e.sessions[t.GID] = sess
-	e.startedOrder = append(e.startedOrder, t.GID)
+	e.sessions[t.ID] = sess
+	e.startedOrder = append(e.startedOrder, t.ID)
 	e.mu.Unlock()
 
 	if err := nursery.Go(sess.run); err != nil {
@@ -258,11 +278,12 @@ type controlledSession struct {
 	mu          sync.Mutex
 	opts        option.EffectiveTaskOptions
 	progress    task.TaskProgress
+	metrics     task.TaskLiveMetrics
 	updates     []ports.SessionUpdate
 	paused      bool
 	canceled    bool
 	failErr     error
-	failCode    int
+	failKind    task.ErrorKind
 	failTrigger bool
 }
 
@@ -270,9 +291,9 @@ func (s *controlledSession) release() {
 	s.releaseOnce.Do(func() { close(s.releaseCh) })
 }
 
-func (s *controlledSession) triggerError(code int, err error) {
+func (s *controlledSession) triggerError(kind task.ErrorKind, err error) {
 	s.mu.Lock()
-	s.failCode = code
+	s.failKind = kind
 	s.failErr = err
 	s.failTrigger = true
 	s.mu.Unlock()
@@ -310,10 +331,10 @@ func (s *controlledSession) UpdateOptions(update ports.SessionUpdate) error {
 	return nil
 }
 
-func (s *controlledSession) Snapshot() task.TaskProgress {
+func (s *controlledSession) Snapshot() (task.TaskProgress, task.TaskLiveMetrics) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.progress.Clone()
+	return s.progress.Clone(), s.metrics
 }
 
 func (s *controlledSession) Peers() []ports.PeerInfo {
@@ -351,7 +372,7 @@ func (s *controlledSession) run(ctx context.Context) error {
 	total := int64(len(s.payload))
 	relDest, err := s.resolveFileDest()
 	if err != nil {
-		s.cb.OnError(1, err)
+		s.cb.OnError(task.ErrorUnknown, err)
 		return nil
 	}
 
@@ -359,7 +380,7 @@ func (s *controlledSession) run(ctx context.Context) error {
 		meta := ports.ResolvedMetadata{
 			Name:         relDest.Base(),
 			TotalLength:  total,
-			Files:        []task.TaskFile{{Index: 1, RelPath: relDest, Length: total, Selected: true}},
+			Files:        []task.TaskFile{{Index: 0, RelPath: relDest, Length: total, Selected: true}},
 			AcceptRanges: true,
 		}
 		if err := s.cb.OnMetadataResolved(ctx, meta); err != nil {
@@ -387,11 +408,11 @@ func (s *controlledSession) run(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	fail := s.failTrigger
-	failCode := s.failCode
+	failKind := s.failKind
 	failErr := s.failErr
 	s.mu.Unlock()
 	if fail {
-		s.cb.OnError(failCode, failErr)
+		s.cb.OnError(failKind, failErr)
 		return nil
 	}
 	s.cb.OnCompleted()
@@ -401,12 +422,12 @@ func (s *controlledSession) run(ctx context.Context) error {
 func (s *controlledSession) runDownloadSteps(ctx context.Context, relDest pathalg.LocalRootedDest, total int64) error {
 	workDir := s.task.TempDir.OrElse(s.task.TargetDir)
 	if err := s.engine.fs.EnsureRoot(workDir, 0o755); err != nil {
-		s.cb.OnError(16, err)
+		s.cb.OnError(task.ErrorDiskIO, err)
 		return err
 	}
 	partDest, err := relDest.WithSuffix(".part")
 	if err != nil {
-		s.cb.OnError(16, err)
+		s.cb.OnError(task.ErrorDiskIO, err)
 		return err
 	}
 
@@ -438,7 +459,7 @@ func (s *controlledSession) runOneStep(
 		target = total
 	}
 	if err := writePartInRoot(s.engine.fs, workDir, partDest, s.payload[:target]); err != nil {
-		s.cb.OnError(16, err)
+		s.cb.OnError(task.ErrorDiskIO, err)
 		return err
 	}
 	s.recordStepProgress(target, total)
@@ -468,15 +489,18 @@ func (s *controlledSession) recordStepProgress(target, total int64) {
 	snap := task.TaskProgress{
 		TotalLength:     total,
 		CompletedLength: target,
-		DownloadSpeed:   1024,
-		Connections:     1,
 		Segments:        segs,
 		AcceptRanges:    true,
 	}
+	metrics := task.TaskLiveMetrics{
+		DownloadSpeed: 1024,
+		Connections:   1,
+	}
 	s.mu.Lock()
 	s.progress = snap.Clone()
+	s.metrics = metrics
 	s.mu.Unlock()
-	s.cb.OnProgress(snap)
+	s.cb.OnProgress(snap, metrics)
 }
 
 func (s *controlledSession) resolveFileDest() (pathalg.LocalRootedDest, error) {
@@ -497,18 +521,18 @@ func (s *controlledSession) resolveFileDest() (pathalg.LocalRootedDest, error) {
 	return pathalg.LocalRootedDestFromComponentsFor(flavor, pathalg.SanitizeFileNameFor(name, flavor))
 }
 
-func waitTaskState(t *testing.T, sched *scheduler.Scheduler, clk *sim.SynctestClock, gid task.GID, want task.TaskStateKind) *task.Task {
+func waitTaskState(t *testing.T, sched *scheduler.Scheduler, clk *sim.SynctestClock, id task.TaskID, want task.TaskStateKind) *task.Task {
 	t.Helper()
 	ctx := context.Background()
 	for range 200 {
-		tk, err := sched.GetTask(ctx, gid)
+		tk, err := sched.GetTask(ctx, id)
 		if err == nil && tk.State == want {
 			return tk
 		}
 		_ = clk.Sleep(ctx, 10*time.Millisecond)
 	}
-	tk, err := sched.GetTask(ctx, gid)
-	t.Fatalf("timed out waiting for task %s to reach %s (got state=%v, err=%v)", gid, want, tk, err)
+	tk, err := sched.GetTask(ctx, id)
+	t.Fatalf("timed out waiting for task %s to reach %s (got state=%v, err=%v)", id, want, tk, err)
 	return nil
 }
 

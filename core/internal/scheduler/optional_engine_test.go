@@ -32,12 +32,12 @@ type toggleableTestEngine struct {
 	canHandleCalls atomic.Int32
 	startCalls     atomic.Int32
 
-	mu          sync.Mutex
-	dlLimiter   ports.RateLimiter
-	dlCalls     int
-	ulHistory   []int64
-	ulErr       error
-	startedGIDs []task.GID
+	mu         sync.Mutex
+	dlLimiter  ports.RateLimiter
+	dlCalls    int
+	ulHistory  []int64
+	ulErr      error
+	startedIDs []task.TaskID
 }
 
 var (
@@ -75,7 +75,7 @@ func (e *toggleableTestEngine) Start(
 ) (ports.ProtocolSession, error) {
 	e.startCalls.Add(1)
 	e.mu.Lock()
-	e.startedGIDs = append(e.startedGIDs, tk.GID)
+	e.startedIDs = append(e.startedIDs, tk.ID)
 	e.mu.Unlock()
 	if cb != nil {
 		cb.OnStateHint(task.StateActive)
@@ -107,10 +107,10 @@ func (e *toggleableTestEngine) uploadHistory() []int64 {
 	return slices.Clone(e.ulHistory)
 }
 
-func (e *toggleableTestEngine) startedSnapshot() []task.GID {
+func (e *toggleableTestEngine) startedSnapshot() []task.TaskID {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return slices.Clone(e.startedGIDs)
+	return slices.Clone(e.startedIDs)
 }
 
 type plainLimiterTestEngine struct {
@@ -171,13 +171,16 @@ func (e *plainLimiterTestEngine) SetGlobalUploadLimit(bps int64) error {
 func newOptionalTestScheduler(
 	t *testing.T,
 	engines []ports.ProtocolEngine,
-	yaml option.GlobalOptionLayer,
-	offlineImport bool,
+	mutate func(*option.GlobalOptions),
 ) *Scheduler {
 	t.Helper()
 	dir, err := pathalg.ParseLocalDirFor("/dl", pathalg.LocalPathFlavorPOSIX)
 	if err != nil {
 		t.Fatalf("ParseLocalDirFor: %v", err)
+	}
+	g := option.DefaultGlobalOptions()
+	if mutate != nil {
+		mutate(&g)
 	}
 	s, err := New(Config{
 		Repo:             sim.NewSimTaskRepo(),
@@ -185,9 +188,8 @@ func newOptionalTestScheduler(
 		Clock:            sim.NewSynctestClock(time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)),
 		Entropy:          sim.NewSeededRand(106),
 		Engines:          engines,
-		StaticLayers:     StaticLayers{YAML: yaml},
+		GlobalOptions:    algebraic.Some(g),
 		DefaultTargetDir: dir,
-		OfflineImport:    offlineImport,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -257,9 +259,9 @@ func assertProtocolsEqual(t *testing.T, label string, got, want []task.Protocol)
 	}
 }
 
-func assertTaskState(t *testing.T, s *Scheduler, gid task.GID, want task.TaskStateKind, label string) *task.Task {
+func assertTaskState(t *testing.T, s *Scheduler, id task.TaskID, want task.TaskStateKind, label string) *task.Task {
 	t.Helper()
-	got, err := s.GetTask(context.Background(), gid)
+	got, err := s.GetTask(context.Background(), id)
 	mustNoErr(t, label+" GetTask", err)
 	if got.State != want {
 		t.Fatalf("%s state = %s, want %s", label, got.State, want)
@@ -299,7 +301,7 @@ func TestOptionalEngine_EnabledProtocolsToggleAndConcurrency(t *testing.T) {
 		httpEng := newToggleableTestEngine(task.ProtocolHTTP, true, "http://", "https://")
 		initial := []ports.ProtocolEngine{bt1, bt2, httpEng}
 
-		s := newOptionalTestScheduler(t, initial, option.GlobalOptionLayer{}, false)
+		s := newOptionalTestScheduler(t, initial, nil)
 		defer func() { _ = s.Shutdown(ctx) }()
 
 		var invalid *Scheduler
@@ -342,7 +344,7 @@ func TestOptionalEngine_AddURIAndAddTorrentAndFindByProtocol(t *testing.T) {
 		btBackup := newToggleableTestEngine(task.ProtocolBitTorrent, false, "magnet:")
 		httpPlain := &plainLimiterTestEngine{proto: task.ProtocolHTTP, prefixes: []string{"http://", "https://"}}
 
-		s := newOptionalTestScheduler(t, []ports.ProtocolEngine{hls, btPrimary, btBackup, httpPlain}, option.GlobalOptionLayer{}, false)
+		s := newOptionalTestScheduler(t, []ports.ProtocolEngine{hls, btPrimary, btBackup, httpPlain}, nil)
 		defer func() { _ = s.Shutdown(ctx) }()
 
 		t1, err := s.AddURI(ctx, AddURIRequest{URIs: []string{"https://cdn.example.com/a.m3u8"}, Paused: true})
@@ -385,25 +387,6 @@ func TestOptionalEngine_AddURIAndAddTorrentAndFindByProtocol(t *testing.T) {
 	})
 }
 
-func TestOptionalEngine_OfflineImportDoesNotFallbackWhenEngineRegistered(t *testing.T) {
-	defer goleak.VerifyNone(t)
-
-	synctest.Test(t, func(t *testing.T) {
-		ctx := context.Background()
-		bt := newToggleableTestEngine(task.ProtocolBitTorrent, false, "magnet:")
-		s := newOptionalTestScheduler(t, []ports.ProtocolEngine{bt}, option.GlobalOptionLayer{}, true)
-		defer func() { _ = s.Shutdown(ctx) }()
-
-		magnet := "magnet:?xt=urn:btih:3333333333333333333333333333333333333333"
-		if _, err := s.AddURI(ctx, AddURIRequest{URIs: []string{magnet}, Paused: true}); !errors.Is(err, ErrUnsupportedProtocol) {
-			t.Fatalf("offlineImport AddURI with disabled engine err = %v, want ErrUnsupportedProtocol", err)
-		}
-		if _, err := s.AddTorrent(ctx, AddTorrentRequest{MetaBlob: makeOptionalTestTorrent("off.bin"), Paused: true}); !errors.Is(err, ErrUnsupportedProtocol) {
-			t.Fatalf("offlineImport AddTorrent with disabled engine err = %v, want ErrUnsupportedProtocol", err)
-		}
-	})
-}
-
 func TestOptionalEngine_FindEngineForTaskBothLoops(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
@@ -412,7 +395,7 @@ func TestOptionalEngine_FindEngineForTaskBothLoops(t *testing.T) {
 		btPrimary := newToggleableTestEngine(task.ProtocolBitTorrent, false, "magnet:")
 		btFallback := newToggleableTestEngine(task.ProtocolBitTorrent, false, "bt://")
 
-		s := newOptionalTestScheduler(t, []ports.ProtocolEngine{btPrimary, btFallback}, option.GlobalOptionLayer{}, false)
+		s := newOptionalTestScheduler(t, []ports.ProtocolEngine{btPrimary, btFallback}, nil)
 		defer func() { _ = s.Shutdown(ctx) }()
 
 		magnetTask := &task.Task{Protocol: task.ProtocolBitTorrent, URIs: []string{"magnet:?xt=urn:btih:4444444444444444444444444444444444444444"}}
@@ -454,9 +437,9 @@ func TestOptionalEngine_QueuedTaskErrorRecoveryAndNoSlotStarvation(t *testing.T)
 		ctx := context.Background()
 		httpEng := newToggleableTestEngine(task.ProtocolHTTP, true, "http://", "https://")
 		btEng := newToggleableTestEngine(task.ProtocolBitTorrent, true, "magnet:")
-		yaml := option.GlobalOptionLayer{MaxConcurrentDownloads: algebraic.Some(1)}
-
-		s := newOptionalTestScheduler(t, []ports.ProtocolEngine{httpEng, btEng}, yaml, false)
+		s := newOptionalTestScheduler(t, []ports.ProtocolEngine{httpEng, btEng}, func(g *option.GlobalOptions) {
+			g.MaxConcurrentDownloads = 1
+		})
 		defer func() { _ = s.Shutdown(ctx) }()
 
 		h1, err := s.AddURI(ctx, AddURIRequest{URIs: []string{"https://example.com/1.bin"}})
@@ -470,76 +453,65 @@ func TestOptionalEngine_QueuedTaskErrorRecoveryAndNoSlotStarvation(t *testing.T)
 		synctest.Wait()
 
 		btEng.setEnabled(false)
-		mustNoErr(t, "Pause h1", s.Pause(ctx, h1.GID, true))
+		mustNoErr(t, "Pause h1", s.Pause(ctx, h1.ID, true))
 		synctest.Wait()
 
-		gotBT := assertTaskState(t, s, btTask.GID, task.StateError, "queued BT task")
-		if gotBT.ErrorCode != errCodeUnknown || !strings.Contains(gotBT.ErrorMessage, ErrUnsupportedProtocol.Error()) {
-			t.Fatalf("queued BT task error = (code=%d, msg=%q), want (code=%d, substring %q)",
-				gotBT.ErrorCode, gotBT.ErrorMessage, errCodeUnknown, ErrUnsupportedProtocol.Error())
+		gotBT := assertTaskState(t, s, btTask.ID, task.StateError, "queued BT task")
+		if gotBT.ErrorKind != task.ErrorInvalidInput || !strings.Contains(gotBT.ErrorMessage, ErrUnsupportedProtocol.Error()) {
+			t.Fatalf("queued BT task error = (kind=%v, msg=%q), want (kind=%v, substring %q)",
+				gotBT.ErrorKind, gotBT.ErrorMessage, task.ErrorInvalidInput, ErrUnsupportedProtocol.Error())
 		}
 		if btEng.startCalls.Load() != 0 {
 			t.Fatalf("disabled BT engine Start called %d times, want 0", btEng.startCalls.Load())
 		}
-		if !slices.Contains(httpEng.startedSnapshot(), h3.GID) {
+		if !slices.Contains(httpEng.startedSnapshot(), h3.ID) {
 			t.Fatalf("h3 was not scheduled after BT task failed; started=%v", httpEng.startedSnapshot())
 		}
 
-		mustNoErr(t, "Pause h3", s.Pause(ctx, h3.GID, true))
+		mustNoErr(t, "Pause h3", s.Pause(ctx, h3.ID, true))
 		synctest.Wait()
 		btEng.setEnabled(true)
 
-		mustNoErr(t, "UnpauseAll", s.UnpauseAll(ctx))
+		mustNoErr(t, "ResumeAll", s.ResumeAll(ctx))
 		synctest.Wait()
-		assertTaskState(t, s, btTask.GID, task.StateError, "BT task after UnpauseAll")
+		assertTaskState(t, s, btTask.ID, task.StateError, "BT task after ResumeAll")
 
 		mustNoErr(t, "PauseAll", s.PauseAll(ctx, true))
 		synctest.Wait()
-		mustNoErr(t, "Unpause btTask", s.Unpause(ctx, btTask.GID))
+		mustNoErr(t, "Resume btTask", s.Resume(ctx, btTask.ID))
 		synctest.Wait()
 
 		if btEng.startCalls.Load() != 1 {
 			t.Fatalf("re-enabled BT engine Start calls = %d, want 1", btEng.startCalls.Load())
 		}
-		assertTaskState(t, s, btTask.GID, task.StateActive, "BT task after Unpause")
+		assertTaskState(t, s, btTask.ID, task.StateActive, "BT task after Resume")
 	})
 }
 
-func TestOptionalEngine_UpdateURIsAndChangeURIWhileDisabled(t *testing.T) {
+func TestOptionalEngine_UpdateURIsWhileDisabled(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.Background()
 		btEng := newToggleableTestEngine(task.ProtocolBitTorrent, true, "magnet:")
-		s := newOptionalTestScheduler(t, []ports.ProtocolEngine{btEng}, option.GlobalOptionLayer{}, false)
+		s := newOptionalTestScheduler(t, []ports.ProtocolEngine{btEng}, nil)
 		defer func() { _ = s.Shutdown(ctx) }()
 
 		origMagnet := "magnet:?xt=urn:btih:5555555555555555555555555555555555555555"
 		newMagnet := "magnet:?xt=urn:btih:6666666666666666666666666666666666666666"
-		webSeed := "https://seed.example.com/file.bin"
 
 		magnetTask, err := s.AddURI(ctx, AddURIRequest{URIs: []string{origMagnet}, Paused: true})
 		if err != nil {
 			t.Fatalf("AddURI magnet: %v", err)
 		}
-		torrentTask, err := s.AddTorrent(ctx, AddTorrentRequest{MetaBlob: makeOptionalTestTorrent("uri.bin"), Paused: true})
-		if err != nil {
-			t.Fatalf("AddTorrent: %v", err)
-		}
 
 		btEng.setEnabled(false)
 
-		if err := s.UpdateURIs(ctx, magnetTask.GID, []string{newMagnet}); !errors.Is(err, ErrUnsupportedProtocol) {
+		if err := s.UpdateURIs(ctx, magnetTask.ID, []string{newMagnet}); !errors.Is(err, ErrUnsupportedProtocol) {
 			t.Fatalf("UpdateURIs disabled err = %v, want ErrUnsupportedProtocol", err)
 		}
-		if _, _, err := s.ChangeURI(ctx, magnetTask.GID, 1, nil, []string{webSeed}, algebraic.None[int]()); !errors.Is(err, ErrUnsupportedProtocol) {
-			t.Fatalf("ChangeURI magnet disabled err = %v, want ErrUnsupportedProtocol", err)
-		}
-		if _, _, err := s.ChangeURI(ctx, torrentTask.GID, 1, nil, []string{webSeed}, algebraic.None[int]()); !errors.Is(err, ErrUnsupportedProtocol) {
-			t.Fatalf("ChangeURI torrent disabled err = %v, want ErrUnsupportedProtocol", err)
-		}
 
-		got, err := s.GetTask(ctx, magnetTask.GID)
+		got, err := s.GetTask(ctx, magnetTask.ID)
 		if err != nil {
 			t.Fatalf("GetTask: %v", err)
 		}
@@ -548,11 +520,8 @@ func TestOptionalEngine_UpdateURIsAndChangeURIWhileDisabled(t *testing.T) {
 		}
 
 		btEng.setEnabled(true)
-		if err := s.UpdateURIs(ctx, magnetTask.GID, []string{newMagnet}); err != nil {
+		if err := s.UpdateURIs(ctx, magnetTask.ID, []string{newMagnet}); err != nil {
 			t.Fatalf("UpdateURIs re-enabled: %v", err)
-		}
-		if del, add, err := s.ChangeURI(ctx, torrentTask.GID, 1, nil, []string{webSeed}, algebraic.None[int]()); err != nil || del != 0 || add != 1 {
-			t.Fatalf("ChangeURI re-enabled = (%d, %d, %v), want (0, 1, nil)", del, add, err)
 		}
 	})
 }
@@ -564,11 +533,9 @@ func TestOptionalEngine_GlobalLimitersReachDisabledEngine(t *testing.T) {
 		ctx := context.Background()
 		disabledBT := newToggleableTestEngine(task.ProtocolBitTorrent, false, "magnet:")
 		plainHTTP := &plainLimiterTestEngine{proto: task.ProtocolHTTP, prefixes: []string{"http://", "https://"}}
-		initYAML := option.GlobalOptionLayer{
-			MaxOverallUploadLimit: algebraic.Some(mustTestByteRate(t, 128<<10)),
-		}
-
-		s := newOptionalTestScheduler(t, []ports.ProtocolEngine{disabledBT, plainHTTP}, initYAML, false)
+		s := newOptionalTestScheduler(t, []ports.ProtocolEngine{disabledBT, plainHTTP}, func(g *option.GlobalOptions) {
+			g.MaxOverallUploadLimit = mustTestByteRate(t, 128<<10)
+		})
 		defer func() { _ = s.Shutdown(ctx) }()
 
 		if got := s.EnabledProtocols(); !slices.Equal(got, []task.Protocol{task.ProtocolHTTP}) {
@@ -585,13 +552,16 @@ func TestOptionalEngine_GlobalLimitersReachDisabledEngine(t *testing.T) {
 			t.Fatalf("initial disabled BT upload history = %v, want [%d]", got, 128<<10)
 		}
 
-		if err := s.ChangeGlobalOption(ctx, option.GlobalOptionLayer{
-			MaxOverallUploadLimit: algebraic.Some(mustTestByteRate(t, 256<<10)),
-		}); err != nil {
-			t.Fatalf("ChangeGlobalOption: %v", err)
+		snap, err := s.GetGlobalRuntimeSnapshot(ctx)
+		if err != nil {
+			t.Fatalf("GetGlobalRuntimeSnapshot: %v", err)
+		}
+		snap.Options.MaxOverallUploadLimit = mustTestByteRate(t, 256<<10)
+		if err := s.ApplyGlobalOptions(ctx, snap); err != nil {
+			t.Fatalf("ApplyGlobalOptions: %v", err)
 		}
 		if got := disabledBT.uploadHistory(); !slices.Equal(got, []int64{128 << 10, 256 << 10}) {
-			t.Fatalf("after ChangeGlobalOption upload history = %v, want [128KiB, 256KiB]", got)
+			t.Fatalf("after ApplyGlobalOptions upload history = %v, want [128KiB, 256KiB]", got)
 		}
 
 		engines := []ports.ProtocolEngine{disabledBT, plainHTTP}
@@ -668,11 +638,11 @@ func TestTCK_OptionalProtocolEngineAndSchedulerSessionCallbacks(t *testing.T) {
 				SampleMeta: ports.ResolvedMetadata{
 					Name:         "cb.bin",
 					TotalLength:  4096,
-					Files:        []task.TaskFile{{Index: 1, RelPath: rel, Length: 4096, Selected: true}},
+					Files:        []task.TaskFile{{Index: 0, RelPath: rel, Length: 4096, Selected: true}},
 					AcceptRanges: true,
 				},
 				VerifyResetProgress: func(t *testing.T) {
-					got, gErr := sched.GetTask(ctx, added.GID)
+					got, gErr := sched.GetTask(ctx, added.ID)
 					if gErr != nil {
 						t.Fatalf("GetTask: %v", gErr)
 					}

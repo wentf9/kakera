@@ -20,108 +20,6 @@ import (
 	"go.uber.org/goleak"
 )
 
-func TestScheduler_OfflineImportAllV2Protocols(t *testing.T) {
-	defer goleak.VerifyNone(t)
-
-	synctest.Test(t, func(t *testing.T) {
-		ctx := context.Background()
-		clk := sim.NewSynctestClock(time.Date(2026, time.July, 1, 0, 0, 0, 0, time.UTC))
-		fs := sim.NewSimScopedFSWithClock(pathalg.LocalPathFlavorPOSIX, clk)
-		repo := sim.NewSimTaskRepo()
-		defer func() { _ = repo.Close() }()
-
-		sched, err := scheduler.New(scheduler.Config{
-			Repo:             repo,
-			FS:               fs,
-			Clock:            clk,
-			Entropy:          sim.NewSeededRand(701),
-			DefaultTargetDir: mustDir(t, "/downloads", pathalg.LocalPathFlavorPOSIX),
-			OfflineImport:    true,
-		})
-		if err != nil {
-			t.Fatalf("scheduler.New(OfflineImport): %v", err)
-		}
-		defer func() { _ = sched.Shutdown(ctx) }()
-		if err := sched.Bootstrap(ctx); err != nil {
-			t.Fatalf("Bootstrap: %v", err)
-		}
-
-		assertOfflineProtocolCases(t, ctx, sched)
-		assertOfflineRejectionsAndUpdateURIs(t, ctx, sched)
-	})
-}
-
-func assertOfflineProtocolCases(t *testing.T, ctx context.Context, sched *scheduler.Scheduler) {
-	t.Helper()
-	cases := []struct {
-		uri   string
-		proto task.Protocol
-	}{
-		{"https://cdn.example/files/archive.tar.gz", task.ProtocolHTTP},
-		{"https://cdn.example/files/archive.bin?ref=master.m3u8", task.ProtocolHTTP},
-		{"https://cdn.example/files/archive.bin?ref=manifest.mpd", task.ProtocolHTTP},
-		{"https://cdn.example/live/master.m3u8?token=tok123", task.ProtocolHLS},
-		{"http://cdn.example/vod/INDEX.M3U8#part", task.ProtocolHLS},
-		{"hls+http://cdn.example/stream", task.ProtocolHLS},
-		{"hls+https://cdn.example/stream", task.ProtocolHLS},
-		{"https://cdn.example/vod/manifest.mpd?token=tok456", task.ProtocolDASH},
-		{"http://cdn.example/vod/STREAM.MPD#part", task.ProtocolDASH},
-		{"dash+http://cdn.example/stream", task.ProtocolDASH},
-		{"dash+https://cdn.example/stream", task.ProtocolDASH},
-		{"magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", task.ProtocolBitTorrent},
-		{"ftp://user:pass@ftp.example/pub/debian.iso", task.ProtocolFTP},
-		{"ftps://ftp.example:990/pub/alpine.iso", task.ProtocolFTP},
-		{"sftp://user@sftp.example:2222/srv/backup.zst", task.ProtocolSFTP},
-		{"webdav://dav.example/docs/report.pdf", task.ProtocolWebDAV},
-		{"webdavs://dav.example/docs/slides.pdf", task.ProtocolWebDAV},
-		{"s3://my-bucket/releases/v2/app.tar.gz", task.ProtocolS3},
-	}
-	for _, tc := range cases {
-		added, err := sched.AddURI(ctx, scheduler.AddURIRequest{URIs: []string{tc.uri}})
-		if err != nil {
-			t.Fatalf("AddURI(%q) err = %v", tc.uri, err)
-		}
-		if added.Protocol != tc.proto || added.State != task.StatePending {
-			t.Fatalf("AddURI(%q) = (%s, %s), want (%s, pending)", tc.uri, added.Protocol, added.State, tc.proto)
-		}
-	}
-}
-
-func assertOfflineRejectionsAndUpdateURIs(t *testing.T, ctx context.Context, sched *scheduler.Scheduler) {
-	t.Helper()
-	for _, bad := range []string{"gopher://example.com/1", "hls://cdn.example/stream", "dash://cdn.example/stream", "ftp://", "s3:///missing-bucket", "sftp://:22/x"} {
-		if _, err := sched.AddURI(ctx, scheduler.AddURIRequest{URIs: []string{bad}}); !errors.Is(err, scheduler.ErrUnsupportedProtocol) {
-			t.Fatalf("AddURI(%q) err = %v, want ErrUnsupportedProtocol", bad, err)
-		}
-	}
-	hlsTask, err := sched.AddURI(ctx, scheduler.AddURIRequest{URIs: []string{"hls+https://cdn.example/v1/live"}})
-	if err != nil {
-		t.Fatalf("AddURI(hls): %v", err)
-	}
-	if err := sched.UpdateURIs(ctx, hlsTask.GID, []string{"https://cdn.example/v2/live.m3u8"}); err != nil {
-		t.Fatalf("UpdateURIs(hls -> .m3u8): %v", err)
-	}
-	if err := sched.UpdateURIs(ctx, hlsTask.GID, []string{"hls://cdn.example/v2/live"}); !errors.Is(err, scheduler.ErrInvalidURI) {
-		t.Fatalf("UpdateURIs(hls -> hls://) = %v, want ErrInvalidURI", err)
-	}
-	if err := sched.UpdateURIs(ctx, hlsTask.GID, []string{"https://cdn.example/v2/plain.bin"}); !errors.Is(err, scheduler.ErrInvalidURI) {
-		t.Fatalf("UpdateURIs(hls -> http) = %v, want ErrInvalidURI", err)
-	}
-	dashTask, err := sched.AddURI(ctx, scheduler.AddURIRequest{URIs: []string{"dash+https://cdn.example/v1/vod"}})
-	if err != nil {
-		t.Fatalf("AddURI(dash): %v", err)
-	}
-	if err := sched.UpdateURIs(ctx, dashTask.GID, []string{"https://cdn.example/v2/vod.mpd"}); err != nil {
-		t.Fatalf("UpdateURIs(dash -> .mpd): %v", err)
-	}
-	if err := sched.UpdateURIs(ctx, dashTask.GID, []string{"dash://cdn.example/v2/vod"}); !errors.Is(err, scheduler.ErrInvalidURI) {
-		t.Fatalf("UpdateURIs(dash -> dash://) = %v, want ErrInvalidURI", err)
-	}
-	if err := sched.UpdateURIs(ctx, dashTask.GID, []string{"https://cdn.example/v2/plain.bin"}); !errors.Is(err, scheduler.ErrInvalidURI) {
-		t.Fatalf("UpdateURIs(dash -> http) = %v, want ErrInvalidURI", err)
-	}
-}
-
 func TestScheduler_SequentialDownloadOptionMerge(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
@@ -153,8 +51,8 @@ func TestScheduler_SequentialDownloadOptionMerge(t *testing.T) {
 		added := mustAddTask(t, ctx, sched, scheduler.AddURIRequest{
 			URIs: []string{"magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
 		})
-		waitTaskState(t, sched, clk, added.GID, task.StateActive)
-		assertSequentialOptionTransitions(t, ctx, sched, btEng, added.GID)
+		waitTaskState(t, sched, clk, added.ID, task.StateActive)
+		assertSequentialOptionTransitions(t, ctx, sched, btEng, added.ID)
 	})
 }
 
@@ -163,25 +61,27 @@ func assertSequentialOptionTransitions(
 	ctx context.Context,
 	sched *scheduler.Scheduler,
 	btEng *controlledEngine,
-	gid task.GID,
+	id task.TaskID,
 ) {
 	t.Helper()
-	if eff, err := sched.GetEffectiveOptions(ctx, gid); err != nil || eff.SequentialDownload {
+	if eff, err := sched.GetEffectiveOptions(ctx, id); err != nil || eff.SequentialDownload {
 		t.Fatalf("initial SequentialDownload = (%v, %v), want (false, nil)", eff.SequentialDownload, err)
 	}
-	if err := sched.ChangeGlobalOption(ctx, option.GlobalOptionLayer{SequentialDownload: algebraic.Some(true)}); err != nil {
-		t.Fatalf("ChangeGlobalOption: %v", err)
+	if err := applyGlobalOptsMutate(t, ctx, sched, func(s *scheduler.GlobalRuntimeSnapshot) {
+		s.Options.SequentialDownload = true
+	}); err != nil {
+		t.Fatalf("ApplyGlobalOptions: %v", err)
 	}
-	if eff, err := sched.GetEffectiveOptions(ctx, gid); err != nil || !eff.SequentialDownload {
+	if eff, err := sched.GetEffectiveOptions(ctx, id); err != nil || !eff.SequentialDownload {
 		t.Fatalf("after global enable SequentialDownload = (%v, %v), want (true, nil)", eff.SequentialDownload, err)
 	}
-	if err := sched.ChangeOption(ctx, gid, option.TaskOptionLayer{SequentialDownload: algebraic.Some(false)}); err != nil {
-		t.Fatalf("ChangeOption: %v", err)
+	if err := sched.PatchOptions(ctx, id, option.TaskOptionsPatch{SequentialDownload: algebraic.SetPatch(false)}); err != nil {
+		t.Fatalf("PatchOptions: %v", err)
 	}
-	if eff, err := sched.GetEffectiveOptions(ctx, gid); err != nil || eff.SequentialDownload {
+	if eff, err := sched.GetEffectiveOptions(ctx, id); err != nil || eff.SequentialDownload {
 		t.Fatalf("after task override SequentialDownload = (%v, %v), want (false, nil)", eff.SequentialDownload, err)
 	}
-	sess := btEng.sessionFor(gid)
+	sess := btEng.sessionFor(id)
 	if sess == nil {
 		t.Fatal("expected active session")
 	}
@@ -201,11 +101,11 @@ func TestScheduler_SearchTasksAndRedactionSafety(t *testing.T) {
 		defer func() { _ = repo.Close() }()
 
 		sched := newSearchTestScheduler(t, ctx, clk, fs, repo)
-		gids := seedSearchFixtureTasks(t, ctx, sched, clk)
+		ids := seedSearchFixtureTasks(t, ctx, sched, clk)
 
-		assertSearchOrderAndCloneIsolation(t, ctx, sched, gids)
-		assertSearchQueryAndRedaction(t, ctx, sched, gids)
-		assertSearchFiltersAndPagination(t, ctx, sched, gids)
+		assertSearchOrderAndCloneIsolation(t, ctx, sched, ids)
+		assertSearchQueryAndRedaction(t, ctx, sched, ids)
+		assertSearchFiltersAndPagination(t, ctx, sched, ids)
 		assertInvalidSearchFilters(t, ctx, sched)
 		assertSearchClosedBehavior(t, ctx, sched)
 	})
@@ -234,9 +134,9 @@ func newSearchTestScheduler(
 		Entropy:          sim.NewSeededRand(703),
 		Engines:          []ports.ProtocolEngine{httpEng, ftpEng, s3Eng},
 		DefaultTargetDir: mustDir(t, "/downloads", pathalg.LocalPathFlavorPOSIX),
-		StaticLayers: scheduler.StaticLayers{
-			YAML: option.GlobalOptionLayer{MaxConcurrentDownloads: algebraic.Some(2)},
-		},
+		GlobalOptions: globalOptsWith(func(g *option.GlobalOptions) {
+			g.MaxConcurrentDownloads = 2
+		}),
 	})
 	if err != nil {
 		t.Fatalf("scheduler.New: %v", err)
@@ -252,25 +152,25 @@ func seedSearchFixtureTasks(
 	ctx context.Context,
 	sched *scheduler.Scheduler,
 	clk *sim.SynctestClock,
-) [5]task.GID {
+) [5]task.TaskID {
 	t.Helper()
 	t1 := mustAddTask(t, ctx, sched, scheduler.AddURIRequest{
 		Name: "Ubuntu-Server.iso",
 		URIs: []string{"s3://releases-bucket/ubuntu/server.iso"},
 	})
-	waitTaskState(t, sched, clk, t1.GID, task.StateCompleted)
+	waitTaskState(t, sched, clk, t1.ID, task.StateCompleted)
 
 	t2 := mustAddTask(t, ctx, sched, scheduler.AddURIRequest{
 		Name: "Fedora-Workstation.iso",
 		URIs: []string{"https://alice:hunter2secret@dl.example.org/fedora.iso?token=tokSecret99&passkey=ptKey88"},
 	})
-	waitTaskState(t, sched, clk, t2.GID, task.StateActive)
+	waitTaskState(t, sched, clk, t2.ID, task.StateActive)
 
 	t3 := mustAddTask(t, ctx, sched, scheduler.AddURIRequest{
 		Name: "Debian-Netinst.iso",
 		URIs: []string{"ftp://bob:ftpPass77@ftp.debian.example/debian.iso"},
 	})
-	waitTaskState(t, sched, clk, t3.GID, task.StateActive)
+	waitTaskState(t, sched, clk, t3.ID, task.StateActive)
 
 	t4 := mustAddTask(t, ctx, sched, scheduler.AddURIRequest{
 		Name: "Ubuntu-Desktop.iso",
@@ -281,46 +181,46 @@ func seedSearchFixtureTasks(
 		Name: "Arch-Linux.iso",
 		URIs: []string{"https://mirror.example.org/arch.iso"},
 	})
-	if err := sched.Pause(ctx, t5.GID, false); err != nil {
+	if err := sched.Pause(ctx, t5.ID, false); err != nil {
 		t.Fatalf("Pause(t5): %v", err)
 	}
-	return [5]task.GID{t1.GID, t2.GID, t3.GID, t4.GID, t5.GID}
+	return [5]task.TaskID{t1.ID, t2.ID, t3.ID, t4.ID, t5.ID}
 }
 
-func assertSearchOrderAndCloneIsolation(t *testing.T, ctx context.Context, sched *scheduler.Scheduler, gids [5]task.GID) {
+func assertSearchOrderAndCloneIsolation(t *testing.T, ctx context.Context, sched *scheduler.Scheduler, ids [5]task.TaskID) {
 	t.Helper()
 	allRes, err := sched.SearchTasks(ctx, scheduler.TaskFilter{})
 	if err != nil {
 		t.Fatalf("SearchTasks(empty): %v", err)
 	}
-	assertSearchGIDs(t, "all", allRes, 5, gids[:])
+	assertSearchIDs(t, "all", allRes, 5, ids[:])
 
 	allRes.Items[0].Name = "mutated-locally"
-	checkAgain, err := sched.GetTask(ctx, gids[0])
+	checkAgain, err := sched.GetTask(ctx, ids[0])
 	if err != nil || checkAgain.Name != "Ubuntu-Server.iso" {
 		t.Fatalf("SearchTasks leaked internal pointer: got %q (%v)", checkAgain.Name, err)
 	}
 }
 
-func assertSearchQueryAndRedaction(t *testing.T, ctx context.Context, sched *scheduler.Scheduler, gids [5]task.GID) {
+func assertSearchQueryAndRedaction(t *testing.T, ctx context.Context, sched *scheduler.Scheduler, ids [5]task.TaskID) {
 	t.Helper()
 	ubuntuRes, err := sched.SearchTasks(ctx, scheduler.TaskFilter{Query: "  UBUNTU "})
 	if err != nil {
 		t.Fatalf("SearchTasks(ubuntu): %v", err)
 	}
-	assertSearchGIDs(t, "ubuntu", ubuntuRes, 2, []task.GID{gids[0], gids[3]})
+	assertSearchIDs(t, "ubuntu", ubuntuRes, 2, []task.TaskID{ids[0], ids[3]})
 
-	gidRes, err := sched.SearchTasks(ctx, scheduler.TaskFilter{Query: strings.ToUpper(gids[2].String())})
+	idRes, err := sched.SearchTasks(ctx, scheduler.TaskFilter{Query: strings.ToUpper(ids[2].String())})
 	if err != nil {
-		t.Fatalf("SearchTasks(gid): %v", err)
+		t.Fatalf("SearchTasks(id): %v", err)
 	}
-	assertSearchGIDs(t, "gid", gidRes, 1, []task.GID{gids[2]})
+	assertSearchIDs(t, "id", idRes, 1, []task.TaskID{ids[2]})
 
 	hostRes, err := sched.SearchTasks(ctx, scheduler.TaskFilter{Query: "DL.EXAMPLE.ORG"})
 	if err != nil {
 		t.Fatalf("SearchTasks(host): %v", err)
 	}
-	assertSearchGIDs(t, "host", hostRes, 1, []task.GID{gids[1]})
+	assertSearchIDs(t, "host", hostRes, 1, []task.TaskID{ids[1]})
 
 	for _, secretTerm := range []string{"hunter2secret", "tokSecret99", "ptKey88", "ftpPass77", "alice", "bob"} {
 		secRes, secErr := sched.SearchTasks(ctx, scheduler.TaskFilter{Query: secretTerm})
@@ -330,7 +230,7 @@ func assertSearchQueryAndRedaction(t *testing.T, ctx context.Context, sched *sch
 	}
 }
 
-func assertSearchFiltersAndPagination(t *testing.T, ctx context.Context, sched *scheduler.Scheduler, gids [5]task.GID) {
+func assertSearchFiltersAndPagination(t *testing.T, ctx context.Context, sched *scheduler.Scheduler, ids [5]task.TaskID) {
 	t.Helper()
 	liveOnly, err := sched.SearchTasks(ctx, scheduler.TaskFilter{
 		States: []task.TaskStateKind{task.StateActive, task.StateActive, task.StatePaused},
@@ -338,7 +238,7 @@ func assertSearchFiltersAndPagination(t *testing.T, ctx context.Context, sched *
 	if err != nil {
 		t.Fatalf("SearchTasks(live states): %v", err)
 	}
-	assertSearchGIDs(t, "live_states", liveOnly, 3, []task.GID{gids[1], gids[2], gids[4]})
+	assertSearchIDs(t, "live_states", liveOnly, 3, []task.TaskID{ids[1], ids[2], ids[4]})
 
 	protoRes, err := sched.SearchTasks(ctx, scheduler.TaskFilter{
 		Protocols: []task.Protocol{task.ProtocolFTP, task.ProtocolS3},
@@ -346,19 +246,19 @@ func assertSearchFiltersAndPagination(t *testing.T, ctx context.Context, sched *
 	if err != nil {
 		t.Fatalf("SearchTasks(protocols): %v", err)
 	}
-	assertSearchGIDs(t, "protocols", protoRes, 2, []task.GID{gids[0], gids[2]})
+	assertSearchIDs(t, "protocols", protoRes, 2, []task.TaskID{ids[0], ids[2]})
 
 	page, err := sched.SearchTasks(ctx, scheduler.TaskFilter{Offset: 1, Limit: 2})
 	if err != nil {
 		t.Fatalf("SearchTasks(page): %v", err)
 	}
-	assertSearchGIDs(t, "page_1_2", page, 5, []task.GID{gids[1], gids[2]})
+	assertSearchIDs(t, "page_1_2", page, 5, []task.TaskID{ids[1], ids[2]})
 
 	maxLim, err := sched.SearchTasks(ctx, scheduler.TaskFilter{Offset: 3, Limit: math.MaxInt})
 	if err != nil {
 		t.Fatalf("SearchTasks(maxLim): %v", err)
 	}
-	assertSearchGIDs(t, "max_limit", maxLim, 5, []task.GID{gids[3], gids[4]})
+	assertSearchIDs(t, "max_limit", maxLim, 5, []task.TaskID{ids[3], ids[4]})
 
 	pastEnd, err := sched.SearchTasks(ctx, scheduler.TaskFilter{Offset: math.MaxInt, Limit: math.MaxInt})
 	if err != nil || pastEnd.Total != 5 || pastEnd.Items == nil || len(pastEnd.Items) != 0 {
@@ -380,17 +280,17 @@ func assertSearchClosedBehavior(t *testing.T, ctx context.Context, sched *schedu
 	}
 }
 
-func assertSearchGIDs(t *testing.T, label string, res scheduler.SearchResult, wantTotal int, wantGIDs []task.GID) {
+func assertSearchIDs(t *testing.T, label string, res scheduler.SearchResult, wantTotal int, wantIDs []task.TaskID) {
 	t.Helper()
 	if res.Total != wantTotal {
 		t.Fatalf("%s: Total = %d, want %d", label, res.Total, wantTotal)
 	}
-	got := make([]task.GID, len(res.Items))
+	got := make([]task.TaskID, len(res.Items))
 	for i, item := range res.Items {
-		got[i] = item.GID
+		got[i] = item.ID
 	}
-	if !slices.Equal(got, wantGIDs) {
-		t.Fatalf("%s: GIDs = %v, want %v", label, got, wantGIDs)
+	if !slices.Equal(got, wantIDs) {
+		t.Fatalf("%s: IDs = %v, want %v", label, got, wantIDs)
 	}
 }
 
@@ -430,9 +330,9 @@ func TestScheduler_StateCountsAllStatesAndLiveMetrics(t *testing.T) {
 			Entropy:          sim.NewSeededRand(704),
 			Engines:          []ports.ProtocolEngine{httpEng, btEng},
 			DefaultTargetDir: mustDir(t, "/downloads", pathalg.LocalPathFlavorPOSIX),
-			StaticLayers: scheduler.StaticLayers{
-				YAML: option.GlobalOptionLayer{MaxConcurrentDownloads: algebraic.Some(3)},
-			},
+			GlobalOptions: globalOptsWith(func(g *option.GlobalOptions) {
+				g.MaxConcurrentDownloads = 3
+			}),
 		})
 		if err != nil {
 			t.Fatalf("scheduler.New: %v", err)
@@ -460,40 +360,42 @@ func seedStateCountsLiveTasks(
 ) {
 	t.Helper()
 	tResolving := mustAddTask(t, ctx, sched, scheduler.AddURIRequest{URIs: []string{"https://sc.test/resolving.bin"}})
-	waitTaskState(t, sched, clk, tResolving.GID, task.StateResolving)
+	waitTaskState(t, sched, clk, tResolving.ID, task.StateResolving)
 
 	tActive := mustAddTask(t, ctx, sched, scheduler.AddURIRequest{URIs: []string{"https://sc.test/active.bin"}})
-	waitTaskState(t, sched, clk, tActive.GID, task.StateResolving)
-	actSess := httpEng.waitSession(t, tActive.GID)
+	waitTaskState(t, sched, clk, tActive.ID, task.StateResolving)
+	actSess := httpEng.waitSession(t, tActive.ID)
 	if err := actSess.cb.OnMetadataResolved(ctx, ports.ResolvedMetadata{
 		Name: "active.bin", TotalLength: 1000, AcceptRanges: true,
 	}); err != nil {
 		t.Fatalf("OnMetadataResolved(active): %v", err)
 	}
-	actSess.cb.OnProgress(task.TaskProgress{
-		TotalLength: 1000, CompletedLength: 400, DownloadSpeed: 5000, Connections: 4, AcceptRanges: true,
-	})
-	waitTaskState(t, sched, clk, tActive.GID, task.StateActive)
+	actSess.cb.OnProgress(
+		task.TaskProgress{TotalLength: 1000, CompletedLength: 400, AcceptRanges: true},
+		task.TaskLiveMetrics{DownloadSpeed: 5000, Connections: 4},
+	)
+	waitTaskState(t, sched, clk, tActive.ID, task.StateActive)
 
 	tSeed := mustAddTask(t, ctx, sched, scheduler.AddURIRequest{
 		URIs: []string{"magnet:?xt=urn:btih:cccccccccccccccccccccccccccccccccccccccc"},
 	})
-	waitTaskState(t, sched, clk, tSeed.GID, task.StateResolving)
-	seedSess := btEng.waitSession(t, tSeed.GID)
+	waitTaskState(t, sched, clk, tSeed.ID, task.StateResolving)
+	seedSess := btEng.waitSession(t, tSeed.ID)
 	seedRel := mustDest(t, "seed.bin", pathalg.LocalPathFlavorPOSIX)
 	seedPart, _ := seedRel.WithSuffix(".part")
 	writeDurableFile(t, fs, mustDir(t, "/downloads", pathalg.LocalPathFlavorPOSIX), seedPart, []byte("seed-data"))
 	if err := seedSess.cb.OnMetadataResolved(ctx, ports.ResolvedMetadata{
 		Name: "seed.bin", TotalLength: 9,
-		Files: []task.TaskFile{{Index: 1, RelPath: seedRel, Length: 9, Selected: true}},
+		Files: []task.TaskFile{{Index: 0, RelPath: seedRel, Length: 9, Selected: true}},
 	}); err != nil {
 		t.Fatalf("OnMetadataResolved(seed): %v", err)
 	}
 	seedSess.cb.OnCompleted()
-	waitTaskState(t, sched, clk, tSeed.GID, task.StateSeeding)
-	seedSess.cb.OnProgress(task.TaskProgress{
-		TotalLength: 9, CompletedLength: 9, UploadSpeed: 2200, Connections: 3,
-	})
+	waitTaskState(t, sched, clk, tSeed.ID, task.StateSeeding)
+	seedSess.cb.OnProgress(
+		task.TaskProgress{TotalLength: 9, CompletedLength: 9},
+		task.TaskLiveMetrics{UploadSpeed: 2200, Connections: 3},
+	)
 }
 
 func seedStateCountsTerminalAndWaitingTasks(
@@ -506,37 +408,37 @@ func seedStateCountsTerminalAndWaitingTasks(
 ) {
 	t.Helper()
 	tErr := mustAddTask(t, ctx, sched, scheduler.AddURIRequest{URIs: []string{"https://sc.test/err.bin"}})
-	waitTaskState(t, sched, clk, tErr.GID, task.StateResolving)
-	httpEng.waitSession(t, tErr.GID).cb.OnError(22, errors.New("http 404"))
-	waitTaskState(t, sched, clk, tErr.GID, task.StateError)
+	waitTaskState(t, sched, clk, tErr.ID, task.StateResolving)
+	httpEng.waitSession(t, tErr.ID).cb.OnError(task.ErrorNotFound, errors.New("http 404"))
+	waitTaskState(t, sched, clk, tErr.ID, task.StateError)
 
 	tDone := mustAddTask(t, ctx, sched, scheduler.AddURIRequest{URIs: []string{"https://sc.test/done.bin"}})
-	waitTaskState(t, sched, clk, tDone.GID, task.StateResolving)
-	doneSess := httpEng.waitSession(t, tDone.GID)
+	waitTaskState(t, sched, clk, tDone.ID, task.StateResolving)
+	doneSess := httpEng.waitSession(t, tDone.ID)
 	doneRel := mustDest(t, "done.bin", pathalg.LocalPathFlavorPOSIX)
 	donePart, _ := doneRel.WithSuffix(".part")
 	writeDurableFile(t, fs, mustDir(t, "/downloads", pathalg.LocalPathFlavorPOSIX), donePart, []byte("done"))
 	if err := doneSess.cb.OnMetadataResolved(ctx, ports.ResolvedMetadata{
 		Name: "done.bin", TotalLength: 4,
-		Files: []task.TaskFile{{Index: 1, RelPath: doneRel, Length: 4, Selected: true}},
+		Files: []task.TaskFile{{Index: 0, RelPath: doneRel, Length: 4, Selected: true}},
 	}); err != nil {
 		t.Fatalf("OnMetadataResolved(done): %v", err)
 	}
 	doneSess.cb.OnCompleted()
-	waitTaskState(t, sched, clk, tDone.GID, task.StateCompleted)
+	waitTaskState(t, sched, clk, tDone.ID, task.StateCompleted)
 
 	tRem := mustAddTask(t, ctx, sched, scheduler.AddURIRequest{URIs: []string{"https://sc.test/rem.bin"}})
-	waitTaskState(t, sched, clk, tRem.GID, task.StateResolving)
-	if err := sched.Remove(ctx, tRem.GID, true); err != nil {
+	waitTaskState(t, sched, clk, tRem.ID, task.StateResolving)
+	if _, err := sched.Remove(ctx, tRem.ID, scheduler.RemoveOptions{Force: true}); err != nil {
 		t.Fatalf("Remove(tRem): %v", err)
 	}
-	waitTaskState(t, sched, clk, tRem.GID, task.StateRemoved)
+	waitTaskState(t, sched, clk, tRem.ID, task.StateRemoved)
 
 	tRes2 := mustAddTask(t, ctx, sched, scheduler.AddURIRequest{URIs: []string{"https://sc.test/res2.bin"}})
-	waitTaskState(t, sched, clk, tRes2.GID, task.StateResolving)
+	waitTaskState(t, sched, clk, tRes2.ID, task.StateResolving)
 	_ = mustAddTask(t, ctx, sched, scheduler.AddURIRequest{URIs: []string{"https://sc.test/pend.bin"}})
 	tPaused := mustAddTask(t, ctx, sched, scheduler.AddURIRequest{URIs: []string{"https://sc.test/paused.bin"}})
-	if err := sched.Pause(ctx, tPaused.GID, false); err != nil {
+	if err := sched.Pause(ctx, tPaused.ID, false); err != nil {
 		t.Fatalf("Pause(tPaused): %v", err)
 	}
 }
@@ -578,8 +480,8 @@ func assertStateCountsAndGlobalStat(t *testing.T, ctx context.Context, sched *sc
 
 func assertStateCountsPurgeAndClosed(t *testing.T, ctx context.Context, sched *scheduler.Scheduler) {
 	t.Helper()
-	if _, err := sched.PurgeDownloadResult(ctx); err != nil {
-		t.Fatalf("PurgeDownloadResult: %v", err)
+	if _, err := sched.PurgeStopped(ctx); err != nil {
+		t.Fatalf("PurgeStopped: %v", err)
 	}
 	afterPurge, err := sched.StateCounts(ctx)
 	if err != nil {

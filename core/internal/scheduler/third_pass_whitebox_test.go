@@ -15,13 +15,13 @@ import (
 	"go.uber.org/goleak"
 )
 
-func makeProgressWithLen(t *testing.T, baseTime time.Time, gid task.GID, seq uint64, completed int64) events.Event {
+func makeProgressWithLen(t *testing.T, baseTime time.Time, id task.TaskID, seq uint64, completed int64) events.Event {
 	t.Helper()
 	meta, err := events.NewEventMeta(seq, baseTime.Add(time.Duration(seq)*time.Millisecond))
 	if err != nil {
 		t.Fatalf("NewEventMeta: %v", err)
 	}
-	ev, err := events.NewTaskProgressUpdated(meta, gid, events.ProgressSnapshot{
+	ev, err := events.NewTaskProgressUpdated(meta, id, events.ProgressSnapshot{
 		TotalLength:     100_000,
 		CompletedLength: completed,
 	})
@@ -44,13 +44,13 @@ func makeGlobalStatEv(t *testing.T, baseTime time.Time, seq uint64, speed int64)
 	return ev
 }
 
-func makeStateChangedEv(t *testing.T, baseTime time.Time, gid task.GID, seq uint64, from, to task.TaskStateKind) events.Event {
+func makeStateChangedEv(t *testing.T, baseTime time.Time, id task.TaskID, seq uint64, from, to task.TaskStateKind) events.Event {
 	t.Helper()
 	meta, err := events.NewEventMeta(seq, baseTime.Add(time.Duration(seq)*time.Millisecond))
 	if err != nil {
 		t.Fatalf("NewEventMeta: %v", err)
 	}
-	ev, err := events.NewTaskStateChanged(meta, gid, from, to)
+	ev, err := events.NewTaskStateChanged(meta, id, from, to)
 	if err != nil {
 		t.Fatalf("NewTaskStateChanged(%d): %v", seq, err)
 	}
@@ -71,7 +71,7 @@ type interleavedCoalesceObservation struct {
 func collectInterleavedEvents(
 	ctx context.Context,
 	stream *events.OperationStream,
-	gidA, gidB, gidC task.GID,
+	idA, idB, idC task.TaskID,
 	obs *interleavedCoalesceObservation,
 ) error {
 	for ev, iterErr := range stream.All(ctx) {
@@ -80,8 +80,8 @@ func collectInterleavedEvents(
 		}
 		switch e := ev.(type) {
 		case *events.TaskProgressUpdated:
-			switch {
-			case e.GID().Equal(gidA):
+			switch e.TaskID() {
+			case idA:
 				if !obs.seenCompletedA {
 					obs.preTerminalProgA = e.Progress().CompletedLength
 				} else if obs.sawReopenA {
@@ -89,22 +89,22 @@ func collectInterleavedEvents(
 				} else {
 					obs.causalOrderViolated = true
 				}
-			case e.GID().Equal(gidB):
+			case idB:
 				obs.latestProgB = e.Progress().CompletedLength
-			case e.GID().Equal(gidC):
+			case idC:
 				obs.latestProgC = e.Progress().CompletedLength
 			}
 		case *events.TaskCompleted:
-			if e.GID().Equal(gidA) {
+			if e.TaskID() == idA {
 				obs.seenCompletedA = true
 			}
 		case *events.TaskStateChanged:
-			if e.GID().Equal(gidA) && e.From() == task.StateError && e.To() == task.StatePending {
+			if e.TaskID() == idA && e.From() == task.StateError && e.To() == task.StatePending {
 				obs.sawReopenA = true
 			}
 		case *events.GlobalStatUpdated:
 			obs.latestGlobalSpeed = e.Stat().DownloadSpeed
-		case *events.TaskAdded, *events.TaskErrored, *events.TaskRemoved, *events.GlobalOptionsChanged:
+		case *events.TaskAdded, *events.TaskErrored, *events.TaskRemoved, *events.GlobalConfigChanged:
 		default:
 			return fmt.Errorf("unexpected event variant %T", ev)
 		}
@@ -116,24 +116,24 @@ func enqueueInterleavedFloodAndBarrier(
 	t *testing.T,
 	pump *orderedStreamPump,
 	baseTime time.Time,
-	gidA, gidB, gidC task.GID,
+	idA, idB, idC task.TaskID,
 	rounds int64,
 ) {
 	t.Helper()
 	var seq uint64
 	for range 3 {
 		seq++
-		pump.enqueue(makeFloodEvent(t, baseTime, gidB, seq, false))
+		pump.enqueue(makeFloodEvent(t, baseTime, idB, seq, false))
 	}
 	synctest.Wait()
 
 	for r := int64(1); r <= rounds; r++ {
 		seq++
-		pump.enqueue(makeProgressWithLen(t, baseTime, gidA, seq, r))
+		pump.enqueue(makeProgressWithLen(t, baseTime, idA, seq, r))
 		seq++
-		pump.enqueue(makeProgressWithLen(t, baseTime, gidB, seq, r))
+		pump.enqueue(makeProgressWithLen(t, baseTime, idB, seq, r))
 		seq++
-		pump.enqueue(makeProgressWithLen(t, baseTime, gidC, seq, r))
+		pump.enqueue(makeProgressWithLen(t, baseTime, idC, seq, r))
 		seq++
 		pump.enqueue(makeGlobalStatEv(t, baseTime, seq, r))
 	}
@@ -147,13 +147,13 @@ func enqueueInterleavedFloodAndBarrier(
 	}
 
 	seq++
-	pump.enqueue(makeCompletedEvent(t, baseTime, gidA, seq))
+	pump.enqueue(makeCompletedEvent(t, baseTime, idA, seq))
 	seq++
-	pump.enqueue(makeStateChangedEv(t, baseTime, gidA, seq, task.StateError, task.StatePending))
+	pump.enqueue(makeStateChangedEv(t, baseTime, idA, seq, task.StateError, task.StatePending))
 	seq++
-	pump.enqueue(makeProgressWithLen(t, baseTime, gidA, seq, 1))
+	pump.enqueue(makeProgressWithLen(t, baseTime, idA, seq, 1))
 	seq++
-	pump.enqueue(makeProgressWithLen(t, baseTime, gidA, seq, 2))
+	pump.enqueue(makeProgressWithLen(t, baseTime, idA, seq, 2))
 }
 
 func assertInterleavedCoalesceObservation(t *testing.T, pump *orderedStreamPump, obs interleavedCoalesceObservation, rounds int64) {
@@ -162,7 +162,7 @@ func assertInterleavedCoalesceObservation(t *testing.T, pump *orderedStreamPump,
 		t.Fatalf("unexpected causal observation: %+v", obs)
 	}
 	if obs.preTerminalProgA != rounds || obs.postReopenProgA != 2 {
-		t.Fatalf("gidA progress = (preTerminal=%d, postReopen=%d), want (%d, 2)",
+		t.Fatalf("idA progress = (preTerminal=%d, postReopen=%d), want (%d, 2)",
 			obs.preTerminalProgA, obs.postReopenProgA, rounds)
 	}
 	if obs.latestProgB != rounds || obs.latestProgC != rounds || obs.latestGlobalSpeed != rounds {
@@ -170,11 +170,11 @@ func assertInterleavedCoalesceObservation(t *testing.T, pump *orderedStreamPump,
 			obs.latestProgB, obs.latestProgC, obs.latestGlobalSpeed, rounds, rounds, rounds)
 	}
 	pump.mu.Lock()
-	finalCount, ringNil, coalLen, gidLen := pump.count, pump.ring == nil, len(pump.coalPos), len(pump.coalKeyByGID)
+	finalCount, ringNil, coalLen, taskLen := pump.count, pump.ring == nil, len(pump.coalPos), len(pump.coalKeyByTask)
 	pump.mu.Unlock()
-	if finalCount != 0 || !ringNil || coalLen != 0 || gidLen != 0 {
-		t.Fatalf("pump did not release ring/maps after drain: count=%d ringNil=%v coal=%d gid=%d",
-			finalCount, ringNil, coalLen, gidLen)
+	if finalCount != 0 || !ringNil || coalLen != 0 || taskLen != 0 {
+		t.Fatalf("pump did not release ring/maps after drain: count=%d ringNil=%v coal=%d task=%d",
+			finalCount, ringNil, coalLen, taskLen)
 	}
 }
 
@@ -192,9 +192,9 @@ func TestOrderedStreamPump_MultiKeyInterleavedCoalescingPreventsOOMAndPreservesC
 		}
 		pump := newOrderedStreamPump(stream, 2, func() bool { return true }, clk)
 
-		gidA, _ := task.GIDFromTaskID(3001)
-		gidB, _ := task.GIDFromTaskID(3002)
-		gidC, _ := task.GIDFromTaskID(3003)
+		idA := task.TaskID(3001)
+		idB := task.TaskID(3002)
+		idC := task.TaskID(3003)
 
 		const rounds = 5000
 		var obs interleavedCoalesceObservation
@@ -202,9 +202,9 @@ func TestOrderedStreamPump_MultiKeyInterleavedCoalescingPreventsOOMAndPreservesC
 			if err := n.Go(pump.run); err != nil {
 				return err
 			}
-			enqueueInterleavedFloodAndBarrier(t, pump, baseTime, gidA, gidB, gidC, rounds)
+			enqueueInterleavedFloodAndBarrier(t, pump, baseTime, idA, idB, idC, rounds)
 			if err := n.Go(func(cctx context.Context) error {
-				return collectInterleavedEvents(cctx, stream, gidA, gidB, gidC, &obs)
+				return collectInterleavedEvents(cctx, stream, idA, idB, idC, &obs)
 			}); err != nil {
 				return err
 			}
@@ -244,13 +244,13 @@ func TestOrderedStreamPump_FinishAndWaitPropagatesDeadlineExceeded(t *testing.T)
 			t.Fatalf("nursery.Go: %v", err)
 		}
 
-		gid, _ := task.GIDFromTaskID(3010)
-		pump.enqueue(makeFloodEvent(t, baseTime, gid, 1, false))
+		id := task.TaskID(3010)
+		pump.enqueue(makeFloodEvent(t, baseTime, id, 1, false))
 		if _, ok, nextErr := stream.Next(ctx); nextErr != nil || !ok {
 			t.Fatalf("initial Next = (%v, %v), want event", ok, nextErr)
 		}
 		for seq := uint64(2); seq <= 10; seq++ {
-			pump.enqueue(makeFloodEvent(t, baseTime, gid, seq, false))
+			pump.enqueue(makeFloodEvent(t, baseTime, id, seq, false))
 		}
 		synctest.Wait()
 

@@ -79,25 +79,25 @@ func TestMoveLocation_CompletedSameVolumeSameDirAndGuards(t *testing.T) {
 		finalizing := env.seedPersistedTask(t, 3, task.StateFinalizing, false, []string{"f.bin"}, nil)
 		verifying := env.seedPersistedTask(t, 4, task.StateVerifying, false, []string{"v.bin"}, nil)
 
-		var zeroGID task.GID
-		if _, err := env.sched.MoveLocation(ctx, zeroGID, scheduler.MoveLocationRequest{Dir: "/mnt/new"}); !errors.Is(err, scheduler.ErrNotFound) {
-			t.Fatalf("zero gid err = %v, want ErrNotFound", err)
+		var zeroID task.TaskID
+		if _, err := env.sched.MoveLocation(ctx, zeroID, scheduler.MoveLocationRequest{Dir: "/mnt/new"}); !errors.Is(err, scheduler.ErrNotFound) {
+			t.Fatalf("zero id err = %v, want ErrNotFound", err)
 		}
-		if _, err := env.sched.MoveLocation(ctx, done.GID, scheduler.MoveLocationRequest{Dir: "relative/bad"}); !errors.Is(err, scheduler.ErrInvalidPath) {
+		if _, err := env.sched.MoveLocation(ctx, done.ID, scheduler.MoveLocationRequest{Dir: "relative/bad"}); !errors.Is(err, scheduler.ErrInvalidPath) {
 			t.Fatalf("bad dir err = %v, want ErrInvalidPath", err)
 		}
-		if _, err := env.sched.MoveLocation(ctx, finalizing.GID, scheduler.MoveLocationRequest{Dir: "/mnt/new"}); !errors.Is(err, scheduler.ErrNotInterruptible) {
+		if _, err := env.sched.MoveLocation(ctx, finalizing.ID, scheduler.MoveLocationRequest{Dir: "/mnt/new"}); !errors.Is(err, scheduler.ErrNotInterruptible) {
 			t.Fatalf("finalizing err = %v, want ErrNotInterruptible", err)
 		}
-		if _, err := env.sched.MoveLocation(ctx, removed.GID, scheduler.MoveLocationRequest{Dir: "/mnt/new"}); !errors.Is(err, scheduler.ErrIllegalState) {
+		if _, err := env.sched.MoveLocation(ctx, removed.ID, scheduler.MoveLocationRequest{Dir: "/mnt/new"}); !errors.Is(err, scheduler.ErrIllegalState) {
 			t.Fatalf("removed err = %v, want ErrIllegalState", err)
 		}
-		if _, err := env.sched.MoveLocation(ctx, verifying.GID, scheduler.MoveLocationRequest{Dir: "/mnt/new"}); !errors.Is(err, scheduler.ErrIllegalState) {
+		if _, err := env.sched.MoveLocation(ctx, verifying.ID, scheduler.MoveLocationRequest{Dir: "/mnt/new"}); !errors.Is(err, scheduler.ErrIllegalState) {
 			t.Fatalf("verifying err = %v, want ErrIllegalState", err)
 		}
 
 		// Same-dir idempotent call pins Options.Dir without disk I/O.
-		same, err := env.sched.MoveLocation(ctx, done.GID, scheduler.MoveLocationRequest{Dir: env.target.Raw(), MoveFiles: true})
+		same, err := env.sched.MoveLocation(ctx, done.ID, scheduler.MoveLocationRequest{Dir: env.target.Raw(), MoveFiles: true})
 		if err != nil {
 			t.Fatalf("same-dir MoveLocation: %v", err)
 		}
@@ -113,7 +113,7 @@ func TestMoveLocation_CompletedSameVolumeSameDirAndGuards(t *testing.T) {
 
 		dstRaw := "/mnt/library"
 		dstDir := mustDir(t, dstRaw, flavor)
-		moved, err := env.sched.MoveLocation(ctx, done.GID, scheduler.MoveLocationRequest{Dir: dstRaw, MoveFiles: true})
+		moved, err := env.sched.MoveLocation(ctx, done.ID, scheduler.MoveLocationRequest{Dir: dstRaw, MoveFiles: true})
 		if err != nil {
 			t.Fatalf("MoveLocation completed: %v", err)
 		}
@@ -167,7 +167,7 @@ func TestMoveLocation_CrossVolumeAndDBFailureRollback(t *testing.T) {
 		dstA := mustDir(t, "/mnt/vol-a", flavor)
 		// 1. Same-volume DB failure -> reverse rename back to env.target.
 		repoWrap.failUpdate.Store(true)
-		if _, err := env.sched.MoveLocation(ctx, tk.GID, scheduler.MoveLocationRequest{Dir: dstA.Raw(), MoveFiles: true}); !errors.Is(err, dbFault) {
+		if _, err := env.sched.MoveLocation(ctx, tk.ID, scheduler.MoveLocationRequest{Dir: dstA.Raw(), MoveFiles: true}); !errors.Is(err, dbFault) {
 			t.Fatalf("same-vol DB fail err = %v, want dbFault", err)
 		}
 		assertFileExists(t, env.fs, env.target, rel, true)
@@ -175,7 +175,7 @@ func TestMoveLocation_CrossVolumeAndDBFailureRollback(t *testing.T) {
 
 		// 2. Cross-volume DB failure -> delete copied dst file, keep source intact.
 		xvol.Store(true)
-		if _, err := env.sched.MoveLocation(ctx, tk.GID, scheduler.MoveLocationRequest{Dir: dstA.Raw(), MoveFiles: true}); !errors.Is(err, dbFault) {
+		if _, err := env.sched.MoveLocation(ctx, tk.ID, scheduler.MoveLocationRequest{Dir: dstA.Raw(), MoveFiles: true}); !errors.Is(err, dbFault) {
 			t.Fatalf("cross-vol DB fail err = %v, want dbFault", err)
 		}
 		assertFileExists(t, env.fs, env.target, rel, true)
@@ -184,7 +184,7 @@ func TestMoveLocation_CrossVolumeAndDBFailureRollback(t *testing.T) {
 
 		// 3. Cross-volume DB success -> copies to dstA, removes source + empty parent dir.
 		repoWrap.failUpdate.Store(false)
-		moved, err := env.sched.MoveLocation(ctx, tk.GID, scheduler.MoveLocationRequest{Dir: dstA.Raw(), MoveFiles: true})
+		moved, err := env.sched.MoveLocation(ctx, tk.ID, scheduler.MoveLocationRequest{Dir: dstA.Raw(), MoveFiles: true})
 		if err != nil || !moved.TargetDir.Equal(dstA) {
 			t.Fatalf("cross-vol success got=%+v err=%v", moved, err)
 		}
@@ -215,7 +215,7 @@ func TestMoveLocation_PartialNoProgressMoveFilesFalseAndTempDir(t *testing.T) {
 		partDest := mustDest(t, "dl/part.bin.part", flavor)
 		writeDurableFile(t, env.fs, env.target, partDest, []byte("half"))
 		dst1 := mustDir(t, "/mnt/partial-dst", flavor)
-		if _, err := env.sched.MoveLocation(ctx, partial.GID, scheduler.MoveLocationRequest{Dir: dst1.Raw(), MoveFiles: true}); err != nil {
+		if _, err := env.sched.MoveLocation(ctx, partial.ID, scheduler.MoveLocationRequest{Dir: dst1.Raw(), MoveFiles: true}); err != nil {
 			t.Fatalf("partial move: %v", err)
 		}
 		assertFileExists(t, env.fs, dst1, partDest, true)
@@ -231,7 +231,7 @@ func TestMoveLocation_PartialNoProgressMoveFilesFalseAndTempDir(t *testing.T) {
 		tempPart := mustDest(t, "temp.bin.part", flavor)
 		writeDurableFile(t, env.fs, env.work, tempPart, []byte("work"))
 		dst2 := mustDir(t, "/mnt/temp-dst", flavor)
-		movedTemp, err := env.sched.MoveLocation(ctx, withTemp.GID, scheduler.MoveLocationRequest{Dir: dst2.Raw(), MoveFiles: true})
+		movedTemp, err := env.sched.MoveLocation(ctx, withTemp.ID, scheduler.MoveLocationRequest{Dir: dst2.Raw(), MoveFiles: true})
 		if err != nil || !movedTemp.TargetDir.Equal(dst2) {
 			t.Fatalf("tempDir move got=%+v err=%v", movedTemp, err)
 		}
@@ -247,7 +247,7 @@ func TestMoveLocation_PartialNoProgressMoveFilesFalseAndTempDir(t *testing.T) {
 		}
 		writeDurableFile(t, env.fs, env.target, already, []byte("old"))
 		writeDurableFile(t, env.fs, dst3, already, []byte("preexisting"))
-		if _, err := env.sched.MoveLocation(ctx, repoint.GID, scheduler.MoveLocationRequest{Dir: dst3.Raw(), MoveFiles: false}); err != nil {
+		if _, err := env.sched.MoveLocation(ctx, repoint.ID, scheduler.MoveLocationRequest{Dir: dst3.Raw(), MoveFiles: false}); err != nil {
 			t.Fatalf("MoveFiles=false: %v", err)
 		}
 		assertFileExists(t, env.fs, env.target, already, true)
@@ -265,7 +265,7 @@ func TestMoveLocation_PartialNoProgressMoveFilesFalseAndTempDir(t *testing.T) {
 		untouchedPart := mustDest(t, "untouched.bin.part", flavor)
 		writeDurableFile(t, env.fs, env.target, untouchedPart, []byte("other"))
 		dst4 := mustDir(t, "/mnt/noprog", flavor)
-		if _, err := env.sched.MoveLocation(ctx, noProg.GID, scheduler.MoveLocationRequest{Dir: dst4.Raw(), MoveFiles: true}); err != nil {
+		if _, err := env.sched.MoveLocation(ctx, noProg.ID, scheduler.MoveLocationRequest{Dir: dst4.Raw(), MoveFiles: true}); err != nil {
 			t.Fatalf("no-progress move: %v", err)
 		}
 		assertFileExists(t, env.fs, env.target, untouchedPart, true)
@@ -294,12 +294,12 @@ func TestMoveLocation_ActiveSeedingAutoResumeAndPauseAll(t *testing.T) {
 		if err := env.sched.Bootstrap(ctx); err != nil {
 			t.Fatal(err)
 		}
-		waitTaskState(t, env.sched, env.clk, seeding.GID, task.StateSeeding)
+		waitTaskState(t, env.sched, env.clk, seeding.ID, task.StateSeeding)
 		synctest.Wait()
 
 		// AutoResume=false on active/seeding task fails with ErrIllegalState.
 		dst1 := mustDir(t, "/mnt/seed-dst1", flavor)
-		if _, err := env.sched.MoveLocation(ctx, seeding.GID, scheduler.MoveLocationRequest{
+		if _, err := env.sched.MoveLocation(ctx, seeding.ID, scheduler.MoveLocationRequest{
 			Dir: dst1.Raw(), MoveFiles: true, AutoResume: false,
 		}); !errors.Is(err, scheduler.ErrIllegalState) {
 			t.Fatalf("AutoResume=false err = %v, want ErrIllegalState", err)
@@ -308,7 +308,7 @@ func TestMoveLocation_ActiveSeedingAutoResumeAndPauseAll(t *testing.T) {
 		// AutoResume=true pauses, drains, moves finalized file, and resumes seeding in dst1.
 		resCh := make(chan error, 1)
 		n1 := spawnTest(t, func(c context.Context) error {
-			_, err := env.sched.MoveLocation(c, seeding.GID, scheduler.MoveLocationRequest{
+			_, err := env.sched.MoveLocation(c, seeding.ID, scheduler.MoveLocationRequest{
 				Dir: dst1.Raw(), MoveFiles: true, AutoResume: true,
 			})
 			resCh <- err
@@ -326,7 +326,7 @@ func TestMoveLocation_ActiveSeedingAutoResumeAndPauseAll(t *testing.T) {
 		}
 		assertFileExists(t, env.fs, dst1, mustDest(t, "seed.mkv", flavor), true)
 		assertFileExists(t, env.fs, env.target, mustDest(t, "seed.mkv", flavor), false)
-		waitTaskState(t, env.sched, env.clk, seeding.GID, task.StateSeeding)
+		waitTaskState(t, env.sched, env.clk, seeding.ID, task.StateSeeding)
 		synctest.Wait()
 
 		// PauseAll while draining suppresses resumeAfter so task stays Paused after move.
@@ -336,7 +336,7 @@ func TestMoveLocation_ActiveSeedingAutoResumeAndPauseAll(t *testing.T) {
 		dst2 := mustDir(t, "/mnt/seed-dst2", flavor)
 		resCh2 := make(chan error, 1)
 		n2 := spawnTest(t, func(c context.Context) error {
-			_, err := env.sched.MoveLocation(c, seeding.GID, scheduler.MoveLocationRequest{
+			_, err := env.sched.MoveLocation(c, seeding.ID, scheduler.MoveLocationRequest{
 				Dir: dst2.Raw(), MoveFiles: true, AutoResume: true,
 			})
 			resCh2 <- err
@@ -352,7 +352,7 @@ func TestMoveLocation_ActiveSeedingAutoResumeAndPauseAll(t *testing.T) {
 		if err := <-resCh2; err != nil {
 			t.Fatalf("move during PauseAll: %v", err)
 		}
-		got, err := env.sched.GetTask(ctx, seeding.GID)
+		got, err := env.sched.GetTask(ctx, seeding.ID)
 		if err != nil || got.State != task.StatePaused || !got.TargetDir.Equal(dst2) {
 			t.Fatalf("after PauseAll move got state=%v dir=%q err=%v", got.State, got.TargetDir.Raw(), err)
 		}
@@ -389,7 +389,7 @@ func TestMoveLocation_ConflictConcurrentExclusionAndShutdown(t *testing.T) {
 			t.Fatal(err)
 		}
 		mover := env.seedPersistedTask(t, 41, task.StateCompleted, true, []string{"clash.bin"}, nil)
-		if _, err := env.sched.MoveLocation(ctx, mover.GID, scheduler.MoveLocationRequest{
+		if _, err := env.sched.MoveLocation(ctx, mover.ID, scheduler.MoveLocationRequest{
 			Dir: dstDir.Raw(), MoveFiles: true,
 		}); !errors.Is(err, scheduler.ErrFileConflict) {
 			t.Fatalf("protected slot conflict err = %v, want ErrFileConflict", err)
@@ -397,7 +397,7 @@ func TestMoveLocation_ConflictConcurrentExclusionAndShutdown(t *testing.T) {
 
 		// Start an in-flight move on a paused task and verify all mutators reject with ErrIllegalState.
 		catName, _ := task.ParseCategoryName("movies")
-		if _, err := env.sched.CreateCategory(ctx, catName, option.CategoryOptionLayer{}); err != nil {
+		if _, err := env.sched.CreateCategory(ctx, catName, option.CategoryOptions{}); err != nil {
 			t.Fatal(err)
 		}
 		tagName, _ := task.ParseTagName("hd")
@@ -409,7 +409,7 @@ func TestMoveLocation_ConflictConcurrentExclusionAndShutdown(t *testing.T) {
 		moveDst := mustDir(t, "/mnt/in-flight-dst", flavor)
 		moveDone := make(chan error, 1)
 		n := spawnTest(t, func(c context.Context) error {
-			_, err := env.sched.MoveLocation(c, paused.GID, scheduler.MoveLocationRequest{
+			_, err := env.sched.MoveLocation(c, paused.ID, scheduler.MoveLocationRequest{
 				Dir: moveDst.Raw(), MoveFiles: false,
 			})
 			moveDone <- err
@@ -418,11 +418,11 @@ func TestMoveLocation_ConflictConcurrentExclusionAndShutdown(t *testing.T) {
 		defer func() { _ = n.Close() }()
 		<-entered
 
-		assertMutatorsBlockedDuringMove(t, ctx, env.sched, paused.GID, moveDst.Raw(), catName, tagName)
+		assertMutatorsBlockedDuringMove(t, ctx, env.sched, paused.ID, moveDst.Raw(), catName, tagName)
 
-		// UnpauseAll skips moving tasks without error.
-		if err := env.sched.UnpauseAll(ctx); err != nil {
-			t.Fatalf("UnpauseAll during move: %v", err)
+		// ResumeAll skips moving tasks without error.
+		if err := env.sched.ResumeAll(ctx); err != nil {
+			t.Fatalf("ResumeAll during move: %v", err)
 		}
 
 		// Shutdown drains the in-flight move cleanly before closing.
@@ -450,50 +450,44 @@ func assertMutatorsBlockedDuringMove(
 	t *testing.T,
 	ctx context.Context,
 	sched *scheduler.Scheduler,
-	gid task.GID,
+	id task.TaskID,
 	dir string,
 	cat task.CategoryName,
 	tag task.TagName,
 ) {
 	t.Helper()
-	if _, err := sched.MoveLocation(ctx, gid, scheduler.MoveLocationRequest{Dir: dir}); !errors.Is(err, scheduler.ErrIllegalState) {
+	if _, err := sched.MoveLocation(ctx, id, scheduler.MoveLocationRequest{Dir: dir}); !errors.Is(err, scheduler.ErrIllegalState) {
 		t.Fatalf("concurrent MoveLocation err = %v, want ErrIllegalState", err)
 	}
-	if _, err := sched.RenameTask(ctx, gid, "blocked"); !errors.Is(err, scheduler.ErrIllegalState) {
+	if _, err := sched.RenameTask(ctx, id, "blocked"); !errors.Is(err, scheduler.ErrIllegalState) {
 		t.Fatalf("concurrent RenameTask err = %v, want ErrIllegalState", err)
 	}
-	if err := sched.Unpause(ctx, gid); !errors.Is(err, scheduler.ErrIllegalState) {
-		t.Fatalf("concurrent Unpause err = %v, want ErrIllegalState", err)
+	if err := sched.Resume(ctx, id); !errors.Is(err, scheduler.ErrIllegalState) {
+		t.Fatalf("concurrent Resume err = %v, want ErrIllegalState", err)
 	}
-	if err := sched.ChangeOption(ctx, gid, option.TaskOptionLayer{MaxTries: algebraic.Some(3)}); !errors.Is(err, scheduler.ErrIllegalState) {
-		t.Fatalf("concurrent ChangeOption err = %v, want ErrIllegalState", err)
+	if err := sched.PatchOptions(ctx, id, option.TaskOptionsPatch{MaxTries: algebraic.SetPatch(3)}); !errors.Is(err, scheduler.ErrIllegalState) {
+		t.Fatalf("concurrent PatchOptions err = %v, want ErrIllegalState", err)
 	}
-	if err := sched.SetFilePriorities(ctx, gid, map[int]int{1: 1}); !errors.Is(err, scheduler.ErrIllegalState) {
+	if err := sched.SetFilePriorities(ctx, id, map[int]int{0: 1}); !errors.Is(err, scheduler.ErrIllegalState) {
 		t.Fatalf("concurrent SetFilePriorities err = %v, want ErrIllegalState", err)
 	}
-	if err := sched.Recheck(ctx, gid); !errors.Is(err, scheduler.ErrIllegalState) {
+	if err := sched.Recheck(ctx, id); !errors.Is(err, scheduler.ErrIllegalState) {
 		t.Fatalf("concurrent Recheck err = %v, want ErrIllegalState", err)
 	}
-	if _, err := sched.RemoveWithOptions(ctx, gid, scheduler.RemoveOptions{}); !errors.Is(err, scheduler.ErrIllegalState) {
-		t.Fatalf("concurrent RemoveWithOptions err = %v, want ErrIllegalState", err)
-	}
-	if err := sched.Remove(ctx, gid, false); !errors.Is(err, scheduler.ErrIllegalState) {
+	if _, err := sched.Remove(ctx, id, scheduler.RemoveOptions{}); !errors.Is(err, scheduler.ErrIllegalState) {
 		t.Fatalf("concurrent Remove err = %v, want ErrIllegalState", err)
 	}
-	if err := sched.Cancel(ctx, gid); !errors.Is(err, scheduler.ErrIllegalState) {
-		t.Fatalf("concurrent Cancel err = %v, want ErrIllegalState", err)
+	if _, err := sched.Remove(ctx, id, scheduler.RemoveOptions{Force: true}); !errors.Is(err, scheduler.ErrIllegalState) {
+		t.Fatalf("concurrent Remove(Force) err = %v, want ErrIllegalState", err)
 	}
-	if _, err := sched.SetTaskCategory(ctx, gid, algebraic.Some(cat)); !errors.Is(err, scheduler.ErrIllegalState) {
+	if _, err := sched.SetTaskCategory(ctx, id, algebraic.Some(cat)); !errors.Is(err, scheduler.ErrIllegalState) {
 		t.Fatalf("concurrent SetTaskCategory err = %v, want ErrIllegalState", err)
 	}
-	if _, err := sched.SetTaskTags(ctx, gid, []task.TagName{tag}); !errors.Is(err, scheduler.ErrIllegalState) {
+	if _, err := sched.SetTaskTags(ctx, id, []task.TagName{tag}); !errors.Is(err, scheduler.ErrIllegalState) {
 		t.Fatalf("concurrent SetTaskTags err = %v, want ErrIllegalState", err)
 	}
-	if err := sched.UpdateURIs(ctx, gid, []string{"https://example.com/new"}); !errors.Is(err, scheduler.ErrIllegalState) {
+	if err := sched.UpdateURIs(ctx, id, []string{"https://example.com/new"}); !errors.Is(err, scheduler.ErrIllegalState) {
 		t.Fatalf("concurrent UpdateURIs err = %v, want ErrIllegalState", err)
-	}
-	if _, _, err := sched.ChangeURI(ctx, gid, 1, nil, []string{"https://example.com/add"}, algebraic.None[int]()); !errors.Is(err, scheduler.ErrIllegalState) {
-		t.Fatalf("concurrent ChangeURI err = %v, want ErrIllegalState", err)
 	}
 }
 
@@ -517,12 +511,12 @@ func TestMoveLocation_QueuedMoveRejectedOnShutdown(t *testing.T) {
 		if err := env.sched.Bootstrap(ctx); err != nil {
 			t.Fatal(err)
 		}
-		waitTaskState(t, env.sched, env.clk, seeding.GID, task.StateSeeding)
+		waitTaskState(t, env.sched, env.clk, seeding.ID, task.StateSeeding)
 		synctest.Wait()
 
 		moveErrCh := make(chan error, 1)
 		nMove := spawnTest(t, func(c context.Context) error {
-			_, err := env.sched.MoveLocation(c, seeding.GID, scheduler.MoveLocationRequest{
+			_, err := env.sched.MoveLocation(c, seeding.ID, scheduler.MoveLocationRequest{
 				Dir: "/mnt/queued-dst", MoveFiles: true, AutoResume: true,
 			})
 			moveErrCh <- err
@@ -577,8 +571,8 @@ func TestMoveLocation_PendingFailureAndPauseReleasesQueueSlot(t *testing.T) {
 		}, eng)
 		defer env.close(t)
 
-		if err := env.sched.ChangeGlobalOption(ctx, option.GlobalOptionLayer{
-			MaxConcurrentDownloads: algebraic.Some(1),
+		if err := applyGlobalOptsMutate(t, ctx, env.sched, func(s *scheduler.GlobalRuntimeSnapshot) {
+			s.Options.MaxConcurrentDownloads = 1
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -588,13 +582,13 @@ func TestMoveLocation_PendingFailureAndPauseReleasesQueueSlot(t *testing.T) {
 		if err := env.sched.Bootstrap(ctx); err != nil {
 			t.Fatal(err)
 		}
-		waitTaskState(t, env.sched, env.clk, t1.GID, task.StateResolving)
+		waitTaskState(t, env.sched, env.clk, t1.ID, task.StateResolving)
 		synctest.Wait()
 
 		// Start a move on pending t2 (blocked mid-worker), then pause t1 so t2 reserves the open slot.
 		moveErrCh := make(chan error, 1)
 		nMove := spawnTest(t, func(c context.Context) error {
-			_, err := env.sched.MoveLocation(c, t2.GID, scheduler.MoveLocationRequest{
+			_, err := env.sched.MoveLocation(c, t2.ID, scheduler.MoveLocationRequest{
 				Dir: "/mnt/fail-pending", MoveFiles: false,
 			})
 			moveErrCh <- err
@@ -603,26 +597,26 @@ func TestMoveLocation_PendingFailureAndPauseReleasesQueueSlot(t *testing.T) {
 		defer func() { _ = nMove.Close() }()
 		<-entered
 
-		if err := env.sched.Pause(ctx, t1.GID, true); err != nil {
+		if err := env.sched.Pause(ctx, t1.ID, true); err != nil {
 			t.Fatalf("Pause t1: %v", err)
 		}
 		synctest.Wait()
 		// t2 holds the reserved slot, so t3 stays Pending until t2 pauses.
-		got3, err := env.sched.GetTask(ctx, t3.GID)
+		got3, err := env.sched.GetTask(ctx, t3.ID)
 		if err != nil || got3.State != task.StatePending {
 			t.Fatalf("t3 state = %v (err=%v), want StatePending while t2 reserves slot", got3.State, err)
 		}
 		// Pausing moving pending t2 must wake queued t3 behind its reserved slot!
-		if err := env.sched.Pause(ctx, t2.GID, false); err != nil {
+		if err := env.sched.Pause(ctx, t2.ID, false); err != nil {
 			t.Fatalf("Pause moving pending t2: %v", err)
 		}
-		waitTaskState(t, env.sched, env.clk, t3.GID, task.StateResolving)
+		waitTaskState(t, env.sched, env.clk, t3.ID, task.StateResolving)
 		close(release)
 		synctest.Wait()
 		if err := <-moveErrCh; !errors.Is(err, moveFault) {
 			t.Fatalf("t2 failed move err = %v, want moveFault", err)
 		}
-		assertFailedPendingMoveWakesQueue(t, ctx, env, gateFS, t3.GID, moveFault)
+		assertFailedPendingMoveWakesQueue(t, ctx, env, gateFS, t3.ID, moveFault)
 	})
 }
 
@@ -631,7 +625,7 @@ func assertFailedPendingMoveWakesQueue(
 	ctx context.Context,
 	env *deleteTestEnv,
 	gateFS *blockingMoveFS,
-	activeGID task.GID,
+	activeID task.TaskID,
 	moveFault error,
 ) {
 	t.Helper()
@@ -644,7 +638,7 @@ func assertFailedPendingMoveWakesQueue(
 
 	moveErrCh := make(chan error, 1)
 	nMove := spawnTest(t, func(c context.Context) error {
-		_, err := env.sched.MoveLocation(c, t4.GID, scheduler.MoveLocationRequest{
+		_, err := env.sched.MoveLocation(c, t4.ID, scheduler.MoveLocationRequest{
 			Dir: "/mnt/pend-fail", MoveFiles: false,
 		})
 		moveErrCh <- err
@@ -654,11 +648,11 @@ func assertFailedPendingMoveWakesQueue(
 	<-entered2
 
 	// Free slot while t4 is moving -> t4 stays Pending; once its move fails, finishFileMove must wake t4.
-	if err := env.sched.Pause(ctx, activeGID, true); err != nil {
+	if err := env.sched.Pause(ctx, activeID, true); err != nil {
 		t.Fatal(err)
 	}
 	synctest.Wait()
-	got4, err := env.sched.GetTask(ctx, t4.GID)
+	got4, err := env.sched.GetTask(ctx, t4.ID)
 	if err != nil || got4.State != task.StatePending {
 		t.Fatalf("t4 while moving state=%v err=%v, want StatePending", got4.State, err)
 	}
@@ -667,7 +661,7 @@ func assertFailedPendingMoveWakesQueue(
 	if err := <-moveErrCh; !errors.Is(err, moveFault) {
 		t.Fatalf("t4 move err = %v, want moveFault", err)
 	}
-	waitTaskState(t, env.sched, env.clk, t4.GID, task.StateResolving)
+	waitTaskState(t, env.sched, env.clk, t4.ID, task.StateResolving)
 }
 
 func TestMoveLocation_ReservesFinalizerSlotsDuringInFlightMove(t *testing.T) {
@@ -694,7 +688,7 @@ func TestMoveLocation_ReservesFinalizerSlotsDuringInFlightMove(t *testing.T) {
 
 		moveDone := make(chan error, 1)
 		nMove := spawnTest(t, func(c context.Context) error {
-			_, err := env.sched.MoveLocation(c, mover.GID, scheduler.MoveLocationRequest{
+			_, err := env.sched.MoveLocation(c, mover.ID, scheduler.MoveLocationRequest{
 				Dir: dstDir.Raw(), MoveFiles: true,
 			})
 			moveDone <- err
@@ -706,7 +700,7 @@ func TestMoveLocation_ReservesFinalizerSlotsDuringInFlightMove(t *testing.T) {
 		// While mover is in-flight (dstDir/race.mkv not written yet), Task B downloads & tries to finalize into dstDir/race.mkv.
 		added, err := env.sched.AddURI(ctx, scheduler.AddURIRequest{
 			URIs: []string{"https://example.com/race.mkv"},
-			Options: option.TaskOptionLayer{
+			Options: option.TaskOptions{
 				Dir:              algebraic.Some(dstDir.Raw()),
 				Out:              algebraic.Some("race.mkv"),
 				AllowOverwrite:   algebraic.Some(false),
@@ -716,11 +710,11 @@ func TestMoveLocation_ReservesFinalizerSlotsDuringInFlightMove(t *testing.T) {
 		if err != nil {
 			t.Fatalf("AddURI competitor: %v", err)
 		}
-		waitTaskState(t, env.sched, env.clk, added.GID, task.StateError)
+		waitTaskState(t, env.sched, env.clk, added.ID, task.StateError)
 
-		gotB, err := env.sched.GetTask(ctx, added.GID)
-		if err != nil || gotB.ErrorCode != 13 {
-			t.Fatalf("competitor finalizer got state=%v code=%d err=%v, want ErrorCode=13 (ErrFileConflict)", gotB.State, gotB.ErrorCode, err)
+		gotB, err := env.sched.GetTask(ctx, added.ID)
+		if err != nil || gotB.ErrorKind != task.ErrorFileConflict {
+			t.Fatalf("competitor finalizer got state=%v kind=%v err=%v, want ErrorFileConflict", gotB.State, gotB.ErrorKind, err)
 		}
 
 		close(release)
@@ -752,7 +746,7 @@ func TestMoveLocation_TerminalTaskReloadsFreshCategoryAfterDeleteCategory(t *tes
 		defer env.close(t)
 
 		catName, _ := task.ParseCategoryName("shows")
-		if _, err := env.sched.CreateCategory(ctx, catName, option.CategoryOptionLayer{}); err != nil {
+		if _, err := env.sched.CreateCategory(ctx, catName, option.CategoryOptions{}); err != nil {
 			t.Fatal(err)
 		}
 		done := env.seedPersistedTask(t, 80, task.StateCompleted, true, []string{"ep.mkv"}, nil)
@@ -769,7 +763,7 @@ func TestMoveLocation_TerminalTaskReloadsFreshCategoryAfterDeleteCategory(t *tes
 		}
 		resCh := make(chan moveRes, 1)
 		nMove := spawnTest(t, func(c context.Context) error {
-			tk, err := env.sched.MoveLocation(c, done.GID, scheduler.MoveLocationRequest{
+			tk, err := env.sched.MoveLocation(c, done.ID, scheduler.MoveLocationRequest{
 				Dir: dstDir.Raw(), MoveFiles: true,
 			})
 			resCh <- moveRes{tk: tk, err: err}
@@ -792,7 +786,7 @@ func TestMoveLocation_TerminalTaskReloadsFreshCategoryAfterDeleteCategory(t *tes
 		if res.tk.Category.IsSome() {
 			t.Fatalf("returned task revived deleted category: %v", res.tk.Category)
 		}
-		reloaded, err := env.sched.GetTask(ctx, done.GID)
+		reloaded, err := env.sched.GetTask(ctx, done.ID)
 		if err != nil || !reloaded.TargetDir.Equal(dstDir) || reloaded.Category.IsSome() {
 			t.Fatalf("reloaded terminal task dir=%q cat=%v err=%v", reloaded.TargetDir.Raw(), reloaded.Category, err)
 		}

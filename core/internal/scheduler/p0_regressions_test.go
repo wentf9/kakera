@@ -63,14 +63,14 @@ func runDeferredPauseAndTimedOutShutdown(
 	t *testing.T,
 	ctx context.Context,
 	sched *scheduler.Scheduler,
-	gid task.GID,
+	id task.TaskID,
 ) (pauseErr, shutErr error) {
 	t.Helper()
 	pauseErrCh := make(chan error, 1)
 	shutErrCh := make(chan error, 1)
 	runErr := conc.RunWait(ctx, func(nctx context.Context, n *conc.Nursery) error {
 		if err := n.Go(func(pctx context.Context) error {
-			pauseErrCh <- sched.Pause(pctx, gid, false)
+			pauseErrCh <- sched.Pause(pctx, id, false)
 			return nil
 		}); err != nil {
 			return err
@@ -133,7 +133,7 @@ func TestScheduler_ShutdownTimeoutDuringFinalizingPreservesCrashRecovery(t *test
 		}
 		<-gateRepo.enteredCh
 
-		pErr, sErr := runDeferredPauseAndTimedOutShutdown(t, ctx, sched1, added.GID)
+		pErr, sErr := runDeferredPauseAndTimedOutShutdown(t, ctx, sched1, added.ID)
 		if !errors.Is(pErr, scheduler.ErrSchedulerClosed) {
 			t.Fatalf("deferred Pause error = %v, want ErrSchedulerClosed", pErr)
 		}
@@ -155,7 +155,7 @@ func TestScheduler_ShutdownTimeoutDuringFinalizingPreservesCrashRecovery(t *test
 		if err := sched2.Bootstrap(ctx); err != nil {
 			t.Fatalf("sched2.Bootstrap: %v", err)
 		}
-		got := waitTaskState(t, sched2, clk, added.GID, task.StateCompleted)
+		got := waitTaskState(t, sched2, clk, added.ID, task.StateCompleted)
 		if got.FinalizingPhase != task.FinalizingPhaseNone {
 			t.Fatalf("recovered FinalizingPhase = %q, want none", got.FinalizingPhase)
 		}
@@ -242,7 +242,7 @@ func seedBTFinalizingCrashFixture(
 	rel, partRel pathalg.LocalRootedDest,
 	payload []byte,
 	tc btFinalizingRecoveryCase,
-) task.GID {
+) task.TaskID {
 	t.Helper()
 	if tc.crossVolume {
 		fs.SetVolume(tempDir, "ssd")
@@ -256,13 +256,8 @@ func seedBTFinalizingCrashFixture(
 	if tc.writeTarget {
 		writeDurableFile(t, fs, targetDir, rel, payload)
 	}
-	gid, err := task.GIDFromTaskID(id)
-	if err != nil {
-		t.Fatalf("GIDFromTaskID: %v", err)
-	}
 	tk := &task.Task{
 		ID:              id,
-		GID:             gid,
 		Protocol:        task.ProtocolBitTorrent,
 		State:           task.StateFinalizing,
 		FinalizingPhase: tc.phase,
@@ -272,7 +267,7 @@ func seedBTFinalizingCrashFixture(
 		TempDir:         algebraic.Some(tempDir),
 		TargetDir:       targetDir,
 		Files: []task.TaskFile{{
-			Index: 1, RelPath: rel, Length: int64(len(payload)), CompletedLength: int64(len(payload)), Selected: true,
+			Index: 0, RelPath: rel, Length: int64(len(payload)), CompletedLength: int64(len(payload)), Selected: true,
 		}},
 		Progress:  task.TaskProgress{TotalLength: int64(len(payload)), CompletedLength: int64(len(payload))},
 		CreatedAt: now,
@@ -281,7 +276,7 @@ func seedBTFinalizingCrashFixture(
 	if err := repo.CreateTask(ctx, tk); err != nil {
 		t.Fatalf("CreateTask: %v", err)
 	}
-	return gid
+	return id
 }
 
 func verifyRecoveredBTSeedingSession(
@@ -291,26 +286,26 @@ func verifyRecoveredBTSeedingSession(
 	btEng *controlledEngine,
 	fs *sim.SimScopedFS,
 	clk *sim.SynctestClock,
-	gid task.GID,
+	id task.TaskID,
 	tempDir, targetDir pathalg.LocalDir,
 	rel, partRel pathalg.LocalRootedDest,
 	payload []byte,
 ) {
 	t.Helper()
-	seeding := waitTaskState(t, sched, clk, gid, task.StateSeeding)
+	seeding := waitTaskState(t, sched, clk, id, task.StateSeeding)
 	if seeding.CompletedAt.IsNone() || seeding.FinalizingPhase != task.FinalizingPhaseNone {
 		t.Fatalf("recovered seeding task = (completedAt=%v, phase=%q)", seeding.CompletedAt, seeding.FinalizingPhase)
 	}
 	synctest.Wait()
 
-	sess := btEng.sessionFor(gid)
+	sess := btEng.sessionFor(id)
 	if sess == nil {
 		t.Fatal("recovered BT seeding task is a zombie: no ProtocolSession was started")
 	}
 	if sess.task.State != task.StateSeeding {
 		t.Fatalf("started BT session saw state %s, want seeding", sess.task.State)
 	}
-	if peers, pErr := sched.GetPeers(ctx, gid); pErr != nil || len(peers) != 1 {
+	if peers, pErr := sched.GetPeers(ctx, id); pErr != nil || len(peers) != 1 {
 		t.Fatalf("GetPeers on recovered BT seeding task = (%v, %v), want 1 live peer", peers, pErr)
 	}
 	assertFileExists(t, fs, tempDir, partRel, false)
@@ -319,7 +314,7 @@ func verifyRecoveredBTSeedingSession(
 	}
 
 	sess.release()
-	waitTaskState(t, sched, clk, gid, task.StateCompleted)
+	waitTaskState(t, sched, clk, id, task.StateCompleted)
 }
 
 func runBTFinalizingRecoveryCase(t *testing.T, id task.TaskID, tc btFinalizingRecoveryCase) {
@@ -336,7 +331,7 @@ func runBTFinalizingRecoveryCase(t *testing.T, id task.TaskID, tc btFinalizingRe
 		payload := []byte("bt-finalizing-recovery-seeding-payload-bytes")
 		rel := mustDest(t, "ubuntu.iso", pathalg.LocalPathFlavorPOSIX)
 		partRel, _ := rel.WithSuffix(".part")
-		gid := seedBTFinalizingCrashFixture(t, ctx, repo, fs, clk.Now(), id, tempDir, targetDir, rel, partRel, payload, tc)
+		taskID := seedBTFinalizingCrashFixture(t, ctx, repo, fs, clk.Now(), id, tempDir, targetDir, rel, partRel, payload, tc)
 
 		btEng := newControlledEngine(task.ProtocolBitTorrent, fs, clk)
 		btEng.holdStart = true
@@ -355,19 +350,19 @@ func runBTFinalizingRecoveryCase(t *testing.T, id task.TaskID, tc btFinalizingRe
 			t.Fatalf("Bootstrap: %v", err)
 		}
 		if !tc.autoResume {
-			paused := waitTaskState(t, sched, clk, gid, task.StatePaused)
+			paused := waitTaskState(t, sched, clk, taskID, task.StatePaused)
 			if paused.CompletedAt.IsNone() || paused.FinalizingPhase != task.FinalizingPhaseNone {
 				t.Fatalf("AutoResume=false recovered task = (state=%s, completedAt=%v, phase=%q)",
 					paused.State, paused.CompletedAt, paused.FinalizingPhase)
 			}
-			if btEng.sessionFor(gid) != nil {
+			if btEng.sessionFor(taskID) != nil {
 				t.Fatal("AutoResume=false must not launch BT seeding session during bootstrap")
 			}
-			if err := sched.Unpause(ctx, gid); err != nil {
-				t.Fatalf("Unpause after paused recovery: %v", err)
+			if err := sched.Resume(ctx, taskID); err != nil {
+				t.Fatalf("Resume after paused recovery: %v", err)
 			}
 		}
-		verifyRecoveredBTSeedingSession(t, ctx, sched, btEng, fs, clk, gid, tempDir, targetDir, rel, partRel, payload)
+		verifyRecoveredBTSeedingSession(t, ctx, sched, btEng, fs, clk, taskID, tempDir, targetDir, rel, partRel, payload)
 	})
 }
 
@@ -462,8 +457,10 @@ func (s *gatingErrorSession) Cancel(ctx context.Context) error {
 }
 
 func (s *gatingErrorSession) UpdateOptions(_ ports.SessionUpdate) error { return nil }
-func (s *gatingErrorSession) Snapshot() task.TaskProgress               { return task.TaskProgress{} }
-func (s *gatingErrorSession) Peers() []ports.PeerInfo                   { return nil }
+func (s *gatingErrorSession) Snapshot() (task.TaskProgress, task.TaskLiveMetrics) {
+	return task.TaskProgress{}, task.TaskLiveMetrics{}
+}
+func (s *gatingErrorSession) Peers() []ports.PeerInfo { return nil }
 
 func TestScheduler_StateErrorImmediateUnpauseSerializesStoppingSession(t *testing.T) {
 	defer goleak.VerifyNone(t)
@@ -487,17 +484,17 @@ func TestScheduler_StateErrorImmediateUnpauseSerializesStoppingSession(t *testin
 		if err != nil {
 			t.Fatalf("AddURI: %v", err)
 		}
-		waitTaskState(t, sched, clk, added.GID, task.StateActive)
+		waitTaskState(t, sched, clk, added.ID, task.StateActive)
 		synctest.Wait()
 
 		eng.mu.Lock()
 		cb1 := eng.firstCB
 		eng.mu.Unlock()
-		cb1.OnError(3, errors.New("simulated fatal network error"))
-		waitTaskState(t, sched, clk, added.GID, task.StateError)
+		cb1.OnError(task.ErrorNetwork, errors.New("simulated fatal network error"))
+		waitTaskState(t, sched, clk, added.ID, task.StateError)
 
-		if err := sched.Unpause(ctx, added.GID); err != nil {
-			t.Fatalf("Unpause from StateError: %v", err)
+		if err := sched.Resume(ctx, added.ID); err != nil {
+			t.Fatalf("Resume from StateError: %v", err)
 		}
 		synctest.Wait()
 
@@ -509,14 +506,14 @@ func TestScheduler_StateErrorImmediateUnpauseSerializesStoppingSession(t *testin
 		}
 
 		close(eng.firstCancelGate)
-		waitTaskState(t, sched, clk, added.GID, task.StateActive)
+		waitTaskState(t, sched, clk, added.ID, task.StateActive)
 		synctest.Wait()
 
 		if got := eng.startCount.Load(); got != 2 {
 			t.Fatalf("startCount after gen 1 stopped = %d, want 2", got)
 		}
 		if maxOpen := eng.maxConcurrentSinks.Load(); maxOpen != 1 {
-			t.Fatalf("maxConcurrentSinks across StateError+Unpause = %d, want 1", maxOpen)
+			t.Fatalf("maxConcurrentSinks across StateError+Resume = %d, want 1", maxOpen)
 		}
 	})
 }
@@ -551,11 +548,11 @@ func TestScheduler_StateErrorDuringInFlightStartImmediateUnpauseSerializes(t *te
 		eng.mu.Lock()
 		cb1 := eng.firstCB
 		eng.mu.Unlock()
-		cb1.OnError(3, errors.New("early error during Start"))
-		waitTaskState(t, sched, clk, added.GID, task.StateError)
+		cb1.OnError(task.ErrorNetwork, errors.New("early error during Start"))
+		waitTaskState(t, sched, clk, added.ID, task.StateError)
 
-		if err := sched.Unpause(ctx, added.GID); err != nil {
-			t.Fatalf("Unpause from StateError: %v", err)
+		if err := sched.Resume(ctx, added.ID); err != nil {
+			t.Fatalf("Resume from StateError: %v", err)
 		}
 		synctest.Wait()
 
@@ -570,7 +567,7 @@ func TestScheduler_StateErrorDuringInFlightStartImmediateUnpauseSerializes(t *te
 		}
 
 		close(eng.firstCancelGate)
-		waitTaskState(t, sched, clk, added.GID, task.StateActive)
+		waitTaskState(t, sched, clk, added.ID, task.StateActive)
 		synctest.Wait()
 
 		eng.mu.Lock()
@@ -590,7 +587,7 @@ func resolveManualMeta(t *testing.T, sess *manualCallbackSession, name string) {
 	err := sess.cb.OnMetadataResolved(context.Background(), ports.ResolvedMetadata{
 		Name:         name,
 		TotalLength:  3,
-		Files:        []task.TaskFile{{Index: 1, RelPath: mustDest(t, name, pathalg.LocalPathFlavorPOSIX), Length: 3, Selected: true}},
+		Files:        []task.TaskFile{{Index: 0, RelPath: mustDest(t, name, pathalg.LocalPathFlavorPOSIX), Length: 3, Selected: true}},
 		AcceptRanges: true,
 	})
 	if err != nil {
@@ -654,13 +651,11 @@ func TestScheduler_FinalizeResolveOptionFailureDoesNotUnderflowInFlightFinalizer
 			Entropy:          sim.NewSeededRand(602),
 			Engines:          []ports.ProtocolEngine{eng},
 			DefaultTargetDir: targetDir,
-			StaticLayers: scheduler.StaticLayers{
-				DomainResolver: func(uris []string) option.TaskOptionLayer {
-					if len(uris) > 0 && uris[0] == "https://example.com/taskC.bin" && taskCResolveCalls.Add(1) >= 5 {
-						return option.TaskOptionLayer{Split: algebraic.Some(-1)}
-					}
-					return option.TaskOptionLayer{}
-				},
+			DomainResolver: func(uris []string) option.DomainOptions {
+				if len(uris) > 0 && uris[0] == "https://example.com/taskC.bin" && taskCResolveCalls.Add(1) >= 5 {
+					return option.DomainOptions{Split: algebraic.Some(-1)}
+				}
+				return option.DomainOptions{}
 			},
 		})
 
@@ -676,8 +671,8 @@ func TestScheduler_FinalizeResolveOptionFailureDoesNotUnderflowInFlightFinalizer
 			t.Fatalf("AddURI C: %v", err)
 		}
 
-		sessD := eng.waitSession(t, taskD.GID)
-		sessC := eng.waitSession(t, taskC.GID)
+		sessD := eng.waitSession(t, taskD.ID)
+		sessC := eng.waitSession(t, taskC.ID)
 		resolveManualMeta(t, sessD, "taskD.bin")
 		resolveManualMeta(t, sessC, "taskC.bin")
 
@@ -685,7 +680,7 @@ func TestScheduler_FinalizeResolveOptionFailureDoesNotUnderflowInFlightFinalizer
 		<-gateRepo.enteredCh
 
 		sessC.cb.OnCompleted()
-		waitTaskState(t, sched, clk, taskC.GID, task.StateError)
+		waitTaskState(t, sched, clk, taskC.ID, task.StateError)
 
 		assertShutdownWaitsForGate(t, ctx, sched, gateRepo.releaseCh)
 		finalD, err := baseRepo.GetTask(ctx, taskD.ID)
@@ -743,7 +738,7 @@ func testTryScheduleNextRetriesPendingHTTP(t *testing.T) {
 		if added.State != task.StatePending {
 			t.Fatalf("initial state after transient schedule DB failure = %s, want pending", added.State)
 		}
-		waitTaskState(t, sched, clk, added.GID, task.StateCompleted)
+		waitTaskState(t, sched, clk, added.ID, task.StateCompleted)
 	})
 }
 
@@ -760,17 +755,16 @@ func testTryScheduleNextRetriesPendingBTSeeding(t *testing.T) {
 		rel := mustDest(t, "seed-retry.iso", pathalg.LocalPathFlavorPOSIX)
 		writeDurableFile(t, fs, targetDir, rel, []byte("seed-retry-data"))
 
-		gid, _ := task.GIDFromTaskID(8801)
+		btID := task.TaskID(8801)
 		btTask := &task.Task{
-			ID:          8801,
-			GID:         gid,
+			ID:          btID,
 			Protocol:    task.ProtocolBitTorrent,
 			State:       task.StatePaused,
 			QueueOrder:  1,
 			Name:        "seed-retry.iso",
 			URIs:        []string{"magnet:?xt=urn:btih:dddddddddddddddddddddddddddddddddddddddd"},
 			TargetDir:   targetDir,
-			Files:       []task.TaskFile{{Index: 1, RelPath: rel, Length: 15, CompletedLength: 15, Selected: true}},
+			Files:       []task.TaskFile{{Index: 0, RelPath: rel, Length: 15, CompletedLength: 15, Selected: true}},
 			CreatedAt:   clk.Now().Add(-time.Hour),
 			UpdatedAt:   clk.Now(),
 			CompletedAt: algebraic.Some(clk.Now().Add(-time.Minute)),
@@ -800,15 +794,15 @@ func testTryScheduleNextRetriesPendingBTSeeding(t *testing.T) {
 			return tk.State == task.StateSeeding
 		})
 
-		if err := sched.Unpause(ctx, gid); err != nil {
-			t.Fatalf("Unpause: %v", err)
+		if err := sched.Resume(ctx, btID); err != nil {
+			t.Fatalf("Resume: %v", err)
 		}
-		if cur, err := sched.GetTask(ctx, gid); err != nil || cur.State != task.StatePending {
+		if cur, err := sched.GetTask(ctx, btID); err != nil || cur.State != task.StatePending {
 			t.Fatalf("state right after failed ResumeSeeding schedule = (%v, %v), want pending", cur, err)
 		}
-		waitTaskState(t, sched, clk, gid, task.StateSeeding)
+		waitTaskState(t, sched, clk, btID, task.StateSeeding)
 		synctest.Wait()
-		if btEng.sessionFor(gid) == nil {
+		if btEng.sessionFor(btID) == nil {
 			t.Fatal("expected live BT seeding session after automatic schedule retry")
 		}
 	})
@@ -829,7 +823,7 @@ func TestBootstrap_BTFinalizingSeedingRetrySurvivesInterveningTryScheduleNext(t 
 		payload := []byte("bt-seeding-retry-survives-tryScheduleNext")
 		rel := mustDest(t, "retry-seed.iso", pathalg.LocalPathFlavorPOSIX)
 		partRel, _ := rel.WithSuffix(".part")
-		btGID := seedBTFinalizingCrashFixture(t, ctx, repo, fs, clk.Now(), 8901, tempDir, targetDir, rel, partRel, payload, btFinalizingRecoveryCase{
+		btID := seedBTFinalizingCrashFixture(t, ctx, repo, fs, clk.Now(), 8901, tempDir, targetDir, rel, partRel, payload, btFinalizingRecoveryCase{
 			phase:      task.FinalizingPhaseNone,
 			writePart:  true,
 			autoResume: true,
@@ -840,7 +834,7 @@ func TestBootstrap_BTFinalizingSeedingRetrySurvivesInterveningTryScheduleNext(t 
 		btEng.holdStart = true
 
 		failUpdateTimesWhen(repo, 1, errors.New("transient db error during reconcileRecoveredSeeding"), func(tk *task.Task) bool {
-			return tk.GID.Equal(btGID) && tk.State == task.StatePending && tk.CompletedAt.IsSome()
+			return tk.ID == btID && tk.State == task.StatePending && tk.CompletedAt.IsSome()
 		})
 
 		sched := mustNewScheduler(t, scheduler.Config{
@@ -860,10 +854,10 @@ func TestBootstrap_BTFinalizingSeedingRetrySurvivesInterveningTryScheduleNext(t 
 		}
 		synctest.Wait()
 
-		if cur, err := sched.GetTask(ctx, btGID); err != nil || cur.State != task.StateSeeding {
+		if cur, err := sched.GetTask(ctx, btID); err != nil || cur.State != task.StateSeeding {
 			t.Fatalf("BT state right after transient reconcileRecoveredSeeding failure = (%v, %v), want seeding", cur, err)
 		}
-		if btEng.sessionFor(btGID) != nil {
+		if btEng.sessionFor(btID) != nil {
 			t.Fatal("expected nil BT session before flush-timer retry fires")
 		}
 
@@ -872,10 +866,10 @@ func TestBootstrap_BTFinalizingSeedingRetrySurvivesInterveningTryScheduleNext(t 
 			t.Fatalf("AddURI intervening HTTP task: %v", err)
 		}
 		synctest.Wait()
-		if gotOther, oErr := sched.GetTask(ctx, other.GID); oErr != nil || gotOther.State != task.StateCompleted {
+		if gotOther, oErr := sched.GetTask(ctx, other.ID); oErr != nil || gotOther.State != task.StateCompleted {
 			t.Fatalf("intervening HTTP task = (%v, %v), want completed before flush tick", gotOther, oErr)
 		}
-		if btEng.sessionFor(btGID) != nil {
+		if btEng.sessionFor(btID) != nil {
 			t.Fatal("expected BT session to still await flush timer after intervening HTTP task")
 		}
 
@@ -884,7 +878,7 @@ func TestBootstrap_BTFinalizingSeedingRetrySurvivesInterveningTryScheduleNext(t 
 		}
 		synctest.Wait()
 
-		verifyRecoveredBTSeedingSession(t, ctx, sched, btEng, fs, clk, btGID, tempDir, targetDir, rel, partRel, payload)
+		verifyRecoveredBTSeedingSession(t, ctx, sched, btEng, fs, clk, btID, tempDir, targetDir, rel, partRel, payload)
 	})
 }
 
@@ -897,15 +891,10 @@ func seedActiveHTTPTask(
 	order int64,
 	targetDir pathalg.LocalDir,
 	name string,
-) task.GID {
+) task.TaskID {
 	t.Helper()
-	gid, err := task.GIDFromTaskID(id)
-	if err != nil {
-		t.Fatalf("GIDFromTaskID(%d): %v", id, err)
-	}
 	tk := &task.Task{
 		ID:         id,
-		GID:        gid,
 		Protocol:   task.ProtocolHTTP,
 		State:      task.StateActive,
 		QueueOrder: order,
@@ -918,7 +907,7 @@ func seedActiveHTTPTask(
 	if err := repo.CreateTask(ctx, tk); err != nil {
 		t.Fatalf("CreateTask(%s): %v", name, err)
 	}
-	return gid
+	return id
 }
 
 func TestBootstrap_RetryAfterTransientDBErrorReconcilesAllRemainingTasks(t *testing.T) {
@@ -938,9 +927,9 @@ func testBootstrapRetryMidLoopReconcileEntry(t *testing.T) {
 
 		targetDir := mustDir(t, "/dl", pathalg.LocalPathFlavorPOSIX)
 		_ = fs.EnsureRoot(targetDir, 0o755)
-		gid1 := seedActiveHTTPTask(t, ctx, repo, clk.Now(), 9101, 1, targetDir, "boot1.bin")
-		gid2 := seedActiveHTTPTask(t, ctx, repo, clk.Now(), 9102, 2, targetDir, "boot2.bin")
-		gid3 := seedActiveHTTPTask(t, ctx, repo, clk.Now(), 9103, 3, targetDir, "boot3.bin")
+		id1 := seedActiveHTTPTask(t, ctx, repo, clk.Now(), 9101, 1, targetDir, "boot1.bin")
+		id2 := seedActiveHTTPTask(t, ctx, repo, clk.Now(), 9102, 2, targetDir, "boot2.bin")
+		id3 := seedActiveHTTPTask(t, ctx, repo, clk.Now(), 9103, 3, targetDir, "boot3.bin")
 
 		eng := newControlledEngine(task.ProtocolHTTP, fs, clk)
 		sched := mustNewScheduler(t, scheduler.Config{
@@ -955,25 +944,25 @@ func testBootstrapRetryMidLoopReconcileEntry(t *testing.T) {
 		defer func() { _ = sched.Shutdown(ctx) }()
 
 		failUpdateTimesWhen(repo, 1, errors.New("transient sqlite busy during bootstrap"), func(tk *task.Task) bool {
-			return tk.GID.Equal(gid2)
+			return tk.ID == id2
 		})
 
 		if err := sched.Bootstrap(ctx); err == nil {
 			t.Fatal("first Bootstrap unexpectedly succeeded despite injected transient DB error")
 		}
-		if cur2, err := sched.GetTask(ctx, gid2); err != nil || cur2.State != task.StateActive {
-			t.Fatalf("gid2 before retry = (%v, %v), want unreconciled active", cur2, err)
+		if cur2, err := sched.GetTask(ctx, id2); err != nil || cur2.State != task.StateActive {
+			t.Fatalf("id2 before retry = (%v, %v), want unreconciled active", cur2, err)
 		}
-		if cur3, err := sched.GetTask(ctx, gid3); err != nil || cur3.State != task.StateActive {
-			t.Fatalf("gid3 before retry = (%v, %v), want unreconciled active", cur3, err)
+		if cur3, err := sched.GetTask(ctx, id3); err != nil || cur3.State != task.StateActive {
+			t.Fatalf("id3 before retry = (%v, %v), want unreconciled active", cur3, err)
 		}
 
 		if err := sched.Bootstrap(ctx); err != nil {
 			t.Fatalf("second Bootstrap retry failed: %v", err)
 		}
-		waitTaskState(t, sched, clk, gid1, task.StateCompleted)
-		waitTaskState(t, sched, clk, gid2, task.StateCompleted)
-		waitTaskState(t, sched, clk, gid3, task.StateCompleted)
+		waitTaskState(t, sched, clk, id1, task.StateCompleted)
+		waitTaskState(t, sched, clk, id2, task.StateCompleted)
+		waitTaskState(t, sched, clk, id3, task.StateCompleted)
 	})
 }
 
@@ -990,14 +979,14 @@ func testBootstrapRetryReconcileRecoveredSeeding(t *testing.T) {
 		payload := []byte("bt-bootstrap-retry-reconcile-recovered-seeding")
 		rel := mustDest(t, "retry-boot.iso", pathalg.LocalPathFlavorPOSIX)
 		partRel, _ := rel.WithSuffix(".part")
-		btGID := seedBTFinalizingCrashFixture(t, ctx, repo, fs, clk.Now(), 9201, tempDir, targetDir, rel, partRel, payload, btFinalizingRecoveryCase{
+		btID := seedBTFinalizingCrashFixture(t, ctx, repo, fs, clk.Now(), 9201, tempDir, targetDir, rel, partRel, payload, btFinalizingRecoveryCase{
 			phase:       task.FinalizingPhaseCommitted,
 			crossVolume: true,
 			writePart:   true,
 			writeTarget: true,
 			autoResume:  true,
 		})
-		httpGID := seedActiveHTTPTask(t, ctx, repo, clk.Now(), 9202, 2, targetDir, "after-bt.bin")
+		httpID := seedActiveHTTPTask(t, ctx, repo, clk.Now(), 9202, 2, targetDir, "after-bt.bin")
 
 		httpEng := newControlledEngine(task.ProtocolHTTP, fs, clk)
 		btEng := newControlledEngine(task.ProtocolBitTorrent, fs, clk)
@@ -1014,7 +1003,7 @@ func testBootstrapRetryReconcileRecoveredSeeding(t *testing.T) {
 		defer func() { _ = sched.Shutdown(ctx) }()
 
 		failUpdateTimesWhen(repo, 1, errors.New("transient sqlite busy in reconcileRecoveredSeeding"), func(tk *task.Task) bool {
-			return tk.GID.Equal(btGID) && tk.State == task.StatePending
+			return tk.ID == btID && tk.State == task.StatePending
 		})
 
 		if err := sched.Bootstrap(ctx); err == nil {
@@ -1023,8 +1012,8 @@ func testBootstrapRetryReconcileRecoveredSeeding(t *testing.T) {
 		if err := sched.Bootstrap(ctx); err != nil {
 			t.Fatalf("second Bootstrap retry failed: %v", err)
 		}
-		waitTaskState(t, sched, clk, httpGID, task.StateCompleted)
-		verifyRecoveredBTSeedingSession(t, ctx, sched, btEng, fs, clk, btGID, tempDir, targetDir, rel, partRel, payload)
+		waitTaskState(t, sched, clk, httpID, task.StateCompleted)
+		verifyRecoveredBTSeedingSession(t, ctx, sched, btEng, fs, clk, btID, tempDir, targetDir, rel, partRel, payload)
 	})
 }
 
@@ -1081,7 +1070,7 @@ func TestScheduler_CleanShutdownRecordsGenuineFinalizerError(t *testing.T) {
 		shutErrCh := make(chan error, 1)
 		runErr := conc.RunWait(ctx, func(nctx context.Context, n *conc.Nursery) error {
 			if err := n.Go(func(pctx context.Context) error {
-				pauseErrCh <- sched.Pause(pctx, added.GID, false)
+				pauseErrCh <- sched.Pause(pctx, added.ID, false)
 				return nil
 			}); err != nil {
 				return err
@@ -1115,8 +1104,8 @@ func TestScheduler_CleanShutdownRecordsGenuineFinalizerError(t *testing.T) {
 			t.Fatalf("after genuine finalizer error during clean Shutdown repo state = (%s, %s), want (error, none)",
 				persisted.State, persisted.FinalizingPhase)
 		}
-		if persisted.ErrorCode != 9 {
-			t.Fatalf("persisted ErrorCode = %d, want 9 (insufficient space)", persisted.ErrorCode)
+		if persisted.ErrorKind != task.ErrorInsufficientSpace {
+			t.Fatalf("persisted ErrorKind = %v, want ErrorInsufficientSpace", persisted.ErrorKind)
 		}
 	})
 }

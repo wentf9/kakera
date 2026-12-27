@@ -253,10 +253,11 @@ type (
 		bridge *sessionBridge
 	}
 	ctrlSessionStopped struct {
-		id          task.TaskID
-		gen         uint64
-		hasSnapshot bool
-		snap        task.TaskProgress
+		id                   task.TaskID
+		gen                  uint64
+		hasSnapshot          bool
+		snap                 task.TaskProgress
+		fileCompletedLengths []int64
 	}
 	ctrlVerifyProgress struct {
 		id   task.TaskID

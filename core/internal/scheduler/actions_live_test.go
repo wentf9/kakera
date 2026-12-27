@@ -27,13 +27,13 @@ type liveMockEngine struct {
 	withLiveStop bool
 	stayResolve  bool
 	finishFn     func(ctx context.Context, cb ports.SessionCallbacks) error
-	sessions     map[task.GID]*liveMockSession
+	sessions     map[task.TaskID]*liveMockSession
 }
 
 func newLiveMockEngine(withLiveStop bool) *liveMockEngine {
 	return &liveMockEngine{
 		withLiveStop: withLiveStop,
-		sessions:     make(map[task.GID]*liveMockSession),
+		sessions:     make(map[task.TaskID]*liveMockSession),
 	}
 }
 
@@ -57,7 +57,7 @@ func (e *liveMockEngine) Start(
 
 	base := &liveMockSession{eng: e, cb: cb}
 	e.mu.Lock()
-	e.sessions[t.GID] = base
+	e.sessions[t.ID] = base
 	e.mu.Unlock()
 
 	if !stayResolve {
@@ -79,8 +79,10 @@ type liveMockSession struct {
 func (*liveMockSession) Pause(context.Context) error             { return nil }
 func (*liveMockSession) Cancel(context.Context) error            { return nil }
 func (*liveMockSession) UpdateOptions(ports.SessionUpdate) error { return nil }
-func (*liveMockSession) Snapshot() task.TaskProgress             { return task.TaskProgress{} }
-func (*liveMockSession) Peers() []ports.PeerInfo                 { return nil }
+func (*liveMockSession) Snapshot() (task.TaskProgress, task.TaskLiveMetrics) {
+	return task.TaskProgress{}, task.TaskLiveMetrics{}
+}
+func (*liveMockSession) Peers() []ports.PeerInfo { return nil }
 
 type liveStoppableMockSession struct {
 	*liveMockSession
@@ -156,13 +158,13 @@ func TestScheduler_FinishRecording_StatesAndNonBlocking(t *testing.T) {
 
 func assertFinishRecordingRejections(t *testing.T, ctx context.Context, env *liveSchedEnv) {
 	t.Helper()
-	var invalidGID task.GID
-	if err := env.sched.FinishRecording(ctx, invalidGID); !errors.Is(err, scheduler.ErrNotFound) {
-		t.Fatalf("FinishRecording(invalid gid) = %v, want ErrNotFound", err)
+	var invalidID task.TaskID
+	if err := env.sched.FinishRecording(ctx, invalidID); !errors.Is(err, scheduler.ErrNotFound) {
+		t.Fatalf("FinishRecording(invalid id) = %v, want ErrNotFound", err)
 	}
-	missingGID, _ := task.ParseGID("fedcba9876543210")
-	if err := env.sched.FinishRecording(ctx, missingGID); !errors.Is(err, scheduler.ErrNotFound) {
-		t.Fatalf("FinishRecording(missing gid) = %v, want ErrNotFound", err)
+	missingID := task.TaskID(0x7edcba9876543210)
+	if err := env.sched.FinishRecording(ctx, missingID); !errors.Is(err, scheduler.ErrNotFound) {
+		t.Fatalf("FinishRecording(missing id) = %v, want ErrNotFound", err)
 	}
 
 	// 暂停态任务返回 ErrIllegalState。
@@ -173,16 +175,14 @@ func assertFinishRecordingRejections(t *testing.T, ctx context.Context, env *liv
 	if err != nil {
 		t.Fatalf("AddURI paused hls: %v", err)
 	}
-	if err := env.sched.FinishRecording(ctx, pausedHLS.GID); !errors.Is(err, scheduler.ErrIllegalState) {
+	if err := env.sched.FinishRecording(ctx, pausedHLS.ID); !errors.Is(err, scheduler.ErrIllegalState) {
 		t.Fatalf("FinishRecording(paused) = %v, want ErrIllegalState", err)
 	}
 
 	// 终态已完成任务返回 ErrIllegalState。
 	doneID := task.TaskID(9951)
-	doneGID, _ := task.GIDFromTaskID(doneID)
 	doneTask := task.Task{
 		ID:          doneID,
-		GID:         doneGID,
 		Protocol:    task.ProtocolHLS,
 		State:       task.StateCompleted,
 		Name:        "done.ts",
@@ -195,7 +195,7 @@ func assertFinishRecordingRejections(t *testing.T, ctx context.Context, env *liv
 	if err := env.repo.CreateTask(ctx, &doneTask); err != nil {
 		t.Fatalf("repo.CreateTask: %v", err)
 	}
-	if err := env.sched.FinishRecording(ctx, doneGID); !errors.Is(err, scheduler.ErrIllegalState) {
+	if err := env.sched.FinishRecording(ctx, doneID); !errors.Is(err, scheduler.ErrIllegalState) {
 		t.Fatalf("FinishRecording(completed) = %v, want ErrIllegalState", err)
 	}
 
@@ -206,8 +206,8 @@ func assertFinishRecordingRejections(t *testing.T, ctx context.Context, env *liv
 	if err != nil {
 		t.Fatalf("AddURI http: %v", err)
 	}
-	waitTaskState(t, env.sched, env.clk, httpTask.GID, task.StateActive)
-	if err := env.sched.FinishRecording(ctx, httpTask.GID); !errors.Is(err, scheduler.ErrUnsupportedProtocol) {
+	waitTaskState(t, env.sched, env.clk, httpTask.ID, task.StateActive)
+	if err := env.sched.FinishRecording(ctx, httpTask.ID); !errors.Is(err, scheduler.ErrUnsupportedProtocol) {
 		t.Fatalf("FinishRecording(http active) = %v, want ErrUnsupportedProtocol", err)
 	}
 
@@ -221,8 +221,8 @@ func assertFinishRecordingRejections(t *testing.T, ctx context.Context, env *liv
 	if err != nil {
 		t.Fatalf("AddURI noCapHLS: %v", err)
 	}
-	waitTaskState(t, env.sched, env.clk, noCapHLS.GID, task.StateActive)
-	if err := env.sched.FinishRecording(ctx, noCapHLS.GID); !errors.Is(err, scheduler.ErrUnsupportedProtocol) {
+	waitTaskState(t, env.sched, env.clk, noCapHLS.ID, task.StateActive)
+	if err := env.sched.FinishRecording(ctx, noCapHLS.ID); !errors.Is(err, scheduler.ErrUnsupportedProtocol) {
 		t.Fatalf("FinishRecording(non-LiveStoppableSession) = %v, want ErrUnsupportedProtocol", err)
 	}
 	env.hlsEng.mu.Lock()
@@ -252,7 +252,7 @@ func assertFinishRecordingOutsideActorLoop(t *testing.T, ctx context.Context, en
 	if err != nil {
 		t.Fatalf("AddURI activeHLS: %v", err)
 	}
-	waitTaskState(t, env.sched, env.clk, activeHLS.GID, task.StateActive)
+	waitTaskState(t, env.sched, env.clk, activeHLS.ID, task.StateActive)
 
 	nursery, err := conc.NewNursery(ctx)
 	if err != nil {
@@ -260,7 +260,7 @@ func assertFinishRecordingOutsideActorLoop(t *testing.T, ctx context.Context, en
 	}
 	errCh := make(chan error, 1)
 	if err := nursery.Go(func(gctx context.Context) error {
-		errCh <- env.sched.FinishRecording(gctx, activeHLS.GID)
+		errCh <- env.sched.FinishRecording(gctx, activeHLS.ID)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -292,9 +292,9 @@ func assertFinishRecordingResolvingAndError(t *testing.T, ctx context.Context, e
 	if err != nil {
 		t.Fatalf("AddURI resolvingHLS: %v", err)
 	}
-	waitTaskState(t, env.sched, env.clk, resolvingHLS.GID, task.StateResolving)
+	waitTaskState(t, env.sched, env.clk, resolvingHLS.ID, task.StateResolving)
 	synctest.Wait()
-	if err := env.sched.FinishRecording(ctx, resolvingHLS.GID); err != nil {
+	if err := env.sched.FinishRecording(ctx, resolvingHLS.ID); err != nil {
 		t.Fatalf("FinishRecording(resolving) = %v, want nil", err)
 	}
 
@@ -303,7 +303,7 @@ func assertFinishRecordingResolvingAndError(t *testing.T, ctx context.Context, e
 	env.hlsEng.mu.Lock()
 	env.hlsEng.finishFn = func(context.Context, ports.SessionCallbacks) error { return vodErr }
 	env.hlsEng.mu.Unlock()
-	if err := env.sched.FinishRecording(ctx, resolvingHLS.GID); !errors.Is(err, vodErr) {
+	if err := env.sched.FinishRecording(ctx, resolvingHLS.ID); !errors.Is(err, vodErr) {
 		t.Fatalf("FinishRecording(vod error) = %v, want %v", err, vodErr)
 	}
 }
@@ -334,7 +334,7 @@ func TestScheduler_FinishRecording_ShutdownAndCancel(t *testing.T) {
 		if err != nil {
 			t.Fatalf("AddURI liveTask: %v", err)
 		}
-		waitTaskState(t, env.sched, env.clk, liveTask.GID, task.StateActive)
+		waitTaskState(t, env.sched, env.clk, liveTask.ID, task.StateActive)
 
 		// 调用方取消 ctx 返回 context.Canceled。
 		callCtx, cancelCall := context.WithCancel(ctx)
@@ -344,7 +344,7 @@ func TestScheduler_FinishRecording_ShutdownAndCancel(t *testing.T) {
 		}
 		cancelErrCh := make(chan error, 1)
 		if err := n1.Go(func(_ context.Context) error {
-			cancelErrCh <- env.sched.FinishRecording(callCtx, liveTask.GID)
+			cancelErrCh <- env.sched.FinishRecording(callCtx, liveTask.ID)
 			return nil
 		}); err != nil {
 			t.Fatal(err)
@@ -374,7 +374,7 @@ func TestScheduler_FinishRecording_ShutdownAndCancel(t *testing.T) {
 		}
 		shutErrCh := make(chan error, 1)
 		if err := n2.Go(func(gctx context.Context) error {
-			shutErrCh <- env.sched.FinishRecording(gctx, liveTask.GID)
+			shutErrCh <- env.sched.FinishRecording(gctx, liveTask.ID)
 			return nil
 		}); err != nil {
 			t.Fatal(err)
@@ -403,11 +403,11 @@ func TestScheduler_PrecheckAddURIs_AllOrNothingValidation(t *testing.T) {
 		okReqs := []scheduler.AddURIRequest{
 			{
 				URIs:    []string{"https://m1.example/a.bin", "http://m2.example/a.bin"},
-				Options: option.TaskOptionLayer{Out: algebraic.Some("sub/a.bin")},
+				Options: option.TaskOptions{Out: algebraic.Some("sub/a.bin")},
 			},
 			{
 				URIs:    []string{"https://m1.example/b.bin"},
-				Options: option.TaskOptionLayer{Out: algebraic.Some("sub/b.bin")},
+				Options: option.TaskOptions{Out: algebraic.Some("sub/b.bin")},
 			},
 		}
 		if err := env.sched.PrecheckAddURIs(ctx, okReqs); err != nil {
@@ -428,7 +428,7 @@ func TestScheduler_PrecheckAddURIs_AllOrNothingValidation(t *testing.T) {
 		badPathReqs := []scheduler.AddURIRequest{
 			{
 				URIs:    []string{"https://m1.example/long.bin"},
-				Options: option.TaskOptionLayer{Out: algebraic.Some(longName)},
+				Options: option.TaskOptions{Out: algebraic.Some(longName)},
 			},
 		}
 		if err := env.sched.PrecheckAddURIs(ctx, badPathReqs); !errors.Is(err, scheduler.ErrInvalidPath) {

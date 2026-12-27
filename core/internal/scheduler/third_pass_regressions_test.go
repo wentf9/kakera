@@ -19,12 +19,12 @@ import (
 	"go.uber.org/goleak"
 )
 
-func countEngineStartsForGID(eng *controlledEngine, gid task.GID) int {
+func countEngineStartsForID(eng *controlledEngine, id task.TaskID) int {
 	eng.mu.Lock()
 	defer eng.mu.Unlock()
 	n := 0
 	for _, g := range eng.startedOrder {
-		if g.Equal(gid) {
+		if g == id {
 			n++
 		}
 	}
@@ -42,24 +42,19 @@ func seedBTSeedingTask(
 	targetDir pathalg.LocalDir,
 	name string,
 	payload []byte,
-) task.GID {
+) task.TaskID {
 	t.Helper()
-	gid, err := task.GIDFromTaskID(id)
-	if err != nil {
-		t.Fatalf("GIDFromTaskID(%d): %v", id, err)
-	}
 	rel := mustDest(t, name, pathalg.LocalPathFlavorPOSIX)
 	writeDurableFile(t, fs, targetDir, rel, payload)
 	tk := &task.Task{
 		ID:          id,
-		GID:         gid,
 		Protocol:    task.ProtocolBitTorrent,
 		State:       task.StateSeeding,
 		QueueOrder:  order,
 		Name:        name,
 		URIs:        []string{"magnet:?xt=urn:btih:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"},
 		TargetDir:   targetDir,
-		Files:       []task.TaskFile{{Index: 1, RelPath: rel, Length: int64(len(payload)), CompletedLength: int64(len(payload)), Selected: true}},
+		Files:       []task.TaskFile{{Index: 0, RelPath: rel, Length: int64(len(payload)), CompletedLength: int64(len(payload)), Selected: true}},
 		CreatedAt:   now.Add(-time.Hour),
 		UpdatedAt:   now,
 		CompletedAt: algebraic.Some(now.Add(-time.Minute)),
@@ -67,7 +62,7 @@ func seedBTSeedingTask(
 	if err := repo.CreateTask(ctx, tk); err != nil {
 		t.Fatalf("CreateTask(%s): %v", name, err)
 	}
-	return gid
+	return id
 }
 
 func TestScheduler_DirectNewUnreadStreamShutdownDeadlineFastAborts(t *testing.T) {
@@ -182,8 +177,8 @@ func TestBootstrap_RetryDoesNotClobberLiveTaskAfterPauseUnpause(t *testing.T) {
 
 		targetDir := mustDir(t, "/dl", pathalg.LocalPathFlavorPOSIX)
 		_ = fs.EnsureRoot(targetDir, 0o755)
-		gid1 := seedActiveHTTPTask(t, ctx, repo, clk.Now(), 9301, 1, targetDir, "live-t1.bin")
-		gid2 := seedActiveHTTPTask(t, ctx, repo, clk.Now(), 9302, 2, targetDir, "live-t2.bin")
+		id1 := seedActiveHTTPTask(t, ctx, repo, clk.Now(), 9301, 1, targetDir, "live-t1.bin")
+		id2 := seedActiveHTTPTask(t, ctx, repo, clk.Now(), 9302, 2, targetDir, "live-t2.bin")
 
 		eng := newControlledEngine(task.ProtocolHTTP, fs, clk)
 		eng.holdStart = true
@@ -198,44 +193,44 @@ func TestBootstrap_RetryDoesNotClobberLiveTaskAfterPauseUnpause(t *testing.T) {
 		})
 		defer func() { _ = sched.Shutdown(ctx) }()
 
-		failUpdateTimesWhen(repo, 1, errors.New("transient sqlite busy on gid2"), func(tk *task.Task) bool {
-			return tk.GID.Equal(gid2)
+		failUpdateTimesWhen(repo, 1, errors.New("transient sqlite busy on id2"), func(tk *task.Task) bool {
+			return tk.ID == id2
 		})
 		if err := sched.Bootstrap(ctx); err == nil {
 			t.Fatal("Bootstrap #1 unexpectedly succeeded")
 		}
 
-		if err := sched.Pause(ctx, gid2, false); err != nil {
-			t.Fatalf("Pause(gid2): %v", err)
+		if err := sched.Pause(ctx, id2, false); err != nil {
+			t.Fatalf("Pause(id2): %v", err)
 		}
-		if err := sched.Unpause(ctx, gid2); err != nil {
-			t.Fatalf("Unpause(gid2): %v", err)
+		if err := sched.Resume(ctx, id2); err != nil {
+			t.Fatalf("Resume(id2): %v", err)
 		}
-		waitTaskState(t, sched, clk, gid2, task.StateActive)
+		waitTaskState(t, sched, clk, id2, task.StateActive)
 		synctest.Wait()
-		origSess2 := eng.sessionFor(gid2)
-		if origSess2 == nil || countEngineStartsForGID(eng, gid2) != 1 {
-			t.Fatalf("expected 1 live session for gid2 before retry, got sess=%v starts=%d",
-				origSess2, countEngineStartsForGID(eng, gid2))
+		origSess2 := eng.sessionFor(id2)
+		if origSess2 == nil || countEngineStartsForID(eng, id2) != 1 {
+			t.Fatalf("expected 1 live session for id2 before retry, got sess=%v starts=%d",
+				origSess2, countEngineStartsForID(eng, id2))
 		}
 
 		if err := sched.Bootstrap(ctx); err != nil {
 			t.Fatalf("Bootstrap #2 retry failed: %v", err)
 		}
 		synctest.Wait()
-		if got := countEngineStartsForGID(eng, gid2); got != 1 {
-			t.Fatalf("Bootstrap #2 launched duplicate session for live gid2: startCount=%d, want 1", got)
+		if got := countEngineStartsForID(eng, id2); got != 1 {
+			t.Fatalf("Bootstrap #2 launched duplicate session for live id2: startCount=%d, want 1", got)
 		}
-		if eng.sessionFor(gid2) != origSess2 {
-			t.Fatal("Bootstrap #2 replaced gid2's live session handle")
+		if eng.sessionFor(id2) != origSess2 {
+			t.Fatal("Bootstrap #2 replaced id2's live session handle")
 		}
 
 		origSess2.release()
-		waitTaskState(t, sched, clk, gid2, task.StateCompleted)
-		if s1 := eng.sessionFor(gid1); s1 != nil {
+		waitTaskState(t, sched, clk, id2, task.StateCompleted)
+		if s1 := eng.sessionFor(id1); s1 != nil {
 			s1.release()
 		}
-		waitTaskState(t, sched, clk, gid1, task.StateCompleted)
+		waitTaskState(t, sched, clk, id1, task.StateCompleted)
 	})
 }
 
@@ -276,13 +271,13 @@ func TestBootstrap_RetryDoesNotClobberLiveSeedingTaskAfterRetrySessionlessSeedin
 
 		rel1 := mustDest(t, "bt1.iso", pathalg.LocalPathFlavorPOSIX)
 		partRel1, _ := rel1.WithSuffix(".part")
-		bt1GID := seedBTFinalizingCrashFixture(t, ctx, repo, fs, clk.Now(), 9401, tempDir, targetDir, rel1, partRel1, []byte("bt-finalizing-task-1"), btFinalizingRecoveryCase{
+		bt1ID := seedBTFinalizingCrashFixture(t, ctx, repo, fs, clk.Now(), 9401, tempDir, targetDir, rel1, partRel1, []byte("bt-finalizing-task-1"), btFinalizingRecoveryCase{
 			phase:      task.FinalizingPhaseNone,
 			writePart:  true,
 			autoResume: true,
 		})
-		http2GID := seedActiveHTTPTask(t, ctx, repo, clk.Now(), 9402, 2, targetDir, "mid-fail.bin")
-		bt3GID := seedBTSeedingTask(t, ctx, repo, fs, clk.Now(), 9403, 3, targetDir, "bt3.iso", []byte("bt-seeding-task-3"))
+		http2ID := seedActiveHTTPTask(t, ctx, repo, clk.Now(), 9402, 2, targetDir, "mid-fail.bin")
+		bt3ID := seedBTSeedingTask(t, ctx, repo, fs, clk.Now(), 9403, 3, targetDir, "bt3.iso", []byte("bt-seeding-task-3"))
 
 		httpEng := newControlledEngine(task.ProtocolHTTP, fs, clk)
 		btEng := newControlledEngine(task.ProtocolBitTorrent, fs, clk)
@@ -311,10 +306,10 @@ func TestBootstrap_RetryDoesNotClobberLiveSeedingTaskAfterRetrySessionlessSeedin
 		}
 		synctest.Wait()
 
-		origBT3Sess := btEng.sessionFor(bt3GID)
-		if origBT3Sess == nil || countEngineStartsForGID(btEng, bt3GID) != 1 || countEngineStartsForGID(btEng, bt1GID) != 1 {
+		origBT3Sess := btEng.sessionFor(bt3ID)
+		if origBT3Sess == nil || countEngineStartsForID(btEng, bt3ID) != 1 || countEngineStartsForID(btEng, bt1ID) != 1 {
 			t.Fatalf("expected 1 live session each for bt1/bt3 before retry, got bt3Sess=%v starts=(%d, %d)",
-				origBT3Sess, countEngineStartsForGID(btEng, bt1GID), countEngineStartsForGID(btEng, bt3GID))
+				origBT3Sess, countEngineStartsForID(btEng, bt1ID), countEngineStartsForID(btEng, bt3ID))
 		}
 
 		if err := sched.Bootstrap(ctx); err != nil {
@@ -322,14 +317,14 @@ func TestBootstrap_RetryDoesNotClobberLiveSeedingTaskAfterRetrySessionlessSeedin
 		}
 		synctest.Wait()
 
-		if countEngineStartsForGID(btEng, bt3GID) != 1 || btEng.sessionFor(bt3GID) != origBT3Sess {
+		if countEngineStartsForID(btEng, bt3ID) != 1 || btEng.sessionFor(bt3ID) != origBT3Sess {
 			t.Fatalf("Bootstrap #2 clobbered live bt3 session: starts=%d sameHandle=%v",
-				countEngineStartsForGID(btEng, bt3GID), btEng.sessionFor(bt3GID) == origBT3Sess)
+				countEngineStartsForID(btEng, bt3ID), btEng.sessionFor(bt3ID) == origBT3Sess)
 		}
-		if countEngineStartsForGID(btEng, bt1GID) != 1 {
-			t.Fatalf("Bootstrap #2 launched duplicate seeding session for bt1: starts=%d, want 1", countEngineStartsForGID(btEng, bt1GID))
+		if countEngineStartsForID(btEng, bt1ID) != 1 {
+			t.Fatalf("Bootstrap #2 launched duplicate seeding session for bt1: starts=%d, want 1", countEngineStartsForID(btEng, bt1ID))
 		}
-		waitTaskState(t, sched, clk, http2GID, task.StateCompleted)
+		waitTaskState(t, sched, clk, http2ID, task.StateCompleted)
 	})
 }
 
@@ -343,16 +338,11 @@ func seedFinalizingHTTPTask(
 	targetDir pathalg.LocalDir,
 	name string,
 	phase task.FinalizingPhase,
-) (task.GID, pathalg.LocalRootedDest) {
+) (task.TaskID, pathalg.LocalRootedDest) {
 	t.Helper()
-	gid, err := task.GIDFromTaskID(id)
-	if err != nil {
-		t.Fatalf("GIDFromTaskID(%d): %v", id, err)
-	}
 	rel := mustDest(t, name, pathalg.LocalPathFlavorPOSIX)
 	tk := &task.Task{
 		ID:              id,
-		GID:             gid,
 		Protocol:        task.ProtocolHTTP,
 		State:           task.StateFinalizing,
 		FinalizingPhase: phase,
@@ -360,14 +350,14 @@ func seedFinalizingHTTPTask(
 		Name:            name,
 		URIs:            []string{"https://example.com/" + name},
 		TargetDir:       targetDir,
-		Files:           []task.TaskFile{{Index: 1, RelPath: rel, Length: 16, CompletedLength: 16, Selected: true}},
+		Files:           []task.TaskFile{{Index: 0, RelPath: rel, Length: 16, CompletedLength: 16, Selected: true}},
 		CreatedAt:       now,
 		UpdatedAt:       now,
 	}
 	if err := repo.CreateTask(ctx, tk); err != nil {
 		t.Fatalf("CreateTask(%s): %v", name, err)
 	}
-	return gid, rel
+	return id, rel
 }
 
 func TestBootstrap_DeferredControlsOnUnreconciledFinalizingResolveOnRetry(t *testing.T) {
@@ -391,18 +381,18 @@ func testDeferredPauseOnUnreconciledCommittedBT(t *testing.T) {
 		_ = fs.EnsureRoot(tempDir, 0o755)
 		_ = fs.EnsureRoot(targetDir, 0o755)
 
-		httpGID := seedActiveHTTPTask(t, ctx, repo, clk.Now(), 9501, 1, targetDir, "gate-http.bin")
+		httpID := seedActiveHTTPTask(t, ctx, repo, clk.Now(), 9501, 1, targetDir, "gate-http.bin")
 		payload := []byte("bt-committed-deferred-pause")
 		rel := mustDest(t, "def-bt.iso", pathalg.LocalPathFlavorPOSIX)
 		partRel, _ := rel.WithSuffix(".part")
-		btGID := seedBTFinalizingCrashFixture(t, ctx, repo, fs, clk.Now(), 9502, tempDir, targetDir, rel, partRel, payload, btFinalizingRecoveryCase{
+		btID := seedBTFinalizingCrashFixture(t, ctx, repo, fs, clk.Now(), 9502, tempDir, targetDir, rel, partRel, payload, btFinalizingRecoveryCase{
 			phase:       task.FinalizingPhaseCommitted,
 			crossVolume: true,
 			writePart:   true,
 			writeTarget: true,
 			autoResume:  true,
 		})
-		btTk, _ := repo.GetTaskByGID(ctx, btGID)
+		btTk, _ := repo.GetTask(ctx, btID)
 		btTk.QueueOrder = 2
 		_ = repo.UpdateTask(ctx, btTk)
 
@@ -435,7 +425,7 @@ func testDeferredPauseOnUnreconciledCommittedBT(t *testing.T) {
 		pauseErrCh := make(chan error, 1)
 		runErr := conc.RunWait(ctx, func(nctx context.Context, n *conc.Nursery) error {
 			if err := n.Go(func(pctx context.Context) error {
-				pauseErrCh <- sched.Pause(pctx, btGID, false)
+				pauseErrCh <- sched.Pause(pctx, btID, false)
 				return nil
 			}); err != nil {
 				return err
@@ -449,41 +439,42 @@ func testDeferredPauseOnUnreconciledCommittedBT(t *testing.T) {
 		if pErr := <-pauseErrCh; pErr != nil {
 			t.Fatalf("deferred Pause on committed BT task = %v, want nil", pErr)
 		}
-		if cur, err := sched.GetTask(ctx, btGID); err != nil || cur.State != task.StatePaused {
+		if cur, err := sched.GetTask(ctx, btID); err != nil || cur.State != task.StatePaused {
 			t.Fatalf("bt task after deferred Pause = (%v, %v), want paused", cur, err)
 		}
-		if countEngineStartsForGID(btEng, btGID) != 0 {
+		if countEngineStartsForID(btEng, btID) != 0 {
 			t.Fatalf("deferred Pause must prevent reconcileRecoveredSeeding from launching BT session")
 		}
 		assertFileExists(t, fs, tempDir, partRel, false)
-		waitTaskState(t, sched, clk, httpGID, task.StateCompleted)
+		waitTaskState(t, sched, clk, httpID, task.StateCompleted)
 	})
 }
 
 func queuePauseRemoveAndRetryBootstrap(
 	ctx context.Context,
 	sched *scheduler.Scheduler,
-	gids []task.GID,
+	ids []task.TaskID,
 ) ([]chan error, []chan error, error) {
-	pauseErrs := make([]chan error, len(gids))
-	removeErrs := make([]chan error, len(gids))
-	for i := range gids {
+	pauseErrs := make([]chan error, len(ids))
+	removeErrs := make([]chan error, len(ids))
+	for i := range ids {
 		pauseErrs[i] = make(chan error, 1)
 		removeErrs[i] = make(chan error, 1)
 	}
 	err := conc.RunWait(ctx, func(nctx context.Context, n *conc.Nursery) error {
-		for i, gid := range gids {
+		for i, id := range ids {
 			if err := n.Go(func(cctx context.Context) error {
-				pauseErrs[i] <- sched.Pause(cctx, gid, false)
+				pauseErrs[i] <- sched.Pause(cctx, id, false)
 				return nil
 			}); err != nil {
 				return err
 			}
 		}
 		synctest.Wait()
-		for i, gid := range gids {
+		for i, id := range ids {
 			if err := n.Go(func(cctx context.Context) error {
-				removeErrs[i] <- sched.Remove(cctx, gid, false)
+				_, rErr := sched.Remove(cctx, id, scheduler.RemoveOptions{})
+				removeErrs[i] <- rErr
 				return nil
 			}); err != nil {
 				return err
@@ -507,10 +498,10 @@ func testDeferredControlsOnSyncFinalizingExits(t *testing.T) {
 		_ = fs.EnsureRoot(targetDir, 0o755)
 
 		_ = seedActiveHTTPTask(t, ctx, repo, clk.Now(), 9601, 1, targetDir, "gate.bin")
-		gidCommitted, relCommitted := seedFinalizingHTTPTask(t, ctx, repo, clk.Now(), 9602, 2, targetDir, "committed.bin", task.FinalizingPhaseCommitted)
+		idCommitted, relCommitted := seedFinalizingHTTPTask(t, ctx, repo, clk.Now(), 9602, 2, targetDir, "committed.bin", task.FinalizingPhaseCommitted)
 		writeDurableFile(t, fs, targetDir, relCommitted, []byte("0123456789abcdef"))
-		gidMissingBoth, _ := seedFinalizingHTTPTask(t, ctx, repo, clk.Now(), 9603, 3, targetDir, "missing-both.bin", task.FinalizingPhaseCopying)
-		gidMissingPart, _ := seedFinalizingHTTPTask(t, ctx, repo, clk.Now(), 9604, 4, targetDir, "missing-part.bin", task.FinalizingPhaseNone)
+		idMissingBoth, _ := seedFinalizingHTTPTask(t, ctx, repo, clk.Now(), 9603, 3, targetDir, "missing-both.bin", task.FinalizingPhaseCopying)
+		idMissingPart, _ := seedFinalizingHTTPTask(t, ctx, repo, clk.Now(), 9604, 4, targetDir, "missing-part.bin", task.FinalizingPhaseNone)
 
 		eng := newControlledEngine(task.ProtocolHTTP, fs, clk)
 		sched := mustNewScheduler(t, scheduler.Config{
@@ -536,20 +527,20 @@ func testDeferredControlsOnSyncFinalizingExits(t *testing.T) {
 			t.Fatal("Bootstrap #1 unexpectedly succeeded")
 		}
 
-		gids := []task.GID{gidCommitted, gidMissingBoth, gidMissingPart}
-		pauseErrs, removeErrs, runErr := queuePauseRemoveAndRetryBootstrap(ctx, sched, gids)
+		ids := []task.TaskID{idCommitted, idMissingBoth, idMissingPart}
+		pauseErrs, removeErrs, runErr := queuePauseRemoveAndRetryBootstrap(ctx, sched, ids)
 		if runErr != nil {
 			t.Fatalf("Bootstrap #2 failed: %v", runErr)
 		}
-		for i, gid := range gids {
+		for i, id := range ids {
 			if pErr := <-pauseErrs[i]; !errors.Is(pErr, scheduler.ErrIllegalState) {
-				t.Fatalf("gid[%d]=%s deferred Pause = %v, want ErrIllegalState after terminal sync exit", i, gid, pErr)
+				t.Fatalf("id[%d]=%s deferred Pause = %v, want ErrIllegalState after terminal sync exit", i, id, pErr)
 			}
 			if rErr := <-removeErrs[i]; rErr != nil {
-				t.Fatalf("gid[%d]=%s deferred Remove = %v, want nil", i, gid, rErr)
+				t.Fatalf("id[%d]=%s deferred Remove = %v, want nil", i, id, rErr)
 			}
-			if cur, err := sched.GetTask(ctx, gid); err != nil || cur.State != task.StateRemoved {
-				t.Fatalf("gid[%d]=%s final state = (%v, %v), want removed", i, gid, cur, err)
+			if cur, err := sched.GetTask(ctx, id); err != nil || cur.State != task.StateRemoved {
+				t.Fatalf("id[%d]=%s final state = (%v, %v), want removed", i, id, cur, err)
 			}
 		}
 	})
@@ -570,12 +561,12 @@ func testDeferredPauseOnPhaseCopyingCommittedBT(t *testing.T) {
 		payload := []byte("bt-copying-samevol-renamed")
 		rel := mustDest(t, "copy-bt.iso", pathalg.LocalPathFlavorPOSIX)
 		partRel, _ := rel.WithSuffix(".part")
-		btGID := seedBTFinalizingCrashFixture(t, ctx, repo, fs, clk.Now(), 9702, targetDir, targetDir, rel, partRel, payload, btFinalizingRecoveryCase{
+		btID := seedBTFinalizingCrashFixture(t, ctx, repo, fs, clk.Now(), 9702, targetDir, targetDir, rel, partRel, payload, btFinalizingRecoveryCase{
 			phase:       task.FinalizingPhaseCopying,
 			writeTarget: true,
 			autoResume:  true,
 		})
-		btTk, _ := repo.GetTaskByGID(ctx, btGID)
+		btTk, _ := repo.GetTask(ctx, btID)
 		btTk.QueueOrder = 2
 		_ = repo.UpdateTask(ctx, btTk)
 
@@ -608,7 +599,7 @@ func testDeferredPauseOnPhaseCopyingCommittedBT(t *testing.T) {
 		pauseErrCh := make(chan error, 1)
 		runErr := conc.RunWait(ctx, func(nctx context.Context, n *conc.Nursery) error {
 			if err := n.Go(func(pctx context.Context) error {
-				pauseErrCh <- sched.Pause(pctx, btGID, false)
+				pauseErrCh <- sched.Pause(pctx, btID, false)
 				return nil
 			}); err != nil {
 				return err
@@ -622,87 +613,45 @@ func testDeferredPauseOnPhaseCopyingCommittedBT(t *testing.T) {
 		if pErr := <-pauseErrCh; pErr != nil {
 			t.Fatalf("deferred Pause on PhaseCopying committed BT = %v, want nil", pErr)
 		}
-		if cur, err := sched.GetTask(ctx, btGID); err != nil || cur.State != task.StatePaused {
+		if cur, err := sched.GetTask(ctx, btID); err != nil || cur.State != task.StatePaused {
 			t.Fatalf("bt task state = (%v, %v), want paused", cur, err)
 		}
 	})
 }
 
-func TestScheduler_FinalizingPreBootstrapAndOfflineImportReturnErrNotInterruptible(t *testing.T) {
+func TestScheduler_FinalizingPreBootstrapReturnErrNotInterruptible(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
-	t.Run("PreBootstrap_PauseCancelRemove", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			ctx := context.Background()
-			clk := sim.NewSynctestClock(time.Date(2026, 9, 24, 0, 0, 0, 0, time.UTC))
-			fs := sim.NewSimScopedFSWithClock(pathalg.LocalPathFlavorPOSIX, clk)
-			repo := sim.NewSimTaskRepo()
-			defer func() { _ = repo.Close() }()
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		clk := sim.NewSynctestClock(time.Date(2026, 9, 24, 0, 0, 0, 0, time.UTC))
+		fs := sim.NewSimScopedFSWithClock(pathalg.LocalPathFlavorPOSIX, clk)
+		repo := sim.NewSimTaskRepo()
+		defer func() { _ = repo.Close() }()
 
-			targetDir := mustDir(t, "/dl", pathalg.LocalPathFlavorPOSIX)
-			_ = fs.EnsureRoot(targetDir, 0o755)
-			gid, _ := seedFinalizingHTTPTask(t, ctx, repo, clk.Now(), 9801, 1, targetDir, "preboot.bin", task.FinalizingPhaseCommitted)
+		targetDir := mustDir(t, "/dl", pathalg.LocalPathFlavorPOSIX)
+		_ = fs.EnsureRoot(targetDir, 0o755)
+		id, _ := seedFinalizingHTTPTask(t, ctx, repo, clk.Now(), 9801, 1, targetDir, "preboot.bin", task.FinalizingPhaseCommitted)
 
-			eng := newControlledEngine(task.ProtocolHTTP, fs, clk)
-			sched := mustNewScheduler(t, scheduler.Config{
-				Repo:             repo,
-				FS:               fs,
-				Clock:            clk,
-				Entropy:          sim.NewSeededRand(3401),
-				Engines:          []ports.ProtocolEngine{eng},
-				DefaultTargetDir: targetDir,
-			})
-			defer func() { _ = sched.Shutdown(ctx) }()
-
-			if err := sched.Pause(ctx, gid, false); !errors.Is(err, scheduler.ErrNotInterruptible) {
-				t.Fatalf("pre-Bootstrap Pause(Finalizing) = %v, want ErrNotInterruptible", err)
-			}
-			if err := sched.Cancel(ctx, gid); !errors.Is(err, scheduler.ErrNotInterruptible) {
-				t.Fatalf("pre-Bootstrap Cancel(Finalizing) = %v, want ErrNotInterruptible", err)
-			}
-			if err := sched.Remove(ctx, gid, true); !errors.Is(err, scheduler.ErrNotInterruptible) {
-				t.Fatalf("pre-Bootstrap Remove(Finalizing) = %v, want ErrNotInterruptible", err)
-			}
+		eng := newControlledEngine(task.ProtocolHTTP, fs, clk)
+		sched := mustNewScheduler(t, scheduler.Config{
+			Repo:             repo,
+			FS:               fs,
+			Clock:            clk,
+			Entropy:          sim.NewSeededRand(3401),
+			Engines:          []ports.ProtocolEngine{eng},
+			DefaultTargetDir: targetDir,
 		})
-	})
+		defer func() { _ = sched.Shutdown(ctx) }()
 
-	t.Run("OfflineImport_PauseCancelRemove", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			ctx := context.Background()
-			clk := sim.NewSynctestClock(time.Date(2026, 9, 24, 1, 0, 0, 0, time.UTC))
-			fs := sim.NewSimScopedFSWithClock(pathalg.LocalPathFlavorPOSIX, clk)
-			repo := sim.NewSimTaskRepo()
-			defer func() { _ = repo.Close() }()
-
-			targetDir := mustDir(t, "/dl", pathalg.LocalPathFlavorPOSIX)
-			_ = fs.EnsureRoot(targetDir, 0o755)
-			gid, _ := seedFinalizingHTTPTask(t, ctx, repo, clk.Now(), 9802, 1, targetDir, "offline.bin", task.FinalizingPhaseCommitted)
-
-			sched := mustNewScheduler(t, scheduler.Config{
-				Repo:             repo,
-				FS:               fs,
-				Clock:            clk,
-				Entropy:          sim.NewSeededRand(3402),
-				OfflineImport:    true,
-				DefaultTargetDir: targetDir,
-			})
-			defer func() { _ = sched.Shutdown(ctx) }()
-
-			if err := sched.Bootstrap(ctx); err != nil {
-				t.Fatalf("OfflineImport Bootstrap: %v", err)
-			}
-			if err := sched.Pause(ctx, gid, false); !errors.Is(err, scheduler.ErrNotInterruptible) {
-				t.Fatalf("OfflineImport Pause(Finalizing) = %v, want ErrNotInterruptible", err)
-			}
-			if err := sched.Cancel(ctx, gid); !errors.Is(err, scheduler.ErrNotInterruptible) {
-				t.Fatalf("OfflineImport Cancel(Finalizing) = %v, want ErrNotInterruptible", err)
-			}
-			if err := sched.Remove(ctx, gid, true); !errors.Is(err, scheduler.ErrNotInterruptible) {
-				t.Fatalf("OfflineImport Remove(Finalizing) = %v, want ErrNotInterruptible", err)
-			}
-			if err := sched.PauseAll(ctx, false); err != nil {
-				t.Fatalf("OfflineImport PauseAll: %v", err)
-			}
-		})
+		if err := sched.Pause(ctx, id, false); !errors.Is(err, scheduler.ErrNotInterruptible) {
+			t.Fatalf("pre-Bootstrap Pause(Finalizing) = %v, want ErrNotInterruptible", err)
+		}
+		if _, err := sched.Remove(ctx, id, scheduler.RemoveOptions{}); !errors.Is(err, scheduler.ErrNotInterruptible) {
+			t.Fatalf("pre-Bootstrap Remove(Finalizing) = %v, want ErrNotInterruptible", err)
+		}
+		if _, err := sched.Remove(ctx, id, scheduler.RemoveOptions{Force: true}); !errors.Is(err, scheduler.ErrNotInterruptible) {
+			t.Fatalf("pre-Bootstrap Remove(Finalizing, Force) = %v, want ErrNotInterruptible", err)
+		}
 	})
 }

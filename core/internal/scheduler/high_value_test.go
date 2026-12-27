@@ -127,6 +127,7 @@ type hookableSession struct {
 	updates     []ports.SessionUpdate
 	updateFn    func(ports.SessionUpdate) error
 	snap        task.TaskProgress
+	metrics     task.TaskLiveMetrics
 	cb          ports.SessionCallbacks
 	pausedCh    chan struct{}
 	pauseOnce   sync.Once
@@ -177,10 +178,10 @@ func (s *hookableSession) UpdateOptions(update ports.SessionUpdate) error {
 	return nil
 }
 
-func (s *hookableSession) Snapshot() task.TaskProgress {
+func (s *hookableSession) Snapshot() (task.TaskProgress, task.TaskLiveMetrics) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.snap.Clone()
+	return s.snap.Clone(), s.metrics.Clone()
 }
 
 func (s *hookableSession) Peers() []ports.PeerInfo { return nil }
@@ -193,9 +194,10 @@ func (s *hookableSession) OnFinalized(finalFiles []task.TaskFile) error {
 	return nil
 }
 
-func (s *hookableSession) setSnapshot(p task.TaskProgress) {
+func (s *hookableSession) setSnapshot(p task.TaskProgress, m task.TaskLiveMetrics) {
 	s.mu.Lock()
 	s.snap = p.Clone()
+	s.metrics = m.Clone()
 	s.mu.Unlock()
 }
 
@@ -285,7 +287,7 @@ func TestScheduler_GetEffectiveOptionsBackfillsDirAndTempDir(t *testing.T) {
 		if err != nil {
 			t.Fatalf("AddURI(tk1): %v", err)
 		}
-		eff1, err := sched.GetEffectiveOptions(ctx, tk1.GID)
+		eff1, err := sched.GetEffectiveOptions(ctx, tk1.ID)
 		if err != nil {
 			t.Fatalf("GetEffectiveOptions(tk1): %v", err)
 		}
@@ -298,7 +300,7 @@ func TestScheduler_GetEffectiveOptionsBackfillsDirAndTempDir(t *testing.T) {
 
 		tk2, err := sched.AddURI(ctx, scheduler.AddURIRequest{
 			URIs: []string{"https://example.com/b.bin"},
-			Options: option.TaskOptionLayer{
+			Options: option.TaskOptions{
 				Dir:     algebraic.Some("/srv/custom-dl"),
 				TempDir: algebraic.Some("/srv/custom-tmp"),
 			},
@@ -307,7 +309,7 @@ func TestScheduler_GetEffectiveOptionsBackfillsDirAndTempDir(t *testing.T) {
 		if err != nil {
 			t.Fatalf("AddURI(tk2): %v", err)
 		}
-		eff2, err := sched.GetEffectiveOptions(ctx, tk2.GID)
+		eff2, err := sched.GetEffectiveOptions(ctx, tk2.ID)
 		if err != nil {
 			t.Fatalf("GetEffectiveOptions(tk2): %v", err)
 		}
@@ -330,12 +332,6 @@ func TestScheduler_GlobalUploadLimitSyncPoints(t *testing.T) {
 		repo := sim.NewSimTaskRepo()
 		defer func() { _ = repo.Close() }()
 
-		if err := repo.SaveGlobalOptions(ctx, option.GlobalOptionLayer{
-			MaxOverallUploadLimit: algebraic.Some(mustRate(t, 512<<10)),
-		}, clk.Now()); err != nil {
-			t.Fatalf("SaveGlobalOptions: %v", err)
-		}
-
 		btEng := &uploadAwareTestEngine{
 			controlledEngine: newControlledEngine(task.ProtocolBitTorrent, fs, clk),
 		}
@@ -352,11 +348,9 @@ func TestScheduler_GlobalUploadLimitSyncPoints(t *testing.T) {
 			Entropy:          sim.NewSeededRand(13),
 			Engines:          []ports.ProtocolEngine{btEng},
 			DefaultTargetDir: mustDir(t, "/dl", pathalg.LocalPathFlavorPOSIX),
-			StaticLayers: scheduler.StaticLayers{
-				YAML: option.GlobalOptionLayer{
-					MaxOverallUploadLimit: algebraic.Some(mustRate(t, 128<<10)),
-				},
-			},
+			GlobalOptions: globalOptsWith(func(g *option.GlobalOptions) {
+				g.MaxOverallUploadLimit = mustRate(t, 128<<10)
+			}),
 		})
 		if err != nil {
 			t.Fatalf("scheduler.New: %v", err)
@@ -370,8 +364,8 @@ func TestScheduler_GlobalUploadLimitSyncPoints(t *testing.T) {
 		if err := sched.Bootstrap(ctx); err != nil {
 			t.Fatalf("Bootstrap: %v", err)
 		}
-		if got := btEng.recordedUploadLimits(); !slices.Equal(got, []int64{128 << 10, 512 << 10}) {
-			t.Fatalf("after Bootstrap uploadLimits = %v", got)
+		if got := btEng.recordedUploadLimits(); !slices.Equal(got, []int64{128 << 10, 128 << 10}) {
+			t.Fatalf("after Bootstrap uploadLimits = %v, want [128KiB, 128KiB]", got)
 		}
 
 		tk, err := sched.AddURI(ctx, scheduler.AddURIRequest{
@@ -385,14 +379,14 @@ func TestScheduler_GlobalUploadLimitSyncPoints(t *testing.T) {
 			t.Fatal("expected active session to start")
 		}
 
-		if err := sched.ChangeGlobalOption(ctx, option.GlobalOptionLayer{
-			MaxOverallUploadLimit: algebraic.Some(mustRate(t, 1<<20)),
-			MaxUploadLimit:        algebraic.Some(mustRate(t, 256<<10)),
+		if err := applyGlobalOptsMutate(t, ctx, sched, func(s *scheduler.GlobalRuntimeSnapshot) {
+			s.Options.MaxOverallUploadLimit = mustRate(t, 1<<20)
+			s.Options.MaxUploadLimit = mustRate(t, 256<<10)
 		}); err != nil {
-			t.Fatalf("ChangeGlobalOption: %v", err)
+			t.Fatalf("ApplyGlobalOptions: %v", err)
 		}
-		if got := btEng.recordedUploadLimits(); !slices.Equal(got, []int64{128 << 10, 512 << 10, 1 << 20}) {
-			t.Fatalf("after ChangeGlobalOption uploadLimits = %v", got)
+		if got := btEng.recordedUploadLimits(); !slices.Equal(got, []int64{128 << 10, 128 << 10, 1 << 20}) {
+			t.Fatalf("after ApplyGlobalOptions uploadLimits = %v, want [128KiB, 128KiB, 1MiB]", got)
 		}
 		updates := activeSess.recordedUpdates()
 		if len(updates) == 0 || updates[len(updates)-1].Options.MaxUploadLimit.BytesPerSec() != 256<<10 {
@@ -444,11 +438,11 @@ func TestScheduler_PausedTorrentFilesAndSelectFileEndToEnd(t *testing.T) {
 			{path: []string{"video.mkv"}, length: 20000},
 		})
 
-		const paddingOnlyFileSelection = "2"
+		const paddingOnlyFileSelection = "1"
 		badSel, _ := option.ParseFileSelection(paddingOnlyFileSelection)
 		if _, err := sched.AddTorrent(ctx, scheduler.AddTorrentRequest{
 			MetaBlob: blob,
-			Options:  option.TaskOptionLayer{SelectFile: algebraic.Some(badSel)},
+			Options:  option.TaskOptions{SelectFile: algebraic.Some(badSel)},
 			Paused:   true,
 		}); !errors.Is(err, scheduler.ErrInvalidOption) {
 			t.Fatalf("AddTorrent(padding-only) err = %v, want ErrInvalidOption", err)
@@ -466,10 +460,10 @@ func TestScheduler_PausedTorrentFilesAndSelectFileEndToEnd(t *testing.T) {
 			t.Fatalf("paused AddTorrent piece geometry = (numPieces=%d, bf=%d), want (3, 1)", tk.Progress.NumPieces, len(tk.Progress.Bitfield))
 		}
 
-		assertPausedSelectFileBehavior(t, ctx, sched, tk.GID)
+		assertPausedSelectFileBehavior(t, ctx, sched, tk.ID)
 
-		if err := sched.Unpause(ctx, tk.GID); err != nil {
-			t.Fatalf("Unpause: %v", err)
+		if err := sched.Resume(ctx, tk.ID); err != nil {
+			t.Fatalf("Resume: %v", err)
 		}
 		synctest.Wait()
 		if activeSess == nil {
@@ -478,7 +472,7 @@ func TestScheduler_PausedTorrentFilesAndSelectFileEndToEnd(t *testing.T) {
 		activeSess.cb.OnStateHint(task.StateActive)
 		synctest.Wait()
 
-		assertActiveAndSeedingSelectFileBehavior(t, ctx, sched, fs, clk, tk.GID, activeSess)
+		assertActiveAndSeedingSelectFileBehavior(t, ctx, sched, fs, clk, tk.ID, activeSess)
 	})
 }
 
@@ -494,21 +488,21 @@ func assertSelectionFlags(t *testing.T, label string, files []task.TaskFile, wan
 	}
 }
 
-func assertPausedSelectFileBehavior(t *testing.T, ctx context.Context, sched *scheduler.Scheduler, gid task.GID) {
+func assertPausedSelectFileBehavior(t *testing.T, ctx context.Context, sched *scheduler.Scheduler, id task.TaskID) {
 	t.Helper()
-	sel3, _ := option.ParseFileSelection("3")
-	if err := sched.ChangeOption(ctx, gid, option.TaskOptionLayer{SelectFile: algebraic.Some(sel3)}); err != nil {
-		t.Fatalf("ChangeOption(paused select-file=3): %v", err)
+	sel2, _ := option.ParseFileSelection("2")
+	if err := sched.PatchOptions(ctx, id, option.TaskOptionsPatch{SelectFile: algebraic.SetPatch(sel2)}); err != nil {
+		t.Fatalf("PatchOptions(paused select-file=2): %v", err)
 	}
-	afterPaused, err := sched.GetTask(ctx, gid)
+	afterPaused, err := sched.GetTask(ctx, id)
 	if err != nil {
 		t.Fatalf("GetTask: %v", err)
 	}
-	assertSelectionFlags(t, "paused ChangeOption(3)", afterPaused.Files, false, false, true)
+	assertSelectionFlags(t, "paused PatchOptions(2)", afterPaused.Files, false, false, true)
 
 	sel99, _ := option.ParseFileSelection("99")
-	if err := sched.ChangeOption(ctx, gid, option.TaskOptionLayer{SelectFile: algebraic.Some(sel99)}); !errors.Is(err, scheduler.ErrInvalidOption) {
-		t.Fatalf("ChangeOption(99) err = %v, want ErrInvalidOption", err)
+	if err := sched.PatchOptions(ctx, id, option.TaskOptionsPatch{SelectFile: algebraic.SetPatch(sel99)}); !errors.Is(err, scheduler.ErrInvalidOption) {
+		t.Fatalf("PatchOptions(99) err = %v, want ErrInvalidOption", err)
 	}
 }
 
@@ -518,7 +512,7 @@ func assertActiveAndSeedingSelectFileBehavior(
 	sched *scheduler.Scheduler,
 	fs *sim.SimScopedFS,
 	clk *sim.SynctestClock,
-	gid task.GID,
+	id task.TaskID,
 	activeSess *hookableSession,
 ) {
 	t.Helper()
@@ -528,34 +522,34 @@ func assertActiveAndSeedingSelectFileBehavior(
 	}
 	activeSess.mu.Unlock()
 
-	sel1, _ := option.ParseFileSelection("1")
-	if err := sched.ChangeOption(ctx, gid, option.TaskOptionLayer{SelectFile: algebraic.Some(sel1)}); !errors.Is(err, scheduler.ErrInvalidOption) {
-		t.Fatalf("active ChangeOption session error = %v, want ErrInvalidOption", err)
+	sel0, _ := option.ParseFileSelection("0")
+	if err := sched.PatchOptions(ctx, id, option.TaskOptionsPatch{SelectFile: algebraic.SetPatch(sel0)}); !errors.Is(err, scheduler.ErrInvalidOption) {
+		t.Fatalf("active PatchOptions session error = %v, want ErrInvalidOption", err)
 	}
-	unchanged, _ := sched.GetTask(ctx, gid)
+	unchanged, _ := sched.GetTask(ctx, id)
 	assertSelectionFlags(t, "after rejected active UpdateOptions", unchanged.Files, false, false, true)
 
 	activeSess.mu.Lock()
 	activeSess.updateFn = nil
 	activeSess.mu.Unlock()
-	if err := sched.ChangeOption(ctx, gid, option.TaskOptionLayer{SelectFile: algebraic.Some(sel1)}); err != nil {
-		t.Fatalf("active ChangeOption(1): %v", err)
+	if err := sched.PatchOptions(ctx, id, option.TaskOptionsPatch{SelectFile: algebraic.SetPatch(sel0)}); err != nil {
+		t.Fatalf("active PatchOptions(0): %v", err)
 	}
-	synced, _ := sched.GetTask(ctx, gid)
-	assertSelectionFlags(t, "after active ChangeOption(1)", synced.Files, true, false, false)
+	synced, _ := sched.GetTask(ctx, id)
+	assertSelectionFlags(t, "after active PatchOptions(0)", synced.Files, true, false, false)
 
 	partDest, _ := synced.Files[0].RelPath.WithSuffix(".part")
 	writeDurableFile(t, fs, synced.TargetDir, partDest, bytes.Repeat([]byte("z"), 10000))
 	activeSess.cb.OnCompleted()
-	seeding := waitTaskState(t, sched, clk, gid, task.StateSeeding)
+	seeding := waitTaskState(t, sched, clk, id, task.StateSeeding)
 	assertCompletedLengths(t, "finalized seeding", seeding.Files, 10000, 0, 0)
 
-	sel3, _ := option.ParseFileSelection("3")
-	if err := sched.ChangeOption(ctx, gid, option.TaskOptionLayer{SelectFile: algebraic.Some(sel3)}); !errors.Is(err, scheduler.ErrIllegalState) {
-		t.Fatalf("ChangeOption(select-file in StateSeeding) = %v, want ErrIllegalState", err)
+	sel2, _ := option.ParseFileSelection("2")
+	if err := sched.PatchOptions(ctx, id, option.TaskOptionsPatch{SelectFile: algebraic.SetPatch(sel2)}); !errors.Is(err, scheduler.ErrIllegalState) {
+		t.Fatalf("PatchOptions(select-file in StateSeeding) = %v, want ErrIllegalState", err)
 	}
-	if err := sched.ChangeOption(ctx, gid, option.TaskOptionLayer{MaxUploadLimit: algebraic.Some(mustRate(t, 64<<10))}); err != nil {
-		t.Fatalf("ChangeOption(max-upload-limit in StateSeeding): %v", err)
+	if err := sched.PatchOptions(ctx, id, option.TaskOptionsPatch{MaxUploadLimit: algebraic.SetPatch(mustRate(t, 64<<10))}); err != nil {
+		t.Fatalf("PatchOptions(max-upload-limit in StateSeeding): %v", err)
 	}
 }
 
@@ -612,10 +606,10 @@ func TestScheduler_MultiFileProgressLivePausePersistAndRepoRollback(t *testing.T
 			{path: []string{"b.bin"}, length: 2000},
 			{path: []string{"c.bin"}, length: 3000},
 		})
-		sel13, _ := option.ParseFileSelection("1,3")
+		sel02, _ := option.ParseFileSelection("0,2")
 		tk, err := sched.AddTorrent(ctx, scheduler.AddTorrentRequest{
 			MetaBlob: blob,
-			Options:  option.TaskOptionLayer{SelectFile: algebraic.Some(sel13)},
+			Options:  option.TaskOptions{SelectFile: algebraic.Some(sel02)},
 		})
 		if err != nil {
 			t.Fatalf("AddTorrent: %v", err)
@@ -628,44 +622,46 @@ func TestScheduler_MultiFileProgressLivePausePersistAndRepoRollback(t *testing.T
 		synctest.Wait()
 
 		liveSnap := task.TaskProgress{
-			TotalLength:          6000,
-			CompletedLength:      2500,
-			PieceLength:          16384,
-			NumPieces:            1,
-			Bitfield:             []byte{0x00},
-			FileCompletedLengths: []int64{1500, 999, 1500},
+			TotalLength:     6000,
+			CompletedLength: 2500,
+			PieceLength:     16384,
+			NumPieces:       1,
+			Bitfield:        []byte{0x00},
 		}
 		activeSess.setSnapshot(task.TaskProgress{
-			TotalLength:          6000,
-			CompletedLength:      2700,
-			PieceLength:          16384,
-			NumPieces:            1,
-			Bitfield:             []byte{0x00},
+			TotalLength:     6000,
+			CompletedLength: 2700,
+			PieceLength:     16384,
+			NumPieces:       1,
+			Bitfield:        []byte{0x00},
+		}, task.TaskLiveMetrics{
 			FileCompletedLengths: []int64{1000, 500, 1700},
 		})
-		activeSess.cb.OnProgress(liveSnap)
+		activeSess.cb.OnProgress(liveSnap, task.TaskLiveMetrics{
+			FileCompletedLengths: []int64{1500, 999, 1500},
+		})
 		synctest.Wait()
 
-		liveTask, err := sched.GetTask(ctx, tk.GID)
+		liveTask, err := sched.GetTask(ctx, tk.ID)
 		if err != nil {
 			t.Fatalf("GetTask(live): %v", err)
 		}
 		assertCompletedLengths(t, "live multi-file", liveTask.Files, 1000, 0, 1500)
 
-		assertRepoFaultRollback(t, ctx, sched, repo, tk.GID, activeSess)
+		assertRepoFaultRollback(t, ctx, sched, repo, tk.ID, activeSess)
 
-		if err := sched.Pause(ctx, tk.GID, false); err != nil {
+		if err := sched.Pause(ctx, tk.ID, false); err != nil {
 			t.Fatalf("Pause: %v", err)
 		}
 		synctest.Wait()
 
-		persisted, err := repo.GetTaskByGID(ctx, tk.GID)
+		persisted, err := repo.GetTask(ctx, tk.ID)
 		if err != nil {
-			t.Fatalf("repo.GetTaskByGID: %v", err)
+			t.Fatalf("repo.GetTask: %v", err)
 		}
 		assertCompletedLengths(t, "paused persisted", persisted.Files, 1000, 0, 1700)
-		if persisted.Progress.FileCompletedLengths != nil {
-			t.Fatalf("transient FileCompletedLengths must be cleared after pause: %v", persisted.Progress.FileCompletedLengths)
+		if persisted.Metrics.FileCompletedLengths != nil {
+			t.Fatalf("transient FileCompletedLengths must be cleared after pause: %v", persisted.Metrics.FileCompletedLengths)
 		}
 	})
 }
@@ -675,7 +671,7 @@ func assertRepoFaultRollback(
 	ctx context.Context,
 	sched *scheduler.Scheduler,
 	repo *sim.SimTaskRepo,
-	gid task.GID,
+	id task.TaskID,
 	activeSess *hookableSession,
 ) {
 	t.Helper()
@@ -685,12 +681,12 @@ func assertRepoFaultRollback(
 		}
 		return nil
 	})
-	err := sched.ChangeOption(ctx, gid, option.TaskOptionLayer{
-		MaxUploadLimit: algebraic.Some(mustRate(t, 100<<10)),
+	err := sched.PatchOptions(ctx, id, option.TaskOptionsPatch{
+		MaxUploadLimit: algebraic.SetPatch(mustRate(t, 100<<10)),
 	})
 	repo.SetFaultHook(nil)
 	if err == nil {
-		t.Fatal("expected ChangeOption to fail on repo fault")
+		t.Fatal("expected PatchOptions to fail on repo fault")
 	}
 	upd := activeSess.recordedUpdates()
 	if len(upd) < 2 || !upd[len(upd)-1].Options.MaxUploadLimit.IsUnlimited() {
@@ -901,7 +897,7 @@ func TestScheduler_VerifyProgressLiveAndZeroOnDoneAndCancel(t *testing.T) {
 
 		tk, err := sched.AddURI(ctx, scheduler.AddURIRequest{
 			URIs:    []string{"https://example.com/ver.bin"},
-			Options: option.TaskOptionLayer{Checksum: algebraic.Some(cs)},
+			Options: option.TaskOptions{Checksum: algebraic.Some(cs)},
 		})
 		if err != nil {
 			t.Fatalf("AddURI: %v", err)
@@ -909,12 +905,12 @@ func TestScheduler_VerifyProgressLiveAndZeroOnDoneAndCancel(t *testing.T) {
 
 		<-gfs.onFirst
 		synctest.Wait()
-		assertVerifyingProgressAndRejectSelectFile(t, ctx, sched, tk.GID, 256*1024)
+		assertVerifyingProgressAndRejectSelectFile(t, ctx, sched, tk.ID, 256*1024)
 
 		close(gfs.releaseCh)
-		done := waitTaskState(t, sched, clk, tk.GID, task.StateCompleted)
-		if done.Progress.VerifiedLength != 0 {
-			t.Fatalf("completed task VerifiedLength = %d, want 0", done.Progress.VerifiedLength)
+		done := waitTaskState(t, sched, clk, tk.ID, task.StateCompleted)
+		if done.Metrics.VerifiedLength != 0 {
+			t.Fatalf("completed task VerifiedLength = %d, want 0", done.Metrics.VerifiedLength)
 		}
 
 		gfs.gateMu.Lock()
@@ -926,7 +922,7 @@ func TestScheduler_VerifyProgressLiveAndZeroOnDoneAndCancel(t *testing.T) {
 		eng.setPayload("https://example.com/ver2.bin", payload)
 		tk2, err := sched.AddURI(ctx, scheduler.AddURIRequest{
 			URIs:    []string{"https://example.com/ver2.bin"},
-			Options: option.TaskOptionLayer{Checksum: algebraic.Some(cs)},
+			Options: option.TaskOptions{Checksum: algebraic.Some(cs)},
 		})
 		if err != nil {
 			t.Fatalf("AddURI(tk2): %v", err)
@@ -935,7 +931,7 @@ func TestScheduler_VerifyProgressLiveAndZeroOnDoneAndCancel(t *testing.T) {
 		synctest.Wait()
 
 		if err := conc.RunWait(ctx, func(nCtx context.Context, n *conc.Nursery) error {
-			if err := sched.Pause(nCtx, tk2.GID, false); err != nil {
+			if err := sched.Pause(nCtx, tk2.ID, false); err != nil {
 				return err
 			}
 			close(gfs.releaseCh)
@@ -945,12 +941,12 @@ func TestScheduler_VerifyProgressLiveAndZeroOnDoneAndCancel(t *testing.T) {
 		}
 		synctest.Wait()
 
-		paused2, err := sched.GetTask(ctx, tk2.GID)
+		paused2, err := sched.GetTask(ctx, tk2.ID)
 		if err != nil {
 			t.Fatalf("GetTask(paused2): %v", err)
 		}
-		if paused2.State != task.StatePaused || paused2.Progress.VerifiedLength != 0 {
-			t.Fatalf("paused verifying task = (state=%s, verified=%d), want (paused, 0)", paused2.State, paused2.Progress.VerifiedLength)
+		if paused2.State != task.StatePaused || paused2.Metrics.VerifiedLength != 0 {
+			t.Fatalf("paused verifying task = (state=%s, verified=%d), want (paused, 0)", paused2.State, paused2.Metrics.VerifiedLength)
 		}
 	})
 }
@@ -959,22 +955,22 @@ func assertVerifyingProgressAndRejectSelectFile(
 	t *testing.T,
 	ctx context.Context,
 	sched *scheduler.Scheduler,
-	gid task.GID,
+	id task.TaskID,
 	wantVerified int64,
 ) {
 	t.Helper()
-	mid, err := sched.GetTask(ctx, gid)
+	mid, err := sched.GetTask(ctx, id)
 	if err != nil {
 		t.Fatalf("GetTask(verifying): %v", err)
 	}
-	if mid.State != task.StateVerifying || mid.Progress.VerifiedLength != wantVerified {
-		t.Fatalf("mid = (state=%s, verified=%d), want (verifying, %d)", mid.State, mid.Progress.VerifiedLength, wantVerified)
+	if mid.State != task.StateVerifying || mid.Metrics.VerifiedLength != wantVerified {
+		t.Fatalf("mid = (state=%s, verified=%d), want (verifying, %d)", mid.State, mid.Metrics.VerifiedLength, wantVerified)
 	}
-	sel1, _ := option.ParseFileSelection("1")
-	if err := sched.ChangeOption(ctx, gid, option.TaskOptionLayer{
-		SelectFile: algebraic.Some(sel1),
+	sel0, _ := option.ParseFileSelection("0")
+	if err := sched.PatchOptions(ctx, id, option.TaskOptionsPatch{
+		SelectFile: algebraic.SetPatch(sel0),
 	}); !errors.Is(err, scheduler.ErrIllegalState) {
-		t.Fatalf("ChangeOption(select-file in StateVerifying) = %v, want ErrIllegalState", err)
+		t.Fatalf("PatchOptions(select-file in StateVerifying) = %v, want ErrIllegalState", err)
 	}
 }
 
@@ -1051,7 +1047,7 @@ func TestScheduler_PausedSingleFileOutOverrideAndGuards(t *testing.T) {
 			t.Fatalf("AddTorrent(single): %v", err)
 		}
 		assertTaskSingleRelPath(t, tkSingle, "orig.iso")
-		assertSingleFileOutLifecycle(t, ctx, sched, tkSingle.GID, &startedTask, &activeSess)
+		assertSingleFileOutLifecycle(t, ctx, sched, tkSingle.ID, &startedTask, &activeSess)
 		assertOneFileMultiIgnoresOut(t, ctx, sched)
 	})
 }
@@ -1067,34 +1063,34 @@ func assertSingleFileOutLifecycle(
 	t *testing.T,
 	ctx context.Context,
 	sched *scheduler.Scheduler,
-	gid task.GID,
+	id task.TaskID,
 	startedTask **task.Task,
 	activeSess **hookableSession,
 ) {
 	t.Helper()
-	if err := sched.ChangeOption(ctx, gid, option.TaskOptionLayer{
-		Out: algebraic.Some("custom/renamed.iso"),
+	if err := sched.PatchOptions(ctx, id, option.TaskOptionsPatch{
+		Out: algebraic.SetPatch("custom/renamed.iso"),
 	}); err != nil {
-		t.Fatalf("ChangeOption(out): %v", err)
+		t.Fatalf("PatchOptions(out): %v", err)
 	}
-	afterOut, _ := sched.GetTask(ctx, gid)
+	afterOut, _ := sched.GetTask(ctx, id)
 	assertTaskSingleRelPath(t, afterOut, "custom/renamed.iso")
 
-	if err := sched.ChangeOption(ctx, gid, option.TaskOptionLayer{
-		Out: algebraic.Some(" "),
+	if err := sched.PatchOptions(ctx, id, option.TaskOptionsPatch{
+		Out: algebraic.ClearPatch[string](),
 	}); err != nil {
-		t.Fatalf("ChangeOption(clear out): %v", err)
+		t.Fatalf("PatchOptions(clear out): %v", err)
 	}
-	afterClear, _ := sched.GetTask(ctx, gid)
+	afterClear, _ := sched.GetTask(ctx, id)
 	assertTaskSingleRelPath(t, afterClear, "orig.iso")
 
-	if err := sched.ChangeOption(ctx, gid, option.TaskOptionLayer{
-		Out: algebraic.Some("final/custom.iso"),
+	if err := sched.PatchOptions(ctx, id, option.TaskOptionsPatch{
+		Out: algebraic.SetPatch("final/custom.iso"),
 	}); err != nil {
-		t.Fatalf("ChangeOption(out 2): %v", err)
+		t.Fatalf("PatchOptions(out 2): %v", err)
 	}
-	if err := sched.Unpause(ctx, gid); err != nil {
-		t.Fatalf("Unpause: %v", err)
+	if err := sched.Resume(ctx, id); err != nil {
+		t.Fatalf("Resume: %v", err)
 	}
 	synctest.Wait()
 	assertTaskSingleRelPath(t, *startedTask, "final/custom.iso")
@@ -1107,15 +1103,15 @@ func assertSingleFileOutLifecycle(
 		PieceLength:     16384,
 		NumPieces:       2,
 		Bitfield:        []byte{0x00},
-	})
-	if err := sched.Pause(ctx, gid, false); err != nil {
+	}, task.TaskLiveMetrics{})
+	if err := sched.Pause(ctx, id, false); err != nil {
 		t.Fatalf("Pause: %v", err)
 	}
 	synctest.Wait()
-	if err := sched.ChangeOption(ctx, gid, option.TaskOptionLayer{
-		Out: algebraic.Some("too-late.iso"),
+	if err := sched.PatchOptions(ctx, id, option.TaskOptionsPatch{
+		Out: algebraic.SetPatch("too-late.iso"),
 	}); !errors.Is(err, scheduler.ErrIllegalState) {
-		t.Fatalf("ChangeOption(out after partial data) = %v, want ErrIllegalState", err)
+		t.Fatalf("PatchOptions(out after partial data) = %v, want ErrIllegalState", err)
 	}
 }
 
@@ -1133,16 +1129,16 @@ func assertOneFileMultiIgnoresOut(t *testing.T, ctx context.Context, sched *sche
 	if err != nil {
 		t.Fatalf("AddTorrent(1-file multi): %v", err)
 	}
-	if err := sched.ChangeOption(ctx, tkMulti.GID, option.TaskOptionLayer{
-		Out: algebraic.Some("should-not-override.bin"),
+	if err := sched.PatchOptions(ctx, tkMulti.ID, option.TaskOptionsPatch{
+		Out: algebraic.SetPatch("should-not-override.bin"),
 	}); err != nil {
-		t.Fatalf("ChangeOption(out on 1-file multi): %v", err)
+		t.Fatalf("PatchOptions(out on 1-file multi): %v", err)
 	}
-	afterMulti, _ := sched.GetTask(ctx, tkMulti.GID)
+	afterMulti, _ := sched.GetTask(ctx, tkMulti.ID)
 	assertTaskSingleRelPath(t, afterMulti, "folder/only.bin")
 }
 
-func TestScheduler_ChangeGlobalOptionAtomicRollback(t *testing.T) {
+func TestScheduler_ApplyGlobalOptionsAtomicRollback(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	synctest.Test(t, func(t *testing.T) {
@@ -1168,16 +1164,14 @@ func TestScheduler_ChangeGlobalOptionAtomicRollback(t *testing.T) {
 		}
 		defer func() { _ = sched.Shutdown(ctx) }()
 
-		if err := sched.ChangeGlobalOption(ctx, option.GlobalOptionLayer{
-			MaxOverallDownloadLimit: algebraic.Some(mustRate(t, 256<<10)),
-			MaxOverallUploadLimit:   algebraic.Some(mustRate(t, 128<<10)),
+		if err := applyGlobalOptsMutate(t, ctx, sched, func(s *scheduler.GlobalRuntimeSnapshot) {
+			s.Options.MaxOverallDownloadLimit = mustRate(t, 256<<10)
+			s.Options.MaxOverallUploadLimit = mustRate(t, 128<<10)
 		}); err != nil {
-			t.Fatalf("baseline ChangeGlobalOption: %v", err)
+			t.Fatalf("baseline ApplyGlobalOptions: %v", err)
 		}
 
-		assertGlobalOptionRollbackOnEngineError(t, ctx, sched, repo, eng1, eng2)
-
-		assertGlobalOptionRollbackOnRepoFault(t, ctx, sched, repo, eng2)
+		assertGlobalOptionRollbackOnEngineError(t, ctx, sched, eng1, eng2)
 	})
 }
 
@@ -1185,7 +1179,6 @@ func assertGlobalOptionRollbackOnEngineError(
 	t *testing.T,
 	ctx context.Context,
 	sched *scheduler.Scheduler,
-	repo *sim.SimTaskRepo,
 	eng1, eng2 *uploadAwareTestEngine,
 ) {
 	t.Helper()
@@ -1193,16 +1186,16 @@ func assertGlobalOptionRollbackOnEngineError(
 	eng2.uploadErr = errors.New("simulated upload limit rejection")
 	eng2.ulMu.Unlock()
 
-	err := sched.ChangeGlobalOption(ctx, option.GlobalOptionLayer{
-		MaxOverallDownloadLimit: algebraic.Some(mustRate(t, 512<<10)),
-		MaxOverallUploadLimit:   algebraic.Some(mustRate(t, 64<<10)),
-		MaxConcurrentDownloads:  algebraic.Some(9),
+	err := applyGlobalOptsMutate(t, ctx, sched, func(s *scheduler.GlobalRuntimeSnapshot) {
+		s.Options.MaxOverallDownloadLimit = mustRate(t, 512<<10)
+		s.Options.MaxOverallUploadLimit = mustRate(t, 64<<10)
+		s.Options.MaxConcurrentDownloads = 9
 	})
 	eng2.ulMu.Lock()
 	eng2.uploadErr = nil
 	eng2.ulMu.Unlock()
 	if err == nil {
-		t.Fatal("expected ChangeGlobalOption to fail when engine rejects upload limit")
+		t.Fatal("expected ApplyGlobalOptions to fail when engine rejects upload limit")
 	}
 
 	gotEng1 := eng1.recordedUploadLimits()
@@ -1210,50 +1203,17 @@ func assertGlobalOptionRollbackOnEngineError(
 	if !slices.Equal(gotEng1, wantEng1) {
 		t.Fatalf("eng1 uploadLimits = %v, want %v", gotEng1, wantEng1)
 	}
-	effGlobal, dynGlobal, err := sched.GetGlobalOptions(ctx)
+	snap, err := sched.GetGlobalRuntimeSnapshot(ctx)
 	if err != nil {
-		t.Fatalf("GetGlobalOptions: %v", err)
+		t.Fatalf("GetGlobalRuntimeSnapshot: %v", err)
 	}
-	if effGlobal.MaxOverallDownloadLimit.BytesPerSec() != 256<<10 ||
-		effGlobal.MaxOverallUploadLimit.BytesPerSec() != 128<<10 ||
-		effGlobal.MaxConcurrentDownloads != option.DefaultMaxConcurrentDownloads ||
-		dynGlobal.MaxConcurrentDownloads.IsSome() {
-		t.Fatalf("global options mutated on engine error: eff=%+v dyn=%+v", effGlobal, dynGlobal)
+	if snap.Options.MaxOverallDownloadLimit.BytesPerSec() != 256<<10 ||
+		snap.Options.MaxOverallUploadLimit.BytesPerSec() != 128<<10 ||
+		snap.Options.MaxConcurrentDownloads != option.DefaultMaxConcurrentDownloads {
+		t.Fatalf("global options mutated on engine error: snap=%+v", snap)
 	}
-	persisted, err := repo.GetGlobalOptions(ctx)
-	if err != nil {
-		t.Fatalf("repo.GetGlobalOptions: %v", err)
-	}
-	persistedUp, hasUp := persisted.MaxOverallUploadLimit.Get()
-	if persisted.MaxConcurrentDownloads.IsSome() || !hasUp || persistedUp.BytesPerSec() != 128<<10 {
-		t.Fatalf("repo persisted partial global options: %+v", persisted)
-	}
-}
-
-func assertGlobalOptionRollbackOnRepoFault(
-	t *testing.T,
-	ctx context.Context,
-	sched *scheduler.Scheduler,
-	repo *sim.SimTaskRepo,
-	eng2 *uploadAwareTestEngine,
-) {
-	t.Helper()
-	repo.SetFaultHook(func(op sim.RepoOp) error {
-		if op == sim.RepoOpSaveGlobalOptions {
-			return errors.New("simulated sqlite failure")
-		}
-		return nil
-	})
-	err := sched.ChangeGlobalOption(ctx, option.GlobalOptionLayer{
-		MaxOverallUploadLimit: algebraic.Some(mustRate(t, 32<<10)),
-	})
-	repo.SetFaultHook(nil)
-	if err == nil {
-		t.Fatal("expected ChangeGlobalOption to fail on repo fault")
-	}
-	gotEng2 := eng2.recordedUploadLimits()
-	if len(gotEng2) == 0 || gotEng2[len(gotEng2)-1] != 128<<10 {
-		t.Fatalf("eng2 not rolled back after repo fault: %v", gotEng2)
+	if sched.GlobalLimiter().Limit() != 256<<10 {
+		t.Fatalf("GlobalLimiter limit = %d, want %d after rollback", sched.GlobalLimiter().Limit(), 256<<10)
 	}
 }
 
@@ -1309,7 +1269,7 @@ func TestScheduler_GetEffectiveOptionsDoesNotBackfillTempDirForExistingTaskWitho
 			t.Fatalf("Bootstrap(2): %v", err)
 		}
 
-		eff, err := sched2.GetEffectiveOptions(ctx, tk.GID)
+		eff, err := sched2.GetEffectiveOptions(ctx, tk.ID)
 		if err != nil {
 			t.Fatalf("GetEffectiveOptions: %v", err)
 		}

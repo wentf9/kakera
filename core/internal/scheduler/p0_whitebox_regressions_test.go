@@ -227,10 +227,13 @@ func seedWhiteboxEntry(t *testing.T, s *Scheduler, repo *sim.SimTaskRepo, id tas
 		CreatedAt:  s.cfg.clock.Now(),
 		UpdatedAt:  s.cfg.clock.Now(),
 	}
+	if state == task.StateError {
+		tk.ErrorKind = task.ErrorUnknown
+	}
 	if err := repo.CreateTask(context.Background(), &tk); err != nil {
 		t.Fatalf("CreateTask: %v", err)
 	}
-	st, err := fsm.RestoreState(state, task.ErrorNone, "")
+	st, err := fsm.RestoreState(state, tk.ErrorKind, tk.ErrorMessage)
 	if err != nil {
 		t.Fatalf("RestoreState: %v", err)
 	}

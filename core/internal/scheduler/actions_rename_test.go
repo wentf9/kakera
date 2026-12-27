@@ -29,20 +29,20 @@ func TestScheduler_RenameTask_ValidationAndStates(t *testing.T) {
 		removed := env.seedPersistedTask(t, 4, task.StateRemoved, false, []string{"d.bin"}, nil)
 		finalizing := env.seedPersistedTask(t, 5, task.StateFinalizing, false, []string{"e.bin"}, nil)
 
-		assertRenameValidationRejections(t, ctx, env.sched, paused.GID)
+		assertRenameValidationRejections(t, ctx, env.sched, paused.ID)
 		assertRenameAllowedAndForbiddenStates(t, ctx, env, paused, completed, errTask, removed, finalizing)
 	})
 }
 
-func assertRenameValidationRejections(t *testing.T, ctx context.Context, sched *scheduler.Scheduler, validGID task.GID) {
+func assertRenameValidationRejections(t *testing.T, ctx context.Context, sched *scheduler.Scheduler, validID task.TaskID) {
 	t.Helper()
-	var zeroGID task.GID
-	if _, err := sched.RenameTask(ctx, zeroGID, "ok"); !errors.Is(err, scheduler.ErrNotFound) {
-		t.Fatalf("invalid gid err = %v, want ErrNotFound", err)
+	var zeroID task.TaskID
+	if _, err := sched.RenameTask(ctx, zeroID, "ok"); !errors.Is(err, scheduler.ErrNotFound) {
+		t.Fatalf("invalid id err = %v, want ErrNotFound", err)
 	}
-	unknownGID, _ := task.GIDFromTaskID(task.TaskID(999))
-	if _, err := sched.RenameTask(ctx, unknownGID, "ok"); !errors.Is(err, scheduler.ErrNotFound) {
-		t.Fatalf("unknown gid err = %v, want ErrNotFound", err)
+	unknownID := task.TaskID(999)
+	if _, err := sched.RenameTask(ctx, unknownID, "ok"); !errors.Is(err, scheduler.ErrNotFound) {
+		t.Fatalf("unknown id err = %v, want ErrNotFound", err)
 	}
 	badNames := []string{
 		"",
@@ -56,7 +56,7 @@ func assertRenameValidationRejections(t *testing.T, ctx context.Context, sched *
 		strings.Repeat("x", 513),
 	}
 	for _, bad := range badNames {
-		if _, err := sched.RenameTask(ctx, validGID, bad); !errors.Is(err, scheduler.ErrInvalidOption) {
+		if _, err := sched.RenameTask(ctx, validID, bad); !errors.Is(err, scheduler.ErrInvalidOption) {
 			t.Fatalf("RenameTask(%q) err = %v, want ErrInvalidOption", bad, err)
 		}
 	}
@@ -71,25 +71,25 @@ func assertRenameAllowedAndForbiddenStates(
 	t.Helper()
 	env.clk.Advance(time.Second)
 	maxName := strings.Repeat("a", 512)
-	got, err := env.sched.RenameTask(ctx, paused.GID, "  "+maxName+"  ")
+	got, err := env.sched.RenameTask(ctx, paused.ID, "  "+maxName+"  ")
 	if err != nil || got.Name != maxName || !got.UpdatedAt.Equal(env.clk.Now()) {
 		t.Fatalf("maxName rename got=%+v err=%v", got, err)
 	}
-	gotDone, err := env.sched.RenameTask(ctx, completed.GID, "  电影 2026 [1080p]  ")
+	gotDone, err := env.sched.RenameTask(ctx, completed.ID, "  电影 2026 [1080p]  ")
 	if err != nil || gotDone.Name != "电影 2026 [1080p]" {
 		t.Fatalf("completed rename got=%+v err=%v", gotDone, err)
 	}
-	gotErr, err := env.sched.RenameTask(ctx, errTask.GID, "Retry Me")
+	gotErr, err := env.sched.RenameTask(ctx, errTask.ID, "Retry Me")
 	if err != nil || gotErr.Name != "Retry Me" {
 		t.Fatalf("error rename got=%+v err=%v", gotErr, err)
 	}
-	if _, err := env.sched.RenameTask(ctx, removed.GID, "nope"); !errors.Is(err, scheduler.ErrIllegalState) {
+	if _, err := env.sched.RenameTask(ctx, removed.ID, "nope"); !errors.Is(err, scheduler.ErrIllegalState) {
 		t.Fatalf("removed rename err = %v, want ErrIllegalState", err)
 	}
-	if _, err := env.sched.RenameTask(ctx, finalizing.GID, "nope"); !errors.Is(err, scheduler.ErrNotInterruptible) {
+	if _, err := env.sched.RenameTask(ctx, finalizing.ID, "nope"); !errors.Is(err, scheduler.ErrNotInterruptible) {
 		t.Fatalf("finalizing rename err = %v, want ErrNotInterruptible", err)
 	}
-	reloaded, err := env.sched.GetTask(ctx, completed.GID)
+	reloaded, err := env.sched.GetTask(ctx, completed.ID)
 	if err != nil || reloaded.Name != "电影 2026 [1080p]" {
 		t.Fatalf("reloaded completed = %+v err=%v", reloaded, err)
 	}
@@ -113,17 +113,17 @@ func TestScheduler_RenameTask_ActivePendingDeleteAndClosed(t *testing.T) {
 		if err := env.sched.Bootstrap(ctx); err != nil {
 			t.Fatal(err)
 		}
-		waitTaskState(t, env.sched, env.clk, active.GID, task.StateResolving)
+		waitTaskState(t, env.sched, env.clk, active.ID, task.StateResolving)
 		synctest.Wait()
 
-		renamed, err := env.sched.RenameTask(ctx, active.GID, "Active Display Name")
+		renamed, err := env.sched.RenameTask(ctx, active.ID, "Active Display Name")
 		if err != nil || renamed.Name != "Active Display Name" {
 			t.Fatalf("active rename got=%+v err=%v", renamed, err)
 		}
 
 		delDone := make(chan error, 1)
 		n := spawnTest(t, func(c context.Context) error {
-			_, err := env.sched.RemoveWithOptions(c, active.GID, scheduler.RemoveOptions{DeleteFiles: true})
+			_, err := env.sched.Remove(c, active.ID, scheduler.RemoveOptions{DeleteFiles: true})
 			delDone <- err
 			return nil
 		})
@@ -132,17 +132,17 @@ func TestScheduler_RenameTask_ActivePendingDeleteAndClosed(t *testing.T) {
 		if !stopEntered.Load() {
 			t.Fatal("expected session stop to be in progress")
 		}
-		if _, err := env.sched.RenameTask(ctx, active.GID, "Blocked"); !errors.Is(err, scheduler.ErrIllegalState) {
+		if _, err := env.sched.RenameTask(ctx, active.ID, "Blocked"); !errors.Is(err, scheduler.ErrIllegalState) {
 			t.Fatalf("rename during pendingFileDeletes err = %v, want ErrIllegalState", err)
 		}
 		close(releaseStop)
 		synctest.Wait()
 		if err := <-delDone; err != nil {
-			t.Fatalf("RemoveWithOptions: %v", err)
+			t.Fatalf("Remove: %v", err)
 		}
 
 		env.close(t)
-		if _, err := env.sched.RenameTask(ctx, active.GID, "After Close"); !errors.Is(err, scheduler.ErrSchedulerClosed) {
+		if _, err := env.sched.RenameTask(ctx, active.ID, "After Close"); !errors.Is(err, scheduler.ErrSchedulerClosed) {
 			t.Fatalf("closed rename err = %v, want ErrSchedulerClosed", err)
 		}
 	})

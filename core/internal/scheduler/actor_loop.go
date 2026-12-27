@@ -521,14 +521,21 @@ func (s *Scheduler) spawnSessionStop(
 			return sess.Cancel(ctx)
 		})
 		var snap task.TaskProgress
+		var metrics task.TaskLiveMetrics
 		hasSnap := false
 		if pause {
-			snap, _ = sess.Snapshot()
+			snap, metrics = sess.Snapshot()
 			if snap.Validate() == nil {
 				hasSnap = true
 			}
 		}
-		s.actor.SendControl(ctrlSessionStopped{id: id, gen: gen, hasSnapshot: hasSnap, snap: snap})
+		s.actor.SendControl(ctrlSessionStopped{
+			id:                   id,
+			gen:                  gen,
+			hasSnapshot:          hasSnap,
+			snap:                 snap,
+			fileCompletedLengths: metrics.Clone().FileCompletedLengths,
+		})
 		return nil
 	}); err != nil {
 		s.inFlightStops--

@@ -269,7 +269,7 @@ func matchesSearchTaxonomy(t *task.Task, plan searchPlan) bool {
 }
 
 func matchesSearchText(t *task.Task, query string) bool {
-	if strings.Contains(strings.ToLower(t.GID.String()), query) || strings.Contains(strings.ToLower(t.Name), query) {
+	if strings.Contains(strings.ToLower(t.ID.String()), query) || strings.Contains(strings.ToLower(t.Name), query) {
 		return true
 	}
 	if cat, ok := t.Category.Get(); ok && strings.Contains(strings.ToLower(cat.String()), query) {
@@ -328,9 +328,9 @@ func (s *Scheduler) handleStateCounts(ctx context.Context) (StateCounts, error) 
 	for _, e := range s.tasks {
 		incrementLiveStateCount(&counts, e.task.State)
 		if isActiveReportState(e.task.State) {
-			counts.ActiveConnections += e.task.Progress.Connections
-			counts.DownloadSpeed += e.task.Progress.DownloadSpeed
-			counts.UploadSpeed += e.task.Progress.UploadSpeed
+			counts.ActiveConnections += e.task.Metrics.Connections
+			counts.DownloadSpeed += e.task.Metrics.DownloadSpeed
+			counts.UploadSpeed += e.task.Metrics.UploadSpeed
 		}
 	}
 	return counts, nil

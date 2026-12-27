@@ -123,6 +123,10 @@ func drainGlobalConfigEvents(t *testing.T, sub *events.SystemSubscription) ([]*e
 			cfgEvs = append(cfgEvs, e)
 		case *events.GlobalStatUpdated:
 			statEvs = append(statEvs, e)
+		case *events.TaskAdded, *events.TaskStateChanged, *events.TaskProgressUpdated,
+			*events.TaskCompleted, *events.TaskErrored, *events.TaskRemoved:
+		default:
+			t.Fatalf("unexpected event variant %T", ev)
 		}
 	}
 }

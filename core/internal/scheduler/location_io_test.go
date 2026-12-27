@@ -146,7 +146,7 @@ func TestLocationIO_SameVolumeAndParentCleanup(t *testing.T) {
 	ctx := context.Background()
 	flavor := pathalg.LocalPathFlavorPOSIX
 	baseFS, srcDir, dstDir := newLocationIOTestFS(t, flavor)
-	gid, _ := task.GIDFromTaskID(task.TaskID(10))
+	id := task.TaskID(10)
 
 	f1 := mustDest(t, "show/s1/ep1.mkv", flavor)
 	f2 := mustDest(t, "show/s1/ep2.mkv", flavor)
@@ -156,11 +156,11 @@ func TestLocationIO_SameVolumeAndParentCleanup(t *testing.T) {
 	writeDurableFile(t, baseFS, srcDir, keepSibling, []byte("sibling"))
 
 	plan := scheduler.FileMovePlan{
-		GID: gid, SrcDir: srcDir, DstDir: dstDir, PartSuffix: ".kakerapart",
+		TaskID: id, SrcDir: srcDir, DstDir: dstDir, PartSuffix: ".kakerapart",
 		PostFinalize: true, MoveFiles: true,
 		Files: []task.TaskFile{
-			{Index: 1, RelPath: f1, Selected: true},
-			{Index: 2, RelPath: f2, Selected: true},
+			{Index: 0, RelPath: f1, Selected: true},
+			{Index: 1, RelPath: f2, Selected: true},
 		},
 	}
 	res, err := scheduler.ExecuteFileMovePlan(ctx, baseFS, plan)
@@ -186,7 +186,7 @@ func TestLocationIO_CrossVolumeRollbackAndCleanup(t *testing.T) {
 	ctx := context.Background()
 	flavor := pathalg.LocalPathFlavorPOSIX
 	baseFS, srcDir, dstDir := newLocationIOTestFS(t, flavor)
-	gid, _ := task.GIDFromTaskID(task.TaskID(20))
+	id := task.TaskID(20)
 
 	f1 := mustDest(t, "album/track1.flac", flavor)
 	f2 := mustDest(t, "album/track2.flac", flavor)
@@ -200,11 +200,11 @@ func TestLocationIO_CrossVolumeRollbackAndCleanup(t *testing.T) {
 		},
 	}
 	plan := scheduler.FileMovePlan{
-		GID: gid, SrcDir: srcDir, DstDir: dstDir, PartSuffix: ".kakerapart",
+		TaskID: id, SrcDir: srcDir, DstDir: dstDir, PartSuffix: ".kakerapart",
 		PostFinalize: true, MoveFiles: true,
 		Files: []task.TaskFile{
-			{Index: 1, RelPath: f1, Selected: true},
-			{Index: 2, RelPath: f2, Selected: true},
+			{Index: 0, RelPath: f1, Selected: true},
+			{Index: 1, RelPath: f2, Selected: true},
 		},
 	}
 	res, err := scheduler.ExecuteFileMovePlan(ctx, xvolFS, plan)
@@ -247,7 +247,7 @@ func TestLocationIO_ConflictPartialFailureAndSyncDirRollback(t *testing.T) {
 	ctx := context.Background()
 	flavor := pathalg.LocalPathFlavorPOSIX
 	baseFS, srcDir, dstDir := newLocationIOTestFS(t, flavor)
-	gid, _ := task.GIDFromTaskID(task.TaskID(30))
+	id := task.TaskID(30)
 
 	f1 := mustDest(t, "pkg/a.bin", flavor)
 	f2 := mustDest(t, "pkg/b.bin", flavor)
@@ -259,11 +259,11 @@ func TestLocationIO_ConflictPartialFailureAndSyncDirRollback(t *testing.T) {
 	writeDurableFile(t, baseFS, dstDir, f2, []byte("existing"))
 
 	plan := scheduler.FileMovePlan{
-		GID: gid, SrcDir: srcDir, DstDir: dstDir, PartSuffix: ".kakerapart",
+		TaskID: id, SrcDir: srcDir, DstDir: dstDir, PartSuffix: ".kakerapart",
 		PostFinalize: true, MoveFiles: true,
 		Files: []task.TaskFile{
-			{Index: 1, RelPath: f1, Selected: true},
-			{Index: 2, RelPath: f2, Selected: true},
+			{Index: 0, RelPath: f1, Selected: true},
+			{Index: 1, RelPath: f2, Selected: true},
 		},
 	}
 	if _, err := scheduler.ExecuteFileMovePlan(ctx, baseFS, plan); !errors.Is(err, scheduler.ErrFileConflict) {
@@ -319,24 +319,24 @@ func TestLocationIO_PartialPartsMetadataOnlyAndFailClosed(t *testing.T) {
 	ctx := context.Background()
 	flavor := pathalg.LocalPathFlavorWindows
 	baseFS, srcDir, dstDir := newLocationIOTestFS(t, flavor)
-	gid, _ := task.GIDFromTaskID(task.TaskID(40))
+	id := task.TaskID(40)
 
 	f1 := mustDest(t, `dir\one.bin`, flavor)
 	f2 := mustDest(t, `dir\two.bin`, flavor)
 	f3 := mustDest(t, `dir\unselected.bin`, flavor)
 	part1 := mustDest(t, `dir\one.bin.kakerapart`, flavor)
-	step0Part2 := mustDest(t, `dir\.kakera-part-`+gid.String()+`-2.kakerapart`, flavor)
+	step0Part2 := mustDest(t, `dir\.kakera-part-`+id.String()+`-1.kakerapart`, flavor)
 	writeDurableFile(t, baseFS, srcDir, part1, []byte("part-1"))
 	writeDurableFile(t, baseFS, srcDir, step0Part2, []byte("step0-part-2"))
 
 	plan := scheduler.FileMovePlan{
-		GID: gid, SrcDir: srcDir, DstDir: dstDir, PartSuffix: ".kakerapart",
+		TaskID: id, SrcDir: srcDir, DstDir: dstDir, PartSuffix: ".kakerapart",
 		PostFinalize: false, MoveFiles: true,
 		Files: []task.TaskFile{
-			{Index: 1, RelPath: f1, Selected: true},
-			{Index: 2, RelPath: f2, Selected: true},
-			{Index: 3, RelPath: f3, Selected: false},
-			{Index: 4, RelPath: mustDest(t, `dir\missing.bin`, flavor), Selected: true},
+			{Index: 0, RelPath: f1, Selected: true},
+			{Index: 1, RelPath: f2, Selected: true},
+			{Index: 2, RelPath: f3, Selected: false},
+			{Index: 3, RelPath: mustDest(t, `dir\missing.bin`, flavor), Selected: true},
 		},
 	}
 	res, err := scheduler.ExecuteFileMovePlan(ctx, baseFS, plan)

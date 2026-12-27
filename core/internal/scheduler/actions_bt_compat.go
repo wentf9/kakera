@@ -21,7 +21,7 @@ type (
 	}
 	reqGetTrackers struct {
 		ctx   context.Context
-		gid   task.GID
+		id    task.TaskID
 		reply chan trackerLookupResult
 	}
 	reannounceSessionResult struct {
@@ -30,7 +30,7 @@ type (
 	}
 	ctrlReannounce struct {
 		ctx   context.Context
-		gid   task.GID
+		id    task.TaskID
 		reply chan reannounceSessionResult
 	}
 )
@@ -38,15 +38,15 @@ type (
 func (reqGetTrackers) isSchedReq()  {}
 func (ctrlReannounce) isSchedCtrl() {}
 
-func (s *Scheduler) GetTrackers(ctx context.Context, gid task.GID) ([]ports.TrackerInfo, error) {
+func (s *Scheduler) GetTrackers(ctx context.Context, id task.TaskID) ([]ports.TrackerInfo, error) {
 	if err := s.checkOpen(ctx); err != nil {
 		return nil, err
 	}
-	if !gid.IsValid() {
-		return nil, fmt.Errorf("%w: invalid gid", ErrNotFound)
+	if !id.IsValid() {
+		return nil, fmt.Errorf("%w: invalid task id", ErrNotFound)
 	}
 	res, err := sendReqVal(ctx, s, func(reply chan trackerLookupResult) schedReq {
-		return reqGetTrackers{ctx: ctx, gid: gid, reply: reply}
+		return reqGetTrackers{ctx: ctx, id: id, reply: reply}
 	})
 	if err := firstErr(err, res.err); err != nil {
 		return nil, err
@@ -60,15 +60,15 @@ func (s *Scheduler) GetTrackers(ctx context.Context, gid task.GID) ([]ports.Trac
 	return extractStaticTrackers(res.state, res.metaBlob, res.uris), nil
 }
 
-func (s *Scheduler) Reannounce(ctx context.Context, gid task.GID) error {
+func (s *Scheduler) Reannounce(ctx context.Context, id task.TaskID) error {
 	if err := s.checkOpen(ctx); err != nil {
 		return err
 	}
-	if !gid.IsValid() {
-		return fmt.Errorf("%w: invalid gid", ErrNotFound)
+	if !id.IsValid() {
+		return fmt.Errorf("%w: invalid task id", ErrNotFound)
 	}
 	res, err := sendCtrlVal(ctx, s, func(reply chan reannounceSessionResult) schedCtrl {
-		return ctrlReannounce{ctx: ctx, gid: gid, reply: reply}
+		return ctrlReannounce{ctx: ctx, id: id, reply: reply}
 	})
 	if err := firstErr(err, res.err); err != nil {
 		return err
@@ -103,25 +103,23 @@ func (s *Scheduler) invokeSessionReannounce(ctx context.Context, sess ports.Rean
 	return nil
 }
 
-func (s *Scheduler) handleGetTrackers(ctx context.Context, gid task.GID) trackerLookupResult {
-	if id, ok := s.byGID[gid]; ok {
-		if entry, exists := s.tasks[id]; exists {
-			if entry.task.Protocol != task.ProtocolBitTorrent {
-				return trackerLookupResult{}
-			}
-			if entry.session != nil {
-				if tp, ok := entry.session.(ports.TrackerStatsProvider); ok {
-					return trackerLookupResult{provider: tp}
-				}
-			}
-			return trackerLookupResult{
-				state:    entry.task.State,
-				metaBlob: slices.Clone(entry.task.MetaBlob),
-				uris:     slices.Clone(entry.task.URIs),
+func (s *Scheduler) handleGetTrackers(ctx context.Context, id task.TaskID) trackerLookupResult {
+	if entry, exists := s.tasks[id]; exists {
+		if entry.task.Protocol != task.ProtocolBitTorrent {
+			return trackerLookupResult{}
+		}
+		if entry.session != nil {
+			if tp, ok := entry.session.(ports.TrackerStatsProvider); ok {
+				return trackerLookupResult{provider: tp}
 			}
 		}
+		return trackerLookupResult{
+			state:    entry.task.State,
+			metaBlob: slices.Clone(entry.task.MetaBlob),
+			uris:     slices.Clone(entry.task.URIs),
+		}
 	}
-	loaded, err := s.cfg.repo.GetTaskByGID(ctx, gid)
+	loaded, err := s.cfg.repo.GetTask(ctx, id)
 	if err != nil {
 		return trackerLookupResult{err: mapRepoErr(err)}
 	}
@@ -135,7 +133,7 @@ func (s *Scheduler) handleGetTrackers(ctx context.Context, gid task.GID) tracker
 	}
 }
 
-func (s *Scheduler) handleResolveReannounce(ctx context.Context, gid task.GID) reannounceSessionResult {
+func (s *Scheduler) handleResolveReannounce(ctx context.Context, id task.TaskID) reannounceSessionResult {
 	if s.shuttingDown {
 		return reannounceSessionResult{err: ErrSchedulerClosed}
 	}
@@ -143,14 +141,12 @@ func (s *Scheduler) handleResolveReannounce(ctx context.Context, gid task.GID) r
 		t     *task.Task
 		entry *taskEntry
 	)
-	if id, ok := s.byGID[gid]; ok {
-		if e, exists := s.tasks[id]; exists {
-			entry = e
-			t = &e.task
-		}
+	if e, exists := s.tasks[id]; exists {
+		entry = e
+		t = &e.task
 	}
 	if t == nil {
-		loaded, err := s.cfg.repo.GetTaskByGID(ctx, gid)
+		loaded, err := s.cfg.repo.GetTask(ctx, id)
 		if err != nil {
 			return reannounceSessionResult{err: mapRepoErr(err)}
 		}
@@ -163,24 +159,24 @@ func (s *Scheduler) handleResolveReannounce(ctx context.Context, gid task.GID) r
 	}
 	if entry == nil || entry.session == nil {
 		return reannounceSessionResult{
-			err: fmt.Errorf("%w: task %s has no active BitTorrent session", ErrIllegalState, gid),
+			err: fmt.Errorf("%w: task %s has no active BitTorrent session", ErrIllegalState, id),
 		}
 	}
 	switch entry.task.State {
 	case task.StateResolving, task.StateActive, task.StateSeeding:
 	case task.StatePending, task.StateVerifying, task.StateFinalizing, task.StatePaused, task.StateCompleted, task.StateError, task.StateRemoved:
 		return reannounceSessionResult{
-			err: fmt.Errorf("%w: cannot reannounce task %s in state %s", ErrIllegalState, gid, entry.task.State),
+			err: fmt.Errorf("%w: cannot reannounce task %s in state %s", ErrIllegalState, id, entry.task.State),
 		}
 	default:
 		return reannounceSessionResult{
-			err: fmt.Errorf("%w: cannot reannounce task %s in state %s", ErrIllegalState, gid, entry.task.State),
+			err: fmt.Errorf("%w: cannot reannounce task %s in state %s", ErrIllegalState, id, entry.task.State),
 		}
 	}
 	reann, ok := entry.session.(ports.ReannounceableSession)
 	if !ok {
 		return reannounceSessionResult{
-			err: fmt.Errorf("%w: task %s session does not support reannounce", ErrIllegalState, gid),
+			err: fmt.Errorf("%w: task %s session does not support reannounce", ErrIllegalState, id),
 		}
 	}
 	return reannounceSessionResult{sess: reann}

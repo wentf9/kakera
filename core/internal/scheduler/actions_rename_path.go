@@ -22,7 +22,7 @@ type RenamePathRequest struct {
 type (
 	ctrlRenamePath struct {
 		ctx   context.Context
-		gid   task.GID
+		id    task.TaskID
 		req   RenamePathRequest
 		reply chan taskResult
 	}
@@ -30,7 +30,7 @@ type (
 		from, to pathalg.LocalRootedDest
 	}
 	fileRenamePlan struct {
-		gid                      task.GID
+		id                       task.TaskID
 		rootDir                  pathalg.LocalDir
 		partSuffix               string
 		postFinalize, renameDisk bool
@@ -42,15 +42,15 @@ type (
 
 func (ctrlRenamePath) isSchedCtrl() {}
 
-func (s *Scheduler) RenamePath(ctx context.Context, gid task.GID, req RenamePathRequest) (*task.Task, error) {
+func (s *Scheduler) RenamePath(ctx context.Context, id task.TaskID, req RenamePathRequest) (*task.Task, error) {
 	if err := s.checkOpen(ctx); err != nil {
 		return nil, err
 	}
-	if !gid.IsValid() {
-		return nil, fmt.Errorf("%w: invalid gid", ErrNotFound)
+	if !id.IsValid() {
+		return nil, fmt.Errorf("%w: invalid task id", ErrNotFound)
 	}
 	res, err := sendCtrlVal(ctx, s, func(reply chan taskResult) schedCtrl {
-		return ctrlRenamePath{ctx: ctx, gid: gid, req: req, reply: reply}
+		return ctrlRenamePath{ctx: ctx, id: id, req: req, reply: reply}
 	})
 	return res.task, firstErr(err, res.err)
 }
@@ -76,7 +76,7 @@ func (s *Scheduler) handleRenamePath(c ctrlRenamePath) {
 		sendTaskResult(c.reply, taskResult{err: mapPathErr(err)})
 	} else if newDest, err := pathalg.ParseLocalRootedDestFor(c.req.NewPath, s.cfg.flavor); err != nil {
 		sendTaskResult(c.reply, taskResult{err: mapPathErr(err)})
-	} else if entry, err := s.lookupOrLoadEntry(c.ctx, c.gid); err != nil {
+	} else if entry, err := s.lookupOrLoadEntry(c.ctx, c.id); err != nil {
 		sendTaskResult(c.reply, taskResult{err: err})
 	} else if updates, resumeAfter, samePath, err := s.admitRenamePath(entry, oldDest, newDest, c.req.AutoResume); err != nil {
 		sendTaskResult(c.reply, taskResult{err: err})
@@ -101,13 +101,13 @@ func (s *Scheduler) admitRenamePath(
 	entry *taskEntry, oldDest, newDest pathalg.LocalRootedDest, autoResume bool,
 ) (map[int]pathalg.LocalRootedDest, bool, bool, error) {
 	if _, deleting := s.pendingFileDeletes[entry.task.ID]; deleting {
-		return nil, false, false, fmt.Errorf("%w: task %s is pending file deletion", ErrIllegalState, entry.task.GID)
+		return nil, false, false, fmt.Errorf("%w: task %s is pending file deletion", ErrIllegalState, entry.task.ID)
 	}
-	if err := s.rejectIfPendingFileMove(entry.task.ID, entry.task.GID); err != nil {
+	if err := s.rejectIfPendingFileMove(entry.task.ID); err != nil {
 		return nil, false, false, err
 	}
 	if entry.persistRetry != nil {
-		return nil, false, false, fmt.Errorf("%w: task %s has pending persistence retry", ErrIllegalState, entry.task.GID)
+		return nil, false, false, fmt.Errorf("%w: task %s has pending persistence retry", ErrIllegalState, entry.task.ID)
 	}
 	isRunning := false
 	switch entry.task.State {
@@ -119,7 +119,7 @@ func (s *Scheduler) admitRenamePath(
 		isRunning = true
 	case task.StatePending, task.StatePaused, task.StateCompleted, task.StateError:
 		if entry.hasLiveWorker() {
-			return nil, false, false, fmt.Errorf("%w: task %s has an active worker", ErrIllegalState, entry.task.GID)
+			return nil, false, false, fmt.Errorf("%w: task %s has an active worker", ErrIllegalState, entry.task.ID)
 		}
 	default:
 		return nil, false, false, fmt.Errorf("%w: cannot rename path in state %s", ErrIllegalState, entry.task.State)
@@ -129,7 +129,7 @@ func (s *Scheduler) admitRenamePath(
 		return updates, false, samePath, err
 	}
 	if !autoResume {
-		return nil, false, false, fmt.Errorf("%w: cannot rename path of active task %s without auto-resume", ErrIllegalState, entry.task.GID)
+		return nil, false, false, fmt.Errorf("%w: cannot rename path of active task %s without auto-resume", ErrIllegalState, entry.task.ID)
 	}
 	return updates, true, false, s.applyTransition(entry, &fsm.InputPause{Force: false})
 }
@@ -266,7 +266,7 @@ func (s *Scheduler) buildFileRenamePlan(p *pendingFileMove) (fileRenamePlan, err
 	}
 	needsDisk := rootDir.IsValid() && (postFin || hasAnyTaskProgress(t) || t.CompletedAt.IsSome())
 	plan := fileRenamePlan{
-		gid: t.GID, rootDir: rootDir, partSuffix: s.cfg.partSuffix,
+		id: t.ID, rootDir: rootDir, partSuffix: s.cfg.partSuffix,
 		postFinalize: postFin, renameDisk: needsDisk, segLenDelta: p.segLenDelta,
 		files: slices.Clone(t.Files), updates: p.fileUpdates,
 	}
@@ -352,7 +352,7 @@ func collectFileRenamePairs(fs ports.ScopedRootFS, plan fileRenamePlan) ([]fileR
 		oldTF := plan.files[idx]
 		fromDest, toDest := oldTF.RelPath, newRel
 		if !plan.postFinalize {
-			partDest, exists, err := resolveTaskPartDest(fs, plan.rootDir, plan.gid, oldTF, plan.partSuffix)
+			partDest, exists, err := resolveTaskPartDest(fs, plan.rootDir, plan.id, oldTF, plan.partSuffix)
 			if err != nil {
 				return nil, err
 			}
@@ -361,8 +361,8 @@ func collectFileRenamePairs(fs ports.ScopedRootFS, plan fileRenamePlan) ([]fileR
 			}
 			fromDest = partDest
 			var toErr error
-			if oldStep0, sErr := step0PartDestFor(plan.gid, oldTF.Index, oldTF.RelPath, plan.partSuffix); sErr == nil && partDest.Equal(oldStep0) {
-				toDest, toErr = step0PartDestFor(plan.gid, oldTF.Index, newRel, plan.partSuffix)
+			if oldStep0, sErr := step0PartDestFor(plan.id, oldTF.Index, oldTF.RelPath, plan.partSuffix); sErr == nil && partDest.Equal(oldStep0) {
+				toDest, toErr = step0PartDestFor(plan.id, oldTF.Index, newRel, plan.partSuffix)
 			} else {
 				toDest, toErr = newRel.WithSuffix(plan.partSuffix)
 			}

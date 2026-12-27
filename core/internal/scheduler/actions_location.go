@@ -26,7 +26,7 @@ const (
 type (
 	ctrlMoveLocation struct {
 		ctx   context.Context
-		gid   task.GID
+		id    task.TaskID
 		req   MoveLocationRequest
 		reply chan taskResult
 	}
@@ -55,22 +55,22 @@ type (
 func (ctrlMoveLocation) isSchedCtrl() {}
 func (ctrlFileMoveDone) isSchedCtrl() {}
 
-func (s *Scheduler) MoveLocation(ctx context.Context, gid task.GID, req MoveLocationRequest) (*task.Task, error) {
+func (s *Scheduler) MoveLocation(ctx context.Context, id task.TaskID, req MoveLocationRequest) (*task.Task, error) {
 	if err := s.checkOpen(ctx); err != nil {
 		return nil, err
 	}
-	if !gid.IsValid() {
-		return nil, fmt.Errorf("%w: invalid gid", ErrNotFound)
+	if !id.IsValid() {
+		return nil, fmt.Errorf("%w: invalid task id", ErrNotFound)
 	}
 	res, err := sendCtrlVal(ctx, s, func(reply chan taskResult) schedCtrl {
-		return ctrlMoveLocation{ctx: ctx, gid: gid, req: req, reply: reply}
+		return ctrlMoveLocation{ctx: ctx, id: id, req: req, reply: reply}
 	})
 	return res.task, firstErr(err, res.err)
 }
 
-func (s *Scheduler) rejectIfPendingFileMove(id task.TaskID, gid task.GID) error {
+func (s *Scheduler) rejectIfPendingFileMove(id task.TaskID) error {
 	if _, moving := s.pendingFileMoves[id]; moving {
-		return fmt.Errorf("%w: task %s is pending file move", ErrIllegalState, gid)
+		return fmt.Errorf("%w: task %s is pending file move", ErrIllegalState, id)
 	}
 	return nil
 }
@@ -144,8 +144,8 @@ func (s *Scheduler) addPendingMoveProtection(
 			if p, err := tf.RelPath.WithSuffix(s.cfg.partSuffix); err == nil {
 				protParts[makePartPathKey(mv.dstDir, p, flavor)] = struct{}{}
 			}
-			if mv.task.GID.IsValid() {
-				if sp, err := step0PartDestFor(mv.task.GID, tf.Index, tf.RelPath, s.cfg.partSuffix); err == nil {
+			if mv.task.ID.IsValid() {
+				if sp, err := step0PartDestFor(mv.task.ID, tf.Index, tf.RelPath, s.cfg.partSuffix); err == nil {
 					protParts[makePartPathKey(mv.dstDir, sp, flavor)] = struct{}{}
 				}
 			}
@@ -158,7 +158,7 @@ func (s *Scheduler) handleMoveLocation(c ctrlMoveLocation) {
 		sendTaskResult(c.reply, taskResult{err: ErrSchedulerClosed})
 	} else if dstDir, err := pathalg.ParseLocalDirFor(c.req.Dir, s.cfg.flavor); err != nil {
 		sendTaskResult(c.reply, taskResult{err: mapPathErr(err)})
-	} else if entry, err := s.lookupOrLoadEntry(c.ctx, c.gid); err != nil {
+	} else if entry, err := s.lookupOrLoadEntry(c.ctx, c.id); err != nil {
 		sendTaskResult(c.reply, taskResult{err: err})
 	} else if resumeAfter, sameDir, err := s.admitMoveLocation(entry, dstDir, c.req.AutoResume); err != nil {
 		sendTaskResult(c.reply, taskResult{err: err})
@@ -198,13 +198,13 @@ func (s *Scheduler) pinSameDirOption(ctx context.Context, entry *taskEntry, dstD
 
 func (s *Scheduler) admitMoveLocation(entry *taskEntry, dstDir pathalg.LocalDir, autoResume bool) (resumeAfter, sameDir bool, err error) {
 	if _, deleting := s.pendingFileDeletes[entry.task.ID]; deleting {
-		return false, false, fmt.Errorf("%w: task %s is pending file deletion", ErrIllegalState, entry.task.GID)
+		return false, false, fmt.Errorf("%w: task %s is pending file deletion", ErrIllegalState, entry.task.ID)
 	}
-	if err := s.rejectIfPendingFileMove(entry.task.ID, entry.task.GID); err != nil {
+	if err := s.rejectIfPendingFileMove(entry.task.ID); err != nil {
 		return false, false, err
 	}
 	if entry.persistRetry != nil {
-		return false, false, fmt.Errorf("%w: task %s has pending persistence retry", ErrIllegalState, entry.task.GID)
+		return false, false, fmt.Errorf("%w: task %s has pending persistence retry", ErrIllegalState, entry.task.ID)
 	}
 	sameDir = entry.task.TargetDir.IsValid() && normalizeDirKey(entry.task.TargetDir, s.cfg.flavor) == normalizeDirKey(dstDir, s.cfg.flavor)
 	switch entry.task.State {
@@ -217,12 +217,12 @@ func (s *Scheduler) admitMoveLocation(entry *taskEntry, dstDir pathalg.LocalDir,
 			return false, true, nil
 		}
 		if !autoResume {
-			return false, false, fmt.Errorf("%w: cannot move active task %s without auto-resume", ErrIllegalState, entry.task.GID)
+			return false, false, fmt.Errorf("%w: cannot move active task %s without auto-resume", ErrIllegalState, entry.task.ID)
 		}
 		return true, false, s.applyTransition(entry, &fsm.InputPause{Force: false})
 	case task.StatePending, task.StatePaused, task.StateCompleted, task.StateError:
 		if entry.hasLiveWorker() {
-			return false, false, fmt.Errorf("%w: task %s has an active worker", ErrIllegalState, entry.task.GID)
+			return false, false, fmt.Errorf("%w: task %s has an active worker", ErrIllegalState, entry.task.ID)
 		}
 		return false, sameDir, nil
 	default:
@@ -278,7 +278,7 @@ func (s *Scheduler) buildFileMovePlan(t *task.Task, dstDir pathalg.LocalDir, mov
 	needsDiskMove := moveFiles && t.TargetDir.IsValid() &&
 		(postFin || (t.TempDir.IsNone() && (hasAnyTaskProgress(t) || t.CompletedAt.IsSome())))
 	plan := FileMovePlan{
-		GID: t.GID, SrcDir: t.TargetDir, DstDir: dstDir,
+		TaskID: t.ID, SrcDir: t.TargetDir, DstDir: dstDir,
 		PartSuffix: s.cfg.partSuffix, PostFinalize: postFin, MoveFiles: needsDiskMove, Files: slices.Clone(t.Files),
 	}
 	if !needsDiskMove {

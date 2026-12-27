@@ -77,10 +77,10 @@ func TestRenamePath_ValidationSingleFileAndFolderPrefix(t *testing.T) {
 		}
 		writeDurableFile(t, env.fs, env.target, mustDest(t, "old/file.mkv", flavor), []byte("movie"))
 
-		assertRenamePathGuards(t, ctx, env, single.GID)
+		assertRenamePathGuards(t, ctx, env, single.ID)
 
 		// Single-file rename updates disk, Files[0].RelPath, Options.Out, and prunes empty old parent dir.
-		got, err := env.sched.RenamePath(ctx, single.GID, scheduler.RenamePathRequest{
+		got, err := env.sched.RenamePath(ctx, single.ID, scheduler.RenamePathRequest{
 			OldPath: "old/file.mkv", NewPath: "renamed/movie.mkv",
 		})
 		if err != nil {
@@ -97,7 +97,7 @@ func TestRenamePath_ValidationSingleFileAndFolderPrefix(t *testing.T) {
 		assertFileExists(t, env.fs, env.target, mustDest(t, "old", flavor), false)
 
 		// Same path is idempotent.
-		same, err := env.sched.RenamePath(ctx, single.GID, scheduler.RenamePathRequest{
+		same, err := env.sched.RenamePath(ctx, single.ID, scheduler.RenamePathRequest{
 			OldPath: "renamed/movie.mkv", NewPath: "renamed/movie.mkv",
 		})
 		if err != nil || same.Files[0].RelPath.SlashPath() != "renamed/movie.mkv" {
@@ -108,30 +108,30 @@ func TestRenamePath_ValidationSingleFileAndFolderPrefix(t *testing.T) {
 	})
 }
 
-func assertRenamePathGuards(t *testing.T, ctx context.Context, env *deleteTestEnv, validGID task.GID) {
+func assertRenamePathGuards(t *testing.T, ctx context.Context, env *deleteTestEnv, validID task.TaskID) {
 	t.Helper()
-	var zeroGID task.GID
-	if _, err := env.sched.RenamePath(ctx, zeroGID, scheduler.RenamePathRequest{OldPath: "a", NewPath: "b"}); !errors.Is(err, scheduler.ErrNotFound) {
-		t.Fatalf("zero gid err = %v, want ErrNotFound", err)
+	var zeroID task.TaskID
+	if _, err := env.sched.RenamePath(ctx, zeroID, scheduler.RenamePathRequest{OldPath: "a", NewPath: "b"}); !errors.Is(err, scheduler.ErrNotFound) {
+		t.Fatalf("zero id err = %v, want ErrNotFound", err)
 	}
 	for _, bad := range []string{"", "../escape.mkv", "/abs/path.mkv", "a/./b", strings.Repeat("x", 252) + ".mkv"} {
-		if _, err := env.sched.RenamePath(ctx, validGID, scheduler.RenamePathRequest{OldPath: "old/file.mkv", NewPath: bad}); !errors.Is(err, scheduler.ErrInvalidPath) {
+		if _, err := env.sched.RenamePath(ctx, validID, scheduler.RenamePathRequest{OldPath: "old/file.mkv", NewPath: bad}); !errors.Is(err, scheduler.ErrInvalidPath) {
 			t.Fatalf("bad NewPath(%q) err = %v, want ErrInvalidPath", bad, err)
 		}
 	}
-	if _, err := env.sched.RenamePath(ctx, validGID, scheduler.RenamePathRequest{OldPath: "missing.mkv", NewPath: "new.mkv"}); !errors.Is(err, scheduler.ErrNotFound) {
+	if _, err := env.sched.RenamePath(ctx, validID, scheduler.RenamePathRequest{OldPath: "missing.mkv", NewPath: "new.mkv"}); !errors.Is(err, scheduler.ErrNotFound) {
 		t.Fatalf("missing old path err = %v, want ErrNotFound", err)
 	}
 	fin := env.seedPersistedTask(t, 101, task.StateFinalizing, false, []string{"f.bin"}, nil)
-	if _, err := env.sched.RenamePath(ctx, fin.GID, scheduler.RenamePathRequest{OldPath: "f.bin", NewPath: "g.bin"}); !errors.Is(err, scheduler.ErrNotInterruptible) {
+	if _, err := env.sched.RenamePath(ctx, fin.ID, scheduler.RenamePathRequest{OldPath: "f.bin", NewPath: "g.bin"}); !errors.Is(err, scheduler.ErrNotInterruptible) {
 		t.Fatalf("finalizing err = %v, want ErrNotInterruptible", err)
 	}
 	rem := env.seedPersistedTask(t, 102, task.StateRemoved, false, []string{"r.bin"}, nil)
-	if _, err := env.sched.RenamePath(ctx, rem.GID, scheduler.RenamePathRequest{OldPath: "r.bin", NewPath: "g.bin"}); !errors.Is(err, scheduler.ErrIllegalState) {
+	if _, err := env.sched.RenamePath(ctx, rem.ID, scheduler.RenamePathRequest{OldPath: "r.bin", NewPath: "g.bin"}); !errors.Is(err, scheduler.ErrIllegalState) {
 		t.Fatalf("removed err = %v, want ErrIllegalState", err)
 	}
 	ver := env.seedPersistedTask(t, 103, task.StateVerifying, false, []string{"v.bin"}, nil)
-	if _, err := env.sched.RenamePath(ctx, ver.GID, scheduler.RenamePathRequest{OldPath: "v.bin", NewPath: "g.bin"}); !errors.Is(err, scheduler.ErrIllegalState) {
+	if _, err := env.sched.RenamePath(ctx, ver.ID, scheduler.RenamePathRequest{OldPath: "v.bin", NewPath: "g.bin"}); !errors.Is(err, scheduler.ErrIllegalState) {
 		t.Fatalf("verifying err = %v, want ErrIllegalState", err)
 	}
 }
@@ -148,7 +148,7 @@ func assertFolderPrefixAndChainRenames(t *testing.T, ctx context.Context, env *d
 	writeDurableFile(t, env.fs, env.target, mustDest(t, "show/s1/ep2.mkv", flavor), []byte("2"))
 	writeDurableFile(t, env.fs, env.target, mustDest(t, "show/s10/ep1.mkv", flavor), []byte("10"))
 
-	got, err := env.sched.RenamePath(ctx, multi.GID, scheduler.RenamePathRequest{
+	got, err := env.sched.RenamePath(ctx, multi.ID, scheduler.RenamePathRequest{
 		OldPath: "show/s1", NewPath: "series/season1",
 	})
 	if err != nil {
@@ -169,7 +169,7 @@ func assertFolderPrefixAndChainRenames(t *testing.T, ctx context.Context, env *d
 	chain := env.seedPersistedTask(t, 105, task.StateCompleted, true, []string{"a/b/x.bin", "a/b/b/x.bin"}, nil)
 	writeDurableFile(t, env.fs, env.target, mustDest(t, "a/b/x.bin", flavor), []byte("shallow"))
 	writeDurableFile(t, env.fs, env.target, mustDest(t, "a/b/b/x.bin", flavor), []byte("deep"))
-	if _, err := env.sched.RenamePath(ctx, chain.GID, scheduler.RenamePathRequest{OldPath: "a/b", NewPath: "a"}); err != nil {
+	if _, err := env.sched.RenamePath(ctx, chain.ID, scheduler.RenamePathRequest{OldPath: "a/b", NewPath: "a"}); err != nil {
 		t.Fatalf("chain shorten RenamePath: %v", err)
 	}
 	if got := readLocationFileMust(t, env.fs, env.target, mustDest(t, "a/x.bin", flavor)); got != "shallow" {
@@ -178,7 +178,7 @@ func assertFolderPrefixAndChainRenames(t *testing.T, ctx context.Context, env *d
 	if got := readLocationFileMust(t, env.fs, env.target, mustDest(t, "a/b/x.bin", flavor)); got != "deep" {
 		t.Fatalf("a/b/x.bin = %q", got)
 	}
-	if _, err := env.sched.RenamePath(ctx, chain.GID, scheduler.RenamePathRequest{OldPath: "a", NewPath: "a/b"}); err != nil {
+	if _, err := env.sched.RenamePath(ctx, chain.ID, scheduler.RenamePathRequest{OldPath: "a", NewPath: "a/b"}); err != nil {
 		t.Fatalf("chain lengthen RenamePath: %v", err)
 	}
 	if got := readLocationFileMust(t, env.fs, env.target, mustDest(t, "a/b/x.bin", flavor)); got != "shallow" {
@@ -205,11 +205,11 @@ func TestRenamePath_PartialPartsAndNoDiskData(t *testing.T) {
 			t.Fatal(err)
 		}
 		part1 := mustDest(t, "pkg/one.bin.part", flavor)
-		step0Part2 := mustDest(t, "pkg/.kakera-part-"+partial.GID.String()+"-2.part", flavor)
+		step0Part2 := mustDest(t, "pkg/.kakera-part-"+partial.ID.String()+"-1.part", flavor)
 		writeDurableFile(t, env.fs, env.work, part1, []byte("p1"))
 		writeDurableFile(t, env.fs, env.work, step0Part2, []byte("p2"))
 
-		got, err := env.sched.RenamePath(ctx, partial.GID, scheduler.RenamePathRequest{
+		got, err := env.sched.RenamePath(ctx, partial.ID, scheduler.RenamePathRequest{
 			OldPath: "pkg", NewPath: "renamed_pkg",
 		})
 		if err != nil {
@@ -219,7 +219,7 @@ func TestRenamePath_PartialPartsAndNoDiskData(t *testing.T) {
 			t.Fatalf("partial files = %+v", got.Files)
 		}
 		assertFileExists(t, env.fs, env.work, mustDest(t, "renamed_pkg/one.bin.part", flavor), true)
-		assertFileExists(t, env.fs, env.work, mustDest(t, "renamed_pkg/.kakera-part-"+partial.GID.String()+"-2.part", flavor), true)
+		assertFileExists(t, env.fs, env.work, mustDest(t, "renamed_pkg/.kakera-part-"+partial.ID.String()+"-1.part", flavor), true)
 		assertFileExists(t, env.fs, env.work, part1, false)
 		assertFileExists(t, env.fs, env.work, mustDest(t, "pkg", flavor), false)
 
@@ -230,7 +230,7 @@ func TestRenamePath_PartialPartsAndNoDiskData(t *testing.T) {
 		if err := env.repo.UpdateTask(ctx, noData); err != nil {
 			t.Fatal(err)
 		}
-		gotNoData, err := env.sched.RenamePath(ctx, noData.GID, scheduler.RenamePathRequest{
+		gotNoData, err := env.sched.RenamePath(ctx, noData.ID, scheduler.RenamePathRequest{
 			OldPath: "fresh.bin", NewPath: "planned/fresh2.bin",
 		})
 		if err != nil || gotNoData.Files[0].RelPath.SlashPath() != "planned/fresh2.bin" {
@@ -272,16 +272,16 @@ func TestRenamePath_ConflictsRollbackAndTerminalReload(t *testing.T) {
 		writeDurableFile(t, env.fs, env.target, b, []byte("B"))
 
 		// Intra-task file duplicate & file-vs-dir collisions -> ErrFileConflict.
-		if _, err := env.sched.RenamePath(ctx, tk.GID, scheduler.RenamePathRequest{OldPath: "dir/a.bin", NewPath: "dir/b.bin"}); !errors.Is(err, scheduler.ErrFileConflict) {
+		if _, err := env.sched.RenamePath(ctx, tk.ID, scheduler.RenamePathRequest{OldPath: "dir/a.bin", NewPath: "dir/b.bin"}); !errors.Is(err, scheduler.ErrFileConflict) {
 			t.Fatalf("intra-task dup err = %v, want ErrFileConflict", err)
 		}
-		if _, err := env.sched.RenamePath(ctx, tk.GID, scheduler.RenamePathRequest{OldPath: "c.bin", NewPath: "dir"}); !errors.Is(err, scheduler.ErrFileConflict) {
+		if _, err := env.sched.RenamePath(ctx, tk.ID, scheduler.RenamePathRequest{OldPath: "c.bin", NewPath: "dir"}); !errors.Is(err, scheduler.ErrFileConflict) {
 			t.Fatalf("file-vs-dir err = %v, want ErrFileConflict", err)
 		}
 
 		// On-disk conflict rejects before moving earlier files.
 		writeDurableFile(t, env.fs, env.target, mustDest(t, "newdir/b.bin", flavor), []byte("occupant"))
-		if _, err := env.sched.RenamePath(ctx, tk.GID, scheduler.RenamePathRequest{OldPath: "dir", NewPath: "newdir"}); !errors.Is(err, scheduler.ErrFileConflict) {
+		if _, err := env.sched.RenamePath(ctx, tk.ID, scheduler.RenamePathRequest{OldPath: "dir", NewPath: "newdir"}); !errors.Is(err, scheduler.ErrFileConflict) {
 			t.Fatalf("on-disk conflict err = %v, want ErrFileConflict", err)
 		}
 		assertFileExists(t, env.fs, env.target, a, true)
@@ -296,7 +296,7 @@ func TestRenamePath_ConflictsRollbackAndTerminalReload(t *testing.T) {
 			return nil
 		}
 		hookFS.mu.Unlock()
-		if _, err := env.sched.RenamePath(ctx, tk.GID, scheduler.RenamePathRequest{OldPath: "dir", NewPath: "rolled"}); !errors.Is(err, ioFault) {
+		if _, err := env.sched.RenamePath(ctx, tk.ID, scheduler.RenamePathRequest{OldPath: "dir", NewPath: "rolled"}); !errors.Is(err, ioFault) {
 			t.Fatalf("mid-batch io fault err = %v, want ioFault", err)
 		}
 		assertFileExists(t, env.fs, env.target, a, true)
@@ -308,7 +308,7 @@ func TestRenamePath_ConflictsRollbackAndTerminalReload(t *testing.T) {
 		hookFS.renameErr = nil
 		hookFS.mu.Unlock()
 		repoWrap.failUpdate.Store(true)
-		if _, err := env.sched.RenamePath(ctx, tk.GID, scheduler.RenamePathRequest{OldPath: "dir", NewPath: "dbrolled"}); !errors.Is(err, dbFault) {
+		if _, err := env.sched.RenamePath(ctx, tk.ID, scheduler.RenamePathRequest{OldPath: "dir", NewPath: "dbrolled"}); !errors.Is(err, dbFault) {
 			t.Fatalf("DB fault err = %v, want dbFault", err)
 		}
 		assertFileExists(t, env.fs, env.target, a, true)
@@ -326,7 +326,7 @@ func assertRenamePathTerminalDeleteCategory(
 ) {
 	t.Helper()
 	cat, _ := task.ParseCategoryName("anime")
-	if _, err := env.sched.CreateCategory(ctx, cat, option.CategoryOptionLayer{}); err != nil {
+	if _, err := env.sched.CreateCategory(ctx, cat, option.CategoryOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	done := env.seedPersistedTask(t, 121, task.StateCompleted, true, []string{"orig.mkv"}, nil)
@@ -347,7 +347,7 @@ func assertRenamePathTerminalDeleteCategory(
 	}
 	ch := make(chan resT, 1)
 	n := spawnTest(t, func(c context.Context) error {
-		tk, err := env.sched.RenamePath(c, done.GID, scheduler.RenamePathRequest{OldPath: "orig.mkv", NewPath: "fresh.mkv"})
+		tk, err := env.sched.RenamePath(c, done.ID, scheduler.RenamePathRequest{OldPath: "orig.mkv", NewPath: "fresh.mkv"})
 		ch <- resT{tk: tk, err: err}
 		return nil
 	})
@@ -382,11 +382,11 @@ func TestRenamePath_SeedingAutoResumeFinalizerSlotAndShutdown(t *testing.T) {
 		if err := env.sched.Bootstrap(ctx); err != nil {
 			t.Fatal(err)
 		}
-		waitTaskState(t, env.sched, env.clk, seeding.GID, task.StateSeeding)
+		waitTaskState(t, env.sched, env.clk, seeding.ID, task.StateSeeding)
 		synctest.Wait()
 
 		// AutoResume=false rejected on active/seeding task.
-		if _, err := env.sched.RenamePath(ctx, seeding.GID, scheduler.RenamePathRequest{
+		if _, err := env.sched.RenamePath(ctx, seeding.ID, scheduler.RenamePathRequest{
 			OldPath: "seed_old.mkv", NewPath: "seed_new.mkv", AutoResume: false,
 		}); !errors.Is(err, scheduler.ErrIllegalState) {
 			t.Fatalf("AutoResume=false err = %v, want ErrIllegalState", err)
@@ -395,7 +395,7 @@ func TestRenamePath_SeedingAutoResumeFinalizerSlotAndShutdown(t *testing.T) {
 		// AutoResume=true pauses, drains, renames, and resumes seeding.
 		errCh := make(chan error, 1)
 		n := spawnTest(t, func(c context.Context) error {
-			_, err := env.sched.RenamePath(c, seeding.GID, scheduler.RenamePathRequest{
+			_, err := env.sched.RenamePath(c, seeding.ID, scheduler.RenamePathRequest{
 				OldPath: "seed_old.mkv", NewPath: "seed_new.mkv", AutoResume: true,
 			})
 			errCh <- err
@@ -415,14 +415,14 @@ func TestRenamePath_SeedingAutoResumeFinalizerSlotAndShutdown(t *testing.T) {
 			t.Fatalf("seeding AutoResume RenamePath: %v", err)
 		}
 		assertFileExists(t, env.fs, env.target, mustDest(t, "seed_new.mkv", flavor), true)
-		waitTaskState(t, env.sched, env.clk, seeding.GID, task.StateSeeding)
+		waitTaskState(t, env.sched, env.clk, seeding.ID, task.StateSeeding)
 		synctest.Wait()
 
 		// Shutdown while queued waiting for session drain rejects with ErrSchedulerClosed.
 		stopEntered.Store(false)
 		qErr := make(chan error, 1)
 		nQ := spawnTest(t, func(c context.Context) error {
-			_, err := env.sched.RenamePath(c, seeding.GID, scheduler.RenamePathRequest{
+			_, err := env.sched.RenamePath(c, seeding.ID, scheduler.RenamePathRequest{
 				OldPath: "seed_new.mkv", NewPath: "seed_shut.mkv", AutoResume: true,
 			})
 			qErr <- err
@@ -472,7 +472,7 @@ func TestRenamePath_ReservesFinalizerSlotDuringInFlightRename(t *testing.T) {
 
 		renErr := make(chan error, 1)
 		n := spawnTest(t, func(c context.Context) error {
-			_, err := env.sched.RenamePath(c, done.GID, scheduler.RenamePathRequest{
+			_, err := env.sched.RenamePath(c, done.ID, scheduler.RenamePathRequest{
 				OldPath: "src.mkv", NewPath: "claimed.mkv",
 			})
 			renErr <- err
@@ -481,10 +481,10 @@ func TestRenamePath_ReservesFinalizerSlotDuringInFlightRename(t *testing.T) {
 		defer func() { _ = n.Close() }()
 		<-entered
 
-		// Concurrent Finalizer targeting claimed.mkv must hit ErrFileConflict (ErrorCode=13).
+		// Concurrent Finalizer targeting claimed.mkv must hit ErrFileConflict (ErrorFileConflict).
 		added, err := env.sched.AddURI(ctx, scheduler.AddURIRequest{
 			URIs: []string{"https://example.com/claimed.mkv"},
-			Options: option.TaskOptionLayer{
+			Options: option.TaskOptions{
 				Dir:              algebraic.Some(env.target.Raw()),
 				Out:              algebraic.Some("claimed.mkv"),
 				AllowOverwrite:   algebraic.Some(false),
@@ -494,10 +494,10 @@ func TestRenamePath_ReservesFinalizerSlotDuringInFlightRename(t *testing.T) {
 		if err != nil {
 			t.Fatalf("AddURI competitor: %v", err)
 		}
-		waitTaskState(t, env.sched, env.clk, added.GID, task.StateError)
-		gotB, err := env.sched.GetTask(ctx, added.GID)
-		if err != nil || gotB.ErrorCode != 13 {
-			t.Fatalf("competitor got state=%v code=%d err=%v, want ErrorCode=13", gotB.State, gotB.ErrorCode, err)
+		waitTaskState(t, env.sched, env.clk, added.ID, task.StateError)
+		gotB, err := env.sched.GetTask(ctx, added.ID)
+		if err != nil || gotB.ErrorKind != task.ErrorFileConflict {
+			t.Fatalf("competitor got state=%v kind=%v err=%v, want ErrorFileConflict", gotB.State, gotB.ErrorKind, err)
 		}
 
 		close(release)

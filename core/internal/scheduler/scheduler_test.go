@@ -536,7 +536,7 @@ func assertErrorThenHotSwapRetry(
 	id task.TaskID,
 ) {
 	t.Helper()
-	eng.sessionFor(id).triggerError(task.ErrorLinkExpired, ports.ErrLinkExpired)
+	eng.sessionFor(id).triggerError(task.ErrorAuthFailed, ports.ErrLinkExpired)
 	waitTaskState(t, sched, clk, id, task.StateError)
 
 	eng.mu.Lock()

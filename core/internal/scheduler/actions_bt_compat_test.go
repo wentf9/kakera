@@ -53,13 +53,13 @@ type btCompatMockEngine struct {
 	trackers    []ports.TrackerInfo
 	reannFn     func(ctx context.Context) error
 	stayResolve bool
-	sessions    map[task.GID]*btCompatMockSession
+	sessions    map[task.TaskID]*btCompatMockSession
 }
 
 func newBTCompatMockEngine(withLiveAPI bool) *btCompatMockEngine {
 	return &btCompatMockEngine{
 		withLiveAPI: withLiveAPI,
-		sessions:    make(map[task.GID]*btCompatMockSession),
+		sessions:    make(map[task.TaskID]*btCompatMockSession),
 	}
 }
 
@@ -86,7 +86,7 @@ func (e *btCompatMockEngine) Start(
 		trackers: trackers,
 	}
 	e.mu.Lock()
-	e.sessions[t.GID] = base
+	e.sessions[t.ID] = base
 	e.mu.Unlock()
 
 	if !stayResolve && t.State != task.StateSeeding {
@@ -108,9 +108,11 @@ type btCompatMockSession struct {
 func (*btCompatMockSession) Pause(context.Context) error             { return nil }
 func (*btCompatMockSession) Cancel(context.Context) error            { return nil }
 func (*btCompatMockSession) UpdateOptions(ports.SessionUpdate) error { return nil }
-func (*btCompatMockSession) Snapshot() task.TaskProgress             { return task.TaskProgress{} }
-func (*btCompatMockSession) Peers() []ports.PeerInfo                 { return nil }
-func (*btCompatMockSession) OnFinalized([]task.TaskFile) error       { return nil }
+func (*btCompatMockSession) Snapshot() (task.TaskProgress, task.TaskLiveMetrics) {
+	return task.TaskProgress{}, task.TaskLiveMetrics{}
+}
+func (*btCompatMockSession) Peers() []ports.PeerInfo           { return nil }
+func (*btCompatMockSession) OnFinalized([]task.TaskFile) error { return nil }
 
 type btCompatLiveSession struct {
 	*btCompatMockSession
@@ -185,14 +187,14 @@ func TestScheduler_GetTrackers_StaticFallbackAndRedaction(t *testing.T) {
 		defer func() { _ = env.sched.Shutdown(context.Background()) }()
 
 		assertGetTrackersValidationAndHTTP(t, ctx, env.sched)
-		pausedGID := assertPausedTorrentStaticTrackers(t, ctx, env.sched)
+		pausedID := assertPausedTorrentStaticTrackers(t, ctx, env.sched)
 		assertActiveMagnetFallbackTrackers(t, ctx, env.sched)
 		assertCompletedHybridFallbackTrackers(t, ctx, env)
 
 		if err := env.sched.Shutdown(context.Background()); err != nil {
 			t.Fatalf("Shutdown: %v", err)
 		}
-		if _, err := env.sched.GetTrackers(ctx, pausedGID); !errors.Is(err, scheduler.ErrSchedulerClosed) {
+		if _, err := env.sched.GetTrackers(ctx, pausedID); !errors.Is(err, scheduler.ErrSchedulerClosed) {
 			t.Fatalf("closed GetTrackers err = %v, want ErrSchedulerClosed", err)
 		}
 	})
@@ -200,13 +202,13 @@ func TestScheduler_GetTrackers_StaticFallbackAndRedaction(t *testing.T) {
 
 func assertGetTrackersValidationAndHTTP(t *testing.T, ctx context.Context, sched *scheduler.Scheduler) {
 	t.Helper()
-	var invalidGID task.GID
-	if _, err := sched.GetTrackers(ctx, invalidGID); !errors.Is(err, scheduler.ErrNotFound) {
-		t.Fatalf("invalid gid err = %v, want ErrNotFound", err)
+	var invalidID task.TaskID
+	if _, err := sched.GetTrackers(ctx, invalidID); !errors.Is(err, scheduler.ErrNotFound) {
+		t.Fatalf("invalid id err = %v, want ErrNotFound", err)
 	}
-	missingGID, _ := task.ParseGID("fedcba9876543210")
-	if _, err := sched.GetTrackers(ctx, missingGID); !errors.Is(err, scheduler.ErrNotFound) {
-		t.Fatalf("missing gid err = %v, want ErrNotFound", err)
+	missingID := task.TaskID(0x7edcba9876543210)
+	if _, err := sched.GetTrackers(ctx, missingID); !errors.Is(err, scheduler.ErrNotFound) {
+		t.Fatalf("missing id err = %v, want ErrNotFound", err)
 	}
 
 	httpTask, err := sched.AddURI(ctx, scheduler.AddURIRequest{
@@ -216,7 +218,7 @@ func assertGetTrackersValidationAndHTTP(t *testing.T, ctx context.Context, sched
 	if err != nil {
 		t.Fatalf("AddURI http: %v", err)
 	}
-	httpTrackers, err := sched.GetTrackers(ctx, httpTask.GID)
+	httpTrackers, err := sched.GetTrackers(ctx, httpTask.ID)
 	if err != nil {
 		t.Fatalf("GetTrackers(http): %v", err)
 	}
@@ -225,7 +227,7 @@ func assertGetTrackersValidationAndHTTP(t *testing.T, ctx context.Context, sched
 	}
 }
 
-func assertPausedTorrentStaticTrackers(t *testing.T, ctx context.Context, sched *scheduler.Scheduler) task.GID {
+func assertPausedTorrentStaticTrackers(t *testing.T, ctx context.Context, sched *scheduler.Scheduler) task.TaskID {
 	t.Helper()
 	blob := buildCompatTestTorrent("movie.mkv", "", [][]string{
 		{
@@ -240,7 +242,7 @@ func assertPausedTorrentStaticTrackers(t *testing.T, ctx context.Context, sched 
 	if err != nil {
 		t.Fatalf("AddTorrent(paused): %v", err)
 	}
-	got, err := sched.GetTrackers(ctx, pausedTor.GID)
+	got, err := sched.GetTrackers(ctx, pausedTor.ID)
 	if err != nil {
 		t.Fatalf("GetTrackers(paused): %v", err)
 	}
@@ -258,7 +260,7 @@ func assertPausedTorrentStaticTrackers(t *testing.T, ctx context.Context, sched 
 			t.Errorf("tracker URL leaked passkey: %q", tr.URL)
 		}
 	}
-	return pausedTor.GID
+	return pausedTor.ID
 }
 
 func assertActiveMagnetFallbackTrackers(t *testing.T, ctx context.Context, sched *scheduler.Scheduler) {
@@ -271,7 +273,7 @@ func assertActiveMagnetFallbackTrackers(t *testing.T, ctx context.Context, sched
 		t.Fatalf("AddURI magnet: %v", err)
 	}
 	synctest.Wait()
-	got, err := sched.GetTrackers(ctx, magTask.GID)
+	got, err := sched.GetTrackers(ctx, magTask.ID)
 	if err != nil {
 		t.Fatalf("GetTrackers(magnet): %v", err)
 	}
@@ -286,14 +288,12 @@ func assertActiveMagnetFallbackTrackers(t *testing.T, ctx context.Context, sched
 func assertCompletedHybridFallbackTrackers(t *testing.T, ctx context.Context, env *compatSchedEnv) {
 	t.Helper()
 	doneID := task.TaskID(9901)
-	doneGID, _ := task.GIDFromTaskID(doneID)
 	singleBlob := buildCompatTestTorrent("done.bin", "https://t1.example.com/announce?passkey=donekey333", nil)
 	hybridMagnet := "magnet:?xt=urn:btih:2222222222222222222222222222222222222222" +
 		"&tr=https%3A%2F%2Ft1.example.com%2Fannounce%3Fpasskey%3Ddonekey333" +
 		"&tr=udp%3A%2F%2Fextra.example.com%3A80"
 	doneTask := task.Task{
 		ID:          doneID,
-		GID:         doneGID,
 		Protocol:    task.ProtocolBitTorrent,
 		State:       task.StateCompleted,
 		Name:        "done.bin",
@@ -307,7 +307,7 @@ func assertCompletedHybridFallbackTrackers(t *testing.T, ctx context.Context, en
 	if err := env.repo.CreateTask(ctx, &doneTask); err != nil {
 		t.Fatalf("repo.CreateTask: %v", err)
 	}
-	got, err := env.sched.GetTrackers(ctx, doneGID)
+	got, err := env.sched.GetTrackers(ctx, doneID)
 	if err != nil {
 		t.Fatalf("GetTrackers(completed): %v", err)
 	}
@@ -351,9 +351,9 @@ func TestScheduler_GetTrackers_LiveProviderRedacted(t *testing.T) {
 		if err != nil {
 			t.Fatalf("AddURI: %v", err)
 		}
-		waitTaskState(t, env.sched, env.clk, tk.GID, task.StateActive)
+		waitTaskState(t, env.sched, env.clk, tk.ID, task.StateActive)
 
-		got, err := env.sched.GetTrackers(ctx, tk.GID)
+		got, err := env.sched.GetTrackers(ctx, tk.ID)
 		if err != nil || len(got) != 1 {
 			t.Fatalf("GetTrackers(live) = (%+v, %v), want 1 tracker", got, err)
 		}
@@ -374,8 +374,8 @@ func TestScheduler_GetTrackers_LiveProviderRedacted(t *testing.T) {
 		if err != nil {
 			t.Fatalf("AddURI empty live: %v", err)
 		}
-		waitTaskState(t, env.sched, env.clk, tkEmpty.GID, task.StateActive)
-		gotEmpty, err := env.sched.GetTrackers(ctx, tkEmpty.GID)
+		waitTaskState(t, env.sched, env.clk, tkEmpty.ID, task.StateActive)
+		gotEmpty, err := env.sched.GetTrackers(ctx, tkEmpty.ID)
 		if err != nil || gotEmpty == nil || len(gotEmpty) != 0 {
 			t.Fatalf("expected non-nil empty live tracker slice, got (%#v, %v)", gotEmpty, err)
 		}
@@ -397,9 +397,9 @@ func TestScheduler_Reannounce_StatesAndNonBlocking(t *testing.T) {
 
 func assertReannounceRejections(t *testing.T, ctx context.Context, env *compatSchedEnv) {
 	t.Helper()
-	var invalidGID task.GID
-	if err := env.sched.Reannounce(ctx, invalidGID); !errors.Is(err, scheduler.ErrNotFound) {
-		t.Fatalf("Reannounce(invalid gid) err = %v, want ErrNotFound", err)
+	var invalidID task.TaskID
+	if err := env.sched.Reannounce(ctx, invalidID); !errors.Is(err, scheduler.ErrNotFound) {
+		t.Fatalf("Reannounce(invalid id) err = %v, want ErrNotFound", err)
 	}
 	httpTask, err := env.sched.AddURI(ctx, scheduler.AddURIRequest{
 		URIs:   []string{"https://example.com/a.bin"},
@@ -408,7 +408,7 @@ func assertReannounceRejections(t *testing.T, ctx context.Context, env *compatSc
 	if err != nil {
 		t.Fatalf("AddURI http: %v", err)
 	}
-	if err := env.sched.Reannounce(ctx, httpTask.GID); !errors.Is(err, scheduler.ErrUnsupportedProtocol) {
+	if err := env.sched.Reannounce(ctx, httpTask.ID); !errors.Is(err, scheduler.ErrUnsupportedProtocol) {
 		t.Fatalf("Reannounce(http) err = %v, want ErrUnsupportedProtocol", err)
 	}
 	pausedTor, err := env.sched.AddTorrent(ctx, scheduler.AddTorrentRequest{
@@ -418,7 +418,7 @@ func assertReannounceRejections(t *testing.T, ctx context.Context, env *compatSc
 	if err != nil {
 		t.Fatalf("AddTorrent paused: %v", err)
 	}
-	if err := env.sched.Reannounce(ctx, pausedTor.GID); !errors.Is(err, scheduler.ErrIllegalState) {
+	if err := env.sched.Reannounce(ctx, pausedTor.ID); !errors.Is(err, scheduler.ErrIllegalState) {
 		t.Fatalf("Reannounce(paused) err = %v, want ErrIllegalState", err)
 	}
 
@@ -431,8 +431,8 @@ func assertReannounceRejections(t *testing.T, ctx context.Context, env *compatSc
 	if err != nil {
 		t.Fatalf("AddURI noCapBT: %v", err)
 	}
-	waitTaskState(t, env.sched, env.clk, noCapBT.GID, task.StateActive)
-	if err := env.sched.Reannounce(ctx, noCapBT.GID); !errors.Is(err, scheduler.ErrIllegalState) {
+	waitTaskState(t, env.sched, env.clk, noCapBT.ID, task.StateActive)
+	if err := env.sched.Reannounce(ctx, noCapBT.ID); !errors.Is(err, scheduler.ErrIllegalState) {
 		t.Fatalf("Reannounce(non-ReannounceableSession) err = %v, want ErrIllegalState", err)
 	}
 	env.btEng.mu.Lock()
@@ -462,7 +462,7 @@ func assertReannounceOutsideActorLoop(t *testing.T, ctx context.Context, env *co
 	if err != nil {
 		t.Fatalf("AddURI activeBT: %v", err)
 	}
-	waitTaskState(t, env.sched, env.clk, activeBT.GID, task.StateActive)
+	waitTaskState(t, env.sched, env.clk, activeBT.ID, task.StateActive)
 
 	nursery, err := conc.NewNursery(ctx)
 	if err != nil {
@@ -470,7 +470,7 @@ func assertReannounceOutsideActorLoop(t *testing.T, ctx context.Context, env *co
 	}
 	errCh := make(chan error, 1)
 	if err := nursery.Go(func(gctx context.Context) error {
-		errCh <- env.sched.Reannounce(gctx, activeBT.GID)
+		errCh <- env.sched.Reannounce(gctx, activeBT.ID)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -501,9 +501,9 @@ func assertReannounceResolvingAndSeeding(t *testing.T, ctx context.Context, env 
 	if err != nil {
 		t.Fatalf("AddURI resolvingBT: %v", err)
 	}
-	waitTaskState(t, env.sched, env.clk, resolvingBT.GID, task.StateResolving)
+	waitTaskState(t, env.sched, env.clk, resolvingBT.ID, task.StateResolving)
 	synctest.Wait()
-	if err := env.sched.Reannounce(ctx, resolvingBT.GID); err != nil {
+	if err := env.sched.Reannounce(ctx, resolvingBT.ID); err != nil {
 		t.Fatalf("Reannounce(resolving) err = %v, want nil", err)
 	}
 }
@@ -516,10 +516,8 @@ func TestScheduler_Reannounce_SeedingAndErrorPropagation(t *testing.T) {
 		defer func() { _ = env.sched.Shutdown(context.Background()) }()
 
 		seedID := task.TaskID(9910)
-		seedGID, _ := task.GIDFromTaskID(seedID)
 		seedTask := task.Task{
 			ID:          seedID,
-			GID:         seedGID,
 			Protocol:    task.ProtocolBitTorrent,
 			State:       task.StateSeeding,
 			Name:        "seed.mkv",
@@ -535,10 +533,10 @@ func TestScheduler_Reannounce_SeedingAndErrorPropagation(t *testing.T) {
 		if err := env.sched.Bootstrap(ctx); err != nil {
 			t.Fatalf("Bootstrap: %v", err)
 		}
-		waitTaskState(t, env.sched, env.clk, seedGID, task.StateSeeding)
+		waitTaskState(t, env.sched, env.clk, seedID, task.StateSeeding)
 		synctest.Wait()
 
-		if err := env.sched.Reannounce(ctx, seedGID); err != nil {
+		if err := env.sched.Reannounce(ctx, seedID); err != nil {
 			t.Fatalf("Reannounce(seeding) err = %v, want nil", err)
 		}
 
@@ -546,7 +544,7 @@ func TestScheduler_Reannounce_SeedingAndErrorPropagation(t *testing.T) {
 		env.btEng.mu.Lock()
 		env.btEng.reannFn = func(context.Context) error { return wantErr }
 		env.btEng.mu.Unlock()
-		if err := env.sched.Reannounce(ctx, seedGID); !errors.Is(err, wantErr) {
+		if err := env.sched.Reannounce(ctx, seedID); !errors.Is(err, wantErr) {
 			t.Fatalf("Reannounce(error) err = %v, want %v", err, wantErr)
 		}
 	})
@@ -578,7 +576,7 @@ func TestScheduler_Reannounce_ShutdownAndCancel(t *testing.T) {
 		if err != nil {
 			t.Fatalf("AddURI btTask: %v", err)
 		}
-		waitTaskState(t, env.sched, env.clk, btTask.GID, task.StateActive)
+		waitTaskState(t, env.sched, env.clk, btTask.ID, task.StateActive)
 
 		// Caller context cancellation returns context.Canceled.
 		callCtx, cancelCall := context.WithCancel(ctx)
@@ -588,7 +586,7 @@ func TestScheduler_Reannounce_ShutdownAndCancel(t *testing.T) {
 		}
 		cancelErrCh := make(chan error, 1)
 		if err := n1.Go(func(_ context.Context) error {
-			cancelErrCh <- env.sched.Reannounce(callCtx, btTask.GID)
+			cancelErrCh <- env.sched.Reannounce(callCtx, btTask.ID)
 			return nil
 		}); err != nil {
 			t.Fatal(err)
@@ -618,7 +616,7 @@ func TestScheduler_Reannounce_ShutdownAndCancel(t *testing.T) {
 		}
 		shutErrCh := make(chan error, 1)
 		if err := n2.Go(func(gctx context.Context) error {
-			shutErrCh <- env.sched.Reannounce(gctx, btTask.GID)
+			shutErrCh <- env.sched.Reannounce(gctx, btTask.ID)
 			return nil
 		}); err != nil {
 			t.Fatal(err)

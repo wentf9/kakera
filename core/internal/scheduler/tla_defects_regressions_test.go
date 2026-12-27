@@ -29,14 +29,14 @@ type tlaTrackedEngine struct {
 	mu           sync.Mutex
 	startErr     error
 	startErrOnce bool
-	sessions     map[task.GID]*tlaTrackedSession
+	sessions     map[task.TaskID]*tlaTrackedSession
 	startCount   int
 }
 
 func newTLATrackedEngine(proto task.Protocol) *tlaTrackedEngine {
 	return &tlaTrackedEngine{
 		proto:    proto,
-		sessions: make(map[task.GID]*tlaTrackedSession),
+		sessions: make(map[task.TaskID]*tlaTrackedSession),
 	}
 }
 
@@ -60,19 +60,19 @@ func (e *tlaTrackedEngine) Start(
 		return nil, err
 	}
 	sess := &tlaTrackedSession{cb: cb}
-	e.sessions[t.GID] = sess
+	e.sessions[t.ID] = sess
 	e.mu.Unlock()
 	return sess, nil
 }
 
-func (e *tlaTrackedEngine) waitSession(t *testing.T, gid task.GID) *tlaTrackedSession {
+func (e *tlaTrackedEngine) waitSession(t *testing.T, id task.TaskID) *tlaTrackedSession {
 	t.Helper()
 	synctest.Wait()
 	e.mu.Lock()
-	sess := e.sessions[gid]
+	sess := e.sessions[id]
 	e.mu.Unlock()
 	if sess == nil {
-		t.Fatalf("expected tracked session for gid %s", gid)
+		t.Fatalf("expected tracked session for task %s", id)
 	}
 	return sess
 }
@@ -98,8 +98,10 @@ func (s *tlaTrackedSession) Cancel(_ context.Context) error {
 }
 
 func (s *tlaTrackedSession) UpdateOptions(_ ports.SessionUpdate) error { return nil }
-func (s *tlaTrackedSession) Snapshot() task.TaskProgress               { return task.TaskProgress{} }
-func (s *tlaTrackedSession) Peers() []ports.PeerInfo                   { return nil }
+func (s *tlaTrackedSession) Snapshot() (task.TaskProgress, task.TaskLiveMetrics) {
+	return task.TaskProgress{}, task.TaskLiveMetrics{}
+}
+func (s *tlaTrackedSession) Peers() []ports.PeerInfo { return nil }
 func (s *tlaTrackedSession) OnFinalized(_ []task.TaskFile) error {
 	s.finalizedCalls.Add(1)
 	return s.onFinalizedErr
@@ -124,11 +126,9 @@ func newTLATestScheduler(
 		DefaultTargetDir:      targetDir,
 		ProgressFlushInterval: 200 * time.Millisecond,
 		DuplicatePolicy:       scheduler.DuplicateAllow,
-		StaticLayers: scheduler.StaticLayers{
-			YAML: option.GlobalOptionLayer{
-				MaxConcurrentDownloads: algebraic.Some(maxConcurrent),
-			},
-		},
+		GlobalOptions: globalOptsWith(func(g *option.GlobalOptions) {
+			g.MaxConcurrentDownloads = maxConcurrent
+		}),
 	})
 	if err != nil {
 		t.Fatalf("scheduler.New: %v", err)
@@ -143,7 +143,7 @@ func resolveSingleFileMeta(t *testing.T, sess *tlaTrackedSession, rel pathalg.Lo
 		TotalLength:  size,
 		AcceptRanges: true,
 		Files: []task.TaskFile{{
-			Index:    1,
+			Index:    0,
 			RelPath:  rel,
 			Length:   size,
 			Selected: true,
@@ -225,7 +225,7 @@ func testRegression15PauseRemoveRollback(t *testing.T) {
 
 		t1 := mustAddURI(t, ctx, sched, scheduler.AddURIRequest{URIs: []string{"https://example.com/a.bin"}})
 		t2 := mustAddURI(t, ctx, sched, scheduler.AddURIRequest{URIs: []string{"https://example.com/b.bin"}})
-		s1 := eng.waitSession(t, t1.GID)
+		s1 := eng.waitSession(t, t1.ID)
 		payload := []byte("partial-rollback-payload")
 		rel := mustDest(t, "a.bin", pathalg.LocalPathFlavorPOSIX)
 		partRel, _ := rel.WithSuffix(".part")
@@ -241,18 +241,18 @@ func testRegression15PauseRemoveRollback(t *testing.T) {
 			}
 			return nil
 		})
-		assertPauseRemoveRollbackKeepsHealthy(t, ctx, sched, t1.GID, t2.GID, s1, dbErr)
+		assertPauseRemoveRollbackKeepsHealthy(t, ctx, sched, t1.ID, t2.ID, s1, dbErr)
 
 		failUpdate.Store(false)
-		if err := sched.Remove(ctx, t1.GID, false); err != nil {
+		if _, err := sched.Remove(ctx, t1.ID, scheduler.RemoveOptions{}); err != nil {
 			t.Fatalf("Remove after recovery: %v", err)
 		}
 		synctest.Wait()
 		if s1.cancelCalls.Load() != 1 {
 			t.Fatalf("cancelCalls = %d, want 1", s1.cancelCalls.Load())
 		}
-		_ = eng.waitSession(t, t2.GID)
-		waitTaskState(t, sched, clk, t2.GID, task.StateResolving)
+		_ = eng.waitSession(t, t2.ID)
+		waitTaskState(t, sched, clk, t2.ID, task.StateResolving)
 	})
 }
 
@@ -260,27 +260,27 @@ func assertPauseRemoveRollbackKeepsHealthy(
 	t *testing.T,
 	ctx context.Context,
 	sched *scheduler.Scheduler,
-	g1, g2 task.GID,
+	id1, id2 task.TaskID,
 	s1 *tlaTrackedSession,
 	wantErr error,
 ) {
 	t.Helper()
-	if err := sched.Pause(ctx, g1, false); !errors.Is(err, wantErr) {
+	if err := sched.Pause(ctx, id1, false); !errors.Is(err, wantErr) {
 		t.Fatalf("Pause err = %v, want %v", err, wantErr)
 	}
 	synctest.Wait()
 	if s1.pauseCalls.Load() != 0 || s1.cancelCalls.Load() != 0 {
 		t.Fatalf("Pause DB rollback destroyed session: pause=%d cancel=%d", s1.pauseCalls.Load(), s1.cancelCalls.Load())
 	}
-	if err := sched.Remove(ctx, g1, true); !errors.Is(err, wantErr) {
+	if _, err := sched.Remove(ctx, id1, scheduler.RemoveOptions{Force: true}); !errors.Is(err, wantErr) {
 		t.Fatalf("Remove err = %v, want %v", err, wantErr)
 	}
 	synctest.Wait()
 	if s1.cancelCalls.Load() != 0 {
 		t.Fatalf("Remove DB rollback canceled session: cancel=%d", s1.cancelCalls.Load())
 	}
-	got1, _ := sched.GetTask(ctx, g1)
-	got2, _ := sched.GetTask(ctx, g2)
+	got1, _ := sched.GetTask(ctx, id1)
+	got2, _ := sched.GetTask(ctx, id2)
 	if got1.State != task.StateActive || got2.State != task.StatePending {
 		t.Fatalf("unexpected states after rollback: t1=%s t2=%s, want active/pending", got1.State, got2.State)
 	}
@@ -316,12 +316,12 @@ func testRegression15StartErrorRetry(t *testing.T) {
 			t.Fatalf("AddURI t2: %v", err)
 		}
 
-		got1 := waitTaskState(t, sched, clk, t1.GID, task.StateError)
-		if got1.ErrorCode != 3 {
-			t.Fatalf("t1 ErrorCode = %d, want 3", got1.ErrorCode)
+		got1 := waitTaskState(t, sched, clk, t1.ID, task.StateError)
+		if got1.ErrorKind != task.ErrorRemoteFatal {
+			t.Fatalf("t1 ErrorKind = %v, want ErrorRemoteFatal", got1.ErrorKind)
 		}
-		_ = eng.waitSession(t, t2.GID)
-		waitTaskState(t, sched, clk, t2.GID, task.StateResolving)
+		_ = eng.waitSession(t, t2.ID)
+		waitTaskState(t, sched, clk, t2.ID, task.StateResolving)
 	})
 }
 
@@ -356,12 +356,12 @@ func runRegression15VerifyCase(t *testing.T, checksumMatches bool) {
 		}
 		added, err := sched.AddURI(ctx, scheduler.AddURIRequest{
 			URIs:    []string{"https://example.com/check.bin"},
-			Options: option.TaskOptionLayer{Checksum: algebraic.Some(cs)},
+			Options: option.TaskOptions{Checksum: algebraic.Some(cs)},
 		})
 		if err != nil {
 			t.Fatalf("AddURI: %v", err)
 		}
-		sess := eng.waitSession(t, added.GID)
+		sess := eng.waitSession(t, added.ID)
 		rel := mustDest(t, "check.bin", pathalg.LocalPathFlavorPOSIX)
 		partRel, _ := rel.WithSuffix(".part")
 		writeDurableFile(t, fs, targetDir, partRel, payload)
@@ -382,15 +382,15 @@ func runRegression15VerifyCase(t *testing.T, checksumMatches bool) {
 		}
 
 		if checksumMatches {
-			waitTaskState(t, sched, clk, added.GID, task.StateCompleted)
+			waitTaskState(t, sched, clk, added.ID, task.StateCompleted)
 			if got := readFileMust(t, fs, targetDir, rel); !bytes.Equal(got, payload) {
 				t.Fatalf("final payload mismatch: got %q", got)
 			}
 			return
 		}
-		got := waitTaskState(t, sched, clk, added.GID, task.StateError)
-		if got.ErrorCode != 32 {
-			t.Fatalf("VerifyFail ErrorCode = %d, want 32", got.ErrorCode)
+		got := waitTaskState(t, sched, clk, added.ID, task.StateError)
+		if got.ErrorKind != task.ErrorChecksumMismatch {
+			t.Fatalf("VerifyFail ErrorKind = %v, want ErrorChecksumMismatch", got.ErrorKind)
 		}
 		synctest.Wait()
 		if sess.cancelCalls.Load() != 1 {
@@ -422,7 +422,7 @@ func testRegression15PauseSupersedesPersistRetry(t *testing.T) {
 		if err != nil {
 			t.Fatalf("AddURI: %v", err)
 		}
-		sess := eng.waitSession(t, added.GID)
+		sess := eng.waitSession(t, added.ID)
 		resolveSingleFileMeta(t, sess, rel, int64(len(payload)))
 
 		var failUpdate atomic.Bool
@@ -438,14 +438,14 @@ func testRegression15PauseSupersedesPersistRetry(t *testing.T) {
 		synctest.Wait()
 
 		failUpdate.Store(false)
-		if err := sched.Pause(ctx, added.GID, false); err != nil {
+		if err := sched.Pause(ctx, added.ID, false); err != nil {
 			t.Fatalf("Pause: %v", err)
 		}
 		for range 5 {
 			_ = clk.Sleep(ctx, 50*time.Millisecond)
 			synctest.Wait()
 		}
-		got, err := sched.GetTask(ctx, added.GID)
+		got, err := sched.GetTask(ctx, added.ID)
 		if err != nil || got.State != task.StatePaused {
 			t.Fatalf("state after Pause superseding persistRetry = (%v, %v), want Paused", got, err)
 		}
@@ -491,7 +491,7 @@ func runRegression17HTTPCompleted(t *testing.T, withChecksum, fromResolving bool
 		partRel, _ := rel.WithSuffix(".part")
 		writeDurableFile(t, fs, targetDir, partRel, payload)
 
-		var opts option.TaskOptionLayer
+		var opts option.TaskOptions
 		if withChecksum {
 			opts.Checksum = algebraic.Some(sha256Checksum(t, payload))
 		}
@@ -505,7 +505,7 @@ func runRegression17HTTPCompleted(t *testing.T, withChecksum, fromResolving bool
 		if err != nil {
 			t.Fatalf("AddURI: %v", err)
 		}
-		sess := eng.waitSession(t, added.GID)
+		sess := eng.waitSession(t, added.ID)
 		if !fromResolving {
 			resolveSingleFileMeta(t, sess, rel, int64(len(payload)))
 		}
@@ -522,13 +522,13 @@ func runRegression17HTTPCompleted(t *testing.T, withChecksum, fromResolving bool
 		sess.cb.OnCompleted()
 		synctest.Wait()
 		if !fromResolving {
-			mid, _ := sched.GetTask(ctx, added.GID)
+			mid, _ := sched.GetTask(ctx, added.ID)
 			if mid.State != task.StateActive {
 				t.Fatalf("mid state = %s, want active before retry tick", mid.State)
 			}
 		}
 
-		waitTaskState(t, sched, clk, added.GID, task.StateCompleted)
+		waitTaskState(t, sched, clk, added.ID, task.StateCompleted)
 		if !fromResolving {
 			if got := readFileMust(t, fs, targetDir, rel); !bytes.Equal(got, payload) {
 				t.Fatalf("final payload mismatch: got %q", got)
@@ -562,7 +562,7 @@ func testRegression17BTCompletedAndSeedingFinished(t *testing.T) {
 		if err != nil {
 			t.Fatalf("AddURI: %v", err)
 		}
-		sess := btEng.waitSession(t, added.GID)
+		sess := btEng.waitSession(t, added.ID)
 		resolveSingleFileMeta(t, sess, rel, int64(len(payload)))
 
 		var dlFails atomic.Int32
@@ -574,7 +574,7 @@ func testRegression17BTCompletedAndSeedingFinished(t *testing.T) {
 			return nil
 		})
 		sess.cb.OnCompleted()
-		waitTaskState(t, sched, clk, added.GID, task.StateSeeding)
+		waitTaskState(t, sched, clk, added.ID, task.StateSeeding)
 		if sess.finalizedCalls.Load() != 1 {
 			t.Fatalf("OnFinalized calls = %d, want 1", sess.finalizedCalls.Load())
 		}
@@ -593,7 +593,7 @@ func testRegression17BTCompletedAndSeedingFinished(t *testing.T) {
 			t.Fatalf("SeedingFinished DB failure canceled session early: cancelCalls=%d", sess.cancelCalls.Load())
 		}
 
-		waitTaskState(t, sched, clk, added.GID, task.StateCompleted)
+		waitTaskState(t, sched, clk, added.ID, task.StateCompleted)
 		synctest.Wait()
 		if sess.cancelCalls.Load() != 1 {
 			t.Fatalf("SeedingFinished cancelCalls = %d, want 1", sess.cancelCalls.Load())
@@ -628,10 +628,10 @@ func testRegression17StateHintSeedingRetry(t *testing.T) {
 		added := mustAddURI(t, ctx, sched, scheduler.AddURIRequest{
 			URIs: []string{"magnet:?xt=urn:btih:3333333333333333333333333333333333333333"},
 		})
-		sess := btEng.waitSession(t, added.GID)
+		sess := btEng.waitSession(t, added.ID)
 		resolveSingleFileMeta(t, sess, rel, int64(len(payload)))
 		sess.cb.OnCompleted()
-		waitTaskState(t, sched, clk, added.GID, task.StateSeeding)
+		waitTaskState(t, sched, clk, added.ID, task.StateSeeding)
 
 		var fails atomic.Int32
 		fails.Store(2)
@@ -642,7 +642,7 @@ func testRegression17StateHintSeedingRetry(t *testing.T) {
 			return nil
 		})
 		sess.cb.OnStateHint(task.StateCompleted)
-		waitTaskState(t, sched, clk, added.GID, task.StateCompleted)
+		waitTaskState(t, sched, clk, added.ID, task.StateCompleted)
 	})
 }
 
@@ -668,7 +668,7 @@ func testRegression17NotifyFinalizedErrorRetry(t *testing.T) {
 		added := mustAddURI(t, ctx, sched, scheduler.AddURIRequest{
 			URIs: []string{"magnet:?xt=urn:btih:4444444444444444444444444444444444444444"},
 		})
-		sess := btEng.waitSession(t, added.GID)
+		sess := btEng.waitSession(t, added.ID)
 		sess.onFinalizedErr = errors.New("bt storage closed")
 		resolveSingleFileMeta(t, sess, rel, int64(len(payload)))
 
@@ -677,7 +677,7 @@ func testRegression17NotifyFinalizedErrorRetry(t *testing.T) {
 		})
 
 		sess.cb.OnCompleted()
-		waitTaskState(t, sched, clk, added.GID, task.StateError)
+		waitTaskState(t, sched, clk, added.ID, task.StateError)
 		synctest.Wait()
 		if sess.cancelCalls.Load() != 1 {
 			t.Fatalf("notifySessionFinalized error retry cancelCalls = %d, want 1", sess.cancelCalls.Load())
@@ -703,7 +703,7 @@ func testRegression17SessionErrorRetry(t *testing.T) {
 		if err != nil {
 			t.Fatalf("AddURI: %v", err)
 		}
-		sess := eng.waitSession(t, added.GID)
+		sess := eng.waitSession(t, added.ID)
 		resolveSingleFileMeta(t, sess, mustDest(t, "err.bin", pathalg.LocalPathFlavorPOSIX), 1024)
 
 		var errFails atomic.Int32
@@ -715,15 +715,15 @@ func testRegression17SessionErrorRetry(t *testing.T) {
 			return nil
 		})
 
-		sess.cb.OnError(3, ports.ErrFatalRemote)
+		sess.cb.OnError(task.ErrorRemoteFatal, ports.ErrFatalRemote)
 		synctest.Wait()
 		if sess.cancelCalls.Load() != 0 {
 			t.Fatalf("SessionError DB failure canceled session early: cancelCalls=%d", sess.cancelCalls.Load())
 		}
 
-		got := waitTaskState(t, sched, clk, added.GID, task.StateError)
-		if got.ErrorCode != 3 {
-			t.Fatalf("ErrorCode = %d, want 3", got.ErrorCode)
+		got := waitTaskState(t, sched, clk, added.ID, task.StateError)
+		if got.ErrorKind != task.ErrorRemoteFatal {
+			t.Fatalf("ErrorKind = %v, want ErrorRemoteFatal", got.ErrorKind)
 		}
 		synctest.Wait()
 		if sess.cancelCalls.Load() != 1 {
@@ -786,9 +786,9 @@ func testRegression12FinalizeOkDeferredPause(t *testing.T) {
 
 		added := mustAddURI(t, ctx, sched, scheduler.AddURIRequest{
 			URIs:    []string{"magnet:?xt=urn:btih:1111111111111111111111111111111111111111"},
-			Options: option.TaskOptionLayer{TempDir: algebraic.Some(tempDir.Raw())},
+			Options: option.TaskOptions{TempDir: algebraic.Some(tempDir.Raw())},
 		})
-		sess := btEng.waitSession(t, added.GID)
+		sess := btEng.waitSession(t, added.ID)
 		resolveSingleFileMeta(t, sess, rel, int64(len(payload)))
 
 		var blockStep6 atomic.Bool
@@ -799,14 +799,14 @@ func testRegression12FinalizeOkDeferredPause(t *testing.T) {
 		<-step6FailedCh
 		synctest.Wait()
 
-		mid, err := sched.GetTask(ctx, added.GID)
+		mid, err := sched.GetTask(ctx, added.ID)
 		if err != nil || mid.State != task.StateFinalizing {
 			t.Fatalf("mid state = (%v, %v), want Finalizing", mid, err)
 		}
 		assertFileExists(t, fs, tempDir, partRel, true)
 
 		pauseDone, closePause := startAsyncControl(t, ctx, func(pctx context.Context) error {
-			return sched.Pause(pctx, added.GID, false)
+			return sched.Pause(pctx, added.ID, false)
 		})
 		defer closePause()
 		assertChannelPending(t, pauseDone, "Pause during Step6Retry")
@@ -815,7 +815,7 @@ func testRegression12FinalizeOkDeferredPause(t *testing.T) {
 		if pErr := <-pauseDone; pErr != nil {
 			t.Fatalf("deferred Pause failed: %v", pErr)
 		}
-		got := waitTaskState(t, sched, clk, added.GID, task.StatePaused)
+		got := waitTaskState(t, sched, clk, added.ID, task.StatePaused)
 		if got.CompletedAt.IsNone() {
 			t.Fatal("expected CompletedAt to be set after Step 6 commit + deferred Pause")
 		}
@@ -860,7 +860,7 @@ func testRegression12FinalizeFailDeferredRemove(t *testing.T) {
 		added := mustAddURI(t, ctx, sched, scheduler.AddURIRequest{
 			URIs: []string{"magnet:?xt=urn:btih:2222222222222222222222222222222222222222"},
 		})
-		sess := btEng.waitSession(t, added.GID)
+		sess := btEng.waitSession(t, added.ID)
 		resolveSingleFileMeta(t, sess, rel, 128)
 
 		var blockFailCommit atomic.Bool
@@ -876,7 +876,8 @@ func testRegression12FinalizeFailDeferredRemove(t *testing.T) {
 		}
 
 		removeDone, closeRemove := startAsyncControl(t, ctx, func(rctx context.Context) error {
-			return sched.Remove(rctx, added.GID, true)
+			_, rErr := sched.Remove(rctx, added.ID, scheduler.RemoveOptions{Force: true})
+			return rErr
 		})
 		defer closeRemove()
 		assertChannelPending(t, removeDone, "Remove during FinalizeFail retry")
@@ -885,7 +886,7 @@ func testRegression12FinalizeFailDeferredRemove(t *testing.T) {
 		if rErr := <-removeDone; rErr != nil {
 			t.Fatalf("deferred Remove failed: %v", rErr)
 		}
-		waitTaskState(t, sched, clk, added.GID, task.StateRemoved)
+		waitTaskState(t, sched, clk, added.ID, task.StateRemoved)
 		synctest.Wait()
 		if sess.cancelCalls.Load() != 1 {
 			t.Fatalf("FinalizeFail cancelCalls = %d, want 1", sess.cancelCalls.Load())
@@ -945,9 +946,9 @@ func testRegression12ShutdownDrainStep6Retry(t *testing.T) {
 
 		added := mustAddURI(t, ctx, sched, scheduler.AddURIRequest{
 			URIs:    []string{"https://example.com/drain.bin"},
-			Options: option.TaskOptionLayer{TempDir: algebraic.Some(tempDir.Raw())},
+			Options: option.TaskOptions{TempDir: algebraic.Some(tempDir.Raw())},
 		})
-		sess := eng.waitSession(t, added.GID)
+		sess := eng.waitSession(t, added.ID)
 		resolveSingleFileMeta(t, sess, rel, int64(len(payload)))
 
 		step6Attempts, firstStep6Fail := installStep6CountedFaultHook(repo, 3)
@@ -1006,18 +1007,18 @@ func testRegression12ShutdownTimeoutRecoversOnBootstrap(t *testing.T) {
 			DefaultTargetDir:      targetDir,
 			ProgressFlushInterval: time.Millisecond,
 			DuplicatePolicy:       scheduler.DuplicateAllow,
-			StaticLayers: scheduler.StaticLayers{
-				YAML: option.GlobalOptionLayer{MaxConcurrentDownloads: algebraic.Some(1)},
-			},
+			GlobalOptions: globalOptsWith(func(g *option.GlobalOptions) {
+				g.MaxConcurrentDownloads = 1
+			}),
 		})
 		if err != nil {
 			t.Fatalf("scheduler.New: %v", err)
 		}
 		added := mustAddURI(t, ctx, sched1, scheduler.AddURIRequest{
 			URIs:    []string{"https://example.com/timeout.bin"},
-			Options: option.TaskOptionLayer{TempDir: algebraic.Some(tempDir.Raw())},
+			Options: option.TaskOptions{TempDir: algebraic.Some(tempDir.Raw())},
 		})
-		sess := eng1.waitSession(t, added.GID)
+		sess := eng1.waitSession(t, added.ID)
 		resolveSingleFileMeta(t, sess, rel, int64(len(payload)))
 
 		var blockStep6 atomic.Bool
@@ -1053,7 +1054,7 @@ func testRegression12ShutdownTimeoutRecoversOnBootstrap(t *testing.T) {
 		if err := sched2.Bootstrap(ctx); err != nil {
 			t.Fatalf("sched2.Bootstrap: %v", err)
 		}
-		waitTaskState(t, sched2, clk, added.GID, task.StateCompleted)
+		waitTaskState(t, sched2, clk, added.ID, task.StateCompleted)
 		assertFileExists(t, fs, tempDir, partRel, false)
 		if got := readFileMust(t, fs, targetDir, rel); !bytes.Equal(got, payload) {
 			t.Fatalf("recovered payload mismatch: got %q", got)
@@ -1110,8 +1111,8 @@ func testRegression13ConcurrentStep0POSIX(t *testing.T) {
 		sched := newTLATestScheduler(t, repo, fs, clk, targetDir, 2, eng)
 		defer func() { _ = sched.Shutdown(ctx) }()
 
-		autoRenameOpts := func(td pathalg.LocalDir) option.TaskOptionLayer {
-			return option.TaskOptionLayer{
+		autoRenameOpts := func(td pathalg.LocalDir) option.TaskOptions {
+			return option.TaskOptions{
 				TempDir:          algebraic.Some(td.Raw()),
 				AllowOverwrite:   algebraic.Some(false),
 				AutoFileRenaming: algebraic.Some(true),
@@ -1132,8 +1133,8 @@ func testRegression13ConcurrentStep0POSIX(t *testing.T) {
 			t.Fatalf("AddURI tk2: %v", err)
 		}
 
-		s1 := eng.waitSession(t, tk1.GID)
-		s2 := eng.waitSession(t, tk2.GID)
+		s1 := eng.waitSession(t, tk1.ID)
+		s2 := eng.waitSession(t, tk2.ID)
 		resolveSingleFileMeta(t, s1, rel, int64(len(payload1)))
 		resolveSingleFileMeta(t, s2, rel, int64(len(payload2)))
 
@@ -1141,10 +1142,10 @@ func testRegression13ConcurrentStep0POSIX(t *testing.T) {
 		<-t1Step0Committed
 
 		s2.cb.OnCompleted()
-		got2 := waitTaskState(t, sched, clk, tk2.GID, task.StateCompleted)
+		got2 := waitTaskState(t, sched, clk, tk2.ID, task.StateCompleted)
 
 		close(releaseT1Copy)
-		got1 := waitTaskState(t, sched, clk, tk1.GID, task.StateCompleted)
+		got1 := waitTaskState(t, sched, clk, tk1.ID, task.StateCompleted)
 
 		altRel := mustDest(t, "movie (1).mkv", pathalg.LocalPathFlavorPOSIX)
 		if !got1.Files[0].RelPath.Equal(rel) || !got2.Files[0].RelPath.Equal(altRel) {
@@ -1191,10 +1192,10 @@ func testRegression13ConcurrentStep0Windows(t *testing.T) {
 			t.Fatalf("NewFinalizer: %v", err)
 		}
 		tk1 := makeFinalizerTask(t, 9301, algebraic.Some(tmp1), targetDir, task.TaskFile{
-			Index: 1, RelPath: rel1, Length: int64(len(p1)), CompletedLength: int64(len(p1)), Selected: true,
+			Index: 0, RelPath: rel1, Length: int64(len(p1)), CompletedLength: int64(len(p1)), Selected: true,
 		})
 		tk2 := makeFinalizerTask(t, 9302, algebraic.Some(tmp2), targetDir, task.TaskFile{
-			Index: 1, RelPath: rel2, Length: int64(len(p2)), CompletedLength: int64(len(p2)), Selected: true,
+			Index: 0, RelPath: rel2, Length: int64(len(p2)), CompletedLength: int64(len(p2)), Selected: true,
 		})
 		seedRepoTask(t, ctx, repo, tk1)
 		seedRepoTask(t, ctx, repo, tk2)
@@ -1242,7 +1243,7 @@ func testRegression13BootstrapSlotReservation(t *testing.T) {
 		writeDurableFile(t, fs, tmp2, partRel, p2)
 
 		tk2 := makeFinalizerTask(t, 9401, algebraic.Some(tmp2), targetDir, task.TaskFile{
-			Index: 1, RelPath: rel, Length: int64(len(p2)), CompletedLength: int64(len(p2)), Selected: true,
+			Index: 0, RelPath: rel, Length: int64(len(p2)), CompletedLength: int64(len(p2)), Selected: true,
 		})
 		tk2.QueueOrder = 1
 		tk2.FinalizingPhase = task.FinalizingPhaseNone
@@ -1250,7 +1251,7 @@ func testRegression13BootstrapSlotReservation(t *testing.T) {
 		tk2.Options.AutoFileRenaming = algebraic.Some(true)
 
 		tk1 := makeFinalizerTask(t, 9402, algebraic.Some(tmp1), targetDir, task.TaskFile{
-			Index: 1, RelPath: rel, Length: int64(len(p1)), CompletedLength: int64(len(p1)), Selected: true,
+			Index: 0, RelPath: rel, Length: int64(len(p1)), CompletedLength: int64(len(p1)), Selected: true,
 		})
 		tk1.QueueOrder = 2
 		tk1.FinalizingPhase = task.FinalizingPhaseCopying
@@ -1267,8 +1268,8 @@ func testRegression13BootstrapSlotReservation(t *testing.T) {
 		if err := sched.Bootstrap(ctx); err != nil {
 			t.Fatalf("Bootstrap: %v", err)
 		}
-		got1 := waitTaskState(t, sched, clk, tk1.GID, task.StateCompleted)
-		got2 := waitTaskState(t, sched, clk, tk2.GID, task.StateCompleted)
+		got1 := waitTaskState(t, sched, clk, tk1.ID, task.StateCompleted)
+		got2 := waitTaskState(t, sched, clk, tk2.ID, task.StateCompleted)
 
 		altRel := mustDest(t, "shared (1).bin", pathalg.LocalPathFlavorPOSIX)
 		if !got1.Files[0].RelPath.Equal(rel) || !got2.Files[0].RelPath.Equal(altRel) {
@@ -1305,7 +1306,7 @@ func testRegression13OrigDestVanished(t *testing.T) {
 		writeDurableFile(t, fs, tempDir, altPart, payload)
 
 		tk := makeFinalizerTask(t, 9501, algebraic.Some(tempDir), targetDir, task.TaskFile{
-			Index: 1, RelPath: origRel, Length: int64(len(payload)), CompletedLength: int64(len(payload)), Selected: true,
+			Index: 0, RelPath: origRel, Length: int64(len(payload)), CompletedLength: int64(len(payload)), Selected: true,
 		})
 		tk.FinalizingPhase = task.FinalizingPhaseNone
 		tk.Options.AllowOverwrite = algebraic.Some(false)
@@ -1318,7 +1319,7 @@ func testRegression13OrigDestVanished(t *testing.T) {
 		if err := sched.Bootstrap(ctx); err != nil {
 			t.Fatalf("Bootstrap: %v", err)
 		}
-		got := waitTaskState(t, sched, clk, tk.GID, task.StateCompleted)
+		got := waitTaskState(t, sched, clk, tk.ID, task.StateCompleted)
 		if !got.Files[0].RelPath.Equal(altRel) {
 			t.Fatalf("resolved path = %s, want %s", got.Files[0].RelPath, altRel)
 		}
@@ -1358,7 +1359,7 @@ func testRegression13SlotOccupiedReRename(t *testing.T) {
 		writeDurableFile(t, fs, tempDir, alt1Part, payload)
 
 		tk := makeFinalizerTask(t, 9502, algebraic.Some(tempDir), targetDir, task.TaskFile{
-			Index: 1, RelPath: origRel, Length: int64(len(payload)), CompletedLength: int64(len(payload)), Selected: true,
+			Index: 0, RelPath: origRel, Length: int64(len(payload)), CompletedLength: int64(len(payload)), Selected: true,
 		})
 		tk.FinalizingPhase = task.FinalizingPhaseNone
 		tk.Options.AllowOverwrite = algebraic.Some(false)
@@ -1371,7 +1372,7 @@ func testRegression13SlotOccupiedReRename(t *testing.T) {
 		if err := sched.Bootstrap(ctx); err != nil {
 			t.Fatalf("Bootstrap: %v", err)
 		}
-		got := waitTaskState(t, sched, clk, tk.GID, task.StateCompleted)
+		got := waitTaskState(t, sched, clk, tk.ID, task.StateCompleted)
 		if !got.Files[0].RelPath.Equal(alt2Rel) {
 			t.Fatalf("resolved path = %s, want %s", got.Files[0].RelPath, alt2Rel)
 		}
@@ -1431,16 +1432,16 @@ func testRegression14Step7CleanupRetry(t *testing.T) {
 
 		added, err := sched.AddURI(ctx, scheduler.AddURIRequest{
 			URIs:    []string{"https://example.com/item.bin"},
-			Options: option.TaskOptionLayer{TempDir: algebraic.Some(tempDir.Raw())},
+			Options: option.TaskOptions{TempDir: algebraic.Some(tempDir.Raw())},
 		})
 		if err != nil {
 			t.Fatalf("AddURI: %v", err)
 		}
-		sess := eng.waitSession(t, added.GID)
+		sess := eng.waitSession(t, added.ID)
 		resolveSingleFileMeta(t, sess, rel, int64(len(payload)))
 		sess.cb.OnCompleted()
 
-		waitTaskState(t, sched, clk, added.GID, task.StateCompleted)
+		waitTaskState(t, sched, clk, added.ID, task.StateCompleted)
 		if b := readFileMust(t, fs, targetDir, rel); !bytes.Equal(b, payload) {
 			t.Fatalf("target payload mismatch: got %q", b)
 		}
@@ -1489,19 +1490,19 @@ func testRegression14Step7RetryProtectsSharedTempDir(t *testing.T) {
 
 		t1 := mustAddURI(t, ctx, sched, scheduler.AddURIRequest{
 			URIs:    []string{"https://example.com/1/shared.bin"},
-			Options: option.TaskOptionLayer{TempDir: algebraic.Some(tempDir.Raw())},
+			Options: option.TaskOptions{TempDir: algebraic.Some(tempDir.Raw())},
 		})
-		s1 := eng.waitSession(t, t1.GID)
+		s1 := eng.waitSession(t, t1.ID)
 		resolveSingleFileMeta(t, s1, rel, int64(len(payload1)))
 		s1.cb.OnCompleted()
-		waitTaskState(t, sched, clk, t1.GID, task.StateCompleted)
+		waitTaskState(t, sched, clk, t1.ID, task.StateCompleted)
 		assertFileExists(t, fs, tempDir, partRel, true)
 
 		t2 := mustAddURI(t, ctx, sched, scheduler.AddURIRequest{
 			URIs:    []string{"https://example.com/2/shared.bin"},
-			Options: option.TaskOptionLayer{TempDir: algebraic.Some(tempDir.Raw())},
+			Options: option.TaskOptions{TempDir: algebraic.Some(tempDir.Raw())},
 		})
-		s2 := eng.waitSession(t, t2.GID)
+		s2 := eng.waitSession(t, t2.ID)
 		resolveSingleFileMeta(t, s2, rel, int64(len(payload2)))
 		writeDurableFile(t, fs, tempDir, partRel, payload2)
 
@@ -1515,7 +1516,7 @@ func testRegression14Step7RetryProtectsSharedTempDir(t *testing.T) {
 		}
 
 		s2.cb.OnCompleted()
-		got2 := waitTaskState(t, sched, clk, t2.GID, task.StateCompleted)
+		got2 := waitTaskState(t, sched, clk, t2.ID, task.StateCompleted)
 		altRel := mustDest(t, "shared (1).bin", pathalg.LocalPathFlavorPOSIX)
 		if !got2.Files[0].RelPath.Equal(altRel) {
 			t.Fatalf("task 2 resolved path = %s, want %s", got2.Files[0].RelPath, altRel)
@@ -1588,11 +1589,13 @@ func assertBootstrapOrphanPartsOutcome(
 	if !got9615.Files[0].RelPath.Equal(ren2) {
 		t.Fatalf("task 9615 resolved path = %s, want %s", got9615.Files[0].RelPath, ren2)
 	}
-	if got := readFileMust(t, fs, targetDir, ren1); !bytes.Equal(got, []byte("payload-9614")) {
-		t.Fatalf("task 9614 ren (1).bin corrupted: got %q, want %q", got, "payload-9614")
+	want9614 := []byte("payload-" + task.TaskID(9614).String())
+	want9615 := []byte("payload-" + task.TaskID(9615).String())
+	if got := readFileMust(t, fs, targetDir, ren1); !bytes.Equal(got, want9614) {
+		t.Fatalf("task 9614 ren (1).bin corrupted: got %q, want %q", got, want9614)
 	}
-	if got := readFileMust(t, fs, targetDir, ren2); !bytes.Equal(got, []byte("payload-9615")) {
-		t.Fatalf("protected PhaseNone renamed task corrupted: got %q, want %q", got, "payload-9615")
+	if got := readFileMust(t, fs, targetDir, ren2); !bytes.Equal(got, want9615) {
+		t.Fatalf("protected PhaseNone renamed task corrupted: got %q, want %q", got, want9615)
 	}
 	assertFileExists(t, fs, tempDir, ren2Part, false)
 }
@@ -1638,9 +1641,9 @@ func testRegression14BootstrapOrphanParts(t *testing.T) {
 			AutoResumeOnBootstrap: algebraic.Some(false),
 			ProgressFlushInterval: 200 * time.Millisecond,
 			DuplicatePolicy:       scheduler.DuplicateAllow,
-			StaticLayers: scheduler.StaticLayers{
-				YAML: option.GlobalOptionLayer{MaxConcurrentDownloads: algebraic.Some(2)},
-			},
+			GlobalOptions: globalOptsWith(func(g *option.GlobalOptions) {
+				g.MaxConcurrentDownloads = 2
+			}),
 		})
 		if err != nil {
 			t.Fatalf("scheduler.New: %v", err)
@@ -1651,8 +1654,7 @@ func testRegression14BootstrapOrphanParts(t *testing.T) {
 			t.Fatalf("Bootstrap: %v", err)
 		}
 
-		gid9615, _ := task.GIDFromTaskID(9615)
-		got9615 := waitTaskState(t, sched, clk, gid9615, task.StateCompleted)
+		got9615 := waitTaskState(t, sched, clk, task.TaskID(9615), task.StateCompleted)
 		for range 10 {
 			_ = clk.Sleep(ctx, 50*time.Millisecond)
 			synctest.Wait()
@@ -1671,10 +1673,6 @@ func seedOrphanTaskAndPart(
 	sp orphanSeedSpec,
 ) {
 	t.Helper()
-	gid, err := task.GIDFromTaskID(sp.id)
-	if err != nil {
-		t.Fatalf("GIDFromTaskID(%d): %v", sp.id, err)
-	}
 	rel := mustDest(t, sp.fileName, pathalg.LocalPathFlavorPOSIX)
 	partDest := mustDest(t, sp.partOnDisk, pathalg.LocalPathFlavorPOSIX)
 	payload := []byte("payload-" + sp.id.String())
@@ -1692,7 +1690,6 @@ func seedOrphanTaskAndPart(
 	}
 	tk := &task.Task{
 		ID:              sp.id,
-		GID:             gid,
 		Protocol:        sp.proto,
 		State:           sp.state,
 		FinalizingPhase: sp.phase,
@@ -1702,13 +1699,13 @@ func seedOrphanTaskAndPart(
 		TempDir:         algebraic.Some(tempDir),
 		TargetDir:       targetDir,
 		Files: []task.TaskFile{{
-			Index:           1,
+			Index:           0,
 			RelPath:         rel,
 			Length:          int64(len(payload)),
 			CompletedLength: int64(len(payload)),
 			Selected:        true,
 		}},
-		Options: option.TaskOptionLayer{
+		Options: option.TaskOptions{
 			TempDir:          algebraic.Some(tempDir.Raw()),
 			AllowOverwrite:   algebraic.Some(false),
 			AutoFileRenaming: algebraic.Some(true),
@@ -1718,7 +1715,7 @@ func seedOrphanTaskAndPart(
 		CompletedAt: compOpt,
 	}
 	if sp.state == task.StateError {
-		tk.ErrorCode = 3
+		tk.ErrorKind = task.ErrorRemoteFatal
 		tk.ErrorMessage = "remote error"
 	}
 	seedRepoTask(t, ctx, repo, tk)

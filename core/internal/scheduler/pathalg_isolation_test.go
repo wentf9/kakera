@@ -57,7 +57,8 @@ func assertPartSuffixAcceptedAndRejected(t *testing.T, flavor pathalg.LocalPathF
 		}
 		cfg := scheduler.Config{
 			Repo: repo, FS: fs, Clock: clk, Entropy: sim.NewSeededRand(1),
-			OfflineImport: true, DefaultTargetDir: targetDir, PartSuffix: suf,
+			Engines:          []ports.ProtocolEngine{newControlledEngine(task.ProtocolHTTP, fs, clk)},
+			DefaultTargetDir: targetDir, PartSuffix: suf,
 		}
 		if _, err := scheduler.New(cfg); !errors.Is(err, scheduler.ErrInvalidConfig) {
 			t.Fatalf("scheduler.New(%s, %q) err = %v, want ErrInvalidConfig", flavor, suf, err)
@@ -116,22 +117,17 @@ func makeSameDirMultiFileTask(
 ) *task.Task {
 	t.Helper()
 	flavor := targetDir.Flavor()
-	gid, err := task.GIDFromTaskID(id)
-	if err != nil {
-		t.Fatal(err)
-	}
 	files := make([]task.TaskFile, len(relPaths))
 	var total int64
 	for i, raw := range relPaths {
 		rel := mustDest(t, raw, flavor)
 		n := int64(len(payloads[i]))
 		total += n
-		files[i] = task.TaskFile{Index: i + 1, RelPath: rel, Length: n, CompletedLength: n, Selected: true}
+		files[i] = task.TaskFile{Index: i, RelPath: rel, Length: n, CompletedLength: n, Selected: true}
 	}
 	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
 	return &task.Task{
 		ID:              id,
-		GID:             gid,
 		Protocol:        task.ProtocolBitTorrent,
 		State:           task.StateFinalizing,
 		FinalizingPhase: phase,
@@ -284,7 +280,7 @@ func testSameDirStep0AndOrigPartFailClosed(t *testing.T) {
 	payloads := [][]byte{[]byte("P1"), []byte("P2")}
 	tk := makeSameDirMultiFileTask(t, 8106, fx.targetDir, task.FinalizingPhaseNone, rels, payloads)
 	writeInitialParts(t, fx, tk, payloads)
-	step0Stray := mustDest(t, "pkg/.kakera-part-"+tk.GID.String()+"-2.part", pathalg.LocalPathFlavorPOSIX)
+	step0Stray := mustDest(t, "pkg/.kakera-part-"+tk.ID.String()+"-1.part", pathalg.LocalPathFlavorPOSIX)
 	writeDurableFile(t, fx.fs, fx.targetDir, step0Stray, []byte("STRAY-STEP0"))
 	seedRepoTask(t, fx.ctx, fx.repo, tk)
 
@@ -377,7 +373,7 @@ func testSameDirStep1AndPreStep2Crash3FileChain(t *testing.T) {
 		if err := sched.Bootstrap(ctx); err != nil {
 			t.Fatalf("Bootstrap: %v", err)
 		}
-		got := waitTaskState(t, sched, clk, tk4.GID, task.StateCompleted)
+		got := waitTaskState(t, sched, clk, tk4.ID, task.StateCompleted)
 		if err := sched.Shutdown(ctx); err != nil {
 			t.Fatalf("Shutdown: %v", err)
 		}
@@ -438,7 +434,7 @@ func testSameDirCommittedAndBootstrapOrphanCleanup(t *testing.T) {
 		if err := sched1.Bootstrap(fx.ctx); err != nil {
 			t.Fatalf("Bootstrap(1): %v", err)
 		}
-		waitTaskState(t, sched1, clk, tk.GID, task.StateCompleted)
+		waitTaskState(t, sched1, clk, tk.ID, task.StateCompleted)
 		if err := sched1.Shutdown(fx.ctx); err != nil {
 			t.Fatalf("Shutdown(1): %v", err)
 		}
@@ -512,14 +508,14 @@ func TestRenamePath_RejectsTargetPartCollision(t *testing.T) {
 		defer env.close(t)
 
 		tk := env.seedPersistedTask(t, 8120, task.StatePaused, false, []string{"pkg/a.bin", "pkg/b.bin"}, nil)
-		if _, err := env.sched.RenamePath(ctx, tk.GID, scheduler.RenamePathRequest{
+		if _, err := env.sched.RenamePath(ctx, tk.ID, scheduler.RenamePathRequest{
 			OldPath: "pkg/a.bin", NewPath: "pkg/b.bin.part",
 		}); !errors.Is(err, scheduler.ErrFileConflict) {
 			t.Fatalf("RenamePath(a.bin -> b.bin.part) err = %v, want ErrFileConflict", err)
 		}
 
 		tk2 := env.seedPersistedTask(t, 8121, task.StatePaused, false, []string{"pkg/a.bin", "pkg/b.bin.part"}, nil)
-		if _, err := env.sched.RenamePath(ctx, tk2.GID, scheduler.RenamePathRequest{
+		if _, err := env.sched.RenamePath(ctx, tk2.ID, scheduler.RenamePathRequest{
 			OldPath: "pkg/a.bin", NewPath: "pkg/b.bin",
 		}); !errors.Is(err, scheduler.ErrFileConflict) {
 			t.Fatalf("RenamePath(a.bin -> b.bin while b.bin.part exists) err = %v, want ErrFileConflict", err)
@@ -553,7 +549,7 @@ func TestPrecheckAddURIs_BatchPathConflictsOrderIndependent(t *testing.T) {
 		}()
 
 		makeReq := func(uri, out, dir, tempDir string) scheduler.AddURIRequest {
-			var opts option.TaskOptionLayer
+			var opts option.TaskOptions
 			opts.Out = algebraic.Some(out)
 			if dir != "" {
 				opts.Dir = algebraic.Some(dir)
