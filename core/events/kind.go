@@ -13,7 +13,7 @@ const (
 	EventKindTaskCompleted
 	EventKindTaskErrored
 	EventKindTaskRemoved
-	EventKindGlobalOptionsChanged
+	EventKindGlobalConfigChanged
 	EventKindGlobalStatUpdated
 )
 
@@ -35,8 +35,8 @@ func (k EventKind) String() string {
 		return "task_errored"
 	case EventKindTaskRemoved:
 		return "task_removed"
-	case EventKindGlobalOptionsChanged:
-		return "global_options_changed"
+	case EventKindGlobalConfigChanged:
+		return "global_config_changed"
 	case EventKindGlobalStatUpdated:
 		return "global_stat_updated"
 	default:
@@ -49,7 +49,7 @@ func (k EventKind) Backpressure() BackpressurePolicy {
 	case EventKindTaskProgressUpdated, EventKindGlobalStatUpdated:
 		return BackpressureCoalesceLatest
 	case EventKindTaskAdded, EventKindTaskStateChanged, EventKindTaskCompleted,
-		EventKindTaskErrored, EventKindTaskRemoved, EventKindGlobalOptionsChanged:
+		EventKindTaskErrored, EventKindTaskRemoved, EventKindGlobalConfigChanged:
 		return BackpressureBlockWithContext
 	default:
 		return BackpressureInvalid

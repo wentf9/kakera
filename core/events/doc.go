@@ -19,7 +19,7 @@ var ErrInvalidEvent = errors.New("events: invalid event instance or variant fiel
 
 var ErrInvalidEventMeta = errors.New("events: invalid EventMeta (seq must be positive and timestamp non-zero)")
 
-var ErrInvalidGID = errors.New("events: task event requires a valid GID")
+var ErrInvalidTaskID = errors.New("events: task event requires a valid task ID")
 
 var ErrInvalidStateKind = errors.New("events: invalid task state kind")
 
@@ -29,7 +29,7 @@ var ErrInvalidProgress = errors.New("events: invalid progress snapshot")
 
 var ErrInvalidGlobalStat = errors.New("events: invalid global stat snapshot")
 
-var ErrInvalidErrorCode = errors.New("events: task error code must be positive")
+var ErrInvalidErrorKind = errors.New("events: task error event requires a valid ErrorKind")
 
 var ErrInvalidOptionKeys = errors.New("events: invalid changed option keys")
 

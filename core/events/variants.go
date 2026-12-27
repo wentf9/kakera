@@ -13,7 +13,7 @@ type Event interface {
 	sealedEvent()
 	Kind() EventKind
 	Meta() EventMeta
-	GID() task.GID
+	TaskID() task.TaskID
 	Backpressure() BackpressurePolicy
 	CoalesceKey() string
 	IsTerminal() bool
@@ -39,33 +39,37 @@ func (p ProgressSnapshot) IsValid() bool {
 }
 
 type GlobalStat struct {
-	DownloadSpeed   int64
-	UploadSpeed     int64
-	NumActive       int
-	NumWaiting      int
-	NumStopped      int
-	NumStoppedTotal int
+	DownloadSpeed          int64
+	UploadSpeed            int64
+	EffectiveDownloadLimit int64
+	EffectiveUploadLimit   int64
+	NumActive              int
+	NumWaiting             int
+	NumStopped             int
+	NumStoppedTotal        int
 }
 
 func (s GlobalStat) IsValid() bool {
-	return s.DownloadSpeed >= 0 && s.UploadSpeed >= 0 && s.NumActive >= 0 && s.NumWaiting >= 0 &&
+	return s.DownloadSpeed >= 0 && s.UploadSpeed >= 0 &&
+		s.EffectiveDownloadLimit >= 0 && s.EffectiveUploadLimit >= 0 &&
+		s.NumActive >= 0 && s.NumWaiting >= 0 &&
 		s.NumStopped >= 0 && s.NumStoppedTotal >= s.NumStopped
 }
 
 const globalStatCoalesceKey = "global-stat"
 
-func progressCoalesceKey(gid task.GID) string {
-	if !gid.IsValid() {
+func progressCoalesceKey(id task.TaskID) string {
+	if !id.IsValid() {
 		return ""
 	}
-	return "task:" + gid.String()
+	return "task:" + id.String()
 }
 
 type sealedEventBase struct {
-	kind  EventKind
-	meta  EventMeta
-	gid   task.GID
-	valid bool
+	kind   EventKind
+	meta   EventMeta
+	taskID task.TaskID
+	valid  bool
 }
 
 func (*sealedEventBase) sealedEvent() {}
@@ -75,10 +79,10 @@ func (b *sealedEventBase) baseValid() bool {
 		return false
 	}
 	switch b.kind {
-	case EventKindGlobalOptionsChanged, EventKindGlobalStatUpdated:
-		return !b.gid.IsValid()
+	case EventKindGlobalConfigChanged, EventKindGlobalStatUpdated:
+		return b.taskID == 0
 	default:
-		return b.gid.IsValid()
+		return b.taskID.IsValid()
 	}
 }
 
@@ -96,21 +100,21 @@ func (b *sealedEventBase) eventMeta() EventMeta {
 	return b.meta
 }
 
-func (b *sealedEventBase) eventGID() task.GID {
+func (b *sealedEventBase) eventTaskID() task.TaskID {
 	if !b.baseValid() {
-		return zeroGID()
+		return 0
 	}
-	return b.gid
+	return b.taskID
 }
 
-func newTaskBase(kind EventKind, meta EventMeta, gid task.GID) (sealedEventBase, error) {
+func newTaskBase(kind EventKind, meta EventMeta, id task.TaskID) (sealedEventBase, error) {
 	if !meta.IsValid() {
 		return sealedEventBase{}, ErrInvalidEventMeta
 	}
-	if !gid.IsValid() {
-		return sealedEventBase{}, ErrInvalidGID
+	if !id.IsValid() {
+		return sealedEventBase{}, ErrInvalidTaskID
 	}
-	return sealedEventBase{kind: kind, meta: meta, gid: gid, valid: true}, nil
+	return sealedEventBase{kind: kind, meta: meta, taskID: id, valid: true}, nil
 }
 
 func newGlobalBase(kind EventKind, meta EventMeta) (sealedEventBase, error) {
@@ -127,8 +131,8 @@ type TaskAdded struct {
 	protocol task.Protocol
 }
 
-func NewTaskAdded(meta EventMeta, gid task.GID, protocol task.Protocol) (*TaskAdded, error) {
-	base, err := newTaskBase(EventKindTaskAdded, meta, gid)
+func NewTaskAdded(meta EventMeta, id task.TaskID, protocol task.Protocol) (*TaskAdded, error) {
+	base, err := newTaskBase(EventKindTaskAdded, meta, id)
 	if err != nil {
 		return nil, err
 	}
@@ -153,7 +157,7 @@ func (e *TaskAdded) Kind() EventKind { return validKind(e.IsValid(), e.hdr()) }
 
 func (e *TaskAdded) Meta() EventMeta { return e.hdr().eventMeta() }
 
-func (e *TaskAdded) GID() task.GID { return e.hdr().eventGID() }
+func (e *TaskAdded) TaskID() task.TaskID { return e.hdr().eventTaskID() }
 
 func (e *TaskAdded) Backpressure() BackpressurePolicy { return e.Kind().Backpressure() }
 
@@ -176,8 +180,8 @@ type TaskStateChanged struct {
 	protocol task.Protocol
 }
 
-func NewTaskStateChanged(meta EventMeta, gid task.GID, from, to task.TaskStateKind) (*TaskStateChanged, error) {
-	base, err := newTaskBase(EventKindTaskStateChanged, meta, gid)
+func NewTaskStateChanged(meta EventMeta, id task.TaskID, from, to task.TaskStateKind) (*TaskStateChanged, error) {
+	base, err := newTaskBase(EventKindTaskStateChanged, meta, id)
 	if err != nil {
 		return nil, err
 	}
@@ -189,11 +193,11 @@ func NewTaskStateChanged(meta EventMeta, gid task.GID, from, to task.TaskStateKi
 
 func NewTaskStateChangedWithProtocol(
 	meta EventMeta,
-	gid task.GID,
+	id task.TaskID,
 	from, to task.TaskStateKind,
 	protocol task.Protocol,
 ) (*TaskStateChanged, error) {
-	base, err := newTaskBase(EventKindTaskStateChanged, meta, gid)
+	base, err := newTaskBase(EventKindTaskStateChanged, meta, id)
 	if err != nil {
 		return nil, err
 	}
@@ -223,7 +227,7 @@ func (e *TaskStateChanged) Kind() EventKind { return validKind(e.IsValid(), e.hd
 
 func (e *TaskStateChanged) Meta() EventMeta { return e.hdr().eventMeta() }
 
-func (e *TaskStateChanged) GID() task.GID { return e.hdr().eventGID() }
+func (e *TaskStateChanged) TaskID() task.TaskID { return e.hdr().eventTaskID() }
 
 func (e *TaskStateChanged) Backpressure() BackpressurePolicy { return e.Kind().Backpressure() }
 
@@ -259,8 +263,8 @@ type TaskProgressUpdated struct {
 	progress ProgressSnapshot
 }
 
-func NewTaskProgressUpdated(meta EventMeta, gid task.GID, progress ProgressSnapshot) (*TaskProgressUpdated, error) {
-	base, err := newTaskBase(EventKindTaskProgressUpdated, meta, gid)
+func NewTaskProgressUpdated(meta EventMeta, id task.TaskID, progress ProgressSnapshot) (*TaskProgressUpdated, error) {
+	base, err := newTaskBase(EventKindTaskProgressUpdated, meta, id)
 	if err != nil {
 		return nil, err
 	}
@@ -285,7 +289,7 @@ func (e *TaskProgressUpdated) Kind() EventKind { return validKind(e.IsValid(), e
 
 func (e *TaskProgressUpdated) Meta() EventMeta { return e.hdr().eventMeta() }
 
-func (e *TaskProgressUpdated) GID() task.GID { return e.hdr().eventGID() }
+func (e *TaskProgressUpdated) TaskID() task.TaskID { return e.hdr().eventTaskID() }
 
 func (e *TaskProgressUpdated) Backpressure() BackpressurePolicy { return e.Kind().Backpressure() }
 
@@ -293,7 +297,7 @@ func (e *TaskProgressUpdated) CoalesceKey() string {
 	if !e.IsValid() {
 		return ""
 	}
-	return progressCoalesceKey(e.gid)
+	return progressCoalesceKey(e.taskID)
 }
 
 func (e *TaskProgressUpdated) IsTerminal() bool { return false }
@@ -311,8 +315,8 @@ type TaskCompleted struct {
 	sealedEventBase
 }
 
-func NewTaskCompleted(meta EventMeta, gid task.GID) (*TaskCompleted, error) {
-	base, err := newTaskBase(EventKindTaskCompleted, meta, gid)
+func NewTaskCompleted(meta EventMeta, id task.TaskID) (*TaskCompleted, error) {
+	base, err := newTaskBase(EventKindTaskCompleted, meta, id)
 	if err != nil {
 		return nil, err
 	}
@@ -334,7 +338,7 @@ func (e *TaskCompleted) Kind() EventKind { return validKind(e.IsValid(), e.hdr()
 
 func (e *TaskCompleted) Meta() EventMeta { return e.hdr().eventMeta() }
 
-func (e *TaskCompleted) GID() task.GID { return e.hdr().eventGID() }
+func (e *TaskCompleted) TaskID() task.TaskID { return e.hdr().eventTaskID() }
 
 func (e *TaskCompleted) Backpressure() BackpressurePolicy { return e.Kind().Backpressure() }
 
@@ -346,19 +350,19 @@ func (e *TaskCompleted) IsTerminal() bool { return e.IsValid() }
 //kakera:failclosed
 type TaskErrored struct {
 	sealedEventBase
-	code    int
+	errKind task.ErrorKind
 	message string
 }
 
-func NewTaskErrored(meta EventMeta, gid task.GID, code int, rawMessage string) (*TaskErrored, error) {
-	base, err := newTaskBase(EventKindTaskErrored, meta, gid)
+func NewTaskErrored(meta EventMeta, id task.TaskID, kind task.ErrorKind, rawMessage string) (*TaskErrored, error) {
+	base, err := newTaskBase(EventKindTaskErrored, meta, id)
 	if err != nil {
 		return nil, err
 	}
-	if code <= 0 {
-		return nil, ErrInvalidErrorCode
+	if !kind.IsError() {
+		return nil, ErrInvalidErrorKind
 	}
-	return &TaskErrored{sealedEventBase: base, code: code, message: sanitizeErrorMessage(rawMessage)}, nil
+	return &TaskErrored{sealedEventBase: base, errKind: kind, message: sanitizeErrorMessage(rawMessage)}, nil
 }
 
 func sanitizeErrorMessage(raw string) string {
@@ -381,14 +385,14 @@ func (e *TaskErrored) hdr() *sealedEventBase {
 }
 
 func (e *TaskErrored) IsValid() bool {
-	return e != nil && e.hdr().baseValid() && e.kind == EventKindTaskErrored && e.code > 0
+	return e != nil && e.hdr().baseValid() && e.kind == EventKindTaskErrored && e.errKind.IsError()
 }
 
 func (e *TaskErrored) Kind() EventKind { return validKind(e.IsValid(), e.hdr()) }
 
 func (e *TaskErrored) Meta() EventMeta { return e.hdr().eventMeta() }
 
-func (e *TaskErrored) GID() task.GID { return e.hdr().eventGID() }
+func (e *TaskErrored) TaskID() task.TaskID { return e.hdr().eventTaskID() }
 
 func (e *TaskErrored) Backpressure() BackpressurePolicy { return e.Kind().Backpressure() }
 
@@ -396,11 +400,11 @@ func (e *TaskErrored) CoalesceKey() string { return "" }
 
 func (e *TaskErrored) IsTerminal() bool { return e.IsValid() }
 
-func (e *TaskErrored) Code() int {
+func (e *TaskErrored) ErrorKind() task.ErrorKind {
 	if !e.IsValid() {
-		return 0
+		return task.ErrorNone
 	}
-	return e.code
+	return e.errKind
 }
 
 func (e *TaskErrored) Message() string {
@@ -416,8 +420,8 @@ type TaskRemoved struct {
 	sealedEventBase
 }
 
-func NewTaskRemoved(meta EventMeta, gid task.GID) (*TaskRemoved, error) {
-	base, err := newTaskBase(EventKindTaskRemoved, meta, gid)
+func NewTaskRemoved(meta EventMeta, id task.TaskID) (*TaskRemoved, error) {
+	base, err := newTaskBase(EventKindTaskRemoved, meta, id)
 	if err != nil {
 		return nil, err
 	}
@@ -439,7 +443,7 @@ func (e *TaskRemoved) Kind() EventKind { return validKind(e.IsValid(), e.hdr()) 
 
 func (e *TaskRemoved) Meta() EventMeta { return e.hdr().eventMeta() }
 
-func (e *TaskRemoved) GID() task.GID { return e.hdr().eventGID() }
+func (e *TaskRemoved) TaskID() task.TaskID { return e.hdr().eventTaskID() }
 
 func (e *TaskRemoved) Backpressure() BackpressurePolicy { return e.Kind().Backpressure() }
 
@@ -447,17 +451,17 @@ func (e *TaskRemoved) CoalesceKey() string { return "" }
 
 func (e *TaskRemoved) IsTerminal() bool { return e.IsValid() }
 
-// GlobalOptionsChanged intentionally omits option values so secret settings cannot leak over event streams.
+// GlobalConfigChanged intentionally omits config values so secret settings cannot leak over event streams.
 //
 //kakera:opaque
 //kakera:failclosed
-type GlobalOptionsChanged struct {
+type GlobalConfigChanged struct {
 	sealedEventBase
 	keys []string
 }
 
-func NewGlobalOptionsChanged(meta EventMeta, keys []string) (*GlobalOptionsChanged, error) {
-	base, err := newGlobalBase(EventKindGlobalOptionsChanged, meta)
+func NewGlobalConfigChanged(meta EventMeta, keys []string) (*GlobalConfigChanged, error) {
+	base, err := newGlobalBase(EventKindGlobalConfigChanged, meta)
 	if err != nil {
 		return nil, err
 	}
@@ -472,7 +476,7 @@ func NewGlobalOptionsChanged(meta EventMeta, keys []string) (*GlobalOptionsChang
 	norm := slices.Clone(keys)
 	slices.Sort(norm)
 	norm = slices.Compact(norm)
-	return &GlobalOptionsChanged{sealedEventBase: base, keys: slices.Clip(norm)}, nil
+	return &GlobalConfigChanged{sealedEventBase: base, keys: slices.Clip(norm)}, nil
 }
 
 func isValidOptionKey(k string) bool {
@@ -488,30 +492,30 @@ func isValidOptionKey(k string) bool {
 	return true
 }
 
-func (e *GlobalOptionsChanged) hdr() *sealedEventBase {
+func (e *GlobalConfigChanged) hdr() *sealedEventBase {
 	if e == nil {
 		return nil
 	}
 	return &e.sealedEventBase
 }
 
-func (e *GlobalOptionsChanged) IsValid() bool {
-	return e != nil && e.hdr().baseValid() && e.kind == EventKindGlobalOptionsChanged && len(e.keys) > 0
+func (e *GlobalConfigChanged) IsValid() bool {
+	return e != nil && e.hdr().baseValid() && e.kind == EventKindGlobalConfigChanged && len(e.keys) > 0
 }
 
-func (e *GlobalOptionsChanged) Kind() EventKind { return validKind(e.IsValid(), e.hdr()) }
+func (e *GlobalConfigChanged) Kind() EventKind { return validKind(e.IsValid(), e.hdr()) }
 
-func (e *GlobalOptionsChanged) Meta() EventMeta { return e.hdr().eventMeta() }
+func (e *GlobalConfigChanged) Meta() EventMeta { return e.hdr().eventMeta() }
 
-func (e *GlobalOptionsChanged) GID() task.GID { return zeroGID() }
+func (e *GlobalConfigChanged) TaskID() task.TaskID { return 0 }
 
-func (e *GlobalOptionsChanged) Backpressure() BackpressurePolicy { return e.Kind().Backpressure() }
+func (e *GlobalConfigChanged) Backpressure() BackpressurePolicy { return e.Kind().Backpressure() }
 
-func (e *GlobalOptionsChanged) CoalesceKey() string { return "" }
+func (e *GlobalConfigChanged) CoalesceKey() string { return "" }
 
-func (e *GlobalOptionsChanged) IsTerminal() bool { return false }
+func (e *GlobalConfigChanged) IsTerminal() bool { return false }
 
-func (e *GlobalOptionsChanged) Keys() []string {
+func (e *GlobalConfigChanged) Keys() []string {
 	if !e.IsValid() {
 		return nil
 	}
@@ -551,7 +555,7 @@ func (e *GlobalStatUpdated) Kind() EventKind { return validKind(e.IsValid(), e.h
 
 func (e *GlobalStatUpdated) Meta() EventMeta { return e.hdr().eventMeta() }
 
-func (e *GlobalStatUpdated) GID() task.GID { return zeroGID() }
+func (e *GlobalStatUpdated) TaskID() task.TaskID { return 0 }
 
 func (e *GlobalStatUpdated) Backpressure() BackpressurePolicy { return e.Kind().Backpressure() }
 
@@ -576,9 +580,4 @@ func validKind(valid bool, b *sealedEventBase) EventKind {
 		return EventKindInvalid
 	}
 	return b.eventKind()
-}
-
-func zeroGID() task.GID {
-	var g task.GID
-	return g
 }

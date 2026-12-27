@@ -92,7 +92,7 @@ func TestOperationStreamFailClosed(t *testing.T) {
 	if err := s.Emit(canceled, mustGlobalStat(t, 1, 1)); !errors.Is(err, context.Canceled) {
 		t.Fatalf("coalesced Emit(canceled) = %v, want context.Canceled", err)
 	}
-	if err := s.Emit(canceled, mustAdded(t, 1, mustGID(t, 1))); !errors.Is(err, context.Canceled) {
+	if err := s.Emit(canceled, mustAdded(t, 1, mustTaskID(t, 1))); !errors.Is(err, context.Canceled) {
 		t.Fatalf("blocking Emit(canceled) = %v, want context.Canceled", err)
 	}
 	if _, _, err := s.Next(canceled); !errors.Is(err, context.Canceled) {
@@ -103,9 +103,9 @@ func TestOperationStreamFailClosed(t *testing.T) {
 	}
 }
 
-func TestOperationStreamCoalescesProgressByGIDAndGlobalStat(t *testing.T) {
+func TestOperationStreamCoalescesProgressByTaskIDAndGlobalStat(t *testing.T) {
 	s := newTestStream(t, 4, 0)
-	a, b := mustGID(t, 0xa), mustGID(t, 0xb)
+	a, b := mustTaskID(t, 0xa), mustTaskID(t, 0xb)
 	mustEmit(t, s,
 		mustProgress(t, 1, a, 10), mustProgress(t, 2, b, 20), mustProgress(t, 3, a, 11),
 		mustGlobalStat(t, 4, 1), mustProgress(t, 5, a, 12), mustProgress(t, 6, b, 21), mustGlobalStat(t, 7, 2),
@@ -121,24 +121,24 @@ func TestOperationStreamCoalescesProgressByGIDAndGlobalStat(t *testing.T) {
 }
 
 func TestOperationStreamFlushesLastProgressBeforeTerminal(t *testing.T) {
-	gid := mustGID(t, 0xc)
+	id := mustTaskID(t, 0xc)
 	terminals := []struct {
 		name  string
 		ev    Event
 		label string
 	}{
-		{"completed", mustCompleted(t, 10, gid), "completed"},
-		{"errored", mustErrored(t, 10, gid), "errored:1"},
-		{"removed", mustRemoved(t, 10, gid), "removed"},
-		{"state_to_completed", mustStateChanged(t, 10, gid, task.StateFinalizing, task.StateCompleted), "state:finalizing->completed"},
+		{"completed", mustCompleted(t, 10, id), "completed"},
+		{"errored", mustErrored(t, 10, id), "errored:network"},
+		{"removed", mustRemoved(t, 10, id), "removed"},
+		{"state_to_completed", mustStateChanged(t, 10, id, task.StateFinalizing, task.StateCompleted), "state:finalizing->completed"},
 	}
 	for _, tc := range terminals {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newTestStream(t, 4, 0)
-			other := mustGID(t, 0xd)
+			other := mustTaskID(t, 0xd)
 			mustEmit(t, s,
-				mustStateChanged(t, 1, gid, task.StatePending, task.StateActive),
-				mustProgress(t, 2, gid, 100), mustProgress(t, 3, other, 7), mustProgress(t, 4, gid, 200),
+				mustStateChanged(t, 1, id, task.StatePending, task.StateActive),
+				mustProgress(t, 2, id, 100), mustProgress(t, 3, other, 7), mustProgress(t, 4, id, 200),
 				tc.ev,
 			)
 			assertLabels(t, drainLabels(t, s, 4), "state:pending->active", "progress:200", "progress:7", tc.label)
@@ -148,16 +148,16 @@ func TestOperationStreamFlushesLastProgressBeforeTerminal(t *testing.T) {
 
 func TestOperationStreamDropsStaleProgressWhileTerminalQueued(t *testing.T) {
 	s := newTestStream(t, 8, 0)
-	gid := mustGID(t, 0xe)
-	mustEmit(t, s, mustProgress(t, 1, gid, 50), mustErrored(t, 2, gid), mustProgress(t, 3, gid, 51))
+	id := mustTaskID(t, 0xe)
+	mustEmit(t, s, mustProgress(t, 1, id, 50), mustErrored(t, 2, id), mustProgress(t, 3, id, 51))
 	if st := s.Stats(); st.StaleDropped != 1 || st.PendingCoalescedKeys != 0 {
 		t.Fatalf("Stats = %+v", st)
 	}
 
-	mustEmit(t, s, mustStateChanged(t, 4, gid, task.StateError, task.StatePending), mustProgress(t, 5, gid, 0))
-	assertLabels(t, drainLabels(t, s, 4), "progress:50", "errored:1", "state:error->pending", "progress:0")
+	mustEmit(t, s, mustStateChanged(t, 4, id, task.StateError, task.StatePending), mustProgress(t, 5, id, 0))
+	assertLabels(t, drainLabels(t, s, 4), "progress:50", "errored:network", "state:error->pending", "progress:0")
 
-	other := mustGID(t, 0xf)
+	other := mustTaskID(t, 0xf)
 	mustEmit(t, s, mustCompleted(t, 6, other))
 	assertLabels(t, drainLabels(t, s, 1), "completed")
 	mustEmit(t, s, mustProgress(t, 7, other, 9))
@@ -169,7 +169,7 @@ func TestOperationStreamDropsStaleProgressWhileTerminalQueued(t *testing.T) {
 
 func TestOperationStreamEvictsOldestCoalesceKey(t *testing.T) {
 	s := newTestStream(t, 2, 2)
-	mustEmit(t, s, mustProgress(t, 1, mustGID(t, 1), 1), mustProgress(t, 2, mustGID(t, 2), 2), mustProgress(t, 3, mustGID(t, 3), 3))
+	mustEmit(t, s, mustProgress(t, 1, mustTaskID(t, 1), 1), mustProgress(t, 2, mustTaskID(t, 2), 2), mustProgress(t, 3, mustTaskID(t, 3), 3))
 	if st := s.Stats(); st.Evicted != 1 || st.PendingCoalescedKeys != 2 {
 		t.Fatalf("Stats = %+v", st)
 	}
@@ -179,9 +179,9 @@ func TestOperationStreamEvictsOldestCoalesceKey(t *testing.T) {
 func TestOperationStreamBlockingBackpressure(t *testing.T) {
 	defer goleak.VerifyNone(t)
 	s := newTestStream(t, 1, 0)
-	gid := mustGID(t, 0x10)
-	mustEmit(t, s, mustAdded(t, 1, gid))
-	second := mustStateChanged(t, 2, gid, task.StatePending, task.StateActive)
+	id := mustTaskID(t, 0x10)
+	mustEmit(t, s, mustAdded(t, 1, id))
+	second := mustStateChanged(t, 2, id, task.StatePending, task.StateActive)
 
 	err := conc.RunWait(context.Background(), func(ctx context.Context, n *conc.Nursery) error {
 		emitted := make(chan error, 1)
@@ -196,7 +196,7 @@ func TestOperationStreamBlockingBackpressure(t *testing.T) {
 			return fmt.Errorf("blocking Emit returned early: %w", err)
 		case <-time.After(20 * time.Millisecond):
 		}
-		if err := s.Emit(ctx, mustProgress(t, 3, gid, 5)); err != nil {
+		if err := s.Emit(ctx, mustProgress(t, 3, id, 5)); err != nil {
 			return err
 		}
 		assertLabels(t, drainLabels(t, s, 1), "added:http")
@@ -214,14 +214,14 @@ func TestOperationStreamBlockingBackpressure(t *testing.T) {
 func TestOperationStreamBlockedEmitHonorsContextAndClose(t *testing.T) {
 	defer goleak.VerifyNone(t)
 	s := newTestStream(t, 1, 0)
-	gid := mustGID(t, 0x11)
-	mustEmit(t, s, mustAdded(t, 1, gid))
+	id := mustTaskID(t, 0x11)
+	mustEmit(t, s, mustAdded(t, 1, id))
 
 	cancelCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	canceledErr := make(chan error, 1)
 	closedErr := make(chan error, 1)
-	completed, removed := mustCompleted(t, 2, gid), mustRemoved(t, 3, gid)
+	completed, removed := mustCompleted(t, 2, id), mustRemoved(t, 3, id)
 	err := conc.RunWait(context.Background(), func(_ context.Context, n *conc.Nursery) error {
 		if goErr := n.Go(func(context.Context) error {
 			canceledErr <- s.Emit(cancelCtx, completed)
@@ -256,11 +256,11 @@ func TestOperationStreamBlockedEmitHonorsContextAndClose(t *testing.T) {
 
 func TestOperationStreamCloseDrainsResidualThenEOF(t *testing.T) {
 	s := newTestStream(t, 4, 0)
-	gid := mustGID(t, 0x12)
-	mustEmit(t, s, mustAdded(t, 1, gid), mustProgress(t, 2, gid, 1), mustProgress(t, 3, gid, 2), mustCompleted(t, 4, gid), mustGlobalStat(t, 5, 0))
+	id := mustTaskID(t, 0x12)
+	mustEmit(t, s, mustAdded(t, 1, id), mustProgress(t, 2, id, 1), mustProgress(t, 3, id, 2), mustCompleted(t, 4, id), mustGlobalStat(t, 5, 0))
 	s.Close()
 	s.Close()
-	if err := s.Emit(context.Background(), mustAdded(t, 6, mustGID(t, 0x13))); !errors.Is(err, ErrStreamClosed) {
+	if err := s.Emit(context.Background(), mustAdded(t, 6, mustTaskID(t, 0x13))); !errors.Is(err, ErrStreamClosed) {
 		t.Fatalf("Emit after Close = %v, want ErrStreamClosed", err)
 	}
 	if err := s.Emit(context.Background(), mustGlobalStat(t, 7, 1)); !errors.Is(err, ErrStreamClosed) {
@@ -268,7 +268,7 @@ func TestOperationStreamCloseDrainsResidualThenEOF(t *testing.T) {
 	}
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := s.Emit(canceled, mustAdded(t, 8, mustGID(t, 0x13))); !errors.Is(err, ErrStreamClosed) {
+	if err := s.Emit(canceled, mustAdded(t, 8, mustTaskID(t, 0x13))); !errors.Is(err, ErrStreamClosed) {
 		t.Fatalf("blocking Emit(closed, canceled) = %v, want ErrStreamClosed", err)
 	}
 	if err := s.Emit(canceled, mustGlobalStat(t, 9, 1)); !errors.Is(err, ErrStreamClosed) {
@@ -313,15 +313,15 @@ func TestOperationStreamConcurrentProducersPreserveTerminalOrdering(t *testing.T
 	const producers, frames = 6, 40
 	s := newTestStream(t, 2, 0)
 	scripts := make([][]Event, producers)
-	gids := make([]task.GID, producers)
+	ids := make([]task.TaskID, producers)
 	for p := range producers {
-		gids[p] = mustGID(t, uint64(0x100+p))
+		ids[p] = mustTaskID(t, int64(0x100+p))
 		seq := uint64(p * 1000)
-		scripts[p] = append(scripts[p], mustAdded(t, seq+1, gids[p]))
+		scripts[p] = append(scripts[p], mustAdded(t, seq+1, ids[p]))
 		for f := range frames {
-			scripts[p] = append(scripts[p], mustProgress(t, seq+uint64(f)+2, gids[p], int64(f+1)))
+			scripts[p] = append(scripts[p], mustProgress(t, seq+uint64(f)+2, ids[p], int64(f+1)))
 		}
-		scripts[p] = append(scripts[p], mustCompleted(t, seq+frames+2, gids[p]))
+		scripts[p] = append(scripts[p], mustCompleted(t, seq+frames+2, ids[p]))
 	}
 
 	var delivered []Event
@@ -347,7 +347,7 @@ func TestOperationStreamConcurrentProducersPreserveTerminalOrdering(t *testing.T
 	if err != nil {
 		t.Fatalf("RunWait failed: %v", err)
 	}
-	verifyTerminalOrdering(t, delivered, gids, frames)
+	verifyTerminalOrdering(t, delivered, ids, frames)
 }
 
 func collectStream(ctx context.Context, s *OperationStream, out *[]Event) error {
@@ -369,19 +369,19 @@ func emitScript(ctx context.Context, s *OperationStream, script []Event) error {
 	return nil
 }
 
-func verifyTerminalOrdering(t *testing.T, delivered []Event, gids []task.GID, frames int) {
+func verifyTerminalOrdering(t *testing.T, delivered []Event, ids []task.TaskID, frames int) {
 	t.Helper()
-	for _, gid := range gids {
+	for _, id := range ids {
 		var lastProgress int64 = -1
 		completedAt := -1
 		for i, ev := range delivered {
-			if !ev.GID().Equal(gid) {
+			if ev.TaskID() != id {
 				continue
 			}
 			switch {
 			case ev.Kind() == EventKindTaskProgressUpdated:
 				if completedAt >= 0 {
-					t.Fatalf("gid %s: progress delivered after terminal at %d", gid, i)
+					t.Fatalf("task %s: progress delivered after terminal at %d", id, i)
 				}
 				lastProgress = ev.(*TaskProgressUpdated).Progress().CompletedLength
 			case ev.IsTerminal():
@@ -389,10 +389,10 @@ func verifyTerminalOrdering(t *testing.T, delivered []Event, gids []task.GID, fr
 			}
 		}
 		if completedAt < 0 {
-			t.Fatalf("gid %s: terminal event never delivered", gid)
+			t.Fatalf("task %s: terminal event never delivered", id)
 		}
 		if lastProgress != int64(frames) {
-			t.Fatalf("gid %s: last progress before terminal = %d, want %d", gid, lastProgress, frames)
+			t.Fatalf("task %s: last progress before terminal = %d, want %d", id, lastProgress, frames)
 		}
 	}
 }
@@ -550,11 +550,11 @@ func TestOperationStreamZeroDeliveryCancelRevertsHasReader(t *testing.T) {
 	})
 }
 
-func mustGlobalOptions(t testing.TB, seq uint64, keys ...string) *GlobalOptionsChanged {
+func mustGlobalConfig(t testing.TB, seq uint64, keys ...string) *GlobalConfigChanged {
 	t.Helper()
-	ev, err := NewGlobalOptionsChanged(mustMeta(t, seq), keys)
+	ev, err := NewGlobalConfigChanged(mustMeta(t, seq), keys)
 	if err != nil {
-		t.Fatalf("NewGlobalOptionsChanged failed: %v", err)
+		t.Fatalf("NewGlobalConfigChanged failed: %v", err)
 	}
 	return ev
 }
@@ -593,17 +593,17 @@ func eventLabels(t *testing.T, evs []Event) []string {
 	return out
 }
 
-func assertPerGIDCausalSeq(t *testing.T, evs []Event) {
+func assertPerTaskIDCausalSeq(t *testing.T, evs []Event) {
 	t.Helper()
 	lastSeq := make(map[string]uint64)
 	for i, ev := range evs {
-		key := progressCoalesceKey(ev.GID())
+		key := progressCoalesceKey(ev.TaskID())
 		if key == "" {
 			continue
 		}
 		seq := ev.Meta().Seq()
 		if prev, ok := lastSeq[key]; ok && seq <= prev {
-			t.Fatalf("per-GID causal order violated for %s at index %d (%s): seq %d <= prev %d", key, i, eventLabel(t, ev), seq, prev)
+			t.Fatalf("per-TaskID causal order violated for %s at index %d (%s): seq %d <= prev %d", key, i, eventLabel(t, ev), seq, prev)
 		}
 		lastSeq[key] = seq
 	}
@@ -665,30 +665,30 @@ func TestOperationStreamNonTerminalStateExtractsPrefaceCausalOrder(t *testing.T)
 	t.Run("minimal_preface_before_non_terminal", func(t *testing.T) {
 		s := newTestStream(t, 4, 4)
 		defer s.Close()
-		gid := mustGID(t, 0x20)
+		id := mustTaskID(t, 0x20)
 		mustEmit(t, s,
-			mustProgress(t, 1, gid, 10),
-			mustStateChanged(t, 2, gid, task.StateActive, task.StatePaused),
+			mustProgress(t, 1, id, 10),
+			mustStateChanged(t, 2, id, task.StateActive, task.StatePaused),
 		)
 		assertCounterConservation(t, s)
 
 		got := drainEvents(t, s, 2)
 		assertLabels(t, eventLabels(t, got), "progress:10", "state:active->paused")
-		assertPerGIDCausalSeq(t, got)
+		assertPerTaskIDCausalSeq(t, got)
 		assertCounterConservation(t, s)
 	})
 
 	t.Run("chained_prefaces_and_close_drain", func(t *testing.T) {
 		s := newTestStream(t, 8, 4)
-		gid := mustGID(t, 0x21)
+		id := mustTaskID(t, 0x21)
 		mustEmit(t, s,
-			mustProgress(t, 1, gid, 10),
-			mustProgress(t, 2, gid, 25),
-			mustStateChanged(t, 3, gid, task.StateActive, task.StatePaused),
-			mustProgress(t, 4, gid, 30),
-			mustStateChanged(t, 5, gid, task.StatePaused, task.StatePending),
-			mustProgress(t, 6, gid, 40),
-			mustGlobalOptions(t, 7, "max-concurrent-downloads"),
+			mustProgress(t, 1, id, 10),
+			mustProgress(t, 2, id, 25),
+			mustStateChanged(t, 3, id, task.StateActive, task.StatePaused),
+			mustProgress(t, 4, id, 30),
+			mustStateChanged(t, 5, id, task.StatePaused, task.StatePending),
+			mustProgress(t, 6, id, 40),
+			mustGlobalConfig(t, 7, "max-concurrent-downloads"),
 		)
 		if st := s.Stats(); st.Published != 7 || st.Coalesced != 1 || st.BufferedStateEvents != 3 || st.PendingCoalescedKeys != 1 {
 			t.Fatalf("mid-flight Stats = %+v", st)
@@ -703,9 +703,9 @@ func TestOperationStreamNonTerminalStateExtractsPrefaceCausalOrder(t *testing.T)
 			"progress:30",
 			"state:paused->pending",
 			"progress:40",
-			"options:max-concurrent-downloads",
+			"config:max-concurrent-downloads",
 		)
-		assertPerGIDCausalSeq(t, got)
+		assertPerTaskIDCausalSeq(t, got)
 		assertCounterConservation(t, s)
 		if st := s.Stats(); !st.Closed || st.Published != 7 || st.Delivered != 6 || st.Coalesced != 1 ||
 			st.Evicted != 0 || st.StaleDropped != 0 || st.BufferedStateEvents != 0 || st.PendingCoalescedKeys != 0 {
@@ -717,19 +717,19 @@ func TestOperationStreamNonTerminalStateExtractsPrefaceCausalOrder(t *testing.T)
 func TestOperationStreamRetryProgressNeverOvertakesQueuedTerminal(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
-	t.Run("fair_unrelated_pop_without_same_gid_overtake", func(t *testing.T) {
+	t.Run("fair_unrelated_pop_without_same_task_overtake", func(t *testing.T) {
 		s := newTestStream(t, 8, 4)
 		defer s.Close()
-		g1, g2 := mustGID(t, 0x31), mustGID(t, 0x32)
+		t1, t2 := mustTaskID(t, 0x31), mustTaskID(t, 0x32)
 
-		delivered := primePreferCoalesced(t, s, g1)
+		delivered := primePreferCoalesced(t, s, t1)
 
 		mustEmit(t, s,
-			mustErrored(t, 2, g1),
-			mustProgress(t, 3, g1, 99),
-			mustStateChanged(t, 4, g1, task.StateError, task.StatePending),
-			mustProgress(t, 5, g1, 1),
-			mustProgress(t, 6, g2, 42),
+			mustErrored(t, 2, t1),
+			mustProgress(t, 3, t1, 99),
+			mustStateChanged(t, 4, t1, task.StateError, task.StatePending),
+			mustProgress(t, 5, t1, 1),
+			mustProgress(t, 6, t2, 42),
 		)
 		if st := s.Stats(); st.StaleDropped != 1 || st.BufferedStateEvents != 2 || st.PendingCoalescedKeys != 2 {
 			t.Fatalf("mid-flight Stats = %+v", st)
@@ -737,7 +737,7 @@ func TestOperationStreamRetryProgressNeverOvertakesQueuedTerminal(t *testing.T) 
 		assertCounterConservation(t, s)
 
 		step1 := drainEvents(t, s, 2)
-		assertLabels(t, eventLabels(t, step1), "progress:42", "errored:1")
+		assertLabels(t, eventLabels(t, step1), "progress:42", "errored:network")
 		delivered = append(delivered, step1...)
 		assertCounterConservation(t, s)
 
@@ -746,7 +746,7 @@ func TestOperationStreamRetryProgressNeverOvertakesQueuedTerminal(t *testing.T) 
 		assertLabels(t, eventLabels(t, step2), "stat:3", "state:error->pending", "progress:1")
 		delivered = append(delivered, step2...)
 
-		assertPerGIDCausalSeq(t, delivered)
+		assertPerTaskIDCausalSeq(t, delivered)
 		assertCounterConservation(t, s)
 		if st := s.Stats(); st.Published != 6 || st.Delivered != 6 || st.Coalesced != 0 ||
 			st.Evicted != 0 || st.StaleDropped != 1 || st.BufferedStateEvents != 0 || st.PendingCoalescedKeys != 0 {
@@ -756,15 +756,15 @@ func TestOperationStreamRetryProgressNeverOvertakesQueuedTerminal(t *testing.T) 
 
 	t.Run("oldest_key_fifo_eviction_while_head_ineligible", func(t *testing.T) {
 		s := newTestStream(t, 4, 2)
-		g1, g2, g3 := mustGID(t, 0x41), mustGID(t, 0x42), mustGID(t, 0x43)
+		t1, t2, t3 := mustTaskID(t, 0x41), mustTaskID(t, 0x42), mustTaskID(t, 0x43)
 
 		mustEmit(t, s,
-			mustErrored(t, 1, g1),
-			mustStateChanged(t, 2, g1, task.StateError, task.StatePending),
-			mustProgress(t, 3, g1, 10),
-			mustProgress(t, 4, g2, 20),
-			mustProgress(t, 5, g1, 11),
-			mustProgress(t, 6, g3, 30),
+			mustErrored(t, 1, t1),
+			mustStateChanged(t, 2, t1, task.StateError, task.StatePending),
+			mustProgress(t, 3, t1, 10),
+			mustProgress(t, 4, t2, 20),
+			mustProgress(t, 5, t1, 11),
+			mustProgress(t, 6, t3, 30),
 		)
 		if st := s.Stats(); st.Published != 6 || st.Delivered != 0 || st.Coalesced != 1 ||
 			st.Evicted != 1 || st.StaleDropped != 0 || st.BufferedStateEvents != 2 || st.PendingCoalescedKeys != 2 {
@@ -774,8 +774,8 @@ func TestOperationStreamRetryProgressNeverOvertakesQueuedTerminal(t *testing.T) 
 
 		s.Close()
 		got := drainAllEvents(t, s)
-		assertLabels(t, eventLabels(t, got), "errored:1", "progress:20", "state:error->pending", "progress:30")
-		assertPerGIDCausalSeq(t, got)
+		assertLabels(t, eventLabels(t, got), "errored:network", "progress:20", "state:error->pending", "progress:30")
+		assertPerTaskIDCausalSeq(t, got)
 		assertCounterConservation(t, s)
 		if st := s.Stats(); !st.Closed || st.Published != 6 || st.Delivered != 4 || st.Coalesced != 1 ||
 			st.Evicted != 1 || st.StaleDropped != 0 || st.BufferedStateEvents != 0 || st.PendingCoalescedKeys != 0 {
@@ -784,9 +784,9 @@ func TestOperationStreamRetryProgressNeverOvertakesQueuedTerminal(t *testing.T) 
 	})
 }
 
-func primePreferCoalesced(t *testing.T, s *OperationStream, gid task.GID) []Event {
+func primePreferCoalesced(t *testing.T, s *OperationStream, id task.TaskID) []Event {
 	t.Helper()
-	mustEmit(t, s, mustAdded(t, 1, gid))
+	mustEmit(t, s, mustAdded(t, 1, id))
 	delivered := drainEvents(t, s, 1)
 	assertLabels(t, eventLabels(t, delivered), "added:http")
 	s.mu.Lock()

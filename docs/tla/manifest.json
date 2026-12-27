@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "hash_baseline_commit": "7eb4c41",
+  "hash_baseline_commit": "9a9597c",
   "policies": {
     "forbid_strong_fairness": true,
     "forbid_deadlock_flag": true,
@@ -325,9 +325,9 @@
         }
       ],
       "contract_surface_sha256": {
-        "core/events/kind.go": "ab378a2cfc4cbb67e740c3c1698019241317c61a34bd18aa0affea37c2ae26a7",
+        "core/events/kind.go": "22a6c5157fa4293d1633c3283beefe5eaaa6ac3b8cf05b0e16ed0626f6cae62e",
         "core/events/stream.go": "908e328a67b6fd93fe714fb9d2cf39f37aa8f9dd1cd0722fea5e5d04eb4dbc53",
-        "core/events/variants.go": "45d9966a550cf5ca547741113cbf848ffc12e25937f95f5beec4bd6c5605a992"
+        "core/events/variants.go": "7f01741be7856b3850d211b8d225af3536ff4928d2f3cd7e7d4119845ba6e0dc"
       },
       "escape_hatches": [
         "AllowDirectCancel",

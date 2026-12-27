@@ -95,8 +95,8 @@ func TestSystemBusBroadcastDropAndCount(t *testing.T) {
 		t.Fatalf("Subscribe failed: %v", err)
 	}
 
-	gid := mustGID(t, 9)
-	published := []Event{mustAdded(t, 1, gid), mustProgress(t, 2, gid, 10), mustGlobalStat(t, 3, 1), mustCompleted(t, 4, gid)}
+	id := mustTaskID(t, 9)
+	published := []Event{mustAdded(t, 1, id), mustProgress(t, 2, id, 10), mustGlobalStat(t, 3, 1), mustCompleted(t, 4, id)}
 	for _, ev := range published {
 		if err := bus.Publish(ev); err != nil {
 			t.Fatalf("Publish failed: %v", err)
@@ -230,11 +230,11 @@ func TestSystemBusConcurrentPublishSubscribeStress(t *testing.T) {
 	}
 	const publishers, perPublisher, consumers = 4, 200, 4
 	var received atomic.Int64
-	gid := mustGID(t, 77)
+	id := mustTaskID(t, 77)
 	bursts := make([][]Event, publishers)
 	for p := range publishers {
 		for i := range perPublisher {
-			bursts[p] = append(bursts[p], mustProgress(t, uint64(p*perPublisher+i+1), gid, int64(i)))
+			bursts[p] = append(bursts[p], mustProgress(t, uint64(p*perPublisher+i+1), id, int64(i)))
 		}
 	}
 

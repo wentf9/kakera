@@ -14,13 +14,13 @@ import (
 
 var _ Event = (*TaskAdded)(nil)
 
-func mustGID(t testing.TB, n uint64) task.GID {
+func mustTaskID(t testing.TB, n int64) task.TaskID {
 	t.Helper()
-	gid, err := task.ParseGID(fmt.Sprintf("%016x", n))
+	id, err := task.TaskIDFromInt64(n)
 	if err != nil {
-		t.Fatalf("ParseGID(%d) failed: %v", n, err)
+		t.Fatalf("TaskIDFromInt64(%d) failed: %v", n, err)
 	}
-	return gid
+	return id
 }
 
 func mustMeta(t testing.TB, seq uint64) EventMeta {
@@ -32,54 +32,54 @@ func mustMeta(t testing.TB, seq uint64) EventMeta {
 	return m
 }
 
-func mustProgress(t testing.TB, seq uint64, gid task.GID, completed int64) *TaskProgressUpdated {
+func mustProgress(t testing.TB, seq uint64, id task.TaskID, completed int64) *TaskProgressUpdated {
 	t.Helper()
-	ev, err := NewTaskProgressUpdated(mustMeta(t, seq), gid, ProgressSnapshot{TotalLength: 1 << 20, CompletedLength: completed})
+	ev, err := NewTaskProgressUpdated(mustMeta(t, seq), id, ProgressSnapshot{TotalLength: 1 << 20, CompletedLength: completed})
 	if err != nil {
 		t.Fatalf("NewTaskProgressUpdated failed: %v", err)
 	}
 	return ev
 }
 
-func mustAdded(t testing.TB, seq uint64, gid task.GID) *TaskAdded {
+func mustAdded(t testing.TB, seq uint64, id task.TaskID) *TaskAdded {
 	t.Helper()
-	ev, err := NewTaskAdded(mustMeta(t, seq), gid, task.ProtocolHTTP)
+	ev, err := NewTaskAdded(mustMeta(t, seq), id, task.ProtocolHTTP)
 	if err != nil {
 		t.Fatalf("NewTaskAdded failed: %v", err)
 	}
 	return ev
 }
 
-func mustStateChanged(t testing.TB, seq uint64, gid task.GID, from, to task.TaskStateKind) *TaskStateChanged {
+func mustStateChanged(t testing.TB, seq uint64, id task.TaskID, from, to task.TaskStateKind) *TaskStateChanged {
 	t.Helper()
-	ev, err := NewTaskStateChanged(mustMeta(t, seq), gid, from, to)
+	ev, err := NewTaskStateChanged(mustMeta(t, seq), id, from, to)
 	if err != nil {
 		t.Fatalf("NewTaskStateChanged failed: %v", err)
 	}
 	return ev
 }
 
-func mustCompleted(t testing.TB, seq uint64, gid task.GID) *TaskCompleted {
+func mustCompleted(t testing.TB, seq uint64, id task.TaskID) *TaskCompleted {
 	t.Helper()
-	ev, err := NewTaskCompleted(mustMeta(t, seq), gid)
+	ev, err := NewTaskCompleted(mustMeta(t, seq), id)
 	if err != nil {
 		t.Fatalf("NewTaskCompleted failed: %v", err)
 	}
 	return ev
 }
 
-func mustErrored(t testing.TB, seq uint64, gid task.GID) *TaskErrored {
+func mustErrored(t testing.TB, seq uint64, id task.TaskID) *TaskErrored {
 	t.Helper()
-	ev, err := NewTaskErrored(mustMeta(t, seq), gid, 1, "boom")
+	ev, err := NewTaskErrored(mustMeta(t, seq), id, task.ErrorNetwork, "boom")
 	if err != nil {
 		t.Fatalf("NewTaskErrored failed: %v", err)
 	}
 	return ev
 }
 
-func mustRemoved(t testing.TB, seq uint64, gid task.GID) *TaskRemoved {
+func mustRemoved(t testing.TB, seq uint64, id task.TaskID) *TaskRemoved {
 	t.Helper()
-	ev, err := NewTaskRemoved(mustMeta(t, seq), gid)
+	ev, err := NewTaskRemoved(mustMeta(t, seq), id)
 	if err != nil {
 		t.Fatalf("NewTaskRemoved failed: %v", err)
 	}
@@ -107,11 +107,11 @@ func eventLabel(t *testing.T, ev Event) string {
 	case *TaskCompleted:
 		return "completed"
 	case *TaskErrored:
-		return fmt.Sprintf("errored:%d", e.Code())
+		return "errored:" + e.ErrorKind().String()
 	case *TaskRemoved:
 		return "removed"
-	case *GlobalOptionsChanged:
-		return "options:" + strings.Join(e.Keys(), ",")
+	case *GlobalConfigChanged:
+		return "config:" + strings.Join(e.Keys(), ",")
 	case *GlobalStatUpdated:
 		return fmt.Sprintf("stat:%d", e.Stat().NumActive)
 	default:
@@ -148,9 +148,9 @@ func TestEnumStringsAndPolicies(t *testing.T) {
 		EventKindTaskProgressUpdated:  {"task_progress_updated", BackpressureCoalesceLatest},
 		EventKindTaskCompleted:        {"task_completed", BackpressureBlockWithContext},
 		EventKindTaskErrored:          {"task_errored", BackpressureBlockWithContext},
-		EventKindTaskRemoved:          {"task_removed", BackpressureBlockWithContext},
-		EventKindGlobalOptionsChanged: {"global_options_changed", BackpressureBlockWithContext},
-		EventKindGlobalStatUpdated:    {"global_stat_updated", BackpressureCoalesceLatest},
+		EventKindTaskRemoved:         {"task_removed", BackpressureBlockWithContext},
+		EventKindGlobalConfigChanged: {"global_config_changed", BackpressureBlockWithContext},
+		EventKindGlobalStatUpdated:   {"global_stat_updated", BackpressureCoalesceLatest},
 	}
 	for k, w := range want {
 		if !k.IsValid() || k.String() != w.name || k.Backpressure() != w.bp {
@@ -171,10 +171,23 @@ func TestEnumStringsAndPolicies(t *testing.T) {
 }
 
 func TestVariantConstructorsAndAccessors(t *testing.T) {
-	gid := mustGID(t, 0xabc)
-	opts, err := NewGlobalOptionsChanged(mustMeta(t, 7), []string{"max-overall-download-limit", "dir", "dir"})
+	id := mustTaskID(t, 0xabc)
+	cfg, err := NewGlobalConfigChanged(mustMeta(t, 7), []string{"max-overall-download-limit", "dir", "dir"})
 	if err != nil {
-		t.Fatalf("NewGlobalOptionsChanged failed: %v", err)
+		t.Fatalf("NewGlobalConfigChanged failed: %v", err)
+	}
+	statEv, err := NewGlobalStatUpdated(mustMeta(t, 9), GlobalStat{
+		DownloadSpeed:          1024,
+		UploadSpeed:            512,
+		EffectiveDownloadLimit: 4096,
+		EffectiveUploadLimit:   2048,
+		NumActive:              3,
+	})
+	if err != nil {
+		t.Fatalf("NewGlobalStatUpdated failed: %v", err)
+	}
+	if statEv.Stat().EffectiveDownloadLimit != 4096 || statEv.Stat().EffectiveUploadLimit != 2048 {
+		t.Fatalf("GlobalStat limits = %+v, want 4096/2048", statEv.Stat())
 	}
 	cases := []struct {
 		ev       Event
@@ -184,15 +197,15 @@ func TestVariantConstructorsAndAccessors(t *testing.T) {
 		label    string
 		global   bool
 	}{
-		{mustAdded(t, 1, gid), EventKindTaskAdded, "", false, "added:http", false},
-		{mustStateChanged(t, 2, gid, task.StatePending, task.StateActive), EventKindTaskStateChanged, "", false, "state:pending->active", false},
-		{mustStateChanged(t, 3, gid, task.StateActive, task.StateCompleted), EventKindTaskStateChanged, "", true, "state:active->completed", false},
-		{mustProgress(t, 4, gid, 42), EventKindTaskProgressUpdated, "task:" + gid.String(), false, "progress:42", false},
-		{mustCompleted(t, 5, gid), EventKindTaskCompleted, "", true, "completed", false},
-		{mustErrored(t, 6, gid), EventKindTaskErrored, "", true, "errored:1", false},
-		{mustRemoved(t, 8, gid), EventKindTaskRemoved, "", true, "removed", false},
-		{opts, EventKindGlobalOptionsChanged, "", false, "options:dir,max-overall-download-limit", true},
-		{mustGlobalStat(t, 9, 3), EventKindGlobalStatUpdated, globalStatCoalesceKey, false, "stat:3", true},
+		{mustAdded(t, 1, id), EventKindTaskAdded, "", false, "added:http", false},
+		{mustStateChanged(t, 2, id, task.StatePending, task.StateActive), EventKindTaskStateChanged, "", false, "state:pending->active", false},
+		{mustStateChanged(t, 3, id, task.StateActive, task.StateCompleted), EventKindTaskStateChanged, "", true, "state:active->completed", false},
+		{mustProgress(t, 4, id, 42), EventKindTaskProgressUpdated, "task:" + id.String(), false, "progress:42", false},
+		{mustCompleted(t, 5, id), EventKindTaskCompleted, "", true, "completed", false},
+		{mustErrored(t, 6, id), EventKindTaskErrored, "", true, "errored:network", false},
+		{mustRemoved(t, 8, id), EventKindTaskRemoved, "", true, "removed", false},
+		{cfg, EventKindGlobalConfigChanged, "", false, "config:dir,max-overall-download-limit", true},
+		{statEv, EventKindGlobalStatUpdated, globalStatCoalesceKey, false, "stat:3", true},
 	}
 	for _, tc := range cases {
 		ev := tc.ev
@@ -200,11 +213,14 @@ func TestVariantConstructorsAndAccessors(t *testing.T) {
 			ev.CoalesceKey() != tc.coalKey || ev.IsTerminal() != tc.terminal || !ev.Meta().IsValid() {
 			t.Fatalf("%T: valid=%v kind=%v bp=%v key=%q terminal=%v", ev, ev.IsValid(), ev.Kind(), ev.Backpressure(), ev.CoalesceKey(), ev.IsTerminal())
 		}
-		if tc.global == ev.GID().IsValid() {
-			t.Fatalf("%T: GID validity = %v, global = %v", ev, ev.GID().IsValid(), tc.global)
+		if tc.global == ev.TaskID().IsValid() {
+			t.Fatalf("%T: TaskID validity = %v, global = %v", ev, ev.TaskID().IsValid(), tc.global)
 		}
-		if !tc.global && !ev.GID().Equal(gid) {
-			t.Fatalf("%T: GID = %v, want %v", ev, ev.GID(), gid)
+		if tc.global && ev.TaskID() != 0 {
+			t.Fatalf("%T: global event TaskID = %v, want 0", ev, ev.TaskID())
+		}
+		if !tc.global && ev.TaskID() != id {
+			t.Fatalf("%T: TaskID = %v, want %v", ev, ev.TaskID(), id)
 		}
 		if got := eventLabel(t, ev); got != tc.label {
 			t.Fatalf("%T: label = %q, want %q", ev, got, tc.label)
@@ -213,38 +229,51 @@ func TestVariantConstructorsAndAccessors(t *testing.T) {
 }
 
 func TestVariantConstructorRejections(t *testing.T) {
-	gid := mustGID(t, 1)
+	id := mustTaskID(t, 1)
 	m := mustMeta(t, 1)
 	var zeroMeta EventMeta
-	var zeroGID task.GID
+	const (
+		zeroID task.TaskID = 0
+		negID  task.TaskID = -1
+	)
 	checks := []struct {
 		name string
 		err  error
 		want error
 	}{
-		{"added_meta", second(NewTaskAdded(zeroMeta, gid, task.ProtocolHTTP)), ErrInvalidEventMeta},
-		{"added_gid", second(NewTaskAdded(m, zeroGID, task.ProtocolHTTP)), ErrInvalidGID},
-		{"added_protocol", second(NewTaskAdded(m, gid, task.ProtocolInvalid)), ErrInvalidProtocol},
-		{"state_same", second(NewTaskStateChanged(m, gid, task.StateActive, task.StateActive)), ErrInvalidStateKind},
-		{"state_invalid_from", second(NewTaskStateChanged(m, gid, task.StateInvalid, task.StateActive)), ErrInvalidStateKind},
-		{"state_invalid_to", second(NewTaskStateChanged(m, gid, task.StateActive, task.StateInvalid)), ErrInvalidStateKind},
-		{"state_gid", second(NewTaskStateChanged(m, zeroGID, task.StatePending, task.StateActive)), ErrInvalidGID},
-		{"progress_negative", second(NewTaskProgressUpdated(m, gid, ProgressSnapshot{TotalLength: 10, CompletedLength: -1})), ErrInvalidProgress},
-		{"progress_overflow", second(NewTaskProgressUpdated(m, gid, ProgressSnapshot{TotalLength: 10, CompletedLength: 11})), ErrInvalidProgress},
-		{"progress_total", second(NewTaskProgressUpdated(m, gid, ProgressSnapshot{TotalLength: -2})), ErrInvalidProgress},
-		{"progress_meta", second(NewTaskProgressUpdated(zeroMeta, gid, ProgressSnapshot{})), ErrInvalidEventMeta},
-		{"completed_gid", second(NewTaskCompleted(m, zeroGID)), ErrInvalidGID},
-		{"errored_code_zero", second(NewTaskErrored(m, gid, 0, "x")), ErrInvalidErrorCode},
-		{"errored_code_negative", second(NewTaskErrored(m, gid, -1, "x")), ErrInvalidErrorCode},
-		{"errored_gid", second(NewTaskErrored(m, zeroGID, 1, "x")), ErrInvalidGID},
-		{"removed_meta", second(NewTaskRemoved(zeroMeta, gid)), ErrInvalidEventMeta},
-		{"options_empty", second(NewGlobalOptionsChanged(m, nil)), ErrInvalidOptionKeys},
-		{"options_bad_key", second(NewGlobalOptionsChanged(m, []string{"Dir"})), ErrInvalidOptionKeys},
-		{"options_space", second(NewGlobalOptionsChanged(m, []string{"a b"})), ErrInvalidOptionKeys},
-		{"options_long", second(NewGlobalOptionsChanged(m, []string{strings.Repeat("a", MaxOptionKeyBytes+1)})), ErrInvalidOptionKeys},
-		{"options_too_many", second(NewGlobalOptionsChanged(m, make([]string, MaxOptionKeys+1))), ErrInvalidOptionKeys},
-		{"options_meta", second(NewGlobalOptionsChanged(zeroMeta, []string{"dir"})), ErrInvalidEventMeta},
-		{"stat_negative", second(NewGlobalStatUpdated(m, GlobalStat{DownloadSpeed: -1})), ErrInvalidGlobalStat},
+		{"added_meta", second(NewTaskAdded(zeroMeta, id, task.ProtocolHTTP)), ErrInvalidEventMeta},
+		{"added_id_zero", second(NewTaskAdded(m, zeroID, task.ProtocolHTTP)), ErrInvalidTaskID},
+		{"added_id_negative", second(NewTaskAdded(m, negID, task.ProtocolHTTP)), ErrInvalidTaskID},
+		{"added_protocol", second(NewTaskAdded(m, id, task.ProtocolInvalid)), ErrInvalidProtocol},
+		{"state_same", second(NewTaskStateChanged(m, id, task.StateActive, task.StateActive)), ErrInvalidStateKind},
+		{"state_invalid_from", second(NewTaskStateChanged(m, id, task.StateInvalid, task.StateActive)), ErrInvalidStateKind},
+		{"state_invalid_to", second(NewTaskStateChanged(m, id, task.StateActive, task.StateInvalid)), ErrInvalidStateKind},
+		{"state_id_zero", second(NewTaskStateChanged(m, zeroID, task.StatePending, task.StateActive)), ErrInvalidTaskID},
+		{"state_id_negative", second(NewTaskStateChanged(m, negID, task.StatePending, task.StateActive)), ErrInvalidTaskID},
+		{"progress_negative", second(NewTaskProgressUpdated(m, id, ProgressSnapshot{TotalLength: 10, CompletedLength: -1})), ErrInvalidProgress},
+		{"progress_overflow", second(NewTaskProgressUpdated(m, id, ProgressSnapshot{TotalLength: 10, CompletedLength: 11})), ErrInvalidProgress},
+		{"progress_total", second(NewTaskProgressUpdated(m, id, ProgressSnapshot{TotalLength: -2})), ErrInvalidProgress},
+		{"progress_meta", second(NewTaskProgressUpdated(zeroMeta, id, ProgressSnapshot{})), ErrInvalidEventMeta},
+		{"progress_id_zero", second(NewTaskProgressUpdated(m, zeroID, ProgressSnapshot{})), ErrInvalidTaskID},
+		{"progress_id_negative", second(NewTaskProgressUpdated(m, negID, ProgressSnapshot{})), ErrInvalidTaskID},
+		{"completed_id_zero", second(NewTaskCompleted(m, zeroID)), ErrInvalidTaskID},
+		{"completed_id_negative", second(NewTaskCompleted(m, negID)), ErrInvalidTaskID},
+		{"errored_kind_none", second(NewTaskErrored(m, id, task.ErrorNone, "x")), ErrInvalidErrorKind},
+		{"errored_kind_invalid", second(NewTaskErrored(m, id, task.ErrorKind(255), "x")), ErrInvalidErrorKind},
+		{"errored_id_zero", second(NewTaskErrored(m, zeroID, task.ErrorNetwork, "x")), ErrInvalidTaskID},
+		{"errored_id_negative", second(NewTaskErrored(m, negID, task.ErrorNetwork, "x")), ErrInvalidTaskID},
+		{"removed_meta", second(NewTaskRemoved(zeroMeta, id)), ErrInvalidEventMeta},
+		{"removed_id_zero", second(NewTaskRemoved(m, zeroID)), ErrInvalidTaskID},
+		{"removed_id_negative", second(NewTaskRemoved(m, negID)), ErrInvalidTaskID},
+		{"config_empty", second(NewGlobalConfigChanged(m, nil)), ErrInvalidOptionKeys},
+		{"config_bad_key", second(NewGlobalConfigChanged(m, []string{"Dir"})), ErrInvalidOptionKeys},
+		{"config_space", second(NewGlobalConfigChanged(m, []string{"a b"})), ErrInvalidOptionKeys},
+		{"config_long", second(NewGlobalConfigChanged(m, []string{strings.Repeat("a", MaxOptionKeyBytes+1)})), ErrInvalidOptionKeys},
+		{"config_too_many", second(NewGlobalConfigChanged(m, make([]string, MaxOptionKeys+1))), ErrInvalidOptionKeys},
+		{"config_meta", second(NewGlobalConfigChanged(zeroMeta, []string{"dir"})), ErrInvalidEventMeta},
+		{"stat_negative_speed", second(NewGlobalStatUpdated(m, GlobalStat{DownloadSpeed: -1})), ErrInvalidGlobalStat},
+		{"stat_negative_download_limit", second(NewGlobalStatUpdated(m, GlobalStat{EffectiveDownloadLimit: -1})), ErrInvalidGlobalStat},
+		{"stat_negative_upload_limit", second(NewGlobalStatUpdated(m, GlobalStat{EffectiveUploadLimit: -1})), ErrInvalidGlobalStat},
 		{"stat_stopped", second(NewGlobalStatUpdated(m, GlobalStat{NumStopped: 2, NumStoppedTotal: 1})), ErrInvalidGlobalStat},
 		{"stat_meta", second(NewGlobalStatUpdated(zeroMeta, GlobalStat{})), ErrInvalidEventMeta},
 	}
@@ -265,12 +294,12 @@ func TestNilAndZeroVariantsFailClosed(t *testing.T) {
 		(*TaskCompleted)(nil), &TaskCompleted{},
 		(*TaskErrored)(nil), &TaskErrored{},
 		(*TaskRemoved)(nil), &TaskRemoved{},
-		(*GlobalOptionsChanged)(nil), &GlobalOptionsChanged{},
+		(*GlobalConfigChanged)(nil), &GlobalConfigChanged{},
 		(*GlobalStatUpdated)(nil), &GlobalStatUpdated{},
 	}
 	for _, ev := range variants {
 		if ev.IsValid() || ev.Kind() != EventKindInvalid || ev.Backpressure() != BackpressureInvalid ||
-			ev.CoalesceKey() != "" || ev.IsTerminal() || ev.GID().IsValid() || ev.Meta().IsValid() {
+			ev.CoalesceKey() != "" || ev.IsTerminal() || ev.TaskID().IsValid() || ev.Meta().IsValid() {
 			t.Fatalf("%T (%v) must fail closed", ev, ev == nil)
 		}
 	}
@@ -278,25 +307,40 @@ func TestNilAndZeroVariantsFailClosed(t *testing.T) {
 	var nilState *TaskStateChanged
 	var nilProgress *TaskProgressUpdated
 	var nilErr *TaskErrored
-	var nilOpts *GlobalOptionsChanged
+	var nilCfg *GlobalConfigChanged
 	var nilStat *GlobalStatUpdated
 	if nilAdded.Protocol() != task.ProtocolInvalid || nilState.From() != task.StateInvalid || nilState.To() != task.StateInvalid ||
 		nilState.Protocol() != task.ProtocolInvalid ||
-		nilProgress.Progress() != (ProgressSnapshot{}) || nilErr.Code() != 0 || nilErr.Message() != "" ||
-		nilOpts.Keys() != nil || nilStat.Stat() != (GlobalStat{}) {
+		nilProgress.Progress() != (ProgressSnapshot{}) || nilErr.ErrorKind() != task.ErrorNone || nilErr.Message() != "" ||
+		nilCfg.Keys() != nil || nilStat.Stat() != (GlobalStat{}) {
 		t.Fatal("nil variant accessors must return zero values")
 	}
 	var zeroState TaskStateChanged
 	if zeroState.Protocol() != task.ProtocolInvalid {
 		t.Fatalf("zero TaskStateChanged.Protocol() = %v, want ProtocolInvalid", zeroState.Protocol())
 	}
+	var zeroErr TaskErrored
+	if zeroErr.ErrorKind() != task.ErrorNone {
+		t.Fatalf("zero TaskErrored.ErrorKind() = %v, want ErrorNone", zeroErr.ErrorKind())
+	}
+	forgedGlobal := &GlobalStatUpdated{
+		sealedEventBase: sealedEventBase{
+			kind:   EventKindGlobalStatUpdated,
+			meta:   mustMeta(t, 1),
+			taskID: task.TaskID(-1),
+			valid:  true,
+		},
+	}
+	if forgedGlobal.IsValid() {
+		t.Fatal("forged global event with negative TaskID must fail closed")
+	}
 }
 
 func TestTaskStateChangedWithProtocolAndBackwardsCompatibility(t *testing.T) {
 	meta := mustMeta(t, 10)
-	gid := mustGID(t, 42)
+	id := mustTaskID(t, 42)
 
-	compat, err := NewTaskStateChanged(meta, gid, task.StateFinalizing, task.StateCompleted)
+	compat, err := NewTaskStateChanged(meta, id, task.StateFinalizing, task.StateCompleted)
 	if err != nil {
 		t.Fatalf("NewTaskStateChanged: %v", err)
 	}
@@ -304,7 +348,7 @@ func TestTaskStateChangedWithProtocolAndBackwardsCompatibility(t *testing.T) {
 		t.Fatalf("compat valid=%v protocol=%v, want (true, ProtocolInvalid)", compat.IsValid(), compat.Protocol())
 	}
 
-	btEv, err := NewTaskStateChangedWithProtocol(meta, gid, task.StateFinalizing, task.StateCompleted, task.ProtocolBitTorrent)
+	btEv, err := NewTaskStateChangedWithProtocol(meta, id, task.StateFinalizing, task.StateCompleted, task.ProtocolBitTorrent)
 	if err != nil {
 		t.Fatalf("NewTaskStateChangedWithProtocol(BT): %v", err)
 	}
@@ -314,7 +358,7 @@ func TestTaskStateChangedWithProtocolAndBackwardsCompatibility(t *testing.T) {
 			btEv.IsValid(), btEv.From(), btEv.To(), btEv.Protocol())
 	}
 
-	httpEv, err := NewTaskStateChangedWithProtocol(meta, gid, task.StatePending, task.StateResolving, task.ProtocolHTTP)
+	httpEv, err := NewTaskStateChangedWithProtocol(meta, id, task.StatePending, task.StateResolving, task.ProtocolHTTP)
 	if err != nil {
 		t.Fatalf("NewTaskStateChangedWithProtocol(HTTP): %v", err)
 	}
@@ -323,25 +367,27 @@ func TestTaskStateChangedWithProtocolAndBackwardsCompatibility(t *testing.T) {
 			httpEv.IsValid(), httpEv.Protocol(), httpEv.IsTerminal())
 	}
 
-	if _, err := NewTaskStateChangedWithProtocol(meta, gid, task.StatePending, task.StateResolving, task.ProtocolInvalid); !errors.Is(err, ErrInvalidProtocol) {
+	if _, err := NewTaskStateChangedWithProtocol(meta, id, task.StatePending, task.StateResolving, task.ProtocolInvalid); !errors.Is(err, ErrInvalidProtocol) {
 		t.Fatalf("invalid protocol err = %v, want ErrInvalidProtocol", err)
 	}
-	if _, err := NewTaskStateChangedWithProtocol(meta, gid, task.StateActive, task.StateActive, task.ProtocolHTTP); !errors.Is(err, ErrInvalidStateKind) {
+	if _, err := NewTaskStateChangedWithProtocol(meta, id, task.StateActive, task.StateActive, task.ProtocolHTTP); !errors.Is(err, ErrInvalidStateKind) {
 		t.Fatalf("same state err = %v, want ErrInvalidStateKind", err)
 	}
-	if _, err := NewTaskStateChangedWithProtocol(EventMeta{}, gid, task.StatePending, task.StateResolving, task.ProtocolHTTP); !errors.Is(err, ErrInvalidEventMeta) {
+	if _, err := NewTaskStateChangedWithProtocol(EventMeta{}, id, task.StatePending, task.StateResolving, task.ProtocolHTTP); !errors.Is(err, ErrInvalidEventMeta) {
 		t.Fatalf("invalid meta err = %v, want ErrInvalidEventMeta", err)
 	}
-	var invalidGID task.GID
-	if _, err := NewTaskStateChangedWithProtocol(meta, invalidGID, task.StatePending, task.StateResolving, task.ProtocolHTTP); !errors.Is(err, ErrInvalidGID) {
-		t.Fatalf("invalid gid err = %v, want ErrInvalidGID", err)
+	if _, err := NewTaskStateChangedWithProtocol(meta, 0, task.StatePending, task.StateResolving, task.ProtocolHTTP); !errors.Is(err, ErrInvalidTaskID) {
+		t.Fatalf("invalid task id err = %v, want ErrInvalidTaskID", err)
+	}
+	if _, err := NewTaskStateChangedWithProtocol(meta, task.TaskID(-1), task.StatePending, task.StateResolving, task.ProtocolHTTP); !errors.Is(err, ErrInvalidTaskID) {
+		t.Fatalf("negative task id err = %v, want ErrInvalidTaskID", err)
 	}
 }
 
 func TestTaskErroredRedactsAndTruncates(t *testing.T) {
-	gid := mustGID(t, 2)
+	id := mustTaskID(t, 2)
 	raw := "fetch https://alice:hunter2@example.com/f.iso?token=s3cr3t failed: Authorization: Bearer abcdef"
-	ev, err := NewTaskErrored(mustMeta(t, 1), gid, 22, raw)
+	ev, err := NewTaskErrored(mustMeta(t, 1), id, task.ErrorRemoteFatal, raw)
 	if err != nil {
 		t.Fatalf("NewTaskErrored failed: %v", err)
 	}
@@ -350,12 +396,12 @@ func TestTaskErroredRedactsAndTruncates(t *testing.T) {
 			t.Fatalf("Message() leaked %q: %q", leaked, ev.Message())
 		}
 	}
-	if ev.Code() != 22 || !strings.Contains(ev.Message(), "example.com") {
-		t.Fatalf("unexpected errored event: code=%d msg=%q", ev.Code(), ev.Message())
+	if ev.ErrorKind() != task.ErrorRemoteFatal || !strings.Contains(ev.Message(), "example.com") {
+		t.Fatalf("unexpected errored event: kind=%v msg=%q", ev.ErrorKind(), ev.Message())
 	}
 
 	long := strings.Repeat("é", MaxErrorMessageBytes)
-	ev2, err := NewTaskErrored(mustMeta(t, 2), gid, 3, long)
+	ev2, err := NewTaskErrored(mustMeta(t, 2), id, task.ErrorNotFound, long)
 	if err != nil {
 		t.Fatalf("NewTaskErrored(long) failed: %v", err)
 	}
@@ -364,11 +410,11 @@ func TestTaskErroredRedactsAndTruncates(t *testing.T) {
 	}
 }
 
-func TestGlobalOptionsChangedKeysAreSortedDedupedCopies(t *testing.T) {
+func TestGlobalConfigChangedKeysAreSortedDedupedCopies(t *testing.T) {
 	in := []string{"split", "dir", "split", "all-proxy"}
-	ev, err := NewGlobalOptionsChanged(mustMeta(t, 1), in)
+	ev, err := NewGlobalConfigChanged(mustMeta(t, 1), in)
 	if err != nil {
-		t.Fatalf("NewGlobalOptionsChanged failed: %v", err)
+		t.Fatalf("NewGlobalConfigChanged failed: %v", err)
 	}
 	in[0] = "mutated"
 	keys := ev.Keys()

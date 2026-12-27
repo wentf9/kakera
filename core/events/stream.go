@@ -35,9 +35,9 @@ type streamEntry struct {
 	latchID  uint64
 }
 
-// OperationStream maintains per-GID causal ordering across blocking state events and non-blocking coalesced progress:
+// OperationStream maintains per-TaskID causal ordering across blocking state events and non-blocking coalesced progress:
 // enqueuing any task state event atomically extracts pending progress as a preface; terminal events latch-drop late
-// progress until consumed or reopened by a non-terminal state event; dequeue gates coalesced frames while same-GID
+// progress until consumed or reopened by a non-terminal state event; dequeue gates coalesced frames while same-TaskID
 // state events remain queued so retry progress cannot overtake prior state/terminal events.
 //
 //kakera:opaque
@@ -167,7 +167,7 @@ func (s *OperationStream) tryEnqueue(ev Event) (<-chan struct{}, bool, error) {
 		return s.spaceReady, false, nil
 	}
 	entry := streamEntry{ev: ev}
-	if key := progressCoalesceKey(ev.GID()); key != "" {
+	if key := progressCoalesceKey(ev.TaskID()); key != "" {
 		if frame, ok := s.removeCoalescedLocked(key); ok {
 			entry.preface = frame
 		}
