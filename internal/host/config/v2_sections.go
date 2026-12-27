@@ -10,7 +10,6 @@ import (
 
 	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/domain/redact"
-	"github.com/wentf9/kakera/core/domain/secret"
 	"github.com/wentf9/kakera/core/ports"
 	"github.com/wentf9/kakera/internal/host/sys"
 )
@@ -19,22 +18,6 @@ const (
 	minutesPerHour = 60
 	minutesPerDay  = 24 * minutesPerHour
 )
-
-func applyYAMLProxyRules(dst *ProxyConfig, src *YAMLProxyConfig) error {
-	if len(src.Rules) == 0 {
-		return nil
-	}
-	rules := make([]ProxyRuleConfig, 0, len(src.Rules))
-	for i := range src.Rules {
-		r, err := convertYAMLProxyRule(i, &src.Rules[i])
-		if err != nil {
-			return err
-		}
-		rules = append(rules, r)
-	}
-	dst.Rules = rules
-	return nil
-}
 
 func convertYAMLProxyRule(idx int, src *YAMLProxyRuleConfig) (ProxyRuleConfig, error) {
 	if strings.ContainsAny(src.Kind, "\x00\r\n") {
@@ -251,28 +234,6 @@ func buildSysProxyRule(idx int, r ProxyRuleConfig, target ports.ProxyTarget) (sy
 	}
 }
 
-func applyYAMLSchedule(dst *ScheduleConfig, src *YAMLScheduleConfig) error {
-	if src.Enabled != nil {
-		dst.Enabled = *src.Enabled
-	}
-	if src.DefaultLimit != nil {
-		dst.DefaultLimit = *src.DefaultLimit
-	}
-	if len(src.Windows) == 0 {
-		return nil
-	}
-	windows := make([]RateWindowConfig, 0, len(src.Windows))
-	for i, w := range src.Windows {
-		conv, err := convertYAMLRateWindow(i, w)
-		if err != nil {
-			return err
-		}
-		windows = append(windows, conv)
-	}
-	dst.Windows = windows
-	return nil
-}
-
 func convertYAMLRateWindow(idx int, w YAMLRateWindowConfig) (RateWindowConfig, error) {
 	days, err := parseWeekdays(idx, w.Days)
 	if err != nil {
@@ -406,93 +367,6 @@ func (c *Config) BuildRateScheduleWindows() ([]sys.RateScheduleWindow, error) {
 		}
 	}
 	return out, nil
-}
-
-func applyYAMLAPI(dst *APIConfig, src *YAMLAPIConfig) {
-	if src.Enabled != nil {
-		dst.Enabled = *src.Enabled
-	}
-	if src.EnableMetrics != nil {
-		dst.EnableMetrics = *src.EnableMetrics
-	}
-	if src.EnablePprof != nil {
-		dst.EnablePprof = *src.EnablePprof
-	}
-}
-
-func applyYAMLExtProto(dst *ExtProtoConfig, src *YAMLExtProtoConfig) error {
-	if err := applyYAMLS3(&dst.S3, &src.S3); err != nil {
-		return err
-	}
-	return applyYAMLSFTP(&dst.SFTP, &src.SFTP)
-}
-
-func applyYAMLS3(dst *S3Config, src *YAMLS3Config) error {
-	if strings.ContainsAny(src.SecretAccessKey, "\x00\r\n") {
-		return fmt.Errorf("%w: extproto.s3.secret_access_key must not contain control characters", ErrInvalidConfig)
-	}
-	if src.Endpoint != "" {
-		if strings.ContainsAny(src.Endpoint, "\x00\r\n") {
-			return fmt.Errorf("%w: extproto.s3.endpoint must not contain control characters", ErrInvalidConfig)
-		}
-		dst.Endpoint = strings.TrimSpace(src.Endpoint)
-	}
-	if src.Region != "" {
-		if strings.ContainsAny(src.Region, "\x00\r\n") {
-			return fmt.Errorf("%w: extproto.s3.region must not contain control characters", ErrInvalidConfig)
-		}
-		dst.Region = strings.TrimSpace(src.Region)
-	}
-	if src.AccessKeyID != "" {
-		if strings.ContainsAny(src.AccessKeyID, "\x00\r\n") {
-			return fmt.Errorf("%w: extproto.s3.access_key_id must not contain control characters", ErrInvalidConfig)
-		}
-		dst.AccessKeyID = strings.TrimSpace(src.AccessKeyID)
-	}
-	if src.SecretAccessKey != "" {
-		dst.SecretAccessKey = secret.New(src.SecretAccessKey)
-	}
-	if src.UsePathStyle != nil {
-		dst.UsePathStyle = *src.UsePathStyle
-	}
-	if src.SkipVerifyTLS != nil {
-		dst.SkipVerifyTLS = *src.SkipVerifyTLS
-	}
-	return nil
-}
-
-func applyYAMLSFTP(dst *SFTPConfig, src *YAMLSFTPConfig) error {
-	if strings.ContainsAny(src.Password, "\x00\r\n") {
-		return fmt.Errorf("%w: extproto.sftp.password must not contain control characters", ErrInvalidConfig)
-	}
-	if strings.ContainsAny(src.Passphrase, "\x00\r\n") {
-		return fmt.Errorf("%w: extproto.sftp.passphrase must not contain control characters", ErrInvalidConfig)
-	}
-	if src.KnownHostsFile != "" {
-		if strings.ContainsAny(src.KnownHostsFile, "\x00\r\n") {
-			return fmt.Errorf("%w: extproto.sftp.known_hosts_file must not contain control characters", ErrInvalidConfig)
-		}
-		dst.KnownHostsFile = strings.TrimSpace(src.KnownHostsFile)
-	}
-	if src.Username != "" {
-		if strings.ContainsAny(src.Username, "\x00\r\n") {
-			return fmt.Errorf("%w: extproto.sftp.username must not contain control characters", ErrInvalidConfig)
-		}
-		dst.Username = strings.TrimSpace(src.Username)
-	}
-	if src.PrivateKeyFile != "" {
-		if strings.ContainsAny(src.PrivateKeyFile, "\x00\r\n") {
-			return fmt.Errorf("%w: extproto.sftp.private_key_file must not contain control characters", ErrInvalidConfig)
-		}
-		dst.PrivateKeyFile = strings.TrimSpace(src.PrivateKeyFile)
-	}
-	if src.Password != "" {
-		dst.Password = secret.New(src.Password)
-	}
-	if src.Passphrase != "" {
-		dst.Passphrase = secret.New(src.Passphrase)
-	}
-	return nil
 }
 
 func validateExtProtoConfig(e *ExtProtoConfig) error {

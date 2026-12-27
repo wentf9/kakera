@@ -192,79 +192,6 @@ func normalizeWatchDirPathKey(raw string) string {
 	return cleaned
 }
 
-func applyYAMLAutomation(dst *AutomationConfig, src *YAMLAutomationConfig) error {
-	assignBoolPtr(&dst.Enabled, src.Enabled)
-	if err := applyYAMLWatch(&dst.Watch, &src.Watch); err != nil {
-		return err
-	}
-	return applyYAMLRSS(&dst.RSS, &src.RSS)
-}
-
-func applyYAMLWatch(dst *WatchConfig, src *YAMLWatchConfig) error {
-	assignBoolPtr(&dst.Enabled, src.Enabled)
-	if src.PollInterval != nil {
-		dst.PollInterval = *src.PollInterval
-	}
-	if src.SettleDelay != nil {
-		dst.SettleDelay = *src.SettleDelay
-	}
-	if src.MaxFileSize != "" {
-		if hasControlChars(src.MaxFileSize) {
-			return fmt.Errorf("%w: automation.watch.max_file_size must not contain control characters", ErrInvalidConfig)
-		}
-		sz, err := option.ParseByteSize(strings.TrimSpace(src.MaxFileSize))
-		if err != nil {
-			return fmt.Errorf("%w: automation.watch.max_file_size: %w", ErrInvalidConfig, err)
-		}
-		dst.MaxFileSize = sz
-	}
-	if len(src.Dirs) > 0 {
-		dirs := make([]WatchDirConfig, 0, len(src.Dirs))
-		for i := range src.Dirs {
-			d, err := convertYAMLWatchDir(i, &src.Dirs[i])
-			if err != nil {
-				return err
-			}
-			dirs = append(dirs, d)
-		}
-		dst.Dirs = dirs
-	}
-	return nil
-}
-
-func applyYAMLRSS(dst *RSSConfig, src *YAMLRSSConfig) error {
-	assignBoolPtr(&dst.Enabled, src.Enabled)
-	if src.DefaultInterval != nil {
-		dst.DefaultInterval = *src.DefaultInterval
-	}
-	if src.MinInterval != nil {
-		dst.MinInterval = *src.MinInterval
-	}
-	if src.FetchTimeout != nil {
-		dst.FetchTimeout = *src.FetchTimeout
-	}
-	if src.MaxFeedBytes != "" {
-		if hasControlChars(src.MaxFeedBytes) {
-			return fmt.Errorf("%w: automation.rss.max_feed_bytes must not contain control characters", ErrInvalidConfig)
-		}
-		sz, err := option.ParseByteSize(strings.TrimSpace(src.MaxFeedBytes))
-		if err != nil {
-			return fmt.Errorf("%w: automation.rss.max_feed_bytes: %w", ErrInvalidConfig, err)
-		}
-		dst.MaxFeedBytes = sz
-	}
-	if src.MaxConcurrentFetches != nil {
-		dst.MaxConcurrentFetches = *src.MaxConcurrentFetches
-	}
-	if src.MaxItemsPerFeed != nil {
-		dst.MaxItemsPerFeed = *src.MaxItemsPerFeed
-	}
-	if src.SeenRetentionDays != nil {
-		dst.SeenRetentionDays = *src.SeenRetentionDays
-	}
-	return nil
-}
-
 func convertYAMLWatchDir(idx int, src *YAMLWatchDirConfig) (WatchDirConfig, error) {
 	prefix := fmt.Sprintf("automation.watch.dirs[%d]", idx)
 	if err := checkWatchDirControlChars(prefix, src); err != nil {
@@ -619,59 +546,6 @@ func lookupAutomationClean(env ports.EnvPort, key string) (string, bool, error) 
 		return "", false, nil
 	}
 	return trimmed, true, nil
-}
-
-type envTarget[T any] struct {
-	key string
-	dst *T
-}
-
-func applyAutomationParsedEnv[T any](env ports.EnvPort, targets []envTarget[T], parse func(string) (T, error)) error {
-	for _, t := range targets {
-		v, ok, err := lookupAutomationClean(env, t.key)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			continue
-		}
-		parsed, parseErr := parse(v)
-		if parseErr != nil {
-			return envParseErr(t.key, v, parseErr)
-		}
-		*t.dst = parsed
-	}
-	return nil
-}
-
-func applyAutomationEnv(a *AutomationConfig, env ports.EnvPort) error {
-	if err := applyAutomationParsedEnv(env, []envTarget[bool]{
-		{EnvAutomationEnabled, &a.Enabled},
-		{EnvAutomationWatchEnabled, &a.Watch.Enabled},
-		{EnvAutomationRSSEnabled, &a.RSS.Enabled},
-	}, strconv.ParseBool); err != nil {
-		return err
-	}
-	if err := applyAutomationParsedEnv(env, []envTarget[algebraic.Duration]{
-		{EnvAutomationWatchPollInterval, &a.Watch.PollInterval},
-		{EnvAutomationWatchSettleDelay, &a.Watch.SettleDelay},
-		{EnvAutomationRSSDefaultInterval, &a.RSS.DefaultInterval},
-		{EnvAutomationRSSMinInterval, &a.RSS.MinInterval},
-		{EnvAutomationRSSFetchTimeout, &a.RSS.FetchTimeout},
-	}, algebraic.ParseDuration); err != nil {
-		return err
-	}
-	if err := applyAutomationParsedEnv(env, []envTarget[option.ByteSize]{
-		{EnvAutomationWatchMaxFileSize, &a.Watch.MaxFileSize},
-		{EnvAutomationRSSMaxFeedBytes, &a.RSS.MaxFeedBytes},
-	}, option.ParseByteSize); err != nil {
-		return err
-	}
-	return applyAutomationParsedEnv(env, []envTarget[int]{
-		{EnvAutomationRSSMaxConcurrentFetches, &a.RSS.MaxConcurrentFetches},
-		{EnvAutomationRSSMaxItemsPerFeed, &a.RSS.MaxItemsPerFeed},
-		{EnvAutomationRSSSeenRetentionDays, &a.RSS.SeenRetentionDays},
-	}, strconv.Atoi)
 }
 
 type envKeyPair struct{ envKey, cfgKey string }

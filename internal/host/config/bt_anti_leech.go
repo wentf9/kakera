@@ -6,7 +6,6 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
@@ -30,83 +29,6 @@ const (
 	maxBTAntiLeechRuleRefreshInterval = 720 * time.Hour
 	maxBTAntiLeechRuleSubscribeURLs   = 16
 )
-
-func applyYAMLBTAntiLeech(dst *BitTorrentAntiLeechConfig, src *YAMLBitTorrentAntiLeechConfig) error {
-	assignBoolPtr(&dst.Enabled, src.Enabled)
-	assignBoolPtr(&dst.PersistBans, src.PersistBans)
-	assignBoolPtr(&dst.UseBuiltinRules, src.UseBuiltinRules)
-	assignBoolPtr(&dst.IgnorePrivateIPs, src.IgnorePrivateIPs)
-	assignBoolPtr(&dst.StrictTitForTat, src.StrictTitForTat)
-	assignBoolPtr(&dst.StallUploadPauseEnabled, src.StallUploadPauseEnabled)
-	assignBoolPtr(&dst.ProgressCheatEnabled, src.ProgressCheatEnabled)
-
-	if src.Mode != "" {
-		if hasControlChars(src.Mode) {
-			return fmt.Errorf("%w: bt.anti_leech.mode must not contain control characters", ErrInvalidConfig)
-		}
-		dst.Mode = strings.ToLower(strings.TrimSpace(src.Mode))
-	}
-	if src.BanTTL != nil {
-		dst.BanTTL = *src.BanTTL
-	}
-	if src.StallUploadTimeout != nil {
-		dst.StallUploadTimeout = *src.StallUploadTimeout
-	}
-	if src.RuleRefreshInterval != nil {
-		dst.RuleRefreshInterval = *src.RuleRefreshInterval
-	}
-	for _, f := range []struct {
-		key string
-		raw string
-		dst *option.ByteSize
-	}{
-		{"bt.anti_leech.min_torrent_size", src.MinTorrentSize, &dst.MinTorrentSize},
-		{"bt.anti_leech.min_upload_bytes", src.MinUploadBytes, &dst.MinUploadBytes},
-		{"bt.anti_leech.max_unreported_bytes", src.MaxUnreportedBytes, &dst.MaxUnreportedBytes},
-		{"bt.anti_leech.stall_upload_min_bytes", src.StallUploadMinBytes, &dst.StallUploadMinBytes},
-	} {
-		if f.raw == "" {
-			continue
-		}
-		if hasControlChars(f.raw) {
-			return fmt.Errorf("%w: %s must not contain control characters", ErrInvalidConfig, f.key)
-		}
-		sz, err := option.ParseByteSize(strings.TrimSpace(f.raw))
-		if err != nil {
-			return fmt.Errorf("%w: %s: %w", ErrInvalidConfig, f.key, err)
-		}
-		*f.dst = sz
-	}
-	if src.MaxProgressDiff != nil {
-		dst.MaxProgressDiff = *src.MaxProgressDiff
-	}
-	if src.MaxRewindDiff != nil {
-		dst.MaxRewindDiff = *src.MaxRewindDiff
-	}
-	if src.MaxUploadRatio != nil {
-		dst.MaxUploadRatio = *src.MaxUploadRatio
-	}
-	assignSlice(&dst.AllowedCIDRs, src.AllowedCIDRs)
-	assignSlice(&dst.BlockedCIDRs, src.BlockedCIDRs)
-	assignSlice(&dst.AllowedPeerIDs, src.AllowedPeerIDs)
-	assignSlice(&dst.BlockedPeerIDs, src.BlockedPeerIDs)
-	assignSlice(&dst.AllowedClientNames, src.AllowedClientNames)
-	assignSlice(&dst.BlockedClientNames, src.BlockedClientNames)
-	assignSlice(&dst.RuleSubscribeURLs, src.RuleSubscribeURLs)
-	return nil
-}
-
-func assignBoolPtr(dst *bool, src *bool) {
-	if src != nil {
-		*dst = *src
-	}
-}
-
-func assignSlice(dst *[]string, src []string) {
-	if len(src) > 0 {
-		*dst = slices.Clone(src)
-	}
-}
 
 func validateBTAntiLeech(cfg *BitTorrentAntiLeechConfig) error {
 	if cfg.Mode != "ban" && cfg.Mode != "log_only" {
