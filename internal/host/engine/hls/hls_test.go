@@ -14,7 +14,7 @@ import (
 	"log/slog"
 	nethttp "net/http"
 	"net/http/httptest"
-	"strconv"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -138,7 +138,7 @@ func TestHLS_MasterVariantSelectionAndLoopbackMerge(t *testing.T) {
 	gotBytes := readScopedFile(t, fs, workDir, partDest)
 	assertSHA256Equal(t, gotBytes, expected)
 
-	snap := sess.Snapshot()
+	snap, _ := sess.Snapshot()
 	if err := snap.Validate(); err != nil {
 		t.Fatalf("Snapshot.Validate: %v", err)
 	}
@@ -148,7 +148,7 @@ func TestHLS_MasterVariantSelectionAndLoopbackMerge(t *testing.T) {
 	if snap.NumPieces != 3 || len(snap.Bitfield) != 1 || snap.Bitfield[0] != 0b1110_0000 {
 		t.Fatalf("unexpected final bitfield: numPieces=%d bf=%08b", snap.NumPieces, snap.Bitfield)
 	}
-	assertStagingRemoved(t, fs, workDir, tk.GID.String())
+	assertStagingRemoved(t, fs, workDir, tk.ID.String())
 }
 
 func TestHLS_AES128ExplicitAndDefaultSequenceIVAndKeyCaching(t *testing.T) {
@@ -254,7 +254,7 @@ func TestHLS_AES128ExplicitAndDefaultSequenceIVAndKeyCaching(t *testing.T) {
 	partDest := mustRootedDest(t, fs.LocalPathFlavor(), "encrypted.ts.part")
 	got := readScopedFile(t, fs, dir, partDest)
 	assertSHA256Equal(t, got, expected)
-	assertStagingRemoved(t, fs, dir, tk.GID.String())
+	assertStagingRemoved(t, fs, dir, tk.ID.String())
 }
 
 func TestHLS_FMP4InitMapAndByteRangeExplicitAndImplicit(t *testing.T) {
@@ -319,7 +319,7 @@ func TestHLS_FMP4InitMapAndByteRangeExplicitAndImplicit(t *testing.T) {
 	partDest := mustRootedDest(t, fs.LocalPathFlavor(), "movie.mp4.part")
 	got := readScopedFile(t, fs, dir, partDest)
 	assertSHA256Equal(t, got, combinedResource)
-	assertStagingRemoved(t, fs, dir, tk.GID.String())
+	assertStagingRemoved(t, fs, dir, tk.ID.String())
 }
 
 func TestHLS_PauseAndResumeSkipsAlreadyDownloadedSegments(t *testing.T) {
@@ -364,7 +364,7 @@ func TestHLS_PauseAndResumeSkipsAlreadyDownloadedSegments(t *testing.T) {
 	if err := sess1.Pause(context.Background()); err != nil {
 		t.Fatalf("Pause: %v", err)
 	}
-	assertStagedSegmentsExist(t, fs, dir, tk.GID.String(), 2)
+	assertStagedSegmentsExist(t, fs, dir, tk.ID.String(), 2)
 
 	close(gate)
 	tkResumed := tk.Clone()
@@ -381,7 +381,7 @@ func TestHLS_PauseAndResumeSkipsAlreadyDownloadedSegments(t *testing.T) {
 	assertResumeRequestCounts(t, reqCounts, 2)
 	partDest := mustRootedDest(t, fs.LocalPathFlavor(), "index.ts.part")
 	assertSHA256Equal(t, readScopedFile(t, fs, dir, partDest), expected)
-	assertStagingRemoved(t, fs, dir, tk.GID.String())
+	assertStagingRemoved(t, fs, dir, tk.ID.String())
 }
 
 func newPauseResumeServer(segs [][]byte) (
@@ -501,7 +501,7 @@ func TestHLS_CancelCleansUpStagingFiles(t *testing.T) {
 	if err := sess.Cancel(context.Background()); err != nil {
 		t.Fatalf("Cancel: %v", err)
 	}
-	assertStagingRemoved(t, fs, dir, tk.GID.String())
+	assertStagingRemoved(t, fs, dir, tk.ID.String())
 }
 
 func TestHLS_UpdateOptionsHotSwapURIAndTransientRetry(t *testing.T) {
@@ -697,9 +697,9 @@ func TestHLS_ParserErrorsCryptoPaddingAndUnsupportedSampleAES(t *testing.T) {
 		if _, err := eng.Start(context.Background(), tk, defaultTestEffectiveOptions(), cb); err != nil {
 			t.Fatalf("%s Start: %v", tc.name, err)
 		}
-		code, gotErr := cb.waitError(t, 10*time.Second)
-		if code <= 0 || !errors.Is(gotErr, tc.wantErr) {
-			t.Fatalf("%s OnError = (%d, %v), want code > 0 and %v", tc.name, code, gotErr, tc.wantErr)
+		kind, gotErr := cb.waitError(t, 10*time.Second)
+		if !kind.IsError() || !errors.Is(gotErr, tc.wantErr) {
+			t.Fatalf("%s OnError = (%v, %v), want error kind and %v", tc.name, kind, gotErr, tc.wantErr)
 		}
 	}
 }
@@ -812,8 +812,8 @@ func assertZeroValuesFailClosed(t *testing.T) {
 	if err := zeroSess.UpdateOptions(ports.SessionUpdate{}); !errors.Is(err, ErrInvalidSession) {
 		t.Fatalf("zero Session.UpdateOptions err = %v, want ErrInvalidSession", err)
 	}
-	if snap := zeroSess.Snapshot(); snap.CompletedLength != 0 || snap.TotalLength != 0 {
-		t.Fatalf("zero Session.Snapshot() = %+v, want zero", snap)
+	if snap, metrics := zeroSess.Snapshot(); snap.CompletedLength != 0 || snap.TotalLength != 0 || metrics.DownloadSpeed != 0 {
+		t.Fatalf("zero Session.Snapshot() = (%+v, %+v), want zero", snap, metrics)
 	}
 	if peers := zeroSess.Peers(); len(peers) != 0 {
 		t.Fatalf("zero Session.Peers() = %v, want empty", peers)
@@ -1409,9 +1409,10 @@ type testCallbacks struct {
 	meta       ports.ResolvedMetadata
 	hasMeta    bool
 	progresses []task.TaskProgress
+	metrics    []task.TaskLiveMetrics
 	stateHints []task.TaskStateKind
 	completed  bool
-	errCode    int
+	errKind    task.ErrorKind
 	errVal     error
 	doneCh     chan struct{}
 	errCh      chan struct{}
@@ -1434,9 +1435,10 @@ func (c *testCallbacks) OnMetadataResolved(_ context.Context, meta ports.Resolve
 	return nil
 }
 
-func (c *testCallbacks) OnProgress(snap task.TaskProgress) {
+func (c *testCallbacks) OnProgress(snap task.TaskProgress, metrics task.TaskLiveMetrics) {
 	c.mu.Lock()
 	c.progresses = append(c.progresses, snap.Clone())
+	c.metrics = append(c.metrics, metrics.Clone())
 	c.mu.Unlock()
 }
 
@@ -1453,9 +1455,9 @@ func (c *testCallbacks) OnCompleted() {
 	c.doneOnce.Do(func() { close(c.doneCh) })
 }
 
-func (c *testCallbacks) OnError(code int, err error) {
+func (c *testCallbacks) OnError(kind task.ErrorKind, err error) {
 	c.mu.Lock()
-	c.errCode = code
+	c.errKind = kind
 	c.errVal = err
 	c.mu.Unlock()
 	c.errOnce.Do(func() { close(c.errCh) })
@@ -1473,27 +1475,27 @@ func (c *testCallbacks) waitDone(t *testing.T, timeout time.Duration) {
 	case <-c.doneCh:
 	case <-c.errCh:
 		c.mu.Lock()
-		code, err := c.errCode, c.errVal
+		kind, err := c.errKind, c.errVal
 		c.mu.Unlock()
-		t.Fatalf("unexpected OnError(%d, %v) while waiting for completion", code, err)
+		t.Fatalf("unexpected OnError(%v, %v) while waiting for completion", kind, err)
 	case <-time.After(timeout):
 		t.Fatal("timed out waiting for OnCompleted")
 	}
 }
 
-func (c *testCallbacks) waitError(t *testing.T, timeout time.Duration) (int, error) {
+func (c *testCallbacks) waitError(t *testing.T, timeout time.Duration) (task.ErrorKind, error) {
 	t.Helper()
 	select {
 	case <-c.errCh:
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		return c.errCode, c.errVal
+		return c.errKind, c.errVal
 	case <-c.doneCh:
 		t.Fatal("unexpected OnCompleted while waiting for OnError")
-		return 0, nil
+		return task.ErrorNone, nil
 	case <-time.After(timeout):
 		t.Fatal("timed out waiting for OnError")
-		return 0, nil
+		return task.ErrorNone, nil
 	}
 }
 
@@ -1526,23 +1528,18 @@ func mustRootedDest(t *testing.T, flavor pathalg.LocalPathFlavor, raw string) pa
 
 func makeHLSTask(
 	t *testing.T,
-	gidHex string,
+	idHex string,
 	targetDir pathalg.LocalDir,
 	tempDir algebraic.Option[pathalg.LocalDir],
 	uris []string,
 ) *task.Task {
 	t.Helper()
-	gid, err := task.ParseGID(gidHex)
+	id, err := task.ParseTaskID(idHex)
 	if err != nil {
-		t.Fatalf("ParseGID(%q): %v", gidHex, err)
-	}
-	idVal, err := strconv.ParseInt(gidHex, 16, 64)
-	if err != nil || idVal <= 0 {
-		idVal = 1
+		t.Fatalf("ParseTaskID(%q): %v", idHex, err)
 	}
 	return &task.Task{
-		ID:        task.TaskID(idVal),
-		GID:       gid,
+		ID:        id,
 		Protocol:  task.ProtocolHLS,
 		State:     task.StateResolving,
 		URIs:      uris,
@@ -1553,12 +1550,11 @@ func makeHLSTask(
 }
 
 func defaultTestEffectiveOptions() option.EffectiveTaskOptions {
-	eff, err := option.ResolveEffectiveOptions(
-		option.OptionLayer{},
-		option.OptionLayer{},
-		option.OptionLayer{},
-		option.OptionLayer{},
-		option.OptionLayer{},
+	eff, err := option.Resolve(
+		option.TaskOptions{},
+		option.CategoryOptions{},
+		option.DomainOptions{},
+		option.DefaultGlobalOptions(),
 	)
 	if err != nil {
 		panic(err)
@@ -1723,5 +1719,108 @@ func TestHLS_PartSuffixValidationRejectsUnsafeSuffixes(t *testing.T) {
 				t.Fatalf("resolveTargetAndPartDest(%s, %q) err = %v, want ErrInvalidSuffix", flavor, suf, err)
 			}
 		}
+	}
+}
+
+func TestHLS_SingleTrackSelectFileFetchOptionsAndZeroTransientMetrics(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	flavor := pathalg.LocalPathFlavorPOSIX
+	basePlan := resolvedTrackPlan{
+		kind:     trackKindPrimary,
+		playlist: &Playlist{Kind: PlaylistKindMedia},
+	}
+	sel0, err := option.ParseFileSelection("0")
+	if err != nil {
+		t.Fatalf("ParseFileSelection(0): %v", err)
+	}
+	opts0 := defaultTestEffectiveOptions()
+	opts0.SelectFile = algebraic.Some(sel0)
+	plans, _, err := buildTrackPlans(&task.Task{}, opts0, []string{"https://example.com/a.m3u8"}, []resolvedTrackPlan{basePlan}, DefaultPartSuffix, flavor)
+	if err != nil || len(plans) != 1 || plans[0].index != 0 || !plans[0].selected {
+		t.Fatalf("single-track SelectFile(0) = (%+v, %v), want 1 track index=0 selected", plans, err)
+	}
+
+	sel1, err := option.ParseFileSelection("1")
+	if err != nil {
+		t.Fatalf("ParseFileSelection(1): %v", err)
+	}
+	opts1 := defaultTestEffectiveOptions()
+	opts1.SelectFile = algebraic.Some(sel1)
+	if _, _, err := buildTrackPlans(&task.Task{}, opts1, []string{"https://example.com/a.m3u8"}, []resolvedTrackPlan{basePlan}, DefaultPartSuffix, flavor); !errors.Is(err, ports.ErrInvalidArgument) {
+		t.Fatalf("single-track SelectFile(1) err = %v, want ports.ErrInvalidArgument", err)
+	}
+
+	optsFetch := defaultTestEffectiveOptions()
+	optsFetch.Referer = "https://ref.example/page"
+	optsFetch.ProxyOverride = algebraic.Some(option.DirectProxyOverride())
+	fopts := buildFetchOptions(optsFetch)
+	if fopts.Referer != "https://ref.example/page" {
+		t.Fatalf("buildFetchOptions Referer = %q, want https://ref.example/page", fopts.Referer)
+	}
+	gotProxy, hasProxy := fopts.ProxyOverride.Get()
+	if !hasProxy || !gotProxy.IsDirect() {
+		t.Fatalf("buildFetchOptions ProxyOverride = (%+v, %v), want Direct", gotProxy, hasProxy)
+	}
+
+	sess := &Session{
+		valid: true,
+		metrics: task.TaskLiveMetrics{
+			DownloadSpeed:        4096,
+			UploadSpeed:          1024,
+			Connections:          4,
+			NumSeeders:           2,
+			FileCompletedLengths: []int64{100, 200},
+		},
+	}
+	sess.stopped.Store(true)
+	sess.zeroTransientProgress()
+	_, metrics := sess.Snapshot()
+	if metrics.DownloadSpeed != 0 || metrics.UploadSpeed != 0 || metrics.Connections != 0 || metrics.NumSeeders != 0 {
+		t.Fatalf("zeroTransientProgress leaked live stats: %+v", metrics)
+	}
+	if !slices.Equal(metrics.FileCompletedLengths, []int64{100, 200}) {
+		t.Fatalf("zeroTransientProgress wiped FileCompletedLengths: %v, want [100 200]", metrics.FileCompletedLengths)
+	}
+}
+
+func TestHLS_ErrorKindMapping(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		err  error
+		want task.ErrorKind
+	}{
+		{name: "nil_unknown", err: nil, want: task.ErrorUnknown},
+		{name: "http_401", err: &ports.RemoteError{HTTPStatus: 401}, want: task.ErrorAuthFailed},
+		{name: "http_403", err: &ports.RemoteError{HTTPStatus: 403}, want: task.ErrorAuthFailed},
+		{name: "http_404", err: &ports.RemoteError{HTTPStatus: 404}, want: task.ErrorNotFound},
+		{name: "http_408", err: &ports.RemoteError{HTTPStatus: 408}, want: task.ErrorTimeout},
+		{name: "http_410", err: &ports.RemoteError{HTTPStatus: 410}, want: task.ErrorAuthFailed},
+		{name: "http_412", err: &ports.RemoteError{HTTPStatus: 412}, want: task.ErrorSourceChanged},
+		{name: "http_416", err: &ports.RemoteError{HTTPStatus: 416}, want: task.ErrorProtocol},
+		{name: "http_429", err: &ports.RemoteError{HTTPStatus: 429}, want: task.ErrorNetwork},
+		{name: "http_503", err: &ports.RemoteError{HTTPStatus: 503}, want: task.ErrorNetwork},
+		{name: "http_418", err: &ports.RemoteError{HTTPStatus: 418}, want: task.ErrorRemoteFatal},
+		{name: "live_stall", err: ErrLiveStallTimeout, want: task.ErrorTimeout},
+		{name: "deadline", err: context.DeadlineExceeded, want: task.ErrorTimeout},
+		{name: "disk_full", err: ports.ErrInsufficientSpace, want: task.ErrorInsufficientSpace},
+		{name: "link_expired", err: ports.ErrLinkExpired, want: task.ErrorAuthFailed},
+		{name: "source_changed", err: ports.ErrSourceChanged, want: task.ErrorSourceChanged},
+		{name: "unsupported_range", err: ports.ErrUnsupportedRange, want: task.ErrorProtocol},
+		{name: "fatal_remote", err: ports.ErrFatalRemote, want: task.ErrorNotFound},
+		{name: "transient_remote", err: ports.ErrTransientRemote, want: task.ErrorNetwork},
+		{name: "path_escape", err: ports.ErrPathEscape, want: task.ErrorDiskIO},
+		{name: "invalid_playlist", err: ErrInvalidPlaylist, want: task.ErrorInvalidInput},
+		{name: "unknown", err: errors.New("boom"), want: task.ErrorUnknown},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := errorKindForHLS(tc.err)
+			if got != tc.want || !got.IsError() {
+				t.Fatalf("errorKindForHLS(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
 	}
 }

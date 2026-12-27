@@ -45,7 +45,7 @@ func TestHLS_CleanupTaskArtifacts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseLocalRootedDestFor: %v", err)
 	}
-	tk.Files = []task.TaskFile{{Index: 1, RelPath: rel, Length: task.UnknownLength, Selected: true}}
+	tk.Files = []task.TaskFile{{Index: 0, RelPath: rel, Length: task.UnknownLength, Selected: true}}
 
 	populateTestHLSArtifacts(t, fs, workDir, gidStr, rel)
 	otherFile, targetFile := createSiblingAndTargetFiles(t, workRaw, targetRaw)

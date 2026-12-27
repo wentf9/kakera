@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 
-	"github.com/wentf9/kakera/core/domain/fsm"
 	"github.com/wentf9/kakera/core/domain/pathalg"
+	"github.com/wentf9/kakera/core/domain/task"
 	"github.com/wentf9/kakera/core/ports"
 )
 
@@ -38,71 +38,68 @@ var (
 	ErrInvalidTrackMode = errors.New("dash: invalid track selection mode")
 )
 
-const (
-	errorCodeTimeout          = 2
-	errorCodeNotFound         = 3
-	errorCodeNetworkProblem   = 6
-	errorCodeInsufficientDisk = 9
-	errorCodeDiskIO           = 16
-	errorCodeHTTPProtocol     = 22
-	errorCodeHTTPAuth         = 24
-	errorCodeInvalidOption    = 28
-)
-
-func errorCodeForDASH(err error) int {
+func errorKindForDASH(err error) task.ErrorKind {
 	if err == nil {
-		return fsm.ErrorCodeUnknown
+		return task.ErrorUnknown
 	}
 	if re, ok := errors.AsType[*ports.RemoteError](err); ok {
-		if code := errorCodeForHTTPStatus(re.HTTPStatus); code > 0 {
-			return code
+		if kind := errorKindForHTTPStatus(re.HTTPStatus); kind.IsError() {
+			return kind
 		}
 	}
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
-		return errorCodeTimeout
+		return task.ErrorTimeout
 	case errors.Is(err, ports.ErrInsufficientSpace):
-		return errorCodeInsufficientDisk
+		return task.ErrorInsufficientSpace
 	case errors.Is(err, ports.ErrLinkExpired):
-		return errorCodeHTTPAuth
+		return task.ErrorAuthFailed
+	case errors.Is(err, ports.ErrSourceChanged):
+		return task.ErrorSourceChanged
+	case errors.Is(err, ports.ErrUnsupportedRange):
+		return task.ErrorProtocol
 	case errors.Is(err, ports.ErrFatalRemote):
-		return errorCodeNotFound
-	case errors.Is(err, ports.ErrTransientRemote):
-		return errorCodeNetworkProblem
-	case errors.Is(err, ports.ErrSourceChanged), errors.Is(err, ports.ErrUnsupportedRange):
-		return errorCodeHTTPProtocol
+		return task.ErrorNotFound
+	case errors.Is(err, ports.ErrTransientRemote), errors.Is(err, ports.ErrFetcherClosed):
+		return task.ErrorNetwork
 	case errors.Is(err, ports.ErrPathEscape),
 		errors.Is(err, ports.ErrReadOnly),
-		errors.Is(err, ports.ErrAlreadyExists):
-		return errorCodeDiskIO
+		errors.Is(err, ports.ErrAlreadyExists),
+		errors.Is(err, ports.ErrSinkClosed):
+		return task.ErrorDiskIO
 	case isManifestOrOptionError(err):
-		return errorCodeInvalidOption
+		return task.ErrorInvalidInput
 	default:
-		return fsm.ErrorCodeUnknown
+		return task.ErrorUnknown
 	}
 }
 
-func errorCodeForHTTPStatus(status int) int {
+func errorKindForHTTPStatus(status int) task.ErrorKind {
 	switch {
 	case status == 404:
-		return errorCodeNotFound
-	case status == 401 || status == 403:
-		return errorCodeHTTPAuth
+		return task.ErrorNotFound
+	case status == 401 || status == 403 || status == 410:
+		return task.ErrorAuthFailed
 	case status == 408:
-		return errorCodeTimeout
-	case status == 410 || status == 412 || status == 416:
-		return errorCodeHTTPProtocol
+		return task.ErrorTimeout
+	case status == 412:
+		return task.ErrorSourceChanged
+	case status == 416:
+		return task.ErrorProtocol
 	case status == 429 || (status >= 500 && status <= 599):
-		return errorCodeNetworkProblem
+		return task.ErrorNetwork
 	case status >= 400 && status <= 499:
-		return errorCodeHTTPProtocol
+		return task.ErrorRemoteFatal
+	case status >= 100 && status <= 599:
+		return task.ErrorProtocol
 	default:
-		return 0
+		return task.ErrorNone
 	}
 }
 
 func isManifestOrOptionError(err error) bool {
 	return errors.Is(err, ports.ErrInvalidArgument) ||
+		errors.Is(err, ports.ErrFlavorMismatch) ||
 		errors.Is(err, ErrInvalidConfig) ||
 		errors.Is(err, ErrEngineDisabled) ||
 		errors.Is(err, ErrUnsupportedURI) ||

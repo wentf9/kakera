@@ -521,7 +521,7 @@ func (s *Session) mergeAndComplete(ctx context.Context, tracks []*resolvedTrack)
 	for i, tr := range tracks {
 		if !tr.selected {
 			finalFiles[i] = task.TaskFile{
-				Index:           i + 1,
+				Index:           i,
 				RelPath:         tr.targetDest,
 				Length:          0,
 				CompletedLength: 0,
@@ -536,7 +536,7 @@ func (s *Session) mergeAndComplete(ctx context.Context, tracks []*resolvedTrack)
 		totalBytes += written
 		fileLens[i] = written
 		finalFiles[i] = task.TaskFile{
-			Index:           i + 1,
+			Index:           i,
 			RelPath:         tr.targetDest,
 			Length:          written,
 			CompletedLength: written,
@@ -572,25 +572,21 @@ func (s *Session) mergeAndComplete(ctx context.Context, tracks []*resolvedTrack)
 	}
 	s.progress.TotalLength = totalBytes
 	s.progress.CompletedLength = totalBytes
-	s.progress.DownloadSpeed = 0
-	s.progress.UploadSpeed = 0
-	s.progress.Connections = 0
-	s.progress.NumSeeders = 0
 	s.progress.PieceLength = pieceLen
 	s.progress.NumPieces = numPieces
 	s.progress.Bitfield = bf
+	s.metrics = task.TaskLiveMetrics{}
 	if len(finalFiles) > 1 {
-		s.progress.FileCompletedLengths = fileLens
-	} else {
-		s.progress.FileCompletedLengths = nil
+		s.metrics.FileCompletedLengths = fileLens
 	}
 	finalSnap := s.progress.Clone()
+	finalMetrics := s.metrics.Clone()
 	s.mu.Unlock()
 
 	s.completed.Store(true)
 	if !s.stopped.Load() {
 		if finalSnap.Validate() == nil {
-			s.cb.OnProgress(finalSnap)
+			s.cb.OnProgress(finalSnap, finalMetrics)
 		}
 		s.cb.OnCompleted()
 	}

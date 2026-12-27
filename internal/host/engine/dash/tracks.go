@@ -546,7 +546,7 @@ func assignSingleTrackDest(
 	partSuffix string,
 	flavor pathalg.LocalPathFlavor,
 ) ([]task.TaskFile, error) {
-	if sel, hasSel := opts.SelectFile.Get(); hasSel && (!sel.IsValid() || !sel.Contains(1)) {
+	if sel, hasSel := opts.SelectFile.Get(); hasSel && (!sel.IsValid() || !sel.Contains(0)) {
 		return nil, fmt.Errorf("%w: select-file matched zero DASH tracks", ports.ErrInvalidArgument)
 	}
 	targetDest, partDest, err := resolveSingleTargetAndPartDest(t, opts, sourceURIs, tr.ext, partSuffix, flavor)
@@ -557,7 +557,7 @@ func assignSingleTrackDest(
 	tr.partDest = partDest
 	tr.selected = true
 	return []task.TaskFile{{
-		Index:    1,
+		Index:    0,
 		RelPath:  targetDest,
 		Length:   task.UnknownLength,
 		Selected: true,
@@ -614,7 +614,7 @@ func assignMultiTrackDests(
 
 		selected := true
 		if hasSel {
-			selected = sel.Contains(i + 1)
+			selected = sel.Contains(i)
 		} else if reuseExisting {
 			selected = t.Files[i].Selected
 		}
@@ -631,7 +631,7 @@ func assignMultiTrackDests(
 			length = task.UnknownLength
 		}
 		files = append(files, task.TaskFile{
-			Index:    i + 1,
+			Index:    i,
 			RelPath:  targetDest,
 			Length:   length,
 			Selected: selected,

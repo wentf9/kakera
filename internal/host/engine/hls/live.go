@@ -11,6 +11,7 @@ import (
 
 	"github.com/wentf9/kakera/core/conc"
 	"github.com/wentf9/kakera/core/domain/pathalg"
+	"github.com/wentf9/kakera/core/domain/task"
 	"github.com/wentf9/kakera/core/ports"
 )
 
@@ -463,25 +464,21 @@ func (s *Session) finalizeLiveRecording(
 	s.mu.Lock()
 	s.progress.TotalLength = totalBytes
 	s.progress.CompletedLength = totalBytes
-	s.progress.DownloadSpeed = 0
-	s.progress.UploadSpeed = 0
-	s.progress.Connections = 0
-	s.progress.NumSeeders = 0
 	s.progress.PieceLength = 0
 	s.progress.NumPieces = 0
 	s.progress.Bitfield = nil
+	s.metrics = task.TaskLiveMetrics{}
 	if multiTrack {
-		s.progress.FileCompletedLengths = slices.Clone(fileSizes)
-	} else {
-		s.progress.FileCompletedLengths = nil
+		s.metrics.FileCompletedLengths = slices.Clone(fileSizes)
 	}
 	finalSnap := s.progress.Clone()
+	finalMetrics := s.metrics.Clone()
 	s.mu.Unlock()
 
 	s.completed.Store(true)
 	if !s.stopped.Load() {
 		if finalSnap.Validate() == nil {
-			s.cb.OnProgress(finalSnap)
+			s.cb.OnProgress(finalSnap, finalMetrics)
 		}
 		s.cb.OnCompleted()
 	}

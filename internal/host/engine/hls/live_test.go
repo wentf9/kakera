@@ -219,7 +219,7 @@ func TestHLS_LiveSlidingWindowOutOfOrderAndEndList(t *testing.T) {
 	}
 	partDest := mustRootedDest(t, fs.LocalPathFlavor(), "channel.ts.part")
 	assertSHA256Equal(t, readScopedFile(t, fs, dir, partDest), expected)
-	assertStagingRemoved(t, fs, dir, tk.GID.String())
+	assertStagingRemoved(t, fs, dir, tk.ID.String())
 }
 
 func TestHLS_LiveFinishRecordingAndVODRejectsFinish(t *testing.T) {
@@ -305,7 +305,7 @@ func TestHLS_LiveFinishRecordingAndVODRejectsFinish(t *testing.T) {
 
 	partDest := mustRootedDest(t, fs.LocalPathFlavor(), "stream.ts.part")
 	assertSHA256Equal(t, readScopedFile(t, fs, liveDir, partDest), expected)
-	assertStagingRemoved(t, fs, liveDir, liveTask.GID.String())
+	assertStagingRemoved(t, fs, liveDir, liveTask.ID.String())
 }
 
 func TestHLS_LiveLimitsStallAnd404Delivery(t *testing.T) {
@@ -566,19 +566,26 @@ func TestHLS_LivePauseAndContinueResumeMultiTrack(t *testing.T) {
 	wantPhase1Sub := int64(len("WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nPart A\n\n00:00:02.000 --> 00:00:04.000\nPart B\n\n"))
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		snap := sess1.Snapshot()
-		if len(snap.FileCompletedLengths) == 2 &&
-			snap.FileCompletedLengths[0] == wantPhase1Video &&
-			snap.FileCompletedLengths[1] == wantPhase1Sub {
+		snap, metrics := sess1.Snapshot()
+		if len(metrics.FileCompletedLengths) == 2 &&
+			metrics.FileCompletedLengths[0] == wantPhase1Video &&
+			metrics.FileCompletedLengths[1] == wantPhase1Sub {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for phase 1 commit, got snap=%+v", snap)
+			t.Fatalf("timed out waiting for phase 1 commit, got snap=%+v metrics=%+v", snap, metrics)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	if err := sess1.Pause(context.Background()); err != nil {
 		t.Fatalf("Pause: %v", err)
+	}
+	if _, pausedMetrics := sess1.Snapshot(); pausedMetrics.DownloadSpeed != 0 || pausedMetrics.Connections != 0 ||
+		len(pausedMetrics.FileCompletedLengths) != 2 ||
+		pausedMetrics.FileCompletedLengths[0] != wantPhase1Video ||
+		pausedMetrics.FileCompletedLengths[1] != wantPhase1Sub {
+		t.Fatalf("paused live Snapshot metrics = %+v, want speeds/conns=0 and FileCompletedLengths=[%d %d]",
+			pausedMetrics, wantPhase1Video, wantPhase1Sub)
 	}
 
 	// 第二阶段：切换服务端推进到 v2+ENDLIST，使用 Continue=true 恢复续录。
@@ -598,7 +605,7 @@ func TestHLS_LivePauseAndContinueResumeMultiTrack(t *testing.T) {
 	if gotSub := string(readScopedFile(t, fs, dir, mustRootedDest(t, fs.LocalPathFlavor(), "master/sub-en.vtt.part"))); gotSub != wantSub {
 		t.Fatalf("resumed live subtitle mismatch:\n--- got ---\n%s\n--- want ---\n%s", gotSub, wantSub)
 	}
-	assertStagingRemoved(t, fs, dir, tk.GID.String())
+	assertStagingRemoved(t, fs, dir, tk.ID.String())
 }
 
 func TestHLS_LiveFromStartDiscontinuityAES128MapSwitchAndCancelCleanup(t *testing.T) {
@@ -707,7 +714,7 @@ func TestHLS_LiveFromStartDiscontinuityAES128MapSwitchAndCancelCleanup(t *testin
 
 	partDest := mustRootedDest(t, fs.LocalPathFlavor(), "live.mp4.part")
 	assertSHA256Equal(t, readScopedFile(t, fs, dir, partDest), wantAll)
-	assertStagingRemoved(t, fs, dir, tk.GID.String())
+	assertStagingRemoved(t, fs, dir, tk.ID.String())
 
 	// 验证已录 0 字节停更超时返回 ErrLiveStallTimeout。
 	stallDir := mustLocalDir(t, t.TempDir())
@@ -756,7 +763,7 @@ func TestHLS_LiveFromStartDiscontinuityAES128MapSwitchAndCancelCleanup(t *testin
 	if err := cancelSess.Cancel(context.Background()); err != nil {
 		t.Fatalf("Cancel live: %v", err)
 	}
-	assertStagingRemoved(t, fs, cancelDir, cancelTask.GID.String())
+	assertStagingRemoved(t, fs, cancelDir, cancelTask.ID.String())
 }
 
 func TestHLS_LiveDiscontinuityRolloutWithoutDiscSequenceContinues(t *testing.T) {

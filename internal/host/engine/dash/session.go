@@ -68,6 +68,7 @@ type Session struct {
 	completedSegCnt    int64
 	completedSegByte   int64
 	progress           task.TaskProgress
+	metrics            task.TaskLiveMetrics
 	lastSampleAt       time.Time
 	lastReadBytes      int64
 }
@@ -88,16 +89,12 @@ func newSession(
 	workDir := taskCopy.TempDir.OrElse(taskCopy.TargetDir)
 	initialProg := taskCopy.Progress.Clone()
 	initialProg.TotalLength = task.UnknownLength
-	initialProg.DownloadSpeed = 0
-	initialProg.UploadSpeed = 0
-	initialProg.Connections = 0
-	initialProg.NumSeeders = 0
 
 	s := &Session{
 		engine:       eng,
 		taskSnapshot: taskCopy,
 		workDir:      workDir,
-		gidStr:       taskCopy.GID.String(),
+		gidStr:       taskCopy.ID.String(),
 		cb:           cb,
 		dlLimiter:    newByteRateLimiter(eng.cfg.Clock, optsCopy.MaxDownloadLimit.BytesPerSec()),
 		policy:       eng.currentStreamingPolicy(),
@@ -185,17 +182,17 @@ func (s *Session) UpdateOptions(update ports.SessionUpdate) error {
 	return nil
 }
 
-// Snapshot 返回当前实时进度快照。
-func (s *Session) Snapshot() task.TaskProgress {
+// Snapshot 返回当前实时进度快照与运行时指标。
+func (s *Session) Snapshot() (task.TaskProgress, task.TaskLiveMetrics) {
 	if !s.IsValid() {
-		return task.TaskProgress{}
+		return task.TaskProgress{}, task.TaskLiveMetrics{}
 	}
 	if !s.stopped.Load() && !s.completed.Load() {
 		return s.refreshSnapshot(false)
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.progress.Clone()
+	return s.progress.Clone(), s.metrics.Clone()
 }
 
 // Peers 返回空节点列表（DASH 为非 P2P 协议）。
@@ -259,14 +256,14 @@ func (s *Session) recordStagedItemComplete(item downloadItem, size int64) {
 	}
 }
 
-func (s *Session) refreshSnapshot(emit bool) task.TaskProgress {
+func (s *Session) refreshSnapshot(emit bool) (task.TaskProgress, task.TaskLiveMetrics) {
 	now := s.engine.cfg.Clock.Now()
 	curRead := s.readBytes.Load()
 	conns := int(max(s.activeConns.Load(), 0))
 
 	s.mu.Lock()
 	elapsed := now.Sub(s.lastSampleAt).Seconds()
-	dlSpeed := s.progress.DownloadSpeed
+	dlSpeed := s.metrics.DownloadSpeed
 	if elapsed > 0 {
 		delta := curRead - s.lastReadBytes
 		if delta > 0 {
@@ -286,33 +283,34 @@ func (s *Session) refreshSnapshot(emit bool) task.TaskProgress {
 		s.progress.TotalLength = task.UnknownLength
 		s.progress.CompletedLength = max(s.stagedBytes, 0)
 		if len(s.fileBytes) > 1 {
-			s.progress.FileCompletedLengths = slices.Clone(s.fileBytes)
+			s.metrics.FileCompletedLengths = slices.Clone(s.fileBytes)
 		} else {
-			s.progress.FileCompletedLengths = nil
+			s.metrics.FileCompletedLengths = nil
 		}
 	}
-	s.progress.DownloadSpeed = max(dlSpeed, 0)
-	s.progress.UploadSpeed = 0
-	s.progress.Connections = conns
-	s.progress.NumSeeders = 0
+	s.metrics.DownloadSpeed = max(dlSpeed, 0)
+	s.metrics.UploadSpeed = 0
+	s.metrics.Connections = conns
+	s.metrics.NumSeeders = 0
 	s.progress.PieceLength = pieceLen
 	s.progress.NumPieces = numPieces
 	s.progress.Bitfield = bf
 	snap := s.progress.Clone()
+	metrics := s.metrics.Clone()
 	s.mu.Unlock()
 
 	if emit && !s.stopped.Load() && snap.Validate() == nil {
-		s.cb.OnProgress(snap)
+		s.cb.OnProgress(snap, metrics)
 	}
-	return snap
+	return snap, metrics
 }
 
 func (s *Session) zeroTransientProgress() {
 	s.mu.Lock()
-	s.progress.DownloadSpeed = 0
-	s.progress.UploadSpeed = 0
-	s.progress.Connections = 0
-	s.progress.NumSeeders = 0
+	s.metrics.DownloadSpeed = 0
+	s.metrics.UploadSpeed = 0
+	s.metrics.Connections = 0
+	s.metrics.NumSeeders = 0
 	s.mu.Unlock()
 }
 
@@ -321,7 +319,7 @@ func (s *Session) reportTerminalError(ctx context.Context, err error) {
 		return
 	}
 	s.zeroTransientProgress()
-	s.cb.OnError(errorCodeForDASH(err), err)
+	s.cb.OnError(errorKindForDASH(err), err)
 }
 
 func (s *Session) computeWorkerCount() int {
@@ -458,8 +456,8 @@ func buildFetchOptions(opts option.EffectiveTaskOptions) ports.FetchOptions {
 	return ports.FetchOptions{
 		Headers:        hdrs,
 		UserAgent:      opts.UserAgent,
-		Referer:        opts.Referer.OrElse(""),
-		ProxyURL:       opts.AllProxy.OrElse(""),
+		Referer:        opts.Referer,
+		ProxyOverride:  opts.ProxyOverride,
 		ConnectTimeout: opts.ConnectTimeout,
 		RequestTimeout: opts.Timeout,
 		SkipVerifyTLS:  !opts.CheckCertificate,

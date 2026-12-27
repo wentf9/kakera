@@ -342,15 +342,21 @@ func assertMultiTrackAllSelected(t *testing.T, eng *Engine, fs ports.ScopedRootF
 		t.Fatalf("subtitle mismatch:\n--- got ---\n%s\n--- want ---\n%s", gotSub, fx.wantSub)
 	}
 
-	snap := sess.Snapshot()
+	snap, metrics := sess.Snapshot()
 	if err := snap.Validate(); err != nil {
 		t.Fatalf("Snapshot.Validate: %v", err)
 	}
-	if len(snap.FileCompletedLengths) != 3 || snap.FileCompletedLengths[0] != wantSizes[0] ||
-		snap.FileCompletedLengths[1] != wantSizes[1] || snap.FileCompletedLengths[2] != wantSizes[2] {
-		t.Fatalf("unexpected FileCompletedLengths: %+v", snap.FileCompletedLengths)
+	tkValidated := tk.Clone()
+	tkValidated.Files = meta.Files
+	tkValidated.Progress = snap
+	if err := tkValidated.Validate(); err != nil {
+		t.Fatalf("multi-track Task.Validate() failed: %v (files=%+v)", err, meta.Files)
 	}
-	assertStagingRemoved(t, fs, dir, tk.GID.String())
+	if len(metrics.FileCompletedLengths) != 3 || metrics.FileCompletedLengths[0] != wantSizes[0] ||
+		metrics.FileCompletedLengths[1] != wantSizes[1] || metrics.FileCompletedLengths[2] != wantSizes[2] {
+		t.Fatalf("unexpected FileCompletedLengths: %+v", metrics.FileCompletedLengths)
+	}
+	assertStagingRemoved(t, fs, dir, tk.ID.String())
 }
 
 func assertMultiTrackSelectFile(t *testing.T, eng *Engine, fs ports.ScopedRootFS, fx multiTrackFixture) {
@@ -359,7 +365,7 @@ func assertMultiTrackSelectFile(t *testing.T, eng *Engine, fs ports.ScopedRootFS
 	dir := mustLocalDir(t, t.TempDir())
 	tk := makeHLSTask(t, "0000000000000202", dir, algebraic.None[pathalg.LocalDir](), []string{fx.srv.URL + "/movie/master.m3u8"})
 	opts := defaultTestEffectiveOptions()
-	sel, err := option.ParseFileSelection("1,3")
+	sel, err := option.ParseFileSelection("0,2")
 	if err != nil {
 		t.Fatalf("ParseFileSelection: %v", err)
 	}

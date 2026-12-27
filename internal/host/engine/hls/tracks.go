@@ -202,7 +202,7 @@ type selectedTrack struct {
 }
 
 type resolvedTrackPlan struct {
-	index       int // 1-based TaskFile 索引
+	index       int // 0-based TaskFile 索引
 	kind        trackKind
 	playlistURI string
 	playlist    *Playlist
@@ -457,7 +457,7 @@ func buildSingleTrackPlan(
 	if err != nil {
 		return nil, "", err
 	}
-	tr.index = 1
+	tr.index = 0
 	tr.targetDest = targetDest
 	tr.partDest = partDest
 	tr.selected = true
@@ -465,7 +465,7 @@ func buildSingleTrackPlan(
 		if !sel.IsValid() {
 			return nil, "", fmt.Errorf("%w: invalid select-file specification", ports.ErrInvalidArgument)
 		}
-		if !sel.Contains(1) {
+		if !sel.Contains(0) {
 			return nil, "", fmt.Errorf("%w: select-file %q matched none of 1 tracks", ports.ErrInvalidArgument, sel.String())
 		}
 	}
@@ -510,7 +510,7 @@ func buildMultiTrackPlans(
 		if aErr != nil {
 			return nil, "", aErr
 		}
-		tracks[i].index = i + 1
+		tracks[i].index = i
 		tracks[i].targetDest = dest
 		tracks[i].partDest = partDest
 		tracks[i].selected = true
@@ -540,7 +540,7 @@ func tryReuseExistingMultiTrackFiles(
 		if err != nil {
 			return nil, "", false, err
 		}
-		tracks[i].index = i + 1
+		tracks[i].index = i
 		tracks[i].targetDest = f.RelPath
 		tracks[i].partDest = partDest
 		tracks[i].selected = f.Selected

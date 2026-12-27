@@ -163,7 +163,7 @@ func (s *Session) resolveTrackPlans(ctx context.Context, rawURIs []string) ([]re
 			)
 		}
 		for i := range tracks {
-			tracks[i].index = i + 1
+			tracks[i].index = i
 			tracks[i].targetDest = lockedTargets[i]
 			tracks[i].partDest = lockedParts[i]
 			tracks[i].selected = lockedSelected[i]
@@ -760,25 +760,21 @@ func (s *Session) mergeAndComplete(ctx context.Context, plans []resolvedTrackPla
 	}
 	s.progress.TotalLength = totalMerged
 	s.progress.CompletedLength = totalMerged
-	s.progress.DownloadSpeed = 0
-	s.progress.UploadSpeed = 0
-	s.progress.Connections = 0
-	s.progress.NumSeeders = 0
 	s.progress.PieceLength = pieceLen
 	s.progress.NumPieces = numPieces
 	s.progress.Bitfield = bf
+	s.metrics = task.TaskLiveMetrics{}
 	if multiTrack {
-		s.progress.FileCompletedLengths = slices.Clone(fileSizes)
-	} else {
-		s.progress.FileCompletedLengths = nil
+		s.metrics.FileCompletedLengths = slices.Clone(fileSizes)
 	}
 	finalSnap := s.progress.Clone()
+	finalMetrics := s.metrics.Clone()
 	s.mu.Unlock()
 
 	s.completed.Store(true)
 	if !s.stopped.Load() {
 		if finalSnap.Validate() == nil {
-			s.cb.OnProgress(finalSnap)
+			s.cb.OnProgress(finalSnap, finalMetrics)
 		}
 		s.cb.OnCompleted()
 	}

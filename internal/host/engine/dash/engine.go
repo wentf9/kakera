@@ -226,8 +226,8 @@ func (e *Engine) CleanupTaskArtifacts(ctx context.Context, t *task.Task) error {
 	if t.Protocol != task.ProtocolDASH {
 		return fmt.Errorf("%w: expected protocol %s, got %s", ports.ErrInvalidArgument, task.ProtocolDASH, t.Protocol)
 	}
-	if !t.GID.IsValid() {
-		return fmt.Errorf("%w: valid task GID is required", ports.ErrInvalidArgument)
+	if !t.ID.IsValid() {
+		return fmt.Errorf("%w: valid task ID is required", ports.ErrInvalidArgument)
 	}
 	workDir := t.TempDir.OrElse(t.TargetDir)
 	if !workDir.IsValid() {
@@ -247,7 +247,7 @@ func (e *Engine) CleanupTaskArtifacts(ctx context.Context, t *task.Task) error {
 		dests = append(dests, f.RelPath)
 	}
 
-	gidStr := t.GID.String()
+	gidStr := t.ID.String()
 	stageErr := cleanupStaging(e.cfg.FS, workDir, gidStr, stageIndexMeta{})
 	mergeErr := cleanupMergeTemps(e.cfg.FS, workDir, gidStr, dests)
 	return errors.Join(stageErr, mergeErr)
@@ -345,8 +345,8 @@ func (e *Engine) validateStartArgs(ctx context.Context, t *task.Task, cb ports.S
 	if t.Protocol != task.ProtocolDASH {
 		return fmt.Errorf("%w: expected protocol %s, got %s", ports.ErrInvalidArgument, task.ProtocolDASH, t.Protocol)
 	}
-	if !t.GID.IsValid() {
-		return fmt.Errorf("%w: valid task GID is required", ports.ErrInvalidArgument)
+	if !t.ID.IsValid() {
+		return fmt.Errorf("%w: valid task ID is required", ports.ErrInvalidArgument)
 	}
 	if len(t.URIs) == 0 {
 		return fmt.Errorf("%w: at least one DASH URI is required", ports.ErrInvalidArgument)

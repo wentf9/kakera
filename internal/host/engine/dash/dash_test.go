@@ -98,8 +98,9 @@ type testCallbacks struct {
 	mu       sync.Mutex
 	metas    []ports.ResolvedMetadata
 	progress []task.TaskProgress
+	metrics  []task.TaskLiveMetrics
 	hints    []task.TaskStateKind
-	errCode  int
+	errKind  task.ErrorKind
 	errVal   error
 
 	doneCh   chan struct{}
@@ -125,9 +126,10 @@ func (c *testCallbacks) OnMetadataResolved(ctx context.Context, meta ports.Resol
 	return nil
 }
 
-func (c *testCallbacks) OnProgress(snap task.TaskProgress) {
+func (c *testCallbacks) OnProgress(snap task.TaskProgress, metrics task.TaskLiveMetrics) {
 	c.mu.Lock()
 	c.progress = append(c.progress, snap.Clone())
+	c.metrics = append(c.metrics, metrics.Clone())
 	c.mu.Unlock()
 }
 
@@ -141,9 +143,9 @@ func (c *testCallbacks) OnCompleted() {
 	c.doneOnce.Do(func() { close(c.doneCh) })
 }
 
-func (c *testCallbacks) OnError(code int, err error) {
+func (c *testCallbacks) OnError(kind task.ErrorKind, err error) {
 	c.mu.Lock()
-	c.errCode = code
+	c.errKind = kind
 	c.errVal = err
 	c.mu.Unlock()
 	c.errOnce.Do(func() { close(c.errCh) })
@@ -156,25 +158,25 @@ func (c *testCallbacks) waitDone(t *testing.T, timeout time.Duration) {
 	case <-c.errCh:
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		t.Fatalf("unexpected OnError(code=%d, err=%v)", c.errCode, c.errVal)
+		t.Fatalf("unexpected OnError(kind=%v, err=%v)", c.errKind, c.errVal)
 	case <-time.After(timeout):
 		t.Fatal("timed out waiting for OnCompleted")
 	}
 }
 
-func (c *testCallbacks) waitError(t *testing.T, timeout time.Duration) (int, error) {
+func (c *testCallbacks) waitError(t *testing.T, timeout time.Duration) (task.ErrorKind, error) {
 	t.Helper()
 	select {
 	case <-c.errCh:
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		return c.errCode, c.errVal
+		return c.errKind, c.errVal
 	case <-c.doneCh:
 		t.Fatal("unexpected OnCompleted, expected OnError")
-		return 0, nil
+		return task.ErrorNone, nil
 	case <-time.After(timeout):
 		t.Fatal("timed out waiting for OnError")
-		return 0, nil
+		return task.ErrorNone, nil
 	}
 }
 
@@ -204,15 +206,14 @@ func mustLocalDir(t *testing.T, raw string) pathalg.LocalDir {
 	return d
 }
 
-func makeDASHTask(t *testing.T, gidHex string, targetDir pathalg.LocalDir, uris []string) *task.Task {
+func makeDASHTask(t *testing.T, idHex string, targetDir pathalg.LocalDir, uris []string) *task.Task {
 	t.Helper()
-	gid, err := task.ParseGID(gidHex)
+	id, err := task.ParseTaskID(idHex)
 	if err != nil {
-		t.Fatalf("ParseGID(%q): %v", gidHex, err)
+		t.Fatalf("ParseTaskID(%q): %v", idHex, err)
 	}
 	return &task.Task{
-		ID:        1,
-		GID:       gid,
+		ID:        id,
 		Protocol:  task.ProtocolDASH,
 		State:     task.StateResolving,
 		URIs:      slices.Clone(uris),
@@ -221,9 +222,11 @@ func makeDASHTask(t *testing.T, gidHex string, targetDir pathalg.LocalDir, uris 
 }
 
 func defaultTestEffectiveOptions() option.EffectiveTaskOptions {
-	eff, err := option.ResolveEffectiveOptions(
-		option.TaskOptionLayer{}, option.TaskOptionLayer{},
-		option.GlobalOptionLayer{}, option.GlobalOptionLayer{}, option.GlobalOptionLayer{},
+	eff, err := option.Resolve(
+		option.TaskOptions{},
+		option.CategoryOptions{},
+		option.DomainOptions{},
+		option.DefaultGlobalOptions(),
 	)
 	if err != nil {
 		panic(err)
@@ -509,13 +512,15 @@ func TestDASH_MultiTrackSelectFileWebVTTAndChecksumGuard(t *testing.T) {
 		t.Fatalf("multi-track checksum err = %v, want ErrInvalidArgument", err)
 	}
 
-	// 2. 使用 select-file=1,3,4（视频 + zh-CN 音轨 + zh-CN WebVTT 字幕，跳过 en 音轨）。
-	sel, _ := option.ParseFileSelection("1,3,4")
+	// 2. 使用 select-file=0,2,3（视频 + zh-CN 音轨 + zh-CN WebVTT 字幕，跳过 en 音轨）。
+	sel, _ := option.ParseFileSelection("0,2,3")
 	opts := defaultTestEffectiveOptions()
 	opts.SelectFile = algebraic.Some(sel)
 	dir := mustLocalDir(t, t.TempDir())
 	cb := newTestCallbacks()
-	if _, err := eng.Start(context.Background(), makeDASHTask(t, "0000000000000222", dir, []string{srv.URL + "/movie.mpd"}), opts, cb); err != nil {
+	tkMulti := makeDASHTask(t, "0000000000000222", dir, []string{srv.URL + "/movie.mpd"})
+	sessMulti, err := eng.Start(context.Background(), tkMulti, opts, cb)
+	if err != nil {
 		t.Fatalf("Start multi-track: %v", err)
 	}
 	cb.waitDone(t, 10*time.Second)
@@ -523,6 +528,17 @@ func TestDASH_MultiTrackSelectFileWebVTTAndChecksumGuard(t *testing.T) {
 	finalMeta := cb.lastMeta()
 	if len(finalMeta.Files) != 4 || !finalMeta.Files[0].Selected || finalMeta.Files[1].Selected || !finalMeta.Files[2].Selected || !finalMeta.Files[3].Selected {
 		t.Fatalf("unexpected selected mask: %+v", finalMeta.Files)
+	}
+	finalSnap, finalMetrics := sessMulti.Snapshot()
+	tkValidated := tkMulti.Clone()
+	tkValidated.Files = finalMeta.Files
+	tkValidated.Progress = finalSnap
+	if err := tkValidated.Validate(); err != nil {
+		t.Fatalf("multi-track Task.Validate() failed: %v (files=%+v)", err, finalMeta.Files)
+	}
+	if len(finalMetrics.FileCompletedLengths) != 4 || finalMetrics.FileCompletedLengths[0] != int64(len(videoBytes)) ||
+		finalMetrics.FileCompletedLengths[1] != 0 || finalMetrics.FileCompletedLengths[2] != int64(len(audioZH)) {
+		t.Fatalf("unexpected final FileCompletedLengths: %v", finalMetrics.FileCompletedLengths)
 	}
 	if !bytes.Equal(readScopedPart(t, fs, dir, "movie/video.mp4.part"), videoBytes) {
 		t.Fatal("video.mp4.part mismatch")
@@ -646,8 +662,8 @@ func TestDASH_CrossOriginCredentialStripPauseResumeAndCleanup(t *testing.T) {
 	dest0, _ := pathalg.ParseLocalRootedDestFor("pack/video.mp4", fs.LocalPathFlavor())
 	dest1, _ := pathalg.ParseLocalRootedDestFor("pack/audio.m4a", fs.LocalPathFlavor())
 	cleanTask.Files = []task.TaskFile{
-		{Index: 1, RelPath: dest0, Selected: true},
-		{Index: 2, RelPath: dest1, Selected: true},
+		{Index: 0, RelPath: dest0, Selected: true},
+		{Index: 1, RelPath: dest1, Selected: true},
 	}
 	seedStageAndMergeArtifacts(t, fs, cleanDir, cleanGID, dest0, dest1)
 	if err := eng.CleanupTaskArtifacts(context.Background(), cleanTask); err != nil {
@@ -1037,5 +1053,106 @@ func assertDASHTracksDisjoint(
 			t.Fatalf("%s sufLen=%d: part %q collided", flavor, len(partSuffix), tr.partDest.SlashPath())
 		}
 		occupied[pk] = struct{}{}
+	}
+}
+
+func TestDASH_SingleTrackSelectFileFetchOptionsAndZeroTransientMetrics(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	flavor := pathalg.LocalPathFlavorPOSIX
+	tr := &resolvedTrack{role: trackRoleVideo, ext: ".mp4"}
+
+	sel0, err := option.ParseFileSelection("0")
+	if err != nil {
+		t.Fatalf("ParseFileSelection(0): %v", err)
+	}
+	opts0 := defaultTestEffectiveOptions()
+	opts0.SelectFile = algebraic.Some(sel0)
+	files, err := assignTrackDestinations(&task.Task{}, opts0, []string{"https://example.com/a.mpd"}, []*resolvedTrack{tr}, DefaultPartSuffix, flavor)
+	if err != nil || len(files) != 1 || files[0].Index != 0 || !files[0].Selected {
+		t.Fatalf("single-track SelectFile(0) = (%+v, %v), want 1 file index=0 selected", files, err)
+	}
+
+	sel1, err := option.ParseFileSelection("1")
+	if err != nil {
+		t.Fatalf("ParseFileSelection(1): %v", err)
+	}
+	opts1 := defaultTestEffectiveOptions()
+	opts1.SelectFile = algebraic.Some(sel1)
+	if _, err := assignTrackDestinations(&task.Task{}, opts1, []string{"https://example.com/a.mpd"}, []*resolvedTrack{tr}, DefaultPartSuffix, flavor); !errors.Is(err, ports.ErrInvalidArgument) {
+		t.Fatalf("single-track SelectFile(1) err = %v, want ports.ErrInvalidArgument", err)
+	}
+
+	optsFetch := defaultTestEffectiveOptions()
+	optsFetch.Referer = "https://ref.example/dash"
+	optsFetch.ProxyOverride = algebraic.Some(option.DirectProxyOverride())
+	fopts := buildFetchOptions(optsFetch)
+	if fopts.Referer != "https://ref.example/dash" {
+		t.Fatalf("buildFetchOptions Referer = %q, want https://ref.example/dash", fopts.Referer)
+	}
+	gotProxy, hasProxy := fopts.ProxyOverride.Get()
+	if !hasProxy || !gotProxy.IsDirect() {
+		t.Fatalf("buildFetchOptions ProxyOverride = (%+v, %v), want Direct", gotProxy, hasProxy)
+	}
+
+	sess := &Session{
+		valid: true,
+		metrics: task.TaskLiveMetrics{
+			DownloadSpeed:        8192,
+			UploadSpeed:          512,
+			Connections:          3,
+			NumSeeders:           1,
+			FileCompletedLengths: []int64{256, 512},
+		},
+	}
+	sess.stopped.Store(true)
+	sess.zeroTransientProgress()
+	_, metrics := sess.Snapshot()
+	if metrics.DownloadSpeed != 0 || metrics.UploadSpeed != 0 || metrics.Connections != 0 || metrics.NumSeeders != 0 {
+		t.Fatalf("zeroTransientProgress leaked live stats: %+v", metrics)
+	}
+	if !slices.Equal(metrics.FileCompletedLengths, []int64{256, 512}) {
+		t.Fatalf("zeroTransientProgress wiped FileCompletedLengths: %v, want [256 512]", metrics.FileCompletedLengths)
+	}
+}
+
+func TestDASH_ErrorKindMapping(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		err  error
+		want task.ErrorKind
+	}{
+		{name: "nil_unknown", err: nil, want: task.ErrorUnknown},
+		{name: "http_401", err: &ports.RemoteError{HTTPStatus: 401}, want: task.ErrorAuthFailed},
+		{name: "http_403", err: &ports.RemoteError{HTTPStatus: 403}, want: task.ErrorAuthFailed},
+		{name: "http_404", err: &ports.RemoteError{HTTPStatus: 404}, want: task.ErrorNotFound},
+		{name: "http_408", err: &ports.RemoteError{HTTPStatus: 408}, want: task.ErrorTimeout},
+		{name: "http_410", err: &ports.RemoteError{HTTPStatus: 410}, want: task.ErrorAuthFailed},
+		{name: "http_412", err: &ports.RemoteError{HTTPStatus: 412}, want: task.ErrorSourceChanged},
+		{name: "http_416", err: &ports.RemoteError{HTTPStatus: 416}, want: task.ErrorProtocol},
+		{name: "http_429", err: &ports.RemoteError{HTTPStatus: 429}, want: task.ErrorNetwork},
+		{name: "http_502", err: &ports.RemoteError{HTTPStatus: 502}, want: task.ErrorNetwork},
+		{name: "http_400", err: &ports.RemoteError{HTTPStatus: 400}, want: task.ErrorRemoteFatal},
+		{name: "deadline", err: context.DeadlineExceeded, want: task.ErrorTimeout},
+		{name: "disk_full", err: ports.ErrInsufficientSpace, want: task.ErrorInsufficientSpace},
+		{name: "link_expired", err: ports.ErrLinkExpired, want: task.ErrorAuthFailed},
+		{name: "source_changed", err: ports.ErrSourceChanged, want: task.ErrorSourceChanged},
+		{name: "unsupported_range", err: ports.ErrUnsupportedRange, want: task.ErrorProtocol},
+		{name: "fatal_remote", err: ports.ErrFatalRemote, want: task.ErrorNotFound},
+		{name: "transient_remote", err: ports.ErrTransientRemote, want: task.ErrorNetwork},
+		{name: "path_escape", err: ports.ErrPathEscape, want: task.ErrorDiskIO},
+		{name: "invalid_mpd", err: ErrInvalidMPD, want: task.ErrorInvalidInput},
+		{name: "unsupported_drm", err: ErrUnsupportedDRM, want: task.ErrorInvalidInput},
+		{name: "unknown", err: errors.New("boom"), want: task.ErrorUnknown},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := errorKindForDASH(tc.err)
+			if got != tc.want || !got.IsError() {
+				t.Fatalf("errorKindForDASH(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
 	}
 }
