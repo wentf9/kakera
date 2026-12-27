@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/wentf9/kakera/core/domain/algebraic"
 	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/domain/task"
 	"github.com/wentf9/kakera/core/events"
@@ -350,58 +351,7 @@ func (f *QueueFacade) IsValid() bool {
 	return f != nil && f.engine.IsValid()
 }
 
-func (f *QueueFacade) TellActive(ctx context.Context) ([]*task.Task, error) {
-	if !f.IsValid() {
-		return nil, ErrEngineClosed
-	}
-	runCtx, release, err := f.engine.beginOp(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-
-	tasks, err := f.engine.sched.TellActive(runCtx)
-	if err != nil {
-		return nil, f.engine.mapOpErr(runCtx, err)
-	}
-	return tasks, nil
-}
-
-func (f *QueueFacade) TellWaiting(ctx context.Context, offset, num int) ([]*task.Task, error) {
-	if !f.IsValid() {
-		return nil, ErrEngineClosed
-	}
-	runCtx, release, err := f.engine.beginOp(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-
-	tasks, err := f.engine.sched.TellWaiting(runCtx, offset, num)
-	if err != nil {
-		return nil, f.engine.mapOpErr(runCtx, err)
-	}
-	return tasks, nil
-}
-
-func (f *QueueFacade) TellStopped(ctx context.Context, offset, num int) ([]*task.Task, error) {
-	if !f.IsValid() {
-		return nil, ErrEngineClosed
-	}
-	runCtx, release, err := f.engine.beginOp(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-
-	tasks, err := f.engine.sched.TellStopped(runCtx, offset, num)
-	if err != nil {
-		return nil, f.engine.mapOpErr(runCtx, err)
-	}
-	return tasks, nil
-}
-
-func (f *QueueFacade) ChangePosition(ctx context.Context, gid task.GID, pos int, how PositionHow) (int, error) {
+func (f *QueueFacade) MovePosition(ctx context.Context, id task.TaskID, pos int, origin QueueMoveOrigin) (int, error) {
 	if !f.IsValid() {
 		return 0, ErrEngineClosed
 	}
@@ -411,14 +361,14 @@ func (f *QueueFacade) ChangePosition(ctx context.Context, gid task.GID, pos int,
 	}
 	defer release()
 
-	if !gid.IsValid() {
-		return 0, fmt.Errorf("%w: empty or malformed gid", ErrInvalidGID)
+	if !id.IsValid() {
+		return 0, fmt.Errorf("%w: empty or malformed task id", ErrInvalidTaskID)
 	}
-	schedHow, err := toSchedulerPositionHow(how)
+	schedOrigin, err := toSchedulerQueueMoveOrigin(origin)
 	if err != nil {
 		return 0, err
 	}
-	newPos, err := f.engine.sched.ChangePosition(runCtx, gid, pos, schedHow)
+	newPos, err := f.engine.sched.MovePosition(runCtx, id, pos, schedOrigin)
 	if err != nil {
 		return 0, f.engine.mapOpErr(runCtx, err)
 	}
@@ -427,128 +377,37 @@ func (f *QueueFacade) ChangePosition(ctx context.Context, gid task.GID, pos int,
 
 //kakera:opaque
 //kakera:failclosed
-type OptionsFacade struct {
+type RuntimeConfigFacade struct {
 	engine *Engine
 }
 
-func (f *OptionsFacade) IsValid() bool {
+func (f *RuntimeConfigFacade) IsValid() bool {
 	return f != nil && f.engine.IsValid()
 }
 
-func (f *OptionsFacade) GetTaskOption(ctx context.Context, gid task.GID) (option.EffectiveTaskOptions, error) {
+func (f *RuntimeConfigFacade) GlobalOptions(ctx context.Context) (GlobalRuntimeSnapshot, error) {
 	if !f.IsValid() {
-		return option.EffectiveTaskOptions{}, ErrEngineClosed
+		return GlobalRuntimeSnapshot{}, ErrEngineClosed
 	}
 	runCtx, release, err := f.engine.beginOp(ctx)
 	if err != nil {
-		return option.EffectiveTaskOptions{}, err
+		return GlobalRuntimeSnapshot{}, err
 	}
 	defer release()
 
-	if !gid.IsValid() {
-		return option.EffectiveTaskOptions{}, fmt.Errorf("%w: empty or malformed gid", ErrInvalidGID)
-	}
-	opts, err := f.engine.sched.GetEffectiveOptions(runCtx, gid)
+	raw, err := f.engine.sched.GetGlobalRuntimeSnapshot(runCtx)
 	if err != nil {
-		return option.EffectiveTaskOptions{}, f.engine.mapOpErr(runCtx, err)
+		return GlobalRuntimeSnapshot{}, f.engine.mapOpErr(runCtx, err)
 	}
-	return opts, nil
-}
-
-func (f *OptionsFacade) GetTaskOptionLayer(ctx context.Context, gid task.GID) (option.TaskOptionLayer, error) {
-	if !f.IsValid() {
-		return option.TaskOptionLayer{}, ErrEngineClosed
-	}
-	runCtx, release, err := f.engine.beginOp(ctx)
-	if err != nil {
-		return option.TaskOptionLayer{}, err
-	}
-	defer release()
-
-	if !gid.IsValid() {
-		return option.TaskOptionLayer{}, fmt.Errorf("%w: empty or malformed gid", ErrInvalidGID)
-	}
-	t, err := f.engine.sched.GetTask(runCtx, gid)
-	if err != nil {
-		return option.TaskOptionLayer{}, f.engine.mapOpErr(runCtx, err)
-	}
-	return t.Options.Clone(), nil
-}
-
-func (f *OptionsFacade) ChangeTaskOption(ctx context.Context, gid task.GID, layer option.TaskOptionLayer) error {
-	if !f.IsValid() {
-		return ErrEngineClosed
-	}
-	runCtx, release, err := f.engine.beginOp(ctx)
-	if err != nil {
-		return err
-	}
-	defer release()
-
-	if !gid.IsValid() {
-		return fmt.Errorf("%w: empty or malformed gid", ErrInvalidGID)
-	}
-	if cs, ok := layer.Checksum.Get(); ok && !cs.IsValid() {
-		return fmt.Errorf("%w: empty or unparsed checksum", ErrInvalidChecksum)
-	}
-	return f.engine.mapOpErr(runCtx, f.engine.sched.ChangeOption(runCtx, gid, layer))
-}
-
-func (f *OptionsFacade) GetGlobalOption(ctx context.Context) (option.EffectiveGlobalOptions, error) {
-	if !f.IsValid() {
-		return option.EffectiveGlobalOptions{}, ErrEngineClosed
-	}
-	runCtx, release, err := f.engine.beginOp(ctx)
-	if err != nil {
-		return option.EffectiveGlobalOptions{}, err
-	}
-	defer release()
-
-	eff, _, err := f.engine.sched.GetGlobalOptions(runCtx)
-	if err != nil {
-		return option.EffectiveGlobalOptions{}, f.engine.mapOpErr(runCtx, err)
-	}
-	return eff, nil
-}
-
-func (f *OptionsFacade) GetEffectiveGlobalOptions(ctx context.Context) (GlobalOptionsSnapshot, error) {
-	if !f.IsValid() {
-		return GlobalOptionsSnapshot{}, ErrEngineClosed
-	}
-	runCtx, release, err := f.engine.beginOp(ctx)
-	if err != nil {
-		return GlobalOptionsSnapshot{}, err
-	}
-	defer release()
-
-	snap, err := f.engine.sched.GetEffectiveGlobalOptions(runCtx)
-	if err != nil {
-		return GlobalOptionsSnapshot{}, f.engine.mapOpErr(runCtx, err)
-	}
-	return GlobalOptionsSnapshot{
-		Global:   snap.Global,
-		Defaults: snap.Defaults.Clone(),
+	return GlobalRuntimeSnapshot{
+		Options:          raw.Options.Clone(),
+		DefaultTargetDir: raw.DefaultTargetDir,
+		DefaultTempDir:   raw.DefaultTempDir,
+		DuplicatePolicy:  fromSchedulerDuplicatePolicy(raw.DuplicatePolicy),
 	}, nil
 }
 
-func (f *OptionsFacade) GetGlobalOptionLayer(ctx context.Context) (option.GlobalOptionLayer, error) {
-	if !f.IsValid() {
-		return option.GlobalOptionLayer{}, ErrEngineClosed
-	}
-	runCtx, release, err := f.engine.beginOp(ctx)
-	if err != nil {
-		return option.GlobalOptionLayer{}, err
-	}
-	defer release()
-
-	_, dyn, err := f.engine.sched.GetGlobalOptions(runCtx)
-	if err != nil {
-		return option.GlobalOptionLayer{}, f.engine.mapOpErr(runCtx, err)
-	}
-	return dyn, nil
-}
-
-func (f *OptionsFacade) ChangeGlobalOption(ctx context.Context, layer option.GlobalOptionLayer) error {
+func (f *RuntimeConfigFacade) ApplyGlobalOptions(ctx context.Context, snap GlobalRuntimeSnapshot) error {
 	if !f.IsValid() {
 		return ErrEngineClosed
 	}
@@ -558,32 +417,29 @@ func (f *OptionsFacade) ChangeGlobalOption(ctx context.Context, layer option.Glo
 	}
 	defer release()
 
-	return f.engine.mapOpErr(runCtx, f.engine.sched.ChangeGlobalOption(runCtx, layer))
-}
-
-func (f *OptionsFacade) ReloadStaticConfig(ctx context.Context, upd StaticConfigUpdate) error {
-	if !f.IsValid() {
-		return ErrEngineClosed
-	}
-	runCtx, release, err := f.engine.beginOp(ctx)
+	dupPolicy, err := toSchedulerDuplicatePolicy(snap.DuplicatePolicy)
 	if err != nil {
 		return err
 	}
-	defer release()
-
-	if !upd.DefaultTargetDir.IsValid() {
-		return fmt.Errorf("%w: DefaultTargetDir is required", ErrInvalidConfig)
-	}
-	dupPolicy, err := toSchedulerDuplicatePolicy(upd.DuplicatePolicy)
-	if err != nil {
-		return err
-	}
-	return f.engine.mapOpErr(runCtx, f.engine.sched.UpdateStaticConfig(runCtx, scheduler.StaticConfigUpdate{
-		YAMLLayer:        upd.YAMLLayer,
-		DefaultTargetDir: upd.DefaultTargetDir,
-		DefaultTempDir:   upd.DefaultTempDir,
+	return f.engine.mapOpErr(runCtx, f.engine.sched.ApplyGlobalOptions(runCtx, scheduler.GlobalRuntimeSnapshot{
+		Options:          snap.Options.Clone(),
+		DefaultTargetDir: snap.DefaultTargetDir,
+		DefaultTempDir:   snap.DefaultTempDir,
 		DuplicatePolicy:  dupPolicy,
 	}))
+}
+
+func (f *RuntimeConfigFacade) SetDynamicDownloadLimit(ctx context.Context, limit algebraic.Option[option.ByteRate]) error {
+	if !f.IsValid() {
+		return ErrEngineClosed
+	}
+	runCtx, release, err := f.engine.beginOp(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+
+	return f.engine.mapOpErr(runCtx, f.engine.sched.SetDynamicDownloadLimit(runCtx, limit))
 }
 
 //kakera:opaque

@@ -28,10 +28,10 @@ func registerAndCompleteSmallTasks(
 	h *testHarness,
 	count int,
 	prefix string,
-) []task.GID {
+) []task.TaskID {
 	t.Helper()
 	payload := []byte("small-payload-for-stream-pump-test")
-	gids := make([]task.GID, 0, count)
+	ids := make([]task.TaskID, 0, count)
 	for i := range count {
 		uri := fmt.Sprintf("https://cdn.example.com/%s-%d.bin", prefix, i)
 		h.fetcher.RegisterResource(sim.SimResource{
@@ -41,17 +41,17 @@ func registerAndCompleteSmallTasks(
 		})
 		added, err := eng.Tasks().AddURI(ctx, engine.AddURIRequest{
 			URIs: []string{uri},
-			Options: option.TaskOptionLayer{
+			Options: option.TaskOptions{
 				Out: algebraic.Some(fmt.Sprintf("%s-%d.bin", prefix, i)),
 			},
 		})
 		if err != nil {
 			t.Fatalf("AddURI(%d): %v", i, err)
 		}
-		waitTaskState(t, eng, h.clk, added.GID, task.StateCompleted)
-		gids = append(gids, added.GID)
+		waitTaskState(t, eng, h.clk, added.ID, task.StateCompleted)
+		ids = append(ids, added.ID)
 	}
-	return gids
+	return ids
 }
 
 func TestEngine_CloseNoConsumerOverflowDoesNotDeadlockOrExhaustDeadline(t *testing.T) {
@@ -188,8 +188,9 @@ func recordStreamEvent(ev events.Event, out *consumerSummary) {
 		out.doneCnt++
 	case events.EventKindTaskStateChanged, events.EventKindTaskProgressUpdated,
 		events.EventKindTaskErrored, events.EventKindTaskRemoved,
-		events.EventKindGlobalOptionsChanged, events.EventKindGlobalStatUpdated,
+		events.EventKindGlobalConfigChanged, events.EventKindGlobalStatUpdated,
 		events.EventKindInvalid:
+	default:
 	}
 }
 
