@@ -215,13 +215,14 @@ type Session struct {
 	priorProgressWiped atomic.Bool
 	snapMu             sync.RWMutex
 	snapshot           task.TaskProgress
+	snapshotMetrics    task.TaskLiveMetrics
 	snapshotDone       bool
 	serverEntries      []serverEntrySnapshot
 
 	workerNursery *conc.Nursery
 	phase         sessionPhase
 	outcome       terminalOutcome
-	termCode      int
+	termKind      task.ErrorKind
 	termErr       error
 	pauseCtx      context.Context
 
@@ -345,18 +346,19 @@ func validateAndCloneUpdate(update ports.SessionUpdate) (ports.SessionUpdate, er
 	return cp, nil
 }
 
-func (s *Session) Snapshot() task.TaskProgress {
+func (s *Session) Snapshot() (task.TaskProgress, task.TaskLiveMetrics) {
 	if !s.IsValid() {
-		return task.TaskProgress{}
+		return task.TaskProgress{}, task.TaskLiveMetrics{}
 	}
 	s.snapMu.RLock()
 	snap := s.snapshot.Clone()
+	metrics := s.snapshotMetrics.Clone()
 	done := s.snapshotDone
 	s.snapMu.RUnlock()
 	if !done && s.metaResolved.Load() {
-		snap.DownloadSpeed = s.sessionEWMA.Rate()
+		metrics.DownloadSpeed = s.sessionEWMA.Rate()
 	}
-	return snap
+	return snap, metrics
 }
 
 func (s *Session) Peers() []ports.PeerInfo {

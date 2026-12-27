@@ -578,7 +578,7 @@ func (s *Session) handleStop(msg *ctrlStop) {
 	if !msg.pause {
 		s.phase = phaseStopping
 		s.outcome = outcomeCanceled
-		s.termCode = 0
+		s.termKind = task.ErrorNone
 		s.termErr = nil
 		s.cancelAllInFlight()
 		s.publishSnapshot(true)
@@ -590,7 +590,7 @@ func (s *Session) handleStop(msg *ctrlStop) {
 	}
 	s.phase = phasePausing
 	s.outcome = outcomePaused
-	s.termCode = 0
+	s.termKind = task.ErrorNone
 	s.termErr = nil
 	s.pauseCtx = msg.ctx
 	s.cancelProbeAndRetry()
@@ -674,7 +674,7 @@ func (s *Session) abortWithError(err error) {
 	if errors.Is(err, ports.ErrLinkExpired) && s.sink != nil {
 		s.phase = phaseErrorFlushing
 		s.outcome = outcomeError
-		s.termCode = errorCodeFor(err)
+		s.termKind = errorKindFor(err)
 		s.termErr = err
 		s.cancelProbeAndRetry()
 		s.cancelActiveWorkers()
@@ -684,7 +684,7 @@ func (s *Session) abortWithError(err error) {
 	}
 	s.phase = phaseStopping
 	s.outcome = outcomeError
-	s.termCode = errorCodeFor(err)
+	s.termKind = errorKindFor(err)
 	s.termErr = err
 	s.cancelAllInFlight()
 	s.publishSnapshot(true)
@@ -790,17 +790,14 @@ func (s *Session) publishSnapshot(final bool) {
 	if s.totalLength >= 0 && completed > s.totalLength {
 		completed = s.totalLength
 	}
-	speed := int64(0)
-	conns := 0
+	var metrics task.TaskLiveMetrics
 	if !final && s.phase == phaseTransferring {
-		speed = s.sessionEWMA.Rate()
-		conns = len(s.activeWorkers)
+		metrics.DownloadSpeed = s.sessionEWMA.Rate()
+		metrics.Connections = len(s.activeWorkers)
 	}
 	snap := task.TaskProgress{
 		TotalLength:     s.totalLength,
 		CompletedLength: completed,
-		DownloadSpeed:   speed,
-		Connections:     conns,
 		Segments:        s.durableSegments,
 		ETag:            s.meta.ETag,
 		LastModified:    s.meta.LastModified,
@@ -808,6 +805,7 @@ func (s *Session) publishSnapshot(final bool) {
 	}
 	s.snapMu.Lock()
 	s.snapshot = snap
+	s.snapshotMetrics = metrics
 	if final {
 		s.snapshotDone = true
 	}

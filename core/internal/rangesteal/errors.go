@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 
-	"github.com/wentf9/kakera/core/domain/fsm"
 	"github.com/wentf9/kakera/core/domain/pathalg"
+	"github.com/wentf9/kakera/core/domain/task"
 	"github.com/wentf9/kakera/core/ports"
 )
 
@@ -16,107 +16,107 @@ var (
 	ErrFlushIncomplete = errors.New("rangesteal: disk sink failed to acknowledge flushed ranges")
 )
 
-const (
-	errorCodeTimeout          = 2
-	errorCodeNotFound         = 3
-	errorCodeNetworkProblem   = 6
-	errorCodeInsufficientDisk = 9
-	errorCodeDiskIO           = 16
-	errorCodeHTTPProtocol     = 22
-	errorCodeHTTPAuth         = 24
-	errorCodeInvalidOption    = 28
-)
-
-func errorCodeFor(err error) int {
+func errorKindFor(err error) task.ErrorKind {
 	if err == nil {
-		return fsm.ErrorCodeUnknown
+		return task.ErrorUnknown
 	}
 	if re, ok := errors.AsType[*ports.RemoteError](err); ok {
-		return errorCodeForRemoteError(re)
+		return errorKindForRemoteError(re)
 	}
-	return errorCodeForNonRemote(err)
+	return errorKindForNonRemote(err)
 }
 
-func errorCodeForRemoteError(re *ports.RemoteError) int {
+func errorKindForRemoteError(re *ports.RemoteError) task.ErrorKind {
 	if re.Kind != nil {
 		switch {
 		case errors.Is(re.Kind, ports.ErrLinkExpired):
-			return errorCodeHTTPAuth
-		case errors.Is(re.Kind, ports.ErrSourceChanged), errors.Is(re.Kind, ports.ErrUnsupportedRange):
-			return errorCodeHTTPProtocol
+			return task.ErrorAuthFailed
+		case errors.Is(re.Kind, ports.ErrSourceChanged):
+			return task.ErrorSourceChanged
+		case errors.Is(re.Kind, ports.ErrUnsupportedRange):
+			return task.ErrorProtocol
 		case errors.Is(re.Kind, ports.ErrTransientRemote):
 			if re.HTTPStatus == 408 {
-				return errorCodeTimeout
+				return task.ErrorTimeout
 			}
-			return errorCodeNetworkProblem
+			return task.ErrorNetwork
 		case errors.Is(re.Kind, ports.ErrFatalRemote):
 			if re.HTTPStatus == 404 || re.HTTPStatus <= 0 {
-				return errorCodeNotFound
+				return task.ErrorNotFound
 			}
-			return errorCodeHTTPProtocol
+			if re.HTTPStatus >= 400 && re.HTTPStatus <= 499 {
+				return task.ErrorRemoteFatal
+			}
+			return task.ErrorProtocol
 		default:
-			if code := errorCodeForNonRemote(re.Kind); code != fsm.ErrorCodeUnknown {
-				return code
+			if kind := errorKindForNonRemote(re.Kind); kind != task.ErrorUnknown {
+				return kind
 			}
 		}
 	}
-	if code := errorCodeForHTTPStatus(re.HTTPStatus); code > 0 {
-		return code
+	if kind := errorKindForHTTPStatus(re.HTTPStatus); kind.IsError() {
+		return kind
 	}
 	if re.Cause != nil {
-		return errorCodeFor(re.Cause)
+		return errorKindFor(re.Cause)
 	}
-	return fsm.ErrorCodeUnknown
+	return task.ErrorUnknown
 }
 
-func errorCodeForNonRemote(err error) int {
+func errorKindForNonRemote(err error) task.ErrorKind {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
-		return errorCodeTimeout
+		return task.ErrorTimeout
 	case errors.Is(err, ports.ErrInsufficientSpace):
-		return errorCodeInsufficientDisk
+		return task.ErrorInsufficientSpace
 	case errors.Is(err, ports.ErrLinkExpired):
-		return errorCodeHTTPAuth
+		return task.ErrorAuthFailed
+	case errors.Is(err, ports.ErrSourceChanged):
+		return task.ErrorSourceChanged
+	case errors.Is(err, ports.ErrUnsupportedRange):
+		return task.ErrorProtocol
 	case errors.Is(err, ports.ErrFatalRemote):
-		return errorCodeNotFound
+		return task.ErrorNotFound
 	case errors.Is(err, ports.ErrTransientRemote),
 		errors.Is(err, ports.ErrFetcherClosed):
-		return errorCodeNetworkProblem
-	case errors.Is(err, ports.ErrSourceChanged), errors.Is(err, ports.ErrUnsupportedRange):
-		return errorCodeHTTPProtocol
+		return task.ErrorNetwork
 	case errors.Is(err, ports.ErrPathEscape),
 		errors.Is(err, ports.ErrReadOnly),
 		errors.Is(err, ports.ErrAlreadyExists),
 		errors.Is(err, ports.ErrSinkClosed),
 		errors.Is(err, ErrFlushIncomplete):
-		return errorCodeDiskIO
+		return task.ErrorDiskIO
 	case errors.Is(err, ports.ErrInvalidArgument),
 		errors.Is(err, ports.ErrFlavorMismatch),
 		errors.Is(err, ErrInvalidConfig),
 		errors.Is(err, ErrUnsupportedURI),
 		isPathAlgError(err):
-		return errorCodeInvalidOption
+		return task.ErrorInvalidInput
 	default:
-		return fsm.ErrorCodeUnknown
+		return task.ErrorUnknown
 	}
 }
 
-func errorCodeForHTTPStatus(status int) int {
+func errorKindForHTTPStatus(status int) task.ErrorKind {
 	switch {
 	case status == 404:
-		return errorCodeNotFound
+		return task.ErrorNotFound
 	case status == 401 || status == 403 || status == 410:
-		return errorCodeHTTPAuth
+		return task.ErrorAuthFailed
 	case status == 408:
-		return errorCodeTimeout
-	case status == 412 || status == 416:
-		return errorCodeHTTPProtocol
+		return task.ErrorTimeout
+	case status == 412:
+		return task.ErrorSourceChanged
+	case status == 416:
+		return task.ErrorProtocol
 	case status == 429 || (status >= 500 && status <= 599):
-		return errorCodeNetworkProblem
+		return task.ErrorNetwork
+	case status >= 400 && status <= 499:
+		return task.ErrorRemoteFatal
 	case status >= 100 && status <= 599:
-		return errorCodeHTTPProtocol
+		return task.ErrorProtocol
 	default:
-		return 0
+		return task.ErrorNone
 	}
 }
 

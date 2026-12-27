@@ -33,8 +33,8 @@ func buildFetchOptions(opts option.EffectiveTaskOptions, expectedETag, expectedL
 	return ports.FetchOptions{
 		Headers:              hdrs,
 		UserAgent:            opts.UserAgent,
-		Referer:              opts.Referer.OrElse(""),
-		ProxyURL:             opts.AllProxy.OrElse(""),
+		Referer:              opts.Referer,
+		ProxyOverride:        opts.ProxyOverride,
 		ExpectedETag:         expectedETag,
 		ExpectedLastModified: expectedLastMod,
 		ExpectedTotalLength:  max(expectedTotalLength, 0),

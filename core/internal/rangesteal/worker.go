@@ -139,7 +139,7 @@ func (s *Session) emitResolvedMetadata(
 		TotalLength: meta.ContentLength,
 		Files: []task.TaskFile{
 			{
-				Index:           1,
+				Index:           0,
 				RelPath:         targetDest,
 				Length:          meta.ContentLength,
 				CompletedLength: initialSegs.TotalCovered(),

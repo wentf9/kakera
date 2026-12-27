@@ -63,7 +63,8 @@ func TestHighConcurrencyExceeds16Threads(t *testing.T) {
 		if err := env.clk.Sleep(context.Background(), 100*time.Millisecond); err != nil {
 			t.Fatalf("Sleep: %v", err)
 		}
-		activeConns := sess.Snapshot().Connections
+		_, midMetrics := sess.Snapshot()
+		activeConns := midMetrics.Connections
 		openStreams := env.fetcher.OpenStreamCount()
 		cb.waitDone(t)
 		if activeConns <= 16 || openStreams <= 16 {
@@ -112,7 +113,7 @@ func TestTempDirSpacePreCheckAccountsForExistingPart(t *testing.T) {
 		tk := makeHTTPTask(t, 201, env.dir, []string{uri})
 		tk.TempDir = algebraic.Some(tempDir)
 		tk.Files = []task.TaskFile{{
-			Index:           1,
+			Index:           0,
 			RelPath:         preservedRel,
 			Length:          int64(len(payload)),
 			CompletedLength: 48 << 10,
@@ -285,7 +286,7 @@ func testAlreadyFullyFlushedResume(t *testing.T) {
 		}
 		tk := makeHTTPTask(t, 204, env.dir, []string{uri})
 		tk.Files = []task.TaskFile{{
-			Index:           1,
+			Index:           0,
 			RelPath:         mustDest(t, "done.bin", pathalg.LocalPathFlavorPOSIX),
 			Length:          int64(len(payload)),
 			CompletedLength: int64(len(payload)),
@@ -331,7 +332,7 @@ func testUnknownLengthZeroByteStream(t *testing.T) {
 			t.Fatalf("Start: %v", err)
 		}
 		cb.waitDone(t)
-		snap := sess.Snapshot()
+		snap, _ := sess.Snapshot()
 		if snap.TotalLength != 0 || snap.CompletedLength != 0 {
 			t.Fatalf("empty unknown stream snapshot = %+v, want 0/0", snap)
 		}
@@ -412,7 +413,7 @@ func TestCancelWhileCheckpointSyncBlockedZeroLeaks(t *testing.T) {
 			t.Fatalf("Start: %v", err)
 		}
 		<-sf.syncEntered
-		if snap := sess.Snapshot(); !snap.Segments.IsEmpty() {
+		if snap, _ := sess.Snapshot(); !snap.Segments.IsEmpty() {
 			t.Fatalf("durableSegments advanced while Sync was still blocked: %+v", snap)
 		}
 		if err := sess.Cancel(context.Background()); err != nil {
@@ -464,7 +465,7 @@ func testResumeMissingPartResetsProgress(t *testing.T) {
 		rel := mustDest(t, "paused-missing.bin", pathalg.LocalPathFlavorPOSIX)
 		tk := makeHTTPTask(t, 301, env.dir, []string{uri})
 		tk.Files = []task.TaskFile{{
-			Index:           1,
+			Index:           0,
 			RelPath:         rel,
 			Length:          totalLen,
 			CompletedLength: 64 << 10,
@@ -541,7 +542,7 @@ func testResumeTruncatedPartResetsProgress(t *testing.T) {
 		}
 		tk := makeHTTPTask(t, 302, env.dir, []string{uri})
 		tk.Files = []task.TaskFile{{
-			Index:           1,
+			Index:           0,
 			RelPath:         mustDest(t, "paused-truncated.bin", pathalg.LocalPathFlavorPOSIX),
 			Length:          totalLen,
 			CompletedLength: 64 << 10,
@@ -722,7 +723,7 @@ func testPauseAfterFlushCompletesSingleFlush(t *testing.T) {
 		if got := sf.flushCalls.Load(); got != 1 {
 			t.Fatalf("FlushAndSync call count = %d, want 1 (no redundant second flush)", got)
 		}
-		if snap := sess.Snapshot(); !snap.Segments.ContainsRange(0, int64(len(payload))) {
+		if snap, _ := sess.Snapshot(); !snap.Segments.ContainsRange(0, int64(len(payload))) {
 			t.Fatalf("expected full durable segments after FlushAndSync succeeded, got %+v", snap)
 		}
 		assertNoLeakedHandles(t, env, "Pause-single-Flush")

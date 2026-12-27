@@ -299,10 +299,6 @@ func (e *Engine) initSession(
 	clonedTask := t.Clone()
 	clonedOpts := opts.Clone()
 	initialSnap := clonedTask.Progress.Clone()
-	initialSnap.DownloadSpeed = 0
-	initialSnap.UploadSpeed = 0
-	initialSnap.Connections = 0
-	initialSnap.NumSeeders = 0
 
 	sess := &Session{
 		engine:           e,

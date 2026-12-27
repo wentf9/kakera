@@ -416,7 +416,7 @@ func TestContract_CheckpointSyncPromotesOnlyPreSyncSnapshot(t *testing.T) {
 	if !s.flushedSegments.Equal(wantFlushed) {
 		t.Fatalf("flushedSegments = %v, want %v", s.flushedSegments, wantFlushed)
 	}
-	if snap := s.Snapshot(); !snap.Segments.Equal(wantCand) {
+	if snap, _ := s.Snapshot(); !snap.Segments.Equal(wantCand) {
 		t.Fatalf("snapshot.Segments = %v, want %v", snap.Segments, wantCand)
 	}
 
@@ -769,27 +769,21 @@ func runInitialProbeFailureSynctest(
 		if err != nil {
 			t.Fatalf("ParseLocalDirFor: %v", err)
 		}
-		gid, err := task.GIDFromTaskID(task.TaskID(taskNum))
-		if err != nil {
-			t.Fatalf("GIDFromTaskID: %v", err)
-		}
 		tk := &task.Task{
 			ID:        task.TaskID(taskNum),
-			GID:       gid,
 			Protocol:  task.ProtocolHTTP,
 			State:     task.StateResolving,
 			URIs:      uris,
 			TargetDir: dir,
 		}
-		opts, err := option.ResolveEffectiveOptions(
-			option.TaskOptionLayer{MaxTries: algebraic.Some(1)},
-			option.TaskOptionLayer{},
-			option.GlobalOptionLayer{},
-			option.GlobalOptionLayer{},
-			option.GlobalOptionLayer{},
+		opts, err := option.Resolve(
+			option.TaskOptions{MaxTries: algebraic.Some(1)},
+			option.CategoryOptions{},
+			option.DomainOptions{},
+			option.DefaultGlobalOptions(),
 		)
 		if err != nil {
-			t.Fatalf("ResolveEffectiveOptions: %v", err)
+			t.Fatalf("Resolve: %v", err)
 		}
 
 		cb := &recordingSessionCallbacks{}

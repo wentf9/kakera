@@ -70,7 +70,7 @@ func runQueuedStopAfterTerminalActorStopCase(t *testing.T, setup func(*Session),
 	s := &Session{
 		phase:         phaseErrorFlushing,
 		outcome:       outcomeError,
-		termCode:      errorCodeFor(ports.ErrLinkExpired),
+		termKind:      errorKindFor(ports.ErrLinkExpired),
 		termErr:       ports.ErrLinkExpired,
 		activeWorkers: make(map[int]*workerState),
 		liveWorkers:   make(map[int]struct{}),
@@ -229,8 +229,8 @@ func testLateAckFlushedAfterPauseFlushDone(t *testing.T) {
 	if s.mirrors.consecutiveTransient != 3 {
 		t.Fatalf("late ctrlAckFlushed reset mirror consecutiveTransient=%d, want 3", s.mirrors.consecutiveTransient)
 	}
-	if snap := s.Snapshot(); snap.CompletedLength != 100 || !snap.Segments.Equal(want100) {
-		t.Fatalf("terminal snapshot mutated: %+v", snap)
+	if snap, metrics := s.Snapshot(); snap.CompletedLength != 100 || !snap.Segments.Equal(want100) || !metrics.IsZero() {
+		t.Fatalf("terminal snapshot mutated: %+v metrics=%+v", snap, metrics)
 	}
 }
 
@@ -279,9 +279,9 @@ func testLateAckFlushedAndAckDurableAfterCancel(t *testing.T) {
 	if !s.durableSegments.Equal(want50) {
 		t.Fatalf("late ctrlAckDurable mutated durableSegments=%v, want %v", s.durableSegments.Ranges(), want50.Ranges())
 	}
-	if snap := s.Snapshot(); snap.CompletedLength != 50 || !snap.Segments.Equal(want50) {
-		t.Fatalf("terminal snapshot mutated: completed=%d segs=%v, want (50, %v)",
-			snap.CompletedLength, snap.Segments.Ranges(), want50.Ranges())
+	if snap, metrics := s.Snapshot(); snap.CompletedLength != 50 || !snap.Segments.Equal(want50) || !metrics.IsZero() {
+		t.Fatalf("terminal snapshot mutated: completed=%d segs=%v metrics=%+v, want (50, %v, zero)",
+			snap.CompletedLength, snap.Segments.Ranges(), metrics, want50.Ranges())
 	}
 	if len(s.progressNotifyCh) != 0 {
 		t.Fatal("late ctrlAckDurable emitted progressNotifyCh notification in phaseStopping")
@@ -448,8 +448,9 @@ func (g *gatedDiskSink) Close() error {
 type recordingSessionCallbacks struct {
 	mu         sync.Mutex
 	progress   []task.TaskProgress
+	metrics    []task.TaskLiveMetrics
 	completed  int
-	errorCodes []int
+	errorKinds []task.ErrorKind
 	errors     []error
 }
 
@@ -458,9 +459,10 @@ func (r *recordingSessionCallbacks) OnMetadataResolved(context.Context, ports.Re
 }
 func (r *recordingSessionCallbacks) OnStateHint(task.TaskStateKind) {}
 
-func (r *recordingSessionCallbacks) OnProgress(snap task.TaskProgress) {
+func (r *recordingSessionCallbacks) OnProgress(snap task.TaskProgress, metrics task.TaskLiveMetrics) {
 	r.mu.Lock()
 	r.progress = append(r.progress, snap.Clone())
+	r.metrics = append(r.metrics, metrics.Clone())
 	r.mu.Unlock()
 }
 
@@ -470,23 +472,23 @@ func (r *recordingSessionCallbacks) OnCompleted() {
 	r.mu.Unlock()
 }
 
-func (r *recordingSessionCallbacks) OnError(code int, err error) {
+func (r *recordingSessionCallbacks) OnError(kind task.ErrorKind, err error) {
 	r.mu.Lock()
-	r.errorCodes = append(r.errorCodes, code)
+	r.errorKinds = append(r.errorKinds, kind)
 	r.errors = append(r.errors, err)
 	r.mu.Unlock()
 }
 
-func (r *recordingSessionCallbacks) snapshot() (progress []task.TaskProgress, completed int, codes []int, errs []error) {
+func (r *recordingSessionCallbacks) snapshot() (progress []task.TaskProgress, completed int, kinds []task.ErrorKind, errs []error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	progress = make([]task.TaskProgress, len(r.progress))
 	for i := range r.progress {
 		progress[i] = r.progress[i].Clone()
 	}
-	codes = append([]int(nil), r.errorCodes...)
+	kinds = append([]task.ErrorKind(nil), r.errorKinds...)
 	errs = append([]error(nil), r.errors...)
-	return progress, r.completed, codes, errs
+	return progress, r.completed, kinds, errs
 }
 
 type pauseErrLinkRaceHarness struct {
@@ -678,21 +680,21 @@ func testPauseTakesOverErrorFlushing(t *testing.T) {
 	if h.s.phase != phaseStopping || h.s.outcome != outcomePaused {
 		t.Fatalf("phase/outcome = (%v, %v), want (phaseStopping, outcomePaused)", h.s.phase, h.s.outcome)
 	}
-	if h.s.termCode != 0 || h.s.termErr != nil {
-		t.Fatalf("termCode/termErr = (%d, %v), want (0, nil)", h.s.termCode, h.s.termErr)
+	if h.s.termKind != task.ErrorNone || h.s.termErr != nil {
+		t.Fatalf("termKind/termErr = (%v, %v), want (ErrorNone, nil)", h.s.termKind, h.s.termErr)
 	}
 	if !h.s.durableSegments.Equal(h.want100) || !h.s.flushedSegments.Equal(h.want100) {
 		t.Fatalf("segments after pause takeover: flushed=%v durable=%v, want both=%v",
 			h.s.flushedSegments.Ranges(), h.s.durableSegments.Ranges(), h.want100.Ranges())
 	}
-	if snap := h.s.Snapshot(); snap.CompletedLength != 100 || !snap.Segments.Equal(h.want100) {
-		t.Fatalf("final snapshot = (completed=%d, segs=%v), want (100, %v)",
-			snap.CompletedLength, snap.Segments.Ranges(), h.want100.Ranges())
+	if snap, metrics := h.s.Snapshot(); snap.CompletedLength != 100 || !snap.Segments.Equal(h.want100) || !metrics.IsZero() {
+		t.Fatalf("final snapshot = (completed=%d, segs=%v, metrics=%+v), want (100, %v, zero)",
+			snap.CompletedLength, snap.Segments.Ranges(), metrics, h.want100.Ranges())
 	}
-	_, completed, codes, errs := h.cb.snapshot()
-	if completed != 0 || len(codes) != 0 || len(errs) != 0 {
-		t.Fatalf("unexpected callbacks on paused takeover: completed=%d codes=%v errs=%v",
-			completed, codes, errs)
+	_, completed, kinds, errs := h.cb.snapshot()
+	if completed != 0 || len(kinds) != 0 || len(errs) != 0 {
+		t.Fatalf("unexpected callbacks on paused takeover: completed=%d kinds=%v errs=%v",
+			completed, kinds, errs)
 	}
 }
 
@@ -714,22 +716,22 @@ func testTerminalFlushCompletesBeforeHandleStop(t *testing.T) {
 	if h.s.phase != phaseStopping || h.s.outcome != outcomeError {
 		t.Fatalf("phase/outcome = (%v, %v), want (phaseStopping, outcomeError)", h.s.phase, h.s.outcome)
 	}
-	wantCode := errorCodeFor(ports.ErrLinkExpired)
-	if h.s.termCode != wantCode || !errors.Is(h.s.termErr, ports.ErrLinkExpired) {
-		t.Fatalf("termCode/termErr = (%d, %v), want (%d, ErrLinkExpired)", h.s.termCode, h.s.termErr, wantCode)
+	wantKind := errorKindFor(ports.ErrLinkExpired)
+	if h.s.termKind != wantKind || !errors.Is(h.s.termErr, ports.ErrLinkExpired) {
+		t.Fatalf("termKind/termErr = (%v, %v), want (%v, ErrLinkExpired)", h.s.termKind, h.s.termErr, wantKind)
 	}
 	if !h.s.durableSegments.Equal(h.want100) || !h.s.flushedSegments.Equal(h.want100) {
 		t.Fatalf("ErrLinkExpiredPreservesFlushed violated: flushed=%v durable=%v, want both=%v",
 			h.s.flushedSegments.Ranges(), h.s.durableSegments.Ranges(), h.want100.Ranges())
 	}
-	if snap := h.s.Snapshot(); snap.CompletedLength != 100 || !snap.Segments.Equal(h.want100) {
-		t.Fatalf("final snapshot = (completed=%d, segs=%v), want (100, %v)",
-			snap.CompletedLength, snap.Segments.Ranges(), h.want100.Ranges())
+	if snap, metrics := h.s.Snapshot(); snap.CompletedLength != 100 || !snap.Segments.Equal(h.want100) || !metrics.IsZero() {
+		t.Fatalf("final snapshot = (completed=%d, segs=%v, metrics=%+v), want (100, %v, zero)",
+			snap.CompletedLength, snap.Segments.Ranges(), metrics, h.want100.Ranges())
 	}
-	progress, completed, codes, errs := h.cb.snapshot()
-	if completed != 0 || len(codes) != 1 || codes[0] != wantCode || len(errs) != 1 || !errors.Is(errs[0], ports.ErrLinkExpired) {
-		t.Fatalf("callbacks = (completed=%d codes=%v errs=%v), want (0, [%d], [ErrLinkExpired])",
-			completed, codes, errs, wantCode)
+	progress, completed, kinds, errs := h.cb.snapshot()
+	if completed != 0 || len(kinds) != 1 || kinds[0] != wantKind || len(errs) != 1 || !errors.Is(errs[0], ports.ErrLinkExpired) {
+		t.Fatalf("callbacks = (completed=%d kinds=%v errs=%v), want (0, [%v], [ErrLinkExpired])",
+			completed, kinds, errs, wantKind)
 	}
 	if len(progress) != 1 || progress[0].CompletedLength != 100 || !progress[0].Segments.Equal(h.want100) {
 		t.Fatalf("terminal progress callbacks = %+v, want 1 callback covering %v", progress, h.want100.Ranges())
@@ -755,20 +757,20 @@ func testCancelPreemptsErrorFlushing(t *testing.T) {
 	if h.s.phase != phaseStopping || h.s.outcome != outcomeCanceled {
 		t.Fatalf("phase/outcome = (%v, %v), want (phaseStopping, outcomeCanceled)", h.s.phase, h.s.outcome)
 	}
-	if h.s.termCode != 0 || h.s.termErr != nil {
-		t.Fatalf("termCode/termErr = (%d, %v), want (0, nil)", h.s.termCode, h.s.termErr)
+	if h.s.termKind != task.ErrorNone || h.s.termErr != nil {
+		t.Fatalf("termKind/termErr = (%v, %v), want (ErrorNone, nil)", h.s.termKind, h.s.termErr)
 	}
 	if !h.s.durableSegments.Equal(h.want50) {
 		t.Fatalf("durableSegments = %v, want previously durable %v", h.s.durableSegments.Ranges(), h.want50.Ranges())
 	}
-	if snap := h.s.Snapshot(); snap.CompletedLength != 50 || !snap.Segments.Equal(h.want50) {
-		t.Fatalf("final snapshot = (completed=%d, segs=%v), want (50, %v)",
-			snap.CompletedLength, snap.Segments.Ranges(), h.want50.Ranges())
+	if snap, metrics := h.s.Snapshot(); snap.CompletedLength != 50 || !snap.Segments.Equal(h.want50) || !metrics.IsZero() {
+		t.Fatalf("final snapshot = (completed=%d, segs=%v, metrics=%+v), want (50, %v, zero)",
+			snap.CompletedLength, snap.Segments.Ranges(), metrics, h.want50.Ranges())
 	}
-	_, completed, codes, errs := h.cb.snapshot()
-	if completed != 0 || len(codes) != 0 || len(errs) != 0 {
-		t.Fatalf("unexpected callbacks on cancel preemption: completed=%d codes=%v errs=%v",
-			completed, codes, errs)
+	_, completed, kinds, errs := h.cb.snapshot()
+	if completed != 0 || len(kinds) != 0 || len(errs) != 0 {
+		t.Fatalf("unexpected callbacks on cancel preemption: completed=%d kinds=%v errs=%v",
+			completed, kinds, errs)
 	}
 }
 
@@ -794,20 +796,20 @@ func testPauseCtxCancelsBridgedErrorFlush(t *testing.T) {
 	if h.s.phase != phaseStopping || h.s.outcome != outcomePaused {
 		t.Fatalf("phase/outcome = (%v, %v), want (phaseStopping, outcomePaused)", h.s.phase, h.s.outcome)
 	}
-	if h.s.termCode != 0 || h.s.termErr != nil {
-		t.Fatalf("termCode/termErr = (%d, %v), want (0, nil)", h.s.termCode, h.s.termErr)
+	if h.s.termKind != task.ErrorNone || h.s.termErr != nil {
+		t.Fatalf("termKind/termErr = (%v, %v), want (ErrorNone, nil)", h.s.termKind, h.s.termErr)
 	}
 	if !h.s.durableSegments.Equal(h.want50) {
 		t.Fatalf("durableSegments = %v, want previously durable %v", h.s.durableSegments.Ranges(), h.want50.Ranges())
 	}
-	if snap := h.s.Snapshot(); snap.CompletedLength != 50 || !snap.Segments.Equal(h.want50) {
-		t.Fatalf("final snapshot = (completed=%d, segs=%v), want (50, %v)",
-			snap.CompletedLength, snap.Segments.Ranges(), h.want50.Ranges())
+	if snap, metrics := h.s.Snapshot(); snap.CompletedLength != 50 || !snap.Segments.Equal(h.want50) || !metrics.IsZero() {
+		t.Fatalf("final snapshot = (completed=%d, segs=%v, metrics=%+v), want (50, %v, zero)",
+			snap.CompletedLength, snap.Segments.Ranges(), metrics, h.want50.Ranges())
 	}
-	_, completed, codes, errs := h.cb.snapshot()
-	if completed != 0 || len(codes) != 0 || len(errs) != 0 {
-		t.Fatalf("unexpected callbacks on pause timeout: completed=%d codes=%v errs=%v",
-			completed, codes, errs)
+	_, completed, kinds, errs := h.cb.snapshot()
+	if completed != 0 || len(kinds) != 0 || len(errs) != 0 {
+		t.Fatalf("unexpected callbacks on pause timeout: completed=%d kinds=%v errs=%v",
+			completed, kinds, errs)
 	}
 }
 
@@ -1246,28 +1248,43 @@ func (*blockingProbeFetcher) FetchRange(context.Context, string, int64, int64, p
 	return nil, ports.ErrFatalRemote
 }
 
-func TestRegression_G6_ErrorCodePrecedenceAndMapping(t *testing.T) {
+func TestRegression_G6_ErrorKindPrecedenceAndMapping(t *testing.T) {
 	cases := []struct {
 		name string
 		err  error
-		want int
+		want task.ErrorKind
 	}{
-		{"KindOverHTTPStatus_SourceChanged403", &ports.RemoteError{Kind: ports.ErrSourceChanged, HTTPStatus: 403}, errorCodeHTTPProtocol},
-		{"KindOverHTTPStatus_FatalRemote403", &ports.RemoteError{Kind: ports.ErrFatalRemote, HTTPStatus: 403}, errorCodeHTTPProtocol},
-		{"HTTP410_WithKind", &ports.RemoteError{Kind: ports.ErrLinkExpired, HTTPStatus: 410}, errorCodeHTTPAuth},
-		{"HTTP410_StatusOnly", &ports.RemoteError{HTTPStatus: 410}, errorCodeHTTPAuth},
-		{"HTTP204_FatalRemote", &ports.RemoteError{Kind: ports.ErrFatalRemote, HTTPStatus: 204}, errorCodeHTTPProtocol},
-		{"HTTP302_FatalRemote", &ports.RemoteError{Kind: ports.ErrFatalRemote, HTTPStatus: 302}, errorCodeHTTPProtocol},
-		{"HTTP404_FatalRemote", &ports.RemoteError{Kind: ports.ErrFatalRemote, HTTPStatus: 404}, errorCodeNotFound},
-		{"BareFatalRemote", ports.ErrFatalRemote, errorCodeNotFound},
-		{"HTTP408_Transient", &ports.RemoteError{Kind: ports.ErrTransientRemote, HTTPStatus: 408}, errorCodeTimeout},
-		{"HTTP503_Transient", &ports.RemoteError{Kind: ports.ErrTransientRemote, HTTPStatus: 503}, errorCodeNetworkProblem},
-		{"ErrFetcherClosed", ports.ErrFetcherClosed, errorCodeNetworkProblem},
-		{"ErrFlavorMismatch", ports.ErrFlavorMismatch, errorCodeInvalidOption},
+		{"Nil", nil, task.ErrorUnknown},
+		{"DeadlineExceeded", context.DeadlineExceeded, task.ErrorTimeout},
+		{"InsufficientSpace", ports.ErrInsufficientSpace, task.ErrorInsufficientSpace},
+		{"KindOverHTTPStatus_SourceChanged403", &ports.RemoteError{Kind: ports.ErrSourceChanged, HTTPStatus: 403}, task.ErrorSourceChanged},
+		{"KindOverHTTPStatus_FatalRemote403", &ports.RemoteError{Kind: ports.ErrFatalRemote, HTTPStatus: 403}, task.ErrorRemoteFatal},
+		{"HTTP410_WithKind", &ports.RemoteError{Kind: ports.ErrLinkExpired, HTTPStatus: 410}, task.ErrorAuthFailed},
+		{"HTTP410_StatusOnly", &ports.RemoteError{HTTPStatus: 410}, task.ErrorAuthFailed},
+		{"HTTP401_StatusOnly", &ports.RemoteError{HTTPStatus: 401}, task.ErrorAuthFailed},
+		{"HTTP412_StatusOnly", &ports.RemoteError{HTTPStatus: 412}, task.ErrorSourceChanged},
+		{"HTTP416_StatusOnly", &ports.RemoteError{HTTPStatus: 416}, task.ErrorProtocol},
+		{"HTTP416_UnsupportedRange", &ports.RemoteError{Kind: ports.ErrUnsupportedRange, HTTPStatus: 416}, task.ErrorProtocol},
+		{"HTTP204_FatalRemote", &ports.RemoteError{Kind: ports.ErrFatalRemote, HTTPStatus: 204}, task.ErrorProtocol},
+		{"HTTP302_FatalRemote", &ports.RemoteError{Kind: ports.ErrFatalRemote, HTTPStatus: 302}, task.ErrorProtocol},
+		{"HTTP404_FatalRemote", &ports.RemoteError{Kind: ports.ErrFatalRemote, HTTPStatus: 404}, task.ErrorNotFound},
+		{"HTTP404_StatusOnly", &ports.RemoteError{HTTPStatus: 404}, task.ErrorNotFound},
+		{"HTTP451_StatusOnly", &ports.RemoteError{HTTPStatus: 451}, task.ErrorRemoteFatal},
+		{"BareFatalRemote", ports.ErrFatalRemote, task.ErrorNotFound},
+		{"HTTP408_Transient", &ports.RemoteError{Kind: ports.ErrTransientRemote, HTTPStatus: 408}, task.ErrorTimeout},
+		{"HTTP408_StatusOnly", &ports.RemoteError{HTTPStatus: 408}, task.ErrorTimeout},
+		{"HTTP429_StatusOnly", &ports.RemoteError{HTTPStatus: 429}, task.ErrorNetwork},
+		{"HTTP503_Transient", &ports.RemoteError{Kind: ports.ErrTransientRemote, HTTPStatus: 503}, task.ErrorNetwork},
+		{"ErrFetcherClosed", ports.ErrFetcherClosed, task.ErrorNetwork},
+		{"DiskIO_SinkClosed", ports.ErrSinkClosed, task.ErrorDiskIO},
+		{"DiskIO_FlushIncomplete", ErrFlushIncomplete, task.ErrorDiskIO},
+		{"ErrFlavorMismatch", ports.ErrFlavorMismatch, task.ErrorInvalidInput},
+		{"PathAlgError", pathalg.ErrPathTraversal, task.ErrorInvalidInput},
+		{"Unknown", errors.New("opaque failure"), task.ErrorUnknown},
 	}
 	for _, tc := range cases {
-		if got := errorCodeFor(tc.err); got != tc.want {
-			t.Errorf("%s: errorCodeFor(%v) = %d, want %d", tc.name, tc.err, got, tc.want)
+		if got := errorKindFor(tc.err); got != tc.want {
+			t.Errorf("%s: errorKindFor(%v) = %v, want %v", tc.name, tc.err, got, tc.want)
 		}
 	}
 }

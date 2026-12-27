@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,9 +33,10 @@ type testCallbacks struct {
 	lastMeta     ports.ResolvedMetadata
 	progressCnt  int
 	lastProgress task.TaskProgress
+	lastMetrics  task.TaskLiveMetrics
 	stateHints   []task.TaskStateKind
 	completed    bool
-	errCode      int
+	errKind      task.ErrorKind
 	errVal       error
 
 	metaCh     chan struct{}
@@ -65,10 +67,11 @@ func (c *testCallbacks) OnMetadataResolved(_ context.Context, meta ports.Resolve
 	return nil
 }
 
-func (c *testCallbacks) OnProgress(snapshot task.TaskProgress) {
+func (c *testCallbacks) OnProgress(snapshot task.TaskProgress, metrics task.TaskLiveMetrics) {
 	c.mu.Lock()
 	c.progressCnt++
 	c.lastProgress = snapshot.Clone()
+	c.lastMetrics = metrics.Clone()
 	c.mu.Unlock()
 	c.progOnce.Do(func() { close(c.progressCh) })
 }
@@ -86,9 +89,9 @@ func (c *testCallbacks) OnCompleted() {
 	c.doneOnce.Do(func() { close(c.doneCh) })
 }
 
-func (c *testCallbacks) OnError(code int, err error) {
+func (c *testCallbacks) OnError(kind task.ErrorKind, err error) {
 	c.mu.Lock()
-	c.errCode = code
+	c.errKind = kind
 	c.errVal = err
 	c.mu.Unlock()
 	c.errOnce.Do(func() { close(c.errCh) })
@@ -100,22 +103,22 @@ func (c *testCallbacks) waitDone(t *testing.T) {
 	case <-c.doneCh:
 	case <-c.errCh:
 		c.mu.Lock()
-		code, err := c.errCode, c.errVal
+		kind, err := c.errKind, c.errVal
 		c.mu.Unlock()
-		t.Fatalf("unexpected OnError(%d, %v) while waiting for completion", code, err)
+		t.Fatalf("unexpected OnError(%v, %v) while waiting for completion", kind, err)
 	}
 }
 
-func (c *testCallbacks) waitError(t *testing.T) (int, error) {
+func (c *testCallbacks) waitError(t *testing.T) (task.ErrorKind, error) {
 	t.Helper()
 	select {
 	case <-c.errCh:
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		return c.errCode, c.errVal
+		return c.errKind, c.errVal
 	case <-c.doneCh:
 		t.Fatal("unexpected OnCompleted while waiting for OnError")
-		return 0, nil
+		return task.ErrorNone, nil
 	}
 }
 
@@ -157,25 +160,19 @@ func mustByteRate(t *testing.T, bps int64) option.ByteRate {
 
 func defaultEffectiveOptions(t *testing.T) option.EffectiveTaskOptions {
 	t.Helper()
-	opts, err := option.ResolveEffectiveOptions(
-		option.OptionLayer{}, option.OptionLayer{}, option.OptionLayer{}, option.OptionLayer{}, option.OptionLayer{},
+	opts, err := option.Resolve(
+		option.TaskOptions{}, option.CategoryOptions{}, option.DomainOptions{}, option.DefaultGlobalOptions(),
 	)
 	if err != nil {
-		t.Fatalf("ResolveEffectiveOptions: %v", err)
+		t.Fatalf("Resolve: %v", err)
 	}
 	return opts
 }
 
 func makeHTTPTask(t *testing.T, id int64, dir pathalg.LocalDir, uris []string) *task.Task {
 	t.Helper()
-	tid := task.TaskID(id)
-	gid, err := task.GIDFromTaskID(tid)
-	if err != nil {
-		t.Fatalf("GIDFromTaskID(%d): %v", id, err)
-	}
 	return &task.Task{
-		ID:        tid,
-		GID:       gid,
+		ID:        task.TaskID(id),
 		Protocol:  task.ProtocolHTTP,
 		State:     task.StateResolving,
 		URIs:      uris,
@@ -394,7 +391,7 @@ func testZeroByteFile(t *testing.T) {
 		if env.fetcher.FetchCount() != 0 {
 			t.Fatalf("0-byte file called FetchRange %d times, want 0", env.fetcher.FetchCount())
 		}
-		snap := sess.Snapshot()
+		snap, _ := sess.Snapshot()
 		if snap.TotalLength != 0 || snap.CompletedLength != 0 || !snap.Segments.IsEmpty() {
 			t.Fatalf("unexpected 0-byte snapshot: %+v", snap)
 		}
@@ -434,7 +431,7 @@ func testSmall1KBSingleWorkerLazy(t *testing.T) {
 		if env.fetcher.FetchCount() != 1 {
 			t.Fatalf("1KB file should spawn 1 connection lazily, got %d FetchRange calls", env.fetcher.FetchCount())
 		}
-		snap := sess.Snapshot()
+		snap, _ := sess.Snapshot()
 		if snap.CompletedLength != 1024 || !snap.Segments.ContainsRange(0, 1024) {
 			t.Fatalf("unexpected 1KB snapshot: %+v", snap)
 		}
@@ -507,7 +504,7 @@ func testLarge10MiBWorkStealing(t *testing.T) {
 		gotStarts := append([]int64(nil), starts...)
 		mu.Unlock()
 		assertAlignedStealStarts(t, gotStarts, 4)
-		snap := sess.Snapshot()
+		snap, _ := sess.Snapshot()
 		if snap.TotalLength != totalLen || snap.CompletedLength != totalLen || !snap.Segments.ContainsRange(0, totalLen) {
 			t.Fatalf("unexpected 10MiB snapshot: total=%d completed=%d segs=%v",
 				snap.TotalLength, snap.CompletedLength, snap.Segments.Ranges())
@@ -565,7 +562,7 @@ func TestUnknownLengthAndNonRangeFallback(t *testing.T) {
 			if len(rangeArgs) != 1 || rangeArgs[0] != [2]int64{0, -1} {
 				t.Fatalf("expected single open-ended FetchRange(0, -1), got %v", rangeArgs)
 			}
-			snap := sess.Snapshot()
+			snap, _ := sess.Snapshot()
 			if snap.CompletedLength != int64(len(payload)) || !snap.Segments.ContainsRange(0, int64(len(payload))) {
 				t.Fatalf("unexpected snapshot: %+v", snap)
 			}
@@ -602,7 +599,7 @@ func TestUnknownLengthAndNonRangeFallback(t *testing.T) {
 			if env.fetcher.FetchCount() != 1 {
 				t.Fatalf("unknown-length stream FetchCount = %d, want 1", env.fetcher.FetchCount())
 			}
-			snap := sess.Snapshot()
+			snap, _ := sess.Snapshot()
 			if snap.TotalLength != length || snap.CompletedLength != length || !snap.Segments.ContainsRange(0, length) {
 				t.Fatalf("unexpected unknown-length final snapshot: %+v", snap)
 			}
@@ -816,9 +813,9 @@ func testTransientRetryBackoffAndExhaustion(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Start(always503): %v", err)
 		}
-		code, errVal := cb2.waitError(t)
-		if code <= 0 || !errors.Is(errVal, ports.ErrTransientRemote) {
-			t.Fatalf("always503 error = (%d, %v), want positive code & ErrTransientRemote", code, errVal)
+		kind, errVal := cb2.waitError(t)
+		if kind != task.ErrorNetwork || !errors.Is(errVal, ports.ErrTransientRemote) {
+			t.Fatalf("always503 error = (%v, %v), want (%v, ErrTransientRemote)", kind, errVal, task.ErrorNetwork)
 		}
 		goleak.VerifyNone(t, before)
 	})
@@ -862,9 +859,9 @@ func TestMidDownloadETagMutation_ErrSourceChanged(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Start: %v", err)
 		}
-		code, errVal := cb.waitError(t)
-		if code <= 0 || !errors.Is(errVal, ports.ErrSourceChanged) {
-			t.Fatalf("mid-download ETag mutation = (%d, %v), want positive code & ErrSourceChanged", code, errVal)
+		kind, errVal := cb.waitError(t)
+		if kind != task.ErrorSourceChanged || !errors.Is(errVal, ports.ErrSourceChanged) {
+			t.Fatalf("mid-download ETag mutation = (%v, %v), want (%v, ErrSourceChanged)", kind, errVal, task.ErrorSourceChanged)
 		}
 		goleak.VerifyNone(t, before)
 	})
@@ -920,11 +917,11 @@ func testLinkExpired403PreservesThenResumes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Start(oldURI): %v", err)
 		}
-		code, errVal := cb1.waitError(t)
-		if code <= 0 || !errors.Is(errVal, ports.ErrLinkExpired) {
-			t.Fatalf("403 error = (%d, %v), want positive code & ErrLinkExpired", code, errVal)
+		kind, errVal := cb1.waitError(t)
+		if kind != task.ErrorAuthFailed || !errors.Is(errVal, ports.ErrLinkExpired) {
+			t.Fatalf("403 error = (%v, %v), want (ErrorAuthFailed, ErrLinkExpired)", kind, errVal)
 		}
-		snap1 := sess1.Snapshot()
+		snap1, _ := sess1.Snapshot()
 		if snap1.Segments.IsEmpty() || snap1.CompletedLength == 0 {
 			t.Fatalf("expected flushedSegments to be preserved on 403, got %+v", snap1)
 		}
@@ -1123,12 +1120,12 @@ func testSegmentsStayEmptyUntilDiskSinkAcks(t *testing.T) {
 		if err := env.clk.Sleep(context.Background(), 200*time.Millisecond); err != nil {
 			t.Fatalf("Sleep: %v", err)
 		}
-		midSnap := sess.Snapshot()
+		midSnap, _ := sess.Snapshot()
 		if !midSnap.Segments.IsEmpty() || midSnap.CompletedLength != 0 {
 			t.Fatalf("AckFlushed seam violated! Segments advanced before DiskSink ack: %+v", midSnap)
 		}
 		cb.waitDone(t)
-		finalSnap := sess.Snapshot()
+		finalSnap, _ := sess.Snapshot()
 		if !finalSnap.Segments.ContainsRange(0, int64(len(payload))) || finalSnap.CompletedLength != int64(len(payload)) {
 			t.Fatalf("unexpected final snapshot after ack: %+v", finalSnap)
 		}
@@ -1173,8 +1170,8 @@ func testMissingRangeAfterFlushAndSyncIsRequeued(t *testing.T) {
 		if env.fetcher.FetchCount() < 2 {
 			t.Fatalf("expected missing range to be re-fetched after FlushAndSync, FetchCount=%d", env.fetcher.FetchCount())
 		}
-		if !sess.Snapshot().Segments.ContainsRange(0, int64(len(payload))) {
-			t.Fatalf("final segments incomplete: %v", sess.Snapshot().Segments.Ranges())
+		if finalSnap, _ := sess.Snapshot(); !finalSnap.Segments.ContainsRange(0, int64(len(payload))) {
+			t.Fatalf("final segments incomplete: %v", finalSnap.Segments.Ranges())
 		}
 		assertPartFileEquals(t, env.sfs, env.dir, mustDest(t, "requeue.bin.part", pathalg.LocalPathFlavorPOSIX), payload)
 		goleak.VerifyNone(t, before)
@@ -1241,7 +1238,7 @@ func testDurableSegmentsWaitForDiskSinkSync(t *testing.T) {
 		if ackCount.Load() == 0 || syncHits.Load() == 0 {
 			t.Fatalf("expected acks and sync attempts while blocked, got acks=%d syncHits=%d", ackCount.Load(), syncHits.Load())
 		}
-		if snap := sess.Snapshot(); !snap.Segments.IsEmpty() || snap.CompletedLength != 0 {
+		if snap, _ := sess.Snapshot(); !snap.Segments.IsEmpty() || snap.CompletedLength != 0 {
 			t.Fatalf("durableSegments advanced despite failed Sync: %+v", snap)
 		}
 
@@ -1249,7 +1246,7 @@ func testDurableSegmentsWaitForDiskSinkSync(t *testing.T) {
 		if err := env.clk.Sleep(context.Background(), 200*time.Millisecond); err != nil {
 			t.Fatalf("Sleep(unblocked sync): %v", err)
 		}
-		if snap := sess.Snapshot(); snap.Segments.IsEmpty() || snap.CompletedLength == 0 {
+		if snap, _ := sess.Snapshot(); snap.Segments.IsEmpty() || snap.CompletedLength == 0 {
 			t.Fatalf("expected durableSegments to advance after Sync succeeded, got %+v", snap)
 		}
 		cb.waitDone(t)
@@ -1306,7 +1303,7 @@ func testPowerLossDirtyPageDropZeroSilentHoles(t *testing.T) {
 		if err := env.clk.Sleep(context.Background(), 900*time.Millisecond); err != nil {
 			t.Fatalf("Sleep: %v", err)
 		}
-		persistedSnap := sess1.Snapshot()
+		persistedSnap, _ := sess1.Snapshot()
 		if persistedSnap.Segments.IsEmpty() || persistedSnap.CompletedLength == 0 || persistedSnap.CompletedLength >= int64(len(payload)) {
 			t.Fatalf("expected partial durable snapshot before power loss, got %+v", persistedSnap)
 		}
@@ -1398,7 +1395,7 @@ func TestResumeValidatorMismatchResetsSegments(t *testing.T) {
 		}
 		tk := makeHTTPTask(t, 90, env.dir, []string{uri})
 		tk.Files = []task.TaskFile{{
-			Index:    1,
+			Index:    0,
 			RelPath:  mustDest(t, "changed.bin", pathalg.LocalPathFlavorPOSIX),
 			Length:   int64(len(v2Payload)),
 			Selected: true,
@@ -1451,9 +1448,9 @@ func TestInsufficientSpacePreCheck(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Start: %v", err)
 		}
-		code, errVal := cb.waitError(t)
-		if code != 9 || !errors.Is(errVal, ports.ErrInsufficientSpace) {
-			t.Fatalf("ENOSPC error = (%d, %v), want (9, ErrInsufficientSpace)", code, errVal)
+		kind, errVal := cb.waitError(t)
+		if kind != task.ErrorInsufficientSpace || !errors.Is(errVal, ports.ErrInsufficientSpace) {
+			t.Fatalf("ENOSPC error = (%v, %v), want (%v, ErrInsufficientSpace)", kind, errVal, task.ErrorInsufficientSpace)
 		}
 		if env.fetcher.FetchCount() != 0 {
 			t.Fatalf("ENOSPC pre-check must abort before FetchRange, got %d calls", env.fetcher.FetchCount())
@@ -1571,7 +1568,10 @@ func runPausedDownload(
 		t.Fatalf("Pause: %v", err)
 	}
 	assertNoLeakedHandles(t, env, "Pause")
-	snap := sess.Snapshot()
+	snap, pauseMetrics := sess.Snapshot()
+	if !pauseMetrics.IsZero() {
+		t.Fatalf("Pause snapshot metrics must be zero, got %+v", pauseMetrics)
+	}
 	if snap.Segments.IsEmpty() || snap.CompletedLength == 0 || snap.CompletedLength >= totalLen {
 		t.Fatalf("expected partial flushed progress on Pause, got %+v", snap)
 	}
@@ -2151,9 +2151,9 @@ func testHotSwapMismatchedLengthRejected(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("UpdateOptions: %v", err)
 		}
-		code, errVal := cb.waitError(t)
-		if code <= 0 || !errors.Is(errVal, ports.ErrSourceChanged) {
-			t.Fatalf("hot-swap mismatched length err = (%d, %v), want positive code & ErrSourceChanged", code, errVal)
+		kind, errVal := cb.waitError(t)
+		if kind != task.ErrorSourceChanged || !errors.Is(errVal, ports.ErrSourceChanged) {
+			t.Fatalf("hot-swap mismatched length err = (%v, %v), want (%v, ErrSourceChanged)", kind, errVal, task.ErrorSourceChanged)
 		}
 		if badRangeHits.Load() != 0 {
 			t.Fatalf("mismatched-length hot-swap mirror received %d FetchRange calls, want 0", badRangeHits.Load())
@@ -2350,6 +2350,101 @@ func TestPartSuffixValidation_RejectsUnsafeSuffixes(t *testing.T) {
 					t.Fatalf("New(%s, PartSuffix=%q) unexpected err: %v", flavor, suf, err)
 				}
 			}
+		})
+	}
+}
+
+func TestRangeSteal_MetricsSeparationProxyOverrideAndZeroBasedFiles(t *testing.T) {
+	urlProxy, err := option.ParseProxyOverride("http://alice:secret@127.0.0.1:8080")
+	if err != nil {
+		t.Fatalf("ParseProxyOverride: %v", err)
+	}
+	cases := []struct {
+		name  string
+		proxy option.ProxyOverride
+	}{
+		{"DirectProxyOverride", option.DirectProxyOverride()},
+		{"URLProxyOverride", urlProxy},
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				before := goleak.IgnoreCurrent()
+				env := newTestEnv(t, pathalg.LocalPathFlavorPOSIX, sim.SimDiskSinkOptions{})
+				const uri = "https://cdn.test/contract-proxy.bin"
+				payload := tck.DeterministicPayload(uint64(9900+i), 32<<10)
+				env.fetcher.RegisterResource(sim.SimResource{
+					URIs:         []string{uri},
+					TotalLength:  int64(len(payload)),
+					Body:         payload,
+					AcceptRanges: true,
+				})
+
+				var (
+					mu         sync.Mutex
+					probeProxy algebraic.Option[option.ProxyOverride]
+					fetchProxy algebraic.Option[option.ProxyOverride]
+				)
+				fetcher := &hookRangeFetcher{
+					inner: env.fetcher,
+					onProbe: func(ctx context.Context, uris []string, opts ports.FetchOptions) (ports.ResourceMeta, error, bool) {
+						mu.Lock()
+						probeProxy = opts.ProxyOverride
+						mu.Unlock()
+						meta, err := env.fetcher.Probe(ctx, uris, opts)
+						return meta, err, true
+					},
+					onFetchRange: func(ctx context.Context, u string, start, end int64, opts ports.FetchOptions) (io.ReadCloser, error, bool) {
+						mu.Lock()
+						fetchProxy = opts.ProxyOverride
+						mu.Unlock()
+						rc, err := env.fetcher.FetchRange(ctx, u, start, end, opts)
+						return rc, err, true
+					},
+				}
+
+				eng := env.newEngine(t, func(cfg *rangesteal.Config) { cfg.Fetcher = fetcher })
+				opts := defaultEffectiveOptions(t)
+				opts.Split = 1
+				opts.MaxConnectionPerServer = 1
+				opts.ProxyOverride = algebraic.Some(tc.proxy)
+
+				cb := newTestCallbacks()
+				sess, err := eng.Start(context.Background(), makeHTTPTask(t, int64(9900+i), env.dir, []string{uri}), opts, cb)
+				if err != nil {
+					t.Fatalf("Start: %v", err)
+				}
+				cb.waitDone(t)
+				synctest.Wait()
+
+				mu.Lock()
+				gotProbeProxy, gotFetchProxy := probeProxy, fetchProxy
+				mu.Unlock()
+				if p, ok := gotProbeProxy.Get(); !ok || !p.Equal(tc.proxy) {
+					t.Fatalf("Probe ProxyOverride = (%v, %v), want %v", p, ok, tc.proxy)
+				}
+				if p, ok := gotFetchProxy.Get(); !ok || !p.Equal(tc.proxy) {
+					t.Fatalf("FetchRange ProxyOverride = (%v, %v), want %v", p, ok, tc.proxy)
+				}
+
+				cb.mu.Lock()
+				meta := cb.lastMeta.Clone()
+				lastProg := cb.lastProgress.Clone()
+				lastMetrics := cb.lastMetrics.Clone()
+				cb.mu.Unlock()
+				if len(meta.Files) != 1 || meta.Files[0].Index != 0 {
+					t.Fatalf("ResolvedMetadata.Files = %+v, want single file with 0-based Index 0", meta.Files)
+				}
+				if lastProg.CompletedLength != int64(len(payload)) || !lastMetrics.IsZero() {
+					t.Fatalf("terminal OnProgress = (prog=%+v, metrics=%+v), want complete progress & zero metrics", lastProg, lastMetrics)
+				}
+				snap, metrics := sess.Snapshot()
+				if snap.CompletedLength != int64(len(payload)) || !metrics.IsZero() {
+					t.Fatalf("terminal Snapshot = (prog=%+v, metrics=%+v), want complete progress & zero metrics", snap, metrics)
+				}
+				assertNoLeakedHandles(t, env, tc.name)
+				goleak.VerifyNone(t, before)
+			})
 		})
 	}
 }

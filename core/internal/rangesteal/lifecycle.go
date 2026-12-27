@@ -79,7 +79,7 @@ func (s *Session) closeSinkFinal() error {
 func (s *Session) finalizeOutcome(runCtx context.Context, actorErr, workerErr, sinkErr error) {
 	if s.outcome == outcomeCompleted && sinkErr != nil {
 		s.outcome = outcomeError
-		s.termCode = errorCodeFor(sinkErr)
+		s.termKind = errorKindFor(sinkErr)
 		s.termErr = sinkErr
 		return
 	}
@@ -88,13 +88,13 @@ func (s *Session) finalizeOutcome(runCtx context.Context, actorErr, workerErr, s
 	}
 	if workerErr != nil {
 		s.outcome = outcomeError
-		s.termCode = errorCodeFor(workerErr)
+		s.termKind = errorKindFor(workerErr)
 		s.termErr = workerErr
 		return
 	}
 	if actorErr != nil && !s.stopRequested.Load() && runCtx.Err() == nil {
 		s.outcome = outcomeError
-		s.termCode = errorCodeFor(actorErr)
+		s.termKind = errorKindFor(actorErr)
 		s.termErr = actorErr
 	}
 }
@@ -108,7 +108,7 @@ func (s *Session) emitTerminalCallbacks() {
 		if (s.metaResolved.Load() && !s.durableSegments.IsEmpty()) || s.priorProgressWiped.Load() {
 			s.cb.OnProgress(s.Snapshot())
 		}
-		s.cb.OnError(s.termCode, s.termErr)
+		s.cb.OnError(s.termKind, s.termErr)
 	case outcomePaused, outcomeCanceled, outcomeNone:
 	}
 }
@@ -118,7 +118,7 @@ func (s *Session) emitUnexpectedError(runCtx context.Context, err error) {
 		return
 	}
 	s.publishSnapshot(true)
-	s.cb.OnError(errorCodeFor(err), err)
+	s.cb.OnError(errorKindFor(err), err)
 }
 
 func (s *Session) startCompletionFlush() {

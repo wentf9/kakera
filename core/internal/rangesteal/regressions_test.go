@@ -65,7 +65,7 @@ func seedResumableTask(
 	}
 	tk := makeHTTPTask(t, id, env.dir, []string{uri})
 	tk.Files = []task.TaskFile{{
-		Index:           1,
+		Index:           0,
 		RelPath:         rel,
 		Length:          int64(len(payload)),
 		CompletedLength: priorEnd,
@@ -226,7 +226,7 @@ func testPauseAfterProbeWipePublishesEmptySegments(t *testing.T) {
 		if err := sess.Pause(context.Background()); err != nil {
 			t.Fatalf("Pause: %v", err)
 		}
-		snap := sess.Snapshot()
+		snap, _ := sess.Snapshot()
 		if !snap.Segments.IsEmpty() || snap.CompletedLength != 0 ||
 			snap.ETag != "" || snap.LastModified != "" || snap.AcceptRanges {
 			t.Fatalf("Pause after probe wipe retained stale segments/validators: %+v", snap)
@@ -274,7 +274,7 @@ func testErrorAfterProbeWipePublishesEmptySegments(t *testing.T) {
 		if !errors.Is(errVal, openErr) {
 			t.Fatalf("error = %v, want %v", errVal, openErr)
 		}
-		snap := sess.Snapshot()
+		snap, _ := sess.Snapshot()
 		if !snap.Segments.IsEmpty() || snap.CompletedLength != 0 {
 			t.Fatalf("Error after probe wipe retained stale segments: %+v", snap)
 		}
@@ -356,9 +356,9 @@ func runDualStalledMirrorsCase(t *testing.T, split, maxTries int) {
 		if _, err := eng.Start(context.Background(), makeHTTPTask(t, 420, env.dir, []string{uriA, uriB}), opts, cb); err != nil {
 			t.Fatalf("Start: %v", err)
 		}
-		code, errVal := cb.waitError(t)
-		if code <= 0 || !errors.Is(errVal, context.DeadlineExceeded) {
-			t.Fatalf("dual stalled mirror error = (%d, %v), want positive code & DeadlineExceeded", code, errVal)
+		kind, errVal := cb.waitError(t)
+		if kind != task.ErrorTimeout || !errors.Is(errVal, context.DeadlineExceeded) {
+			t.Fatalf("dual stalled mirror error = (%v, %v), want (%v, DeadlineExceeded)", kind, errVal, task.ErrorTimeout)
 		}
 		if hitsA.Load() == 0 || hitsB.Load() == 0 {
 			t.Fatalf("expected failover across both mirrors before exhaustion, got hitsA=%d hitsB=%d", hitsA.Load(), hitsB.Load())
@@ -524,7 +524,7 @@ func TestRegression_ProbePhasePausePreservesResumedValidators(t *testing.T) {
 		if err := sess.Pause(context.Background()); err != nil {
 			t.Fatalf("Pause: %v", err)
 		}
-		snap := sess.Snapshot()
+		snap, _ := sess.Snapshot()
 		if snap.ETag != priorETag || snap.LastModified != priorLastMod || !snap.AcceptRanges {
 			t.Fatalf("probe-phase Pause erased validators: ETag=%q LastModified=%q AcceptRanges=%v, want (%q, %q, true)",
 				snap.ETag, snap.LastModified, snap.AcceptRanges, priorETag, priorLastMod)
@@ -566,11 +566,11 @@ func TestRegression_PartWipeBeforeResolvedEmitsEmptyProgressOnENOSPC(t *testing.
 		if err != nil {
 			t.Fatalf("Start: %v", err)
 		}
-		code, errVal := cb.waitError(t)
+		kind, errVal := cb.waitError(t)
 		synctest.Wait()
 
-		if code != 9 || !errors.Is(errVal, ports.ErrInsufficientSpace) {
-			t.Fatalf("ENOSPC error = (%d, %v), want (9, ErrInsufficientSpace)", code, errVal)
+		if kind != task.ErrorInsufficientSpace || !errors.Is(errVal, ports.ErrInsufficientSpace) {
+			t.Fatalf("ENOSPC error = (%v, %v), want (ErrorInsufficientSpace, ErrInsufficientSpace)", kind, errVal)
 		}
 		cb.mu.Lock()
 		metaCount := cb.metaCount
@@ -585,7 +585,8 @@ func TestRegression_PartWipeBeforeResolvedEmitsEmptyProgressOnENOSPC(t *testing.
 			t.Fatal("expected OnProgress callback after .part wipe before ErrInsufficientSpace")
 		}
 		assertClearedProgressSnapshot(t, "OnProgress", lastProg)
-		assertClearedProgressSnapshot(t, "Session.Snapshot", sess.Snapshot())
+		snap, _ := sess.Snapshot()
+		assertClearedProgressSnapshot(t, "Session.Snapshot", snap)
 
 		if err := env.sfs.WithRoot(env.dir, func(root ports.RootHandle) error {
 			_, statErr := root.Lstat(partDest)
@@ -694,7 +695,7 @@ func testForcePauseAfterProbeWipeCase(t *testing.T, truncatePart bool) {
 			t.Fatalf("Pause after runCtx cancel: %v", err)
 		}
 
-		snap := sess.Snapshot()
+		snap, _ := sess.Snapshot()
 		assertClearedProgressSnapshot(t, "forcePause Session.Snapshot", snap)
 		if snap.TotalLength != task.UnknownLength {
 			t.Fatalf("forcePause Session.Snapshot TotalLength = %d, want %d", snap.TotalLength, task.UnknownLength)
@@ -856,9 +857,9 @@ func TestRegression_ScheduleNextDualClockTOCTOU(t *testing.T) {
 		case <-cb.doneCh:
 		case <-cb.errCh:
 			cb.mu.Lock()
-			code, errVal := cb.errCode, cb.errVal
+			kind, errVal := cb.errKind, cb.errVal
 			cb.mu.Unlock()
-			t.Fatalf("unexpected OnError(%d, %v)", code, errVal)
+			t.Fatalf("unexpected OnError(%v, %v)", kind, errVal)
 		case <-timeout.C():
 			_ = sess.Cancel(context.Background())
 			t.Fatal("session hung across penalizedUntil boundary due to scheduleNext dual-clock TOCTOU")
@@ -1028,7 +1029,8 @@ func assertDiskSinkIOErrorOutcome(
 	if tc.wantSingleFetch && env.fetcher.FetchCount() != 1 {
 		t.Fatalf("%s FetchCount = %d, want 1 (must fail fast without retrying disk error)", tc.name, env.fetcher.FetchCount())
 	}
-	segs := sess.Snapshot().Segments
+	snap, _ := sess.Snapshot()
+	segs := snap.Segments
 	if tc.wantDurableFull {
 		if got := segs.TotalCovered(); got != int64(payloadLen) {
 			t.Fatalf("%s durable TotalCovered = %d, want %d", tc.name, got, payloadLen)
@@ -1205,13 +1207,13 @@ func testBGRS04IOErrorWithPriorCheckpoint(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Start: %v", err)
 		}
-		code, errVal := cb.waitError(t)
+		kind, errVal := cb.waitError(t)
 		synctest.Wait()
 
 		if got := syncFaults.Load(); got != 1 {
 			t.Fatalf("SinkOpSync faults = %d, want 1", got)
 		}
-		assertBGRS04Terminal(t, h, sess, cb, code, errVal, priorEnd, true)
+		assertBGRS04Terminal(t, h, sess, cb, kind, errVal, priorEnd, true)
 		assertNoLeakedHandles(t, h.env, "bg-rs-04-io-err-ckpt")
 
 		h.env.sinkFactory.SetFaultHook(nil)
@@ -1232,7 +1234,7 @@ func testBGRS04IOErrorWithPriorCheckpoint(t *testing.T) {
 		})
 		tk2 := makeHTTPTask(t, 9111, h.env.dir, []string{freshURI})
 		tk2.Files = cb.lastMeta.Files
-		tk2.Progress = sess.Snapshot()
+		tk2.Progress, _ = sess.Snapshot()
 		cb2 := newTestCallbacks()
 		eng2 := h.env.newEngine(t, nil)
 		if _, err := eng2.Start(context.Background(), tk2, h.opts, cb2); err != nil {
@@ -1267,13 +1269,13 @@ func testBGRS04IOErrorWithoutPriorCheckpoint(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Start: %v", err)
 		}
-		code, errVal := cb.waitError(t)
+		kind, errVal := cb.waitError(t)
 		synctest.Wait()
 
 		if got := syncFaults.Load(); got != 1 {
 			t.Fatalf("SinkOpSync faults = %d, want 1", got)
 		}
-		assertBGRS04Terminal(t, h, sess, cb, code, errVal, 0, false)
+		assertBGRS04Terminal(t, h, sess, cb, kind, errVal, 0, false)
 		assertNoLeakedHandles(t, h.env, "bg-rs-04-io-err-empty")
 		goleak.VerifyNone(t, before)
 	})
@@ -1317,10 +1319,10 @@ func testBGRS04RunCtxCancelDuringErrorFlushing(t *testing.T) {
 		cancelRun()
 		<-flushCanceled
 
-		code, errVal := cb.waitError(t)
+		kind, errVal := cb.waitError(t)
 		synctest.Wait()
 
-		assertBGRS04Terminal(t, h, sess, cb, code, errVal, priorEnd, true)
+		assertBGRS04Terminal(t, h, sess, cb, kind, errVal, priorEnd, true)
 		assertNoLeakedHandles(t, h.env, "bg-rs-04-runctx-cancel")
 		goleak.VerifyNone(t, before)
 	})
@@ -1331,20 +1333,20 @@ func assertBGRS04Terminal(
 	h *bgRS04Harness,
 	sess ports.ProtocolSession,
 	cb *testCallbacks,
-	code int,
+	kind task.ErrorKind,
 	errVal error,
 	wantDurable int64,
 	wantProgressCallback bool,
 ) {
 	t.Helper()
-	if code != 24 || !errors.Is(errVal, ports.ErrLinkExpired) {
-		t.Fatalf("OnError = (%d, %v), want (24, ErrLinkExpired)", code, errVal)
+	if kind != task.ErrorAuthFailed || !errors.Is(errVal, ports.ErrLinkExpired) {
+		t.Fatalf("OnError = (%v, %v), want (ErrorAuthFailed, ErrLinkExpired)", kind, errVal)
 	}
 	spy := h.spy.Load()
 	if spy == nil || spy.flushCalls.Load() != 1 {
 		t.Fatalf("FlushAndSync calls = %v, want 1", spy)
 	}
-	snap := sess.Snapshot()
+	snap, _ := sess.Snapshot()
 	if snap.CompletedLength != wantDurable || snap.Segments.TotalCovered() != wantDurable {
 		t.Fatalf("Snapshot durable progress = (completed=%d segs=%d), want %d",
 			snap.CompletedLength, snap.Segments.TotalCovered(), wantDurable)
@@ -1482,13 +1484,13 @@ func assertRS01ExpiredFlushPreserved(
 	t *testing.T,
 	sess ports.ProtocolSession,
 	spyPtr *atomic.Pointer[errorFlushSpySink],
-	code int,
+	kind task.ErrorKind,
 	errVal error,
 	wantStart, chunkLen int64,
 ) {
 	t.Helper()
-	if code != 24 || !errors.Is(errVal, ports.ErrLinkExpired) {
-		t.Fatalf("OnError = (%d, %v), want (24, ports.ErrLinkExpired)", code, errVal)
+	if kind != task.ErrorAuthFailed || !errors.Is(errVal, ports.ErrLinkExpired) {
+		t.Fatalf("OnError = (%v, %v), want (ErrorAuthFailed, ErrLinkExpired)", kind, errVal)
 	}
 	var flushCalls int64
 	if spy := spyPtr.Load(); spy != nil {
@@ -1497,7 +1499,7 @@ func assertRS01ExpiredFlushPreserved(
 	if flushCalls < 1 {
 		t.Fatalf("FlushAndSync calls = %d, want >= 1", flushCalls)
 	}
-	snap := sess.Snapshot()
+	snap, _ := sess.Snapshot()
 	if snap.CompletedLength < chunkLen || !snap.Segments.ContainsRange(wantStart, wantStart+chunkLen) {
 		t.Fatalf("terminal Snapshot dropped flushed bytes: completed=%d segs=%v, want [%d,%d)",
 			snap.CompletedLength, snap.Segments.Ranges(), wantStart, wantStart+chunkLen)
@@ -1599,9 +1601,9 @@ func testRS01TransientPeer(t *testing.T) {
 		synctest.Wait()
 		close(releaseW2)
 
-		code, errVal := cb.waitError(t)
+		kind, errVal := cb.waitError(t)
 		synctest.Wait()
-		assertRS01ExpiredFlushPreserved(t, sess, &spyPtr, code, errVal, w1Start.Load(), chunkLen)
+		assertRS01ExpiredFlushPreserved(t, sess, &spyPtr, kind, errVal, w1Start.Load(), chunkLen)
 		assertNoLeakedHandles(t, env, "rs01-transient")
 		goleak.VerifyNone(t, before)
 	})
@@ -1659,9 +1661,9 @@ func testRS01EvictedPeer(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Start: %v", err)
 		}
-		code, errVal := cb.waitError(t)
+		kind, errVal := cb.waitError(t)
 		synctest.Wait()
-		assertRS01ExpiredFlushPreserved(t, sess, &spyPtr, code, errVal, w1Start.Load(), chunkLen)
+		assertRS01ExpiredFlushPreserved(t, sess, &spyPtr, kind, errVal, w1Start.Load(), chunkLen)
 		assertNoLeakedHandles(t, env, "rs01-evict")
 		goleak.VerifyNone(t, before)
 	})
@@ -1834,7 +1836,7 @@ func TestRegression_RS02_UnknownLengthRetryZeroByteEOF(t *testing.T) {
 		cb.waitDone(t)
 		synctest.Wait()
 
-		snap := sess.Snapshot()
+		snap, _ := sess.Snapshot()
 		if err := snap.Validate(); err != nil {
 			t.Fatalf("OnCompleted emitted invalid Snapshot (%+v): Validate() = %v", snap, err)
 		}
@@ -1902,7 +1904,7 @@ func TestRegression_G3_UnknownLenShorterEOFCleanRetry(t *testing.T) {
 		cb.waitDone(t)
 		synctest.Wait()
 
-		snap := sess.Snapshot()
+		snap, _ := sess.Snapshot()
 		if err := snap.Validate(); err != nil {
 			t.Fatalf("Snapshot.Validate(): %v", err)
 		}
@@ -1953,7 +1955,7 @@ func TestRegression_RS03_OversizedPartResumeResetsPart(t *testing.T) {
 			t.Fatalf("interval.New: %v", err)
 		}
 		tk := makeHTTPTask(t, 8101, env.dir, []string{uri})
-		tk.Files = []task.TaskFile{{Index: 1, RelPath: rel, Length: totalLen, CompletedLength: priorEnd, Selected: true}}
+		tk.Files = []task.TaskFile{{Index: 0, RelPath: rel, Length: totalLen, CompletedLength: priorEnd, Selected: true}}
 		tk.Progress = task.TaskProgress{TotalLength: totalLen, CompletedLength: priorEnd, Segments: priorSegs, ETag: `"v1"`, AcceptRanges: true}
 
 		eng := env.newEngine(t, nil)
@@ -2199,10 +2201,10 @@ func testRS08PhaseProbing(t *testing.T) {
 		pauseActorAndCancelRunCtx(t, gateClk, sess, opts, cancelRun)
 
 		cb.mu.Lock()
-		gotCode, gotErr := cb.errCode, cb.errVal
+		gotKind, gotErr := cb.errKind, cb.errVal
 		cb.mu.Unlock()
-		if gotErr != nil || gotCode != 0 {
-			t.Fatalf("pure runCtx cancellation during phaseProbing emitted spurious OnError(%d, %v)", gotCode, gotErr)
+		if gotErr != nil || gotKind != task.ErrorNone {
+			t.Fatalf("pure runCtx cancellation during phaseProbing emitted spurious OnError(%v, %v)", gotKind, gotErr)
 		}
 		assertNoLeakedHandles(t, env, "rs08-probing")
 		goleak.VerifyNone(t, before)
@@ -2262,10 +2264,10 @@ func testRS08PhaseFlushing(t *testing.T) {
 		pauseActorAndCancelRunCtx(t, gateClk, sess, opts, cancelRun)
 
 		cb.mu.Lock()
-		gotCode, gotErr := cb.errCode, cb.errVal
+		gotKind, gotErr := cb.errKind, cb.errVal
 		cb.mu.Unlock()
-		if gotErr != nil || gotCode != 0 {
-			t.Fatalf("pure runCtx cancellation during phaseFlushing emitted spurious OnError(%d, %v)", gotCode, gotErr)
+		if gotErr != nil || gotKind != task.ErrorNone {
+			t.Fatalf("pure runCtx cancellation during phaseFlushing emitted spurious OnError(%v, %v)", gotKind, gotErr)
 		}
 		assertNoLeakedHandles(t, env, "rs08-flushing")
 		goleak.VerifyNone(t, before)
@@ -2408,7 +2410,8 @@ func testRS04ConcurrencyCap(t *testing.T, split, maxConn int) {
 		if err := env.clk.Sleep(context.Background(), 150*time.Millisecond); err != nil {
 			t.Fatalf("Sleep: %v", err)
 		}
-		activeConns := sess.Snapshot().Connections
+		_, midMetrics := sess.Snapshot()
+		activeConns := midMetrics.Connections
 		openStreams := env.fetcher.OpenStreamCount()
 		cb.waitDone(t)
 		synctest.Wait()
@@ -2488,7 +2491,7 @@ func testRS09RetryAfterCapped(t *testing.T, onProbe bool) {
 			synctest.Wait()
 		case <-cb.errCh:
 			cb.mu.Lock()
-			t.Fatalf("unexpected OnError(%d, %v)", cb.errCode, cb.errVal)
+			t.Fatalf("unexpected OnError(%v, %v)", cb.errKind, cb.errVal)
 			cb.mu.Unlock()
 		case <-deadline.C():
 			_ = sess.Cancel(context.Background())
@@ -2752,10 +2755,10 @@ func TestRegression_RS13_MultiRoundProbePreservesEarlierLinkExpired(t *testing.T
 		if _, err := eng.Start(context.Background(), makeHTTPTask(t, 8701, env.dir, []string{uri0, uri1}), opts, cb); err != nil {
 			t.Fatalf("Start: %v", err)
 		}
-		code, errVal := cb.waitError(t)
+		kind, errVal := cb.waitError(t)
 		synctest.Wait()
-		if code != 24 || !errors.Is(errVal, ports.ErrLinkExpired) {
-			t.Fatalf("OnError = (%d, %v), want (24, ports.ErrLinkExpired)", code, errVal)
+		if kind != task.ErrorAuthFailed || !errors.Is(errVal, ports.ErrLinkExpired) {
+			t.Fatalf("OnError = (%v, %v), want (ErrorAuthFailed, ErrLinkExpired)", kind, errVal)
 		}
 		assertNoLeakedHandles(t, env, "rs13-multi-round")
 		goleak.VerifyNone(t, before)
@@ -2962,13 +2965,13 @@ func testRS11FetcherClosed(t *testing.T, onProbe bool, closedErr error) {
 		case <-cb.errCh:
 			synctest.Wait()
 			cb.mu.Lock()
-			gotCode, gotErr := cb.errCode, cb.errVal
+			gotKind, gotErr := cb.errKind, cb.errVal
 			cb.mu.Unlock()
 			if c := calls.Load(); c != 1 {
 				t.Fatalf("calls = %d, want 1 (ErrFetcherClosed must abort immediately at MaxTries=0)", c)
 			}
-			if gotCode != 6 || !errors.Is(gotErr, ports.ErrFetcherClosed) {
-				t.Fatalf("OnError = (%d, %v), want (6, ports.ErrFetcherClosed)", gotCode, gotErr)
+			if gotKind != task.ErrorNetwork || !errors.Is(gotErr, ports.ErrFetcherClosed) {
+				t.Fatalf("OnError = (%v, %v), want (ErrorNetwork, ports.ErrFetcherClosed)", gotKind, gotErr)
 			}
 		case <-cb.doneCh:
 			t.Fatal("unexpected OnCompleted")
