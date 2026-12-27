@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/wentf9/kakera/core/conc"
+	"github.com/wentf9/kakera/core/domain/algebraic"
 	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/domain/task"
 	"github.com/wentf9/kakera/core/events"
@@ -45,11 +46,10 @@ type Scheduler struct {
 	shutdownErr  error
 
 	tasks                map[task.TaskID]*taskEntry
-	byGID                map[task.GID]task.TaskID
 	taskDrains           map[task.TaskID]*taskDrainState
 	categories           map[task.CategoryName]task.Category
-	globalDyn            option.GlobalOptionLayer
-	effGlobal            option.EffectiveGlobalOptions
+	globalOpts           option.GlobalOptions
+	dynamicDownloadLimit algebraic.Option[option.ByteRate]
 	nextQueueOrder       int64
 	nextEventSeq         uint64
 	nextSessionGen       uint64
@@ -85,40 +85,36 @@ func New(cfg Config) (*Scheduler, error) {
 	if err != nil {
 		return nil, err
 	}
-	effGlobal, err := option.ResolveEffectiveGlobalOptions(
-		option.GlobalOptionLayer{},
-		nc.staticLayers.EnvCLI,
-		nc.staticLayers.YAML,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("%w: static global options: %w", ErrInvalidConfig, err)
+	globalOpts := nc.globalOpts
+	if err := globalOpts.Validate(); err != nil {
+		return nil, fmt.Errorf("%w: global options: %w", ErrInvalidConfig, err)
 	}
 	globalLim := nc.globalLimiter
 	if globalLim == nil {
-		globalLim, err = limiter.NewBucket(nc.clock, effGlobal.MaxOverallDownloadLimit.BytesPerSec(), 0)
+		globalLim, err = limiter.NewBucket(nc.clock, globalOpts.MaxOverallDownloadLimit.BytesPerSec(), 0)
 		if err != nil {
 			return nil, fmt.Errorf("%w: global limiter: %w", ErrInvalidConfig, err)
 		}
 	} else {
-		if err := globalLim.SetLimit(effGlobal.MaxOverallDownloadLimit.BytesPerSec()); err != nil {
+		if err := globalLim.SetLimit(globalOpts.MaxOverallDownloadLimit.BytesPerSec()); err != nil {
 			return nil, fmt.Errorf("%w: configure global limiter: %w", ErrInvalidConfig, err)
 		}
 	}
 	if err := attachGlobalDownloadLimiterToEngines(nc.engines, globalLim); err != nil {
 		return nil, fmt.Errorf("%w: configure global download limiter: %w", ErrInvalidConfig, err)
 	}
-	if err := applyGlobalUploadLimitToEngines(nc.engines, effGlobal.MaxOverallUploadLimit.BytesPerSec()); err != nil {
+	if err := applyGlobalUploadLimitToEngines(nc.engines, globalOpts.MaxOverallUploadLimit.BytesPerSec()); err != nil {
 		return nil, fmt.Errorf("%w: configure global upload limiter: %w", ErrInvalidConfig, err)
 	}
 
-	return startScheduler(nc, fin, globalLim, effGlobal)
+	return startScheduler(nc, fin, globalLim, globalOpts)
 }
 
 func startScheduler(
 	nc normalizedConfig,
 	fin *Finalizer,
 	globalLim *limiter.Bucket,
-	effGlobal option.EffectiveGlobalOptions,
+	globalOpts option.GlobalOptions,
 ) (*Scheduler, error) {
 	runCtx, runCancel := context.WithCancel(context.Background())
 	timerCtx, timerCancel := context.WithCancel(runCtx)
@@ -150,13 +146,12 @@ func startScheduler(
 		initialized:         true,
 		shutdownDone:        make(chan struct{}),
 		tasks:               make(map[task.TaskID]*taskEntry),
-		byGID:               make(map[task.GID]task.TaskID),
 		taskDrains:          make(map[task.TaskID]*taskDrainState),
 		categories:          make(map[task.CategoryName]task.Category),
 		pendingPartCleanups: make(map[task.TaskID]pendingPartCleanup),
 		pendingFileDeletes:  make(map[task.TaskID]*pendingFileDelete),
 		pendingFileMoves:    make(map[task.TaskID]*pendingFileMove),
-		effGlobal:           effGlobal,
+		globalOpts:          globalOpts.Clone(),
 		nextQueueOrder:      1,
 	}
 
@@ -342,72 +337,36 @@ func (s *Scheduler) finalFlushOnActor(ctx context.Context) error {
 	}
 }
 
-func (s *Scheduler) Pause(ctx context.Context, gid task.GID, force bool) error {
+func (s *Scheduler) Pause(ctx context.Context, id task.TaskID, force bool) error {
 	if err := s.checkOpen(ctx); err != nil {
 		return err
 	}
-	if !gid.IsValid() {
-		return fmt.Errorf("%w: invalid gid", ErrNotFound)
+	if !id.IsValid() {
+		return fmt.Errorf("%w: invalid task id", ErrNotFound)
 	}
 	return s.sendControlErr(ctx, func(reply chan error) schedCtrl {
-		return ctrlPause{ctx: ctx, gid: gid, force: force, reply: reply}
+		return ctrlPause{ctx: ctx, id: id, force: force, reply: reply}
 	})
 }
 
-func (s *Scheduler) Unpause(ctx context.Context, gid task.GID) error {
+func (s *Scheduler) Resume(ctx context.Context, id task.TaskID) error {
 	if err := s.checkOpen(ctx); err != nil {
 		return err
 	}
-	if !gid.IsValid() {
-		return fmt.Errorf("%w: invalid gid", ErrNotFound)
+	if !id.IsValid() {
+		return fmt.Errorf("%w: invalid task id", ErrNotFound)
 	}
 	return s.sendControlErr(ctx, func(reply chan error) schedCtrl {
-		return ctrlUnpause{ctx: ctx, gid: gid, reply: reply}
+		return ctrlResume{ctx: ctx, id: id, reply: reply}
 	})
 }
 
-func (s *Scheduler) Cancel(ctx context.Context, gid task.GID) error {
-	if err := s.checkOpen(ctx); err != nil {
-		return err
-	}
-	if !gid.IsValid() {
-		return fmt.Errorf("%w: invalid gid", ErrNotFound)
-	}
-	return s.sendControlErr(ctx, func(reply chan error) schedCtrl {
-		return ctrlCancel{ctx: ctx, gid: gid, reply: reply}
-	})
-}
-
-func (s *Scheduler) Remove(ctx context.Context, gid task.GID, force bool) error {
-	if err := s.checkOpen(ctx); err != nil {
-		return err
-	}
-	if !gid.IsValid() {
-		return fmt.Errorf("%w: invalid gid", ErrNotFound)
-	}
-	return s.sendControlErr(ctx, func(reply chan error) schedCtrl {
-		return ctrlRemove{ctx: ctx, gid: gid, force: force, reply: reply}
-	})
-}
-
-func (s *Scheduler) RemoveDownloadResult(ctx context.Context, gid task.GID) error {
-	if err := s.checkOpen(ctx); err != nil {
-		return err
-	}
-	if !gid.IsValid() {
-		return fmt.Errorf("%w: invalid gid", ErrNotFound)
-	}
-	return s.sendControlErr(ctx, func(reply chan error) schedCtrl {
-		return ctrlRemoveDownloadResult{ctx: ctx, gid: gid, reply: reply}
-	})
-}
-
-func (s *Scheduler) PurgeDownloadResult(ctx context.Context) (int64, error) {
+func (s *Scheduler) PurgeStopped(ctx context.Context) (int64, error) {
 	if err := s.checkOpen(ctx); err != nil {
 		return 0, err
 	}
 	reply := make(chan int64Result, 1)
-	if !s.actor.SendControl(ctrlPurgeDownloadResult{ctx: ctx, reply: reply}) {
+	if !s.actor.SendControl(ctrlPurgeStopped{ctx: ctx, reply: reply}) {
 		return 0, ErrSchedulerClosed
 	}
 	select {
@@ -420,18 +379,18 @@ func (s *Scheduler) PurgeDownloadResult(ctx context.Context) (int64, error) {
 	}
 }
 
-func (s *Scheduler) ChangePosition(ctx context.Context, gid task.GID, pos int, how PositionHow) (int, error) {
+func (s *Scheduler) MovePosition(ctx context.Context, id task.TaskID, pos int, origin QueueMoveOrigin) (int, error) {
 	if err := s.checkOpen(ctx); err != nil {
 		return 0, err
 	}
-	if !gid.IsValid() {
-		return 0, fmt.Errorf("%w: invalid gid", ErrNotFound)
+	if !id.IsValid() {
+		return 0, fmt.Errorf("%w: invalid task id", ErrNotFound)
 	}
-	if !how.IsValid() {
-		return 0, fmt.Errorf("%w: invalid position mode %v", ErrInvalidOption, how)
+	if !origin.IsValid() {
+		return 0, fmt.Errorf("%w: invalid queue move origin %v", ErrInvalidOption, origin)
 	}
 	reply := make(chan intResult, 1)
-	if !s.actor.SendControl(ctrlChangePosition{ctx: ctx, gid: gid, pos: pos, how: how, reply: reply}) {
+	if !s.actor.SendControl(ctrlMovePosition{ctx: ctx, id: id, pos: pos, origin: origin, reply: reply}) {
 		return 0, ErrSchedulerClosed
 	}
 	select {
@@ -444,62 +403,74 @@ func (s *Scheduler) ChangePosition(ctx context.Context, gid task.GID, pos int, h
 	}
 }
 
-func (s *Scheduler) ChangeOption(ctx context.Context, gid task.GID, layer option.TaskOptionLayer) error {
+func (s *Scheduler) PatchOptions(ctx context.Context, id task.TaskID, patch option.TaskOptionsPatch) error {
 	if err := s.checkOpen(ctx); err != nil {
 		return err
 	}
-	if !gid.IsValid() {
-		return fmt.Errorf("%w: invalid gid", ErrNotFound)
+	if !id.IsValid() {
+		return fmt.Errorf("%w: invalid task id", ErrNotFound)
 	}
 	return s.sendControlErr(ctx, func(reply chan error) schedCtrl {
-		return ctrlChangeOption{ctx: ctx, gid: gid, layer: layer.Clone(), reply: reply}
+		return ctrlPatchOptions{ctx: ctx, id: id, patch: patch.Clone(), reply: reply}
 	})
 }
 
-func (s *Scheduler) SetFilePriorities(ctx context.Context, gid task.GID, priorities map[int]int) error {
+func (s *Scheduler) SetFilePriorities(ctx context.Context, id task.TaskID, priorities map[int]int) error {
 	if err := s.checkOpen(ctx); err != nil {
 		return err
 	}
-	if !gid.IsValid() {
-		return fmt.Errorf("%w: invalid gid", ErrNotFound)
+	if !id.IsValid() {
+		return fmt.Errorf("%w: invalid task id", ErrNotFound)
 	}
 	return s.sendControlErr(ctx, func(reply chan error) schedCtrl {
-		return ctrlSetFilePriorities{ctx: ctx, gid: gid, priorities: maps.Clone(priorities), reply: reply}
+		return ctrlSetFilePriorities{ctx: ctx, id: id, priorities: maps.Clone(priorities), reply: reply}
 	})
 }
 
-func (s *Scheduler) Recheck(ctx context.Context, gid task.GID) error {
+func (s *Scheduler) Recheck(ctx context.Context, id task.TaskID) error {
 	if err := s.checkOpen(ctx); err != nil {
 		return err
 	}
-	if !gid.IsValid() {
-		return fmt.Errorf("%w: invalid gid", ErrNotFound)
+	if !id.IsValid() {
+		return fmt.Errorf("%w: invalid task id", ErrNotFound)
 	}
 	return s.sendControlErr(ctx, func(reply chan error) schedCtrl {
-		return ctrlRecheck{ctx: ctx, gid: gid, reply: reply}
+		return ctrlRecheck{ctx: ctx, id: id, reply: reply}
 	})
 }
 
-func (s *Scheduler) ChangeGlobalOption(ctx context.Context, layer option.GlobalOptionLayer) error {
+func (s *Scheduler) ApplyGlobalOptions(ctx context.Context, snap GlobalRuntimeSnapshot) error {
 	if err := s.checkOpen(ctx); err != nil {
 		return err
 	}
 	return s.sendControlErr(ctx, func(reply chan error) schedCtrl {
-		return ctrlChangeGlobalOption{ctx: ctx, layer: layer.Clone(), reply: reply}
+		return ctrlApplyGlobalOptions{snap: snap.Clone(), reply: reply}
 	})
 }
 
-func (s *Scheduler) UpdateURIs(ctx context.Context, gid task.GID, uris []string) error {
+func (s *Scheduler) SetDynamicDownloadLimit(ctx context.Context, limit algebraic.Option[option.ByteRate]) error {
 	if err := s.checkOpen(ctx); err != nil {
 		return err
 	}
-	if !gid.IsValid() {
-		return fmt.Errorf("%w: invalid gid", ErrNotFound)
+	if rate, ok := limit.Get(); ok && rate.BytesPerSec() < 0 {
+		return fmt.Errorf("%w: negative dynamic download limit %d", ErrInvalidOption, rate.BytesPerSec())
+	}
+	return s.sendControlErr(ctx, func(reply chan error) schedCtrl {
+		return ctrlSetDynamicDownloadLimit{limit: limit, reply: reply}
+	})
+}
+
+func (s *Scheduler) UpdateURIs(ctx context.Context, id task.TaskID, uris []string) error {
+	if err := s.checkOpen(ctx); err != nil {
+		return err
+	}
+	if !id.IsValid() {
+		return fmt.Errorf("%w: invalid task id", ErrNotFound)
 	}
 	copied := make([]string, len(uris))
 	copy(copied, uris)
 	return s.sendControlErr(ctx, func(reply chan error) schedCtrl {
-		return ctrlUpdateURIs{ctx: ctx, gid: gid, uris: copied, reply: reply}
+		return ctrlUpdateURIs{ctx: ctx, id: id, uris: copied, reply: reply}
 	})
 }
 
@@ -521,15 +492,15 @@ func (s *Scheduler) AddURI(ctx context.Context, req AddURIRequest) (*task.Task, 
 	}
 }
 
-func (s *Scheduler) GetTask(ctx context.Context, gid task.GID) (*task.Task, error) {
+func (s *Scheduler) GetTask(ctx context.Context, id task.TaskID) (*task.Task, error) {
 	if err := s.checkOpen(ctx); err != nil {
 		return nil, err
 	}
-	if !gid.IsValid() {
-		return nil, fmt.Errorf("%w: invalid gid", ErrNotFound)
+	if !id.IsValid() {
+		return nil, fmt.Errorf("%w: invalid task id", ErrNotFound)
 	}
 	reply := make(chan taskResult, 1)
-	if err := s.sendAcquire(ctx, reqGetTask{ctx: ctx, gid: gid, reply: reply}); err != nil {
+	if err := s.sendAcquire(ctx, reqGetTask{ctx: ctx, id: id, reply: reply}); err != nil {
 		return nil, err
 	}
 	select {
@@ -542,48 +513,15 @@ func (s *Scheduler) GetTask(ctx context.Context, gid task.GID) (*task.Task, erro
 	}
 }
 
-func (s *Scheduler) TellActive(ctx context.Context) ([]*task.Task, error) {
+func (s *Scheduler) FindByInfoHash(ctx context.Context, ih task.InfoHash) ([]*task.Task, error) {
 	if err := s.checkOpen(ctx); err != nil {
 		return nil, err
 	}
-	reply := make(chan taskListResult, 1)
-	if err := s.sendAcquire(ctx, reqTellActive{ctx: ctx, reply: reply}); err != nil {
-		return nil, err
-	}
-	select {
-	case res := <-reply:
-		return res.tasks, res.err
-	case <-s.actor.Done():
-		return nil, ErrSchedulerClosed
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-}
-
-func (s *Scheduler) TellWaiting(ctx context.Context, offset, num int) ([]*task.Task, error) {
-	if err := s.checkOpen(ctx); err != nil {
-		return nil, err
+	if !ih.IsValid() {
+		return nil, fmt.Errorf("%w: invalid info hash", ErrInvalidOption)
 	}
 	reply := make(chan taskListResult, 1)
-	if err := s.sendAcquire(ctx, reqTellWaiting{ctx: ctx, offset: offset, num: num, reply: reply}); err != nil {
-		return nil, err
-	}
-	select {
-	case res := <-reply:
-		return res.tasks, res.err
-	case <-s.actor.Done():
-		return nil, ErrSchedulerClosed
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-}
-
-func (s *Scheduler) TellStopped(ctx context.Context, offset, num int) ([]*task.Task, error) {
-	if err := s.checkOpen(ctx); err != nil {
-		return nil, err
-	}
-	reply := make(chan taskListResult, 1)
-	if err := s.sendAcquire(ctx, reqTellStopped{ctx: ctx, offset: offset, num: num, reply: reply}); err != nil {
+	if err := s.sendAcquire(ctx, reqFindByInfoHash{ctx: ctx, infoHash: ih, reply: reply}); err != nil {
 		return nil, err
 	}
 	select {
@@ -614,51 +552,33 @@ func (s *Scheduler) GlobalStat(ctx context.Context) (events.GlobalStat, error) {
 	}
 }
 
-func (s *Scheduler) GetGlobalOptions(ctx context.Context) (option.EffectiveGlobalOptions, option.GlobalOptionLayer, error) {
+func (s *Scheduler) GetGlobalRuntimeSnapshot(ctx context.Context) (GlobalRuntimeSnapshot, error) {
 	if err := s.checkOpen(ctx); err != nil {
-		return option.EffectiveGlobalOptions{}, option.GlobalOptionLayer{}, err
+		return GlobalRuntimeSnapshot{}, err
 	}
-	reply := make(chan globalOptsResult, 1)
-	if err := s.sendAcquire(ctx, reqGetGlobalOptions{ctx: ctx, reply: reply}); err != nil {
-		return option.EffectiveGlobalOptions{}, option.GlobalOptionLayer{}, err
-	}
-	select {
-	case res := <-reply:
-		return res.eff, res.dyn, res.err
-	case <-s.actor.Done():
-		return option.EffectiveGlobalOptions{}, option.GlobalOptionLayer{}, ErrSchedulerClosed
-	case <-ctx.Done():
-		return option.EffectiveGlobalOptions{}, option.GlobalOptionLayer{}, ctx.Err()
-	}
-}
-
-func (s *Scheduler) GetEffectiveGlobalOptions(ctx context.Context) (GlobalOptionsSnapshot, error) {
-	if err := s.checkOpen(ctx); err != nil {
-		return GlobalOptionsSnapshot{}, err
-	}
-	reply := make(chan globalOptsSnapshotResult, 1)
-	if err := s.sendAcquire(ctx, reqGetEffectiveGlobalOptions{ctx: ctx, reply: reply}); err != nil {
-		return GlobalOptionsSnapshot{}, err
+	reply := make(chan globalRuntimeSnapshotResult, 1)
+	if err := s.sendAcquire(ctx, reqGetGlobalRuntimeSnapshot{ctx: ctx, reply: reply}); err != nil {
+		return GlobalRuntimeSnapshot{}, err
 	}
 	select {
 	case res := <-reply:
 		return res.snap, res.err
 	case <-s.actor.Done():
-		return GlobalOptionsSnapshot{}, ErrSchedulerClosed
+		return GlobalRuntimeSnapshot{}, ErrSchedulerClosed
 	case <-ctx.Done():
-		return GlobalOptionsSnapshot{}, ctx.Err()
+		return GlobalRuntimeSnapshot{}, ctx.Err()
 	}
 }
 
-func (s *Scheduler) GetEffectiveOptions(ctx context.Context, gid task.GID) (option.EffectiveTaskOptions, error) {
+func (s *Scheduler) GetEffectiveOptions(ctx context.Context, id task.TaskID) (option.EffectiveTaskOptions, error) {
 	if err := s.checkOpen(ctx); err != nil {
 		return option.EffectiveTaskOptions{}, err
 	}
-	if !gid.IsValid() {
-		return option.EffectiveTaskOptions{}, fmt.Errorf("%w: invalid gid", ErrNotFound)
+	if !id.IsValid() {
+		return option.EffectiveTaskOptions{}, fmt.Errorf("%w: invalid task id", ErrNotFound)
 	}
 	reply := make(chan effectiveOptsResult, 1)
-	if err := s.sendAcquire(ctx, reqGetEffectiveOptions{ctx: ctx, gid: gid, reply: reply}); err != nil {
+	if err := s.sendAcquire(ctx, reqGetEffectiveOptions{ctx: ctx, id: id, reply: reply}); err != nil {
 		return option.EffectiveTaskOptions{}, err
 	}
 	select {
@@ -671,15 +591,15 @@ func (s *Scheduler) GetEffectiveOptions(ctx context.Context, gid task.GID) (opti
 	}
 }
 
-func (s *Scheduler) GetPeers(ctx context.Context, gid task.GID) ([]ports.PeerInfo, error) {
+func (s *Scheduler) GetPeers(ctx context.Context, id task.TaskID) ([]ports.PeerInfo, error) {
 	if err := s.checkOpen(ctx); err != nil {
 		return nil, err
 	}
-	if !gid.IsValid() {
-		return nil, fmt.Errorf("%w: invalid gid", ErrNotFound)
+	if !id.IsValid() {
+		return nil, fmt.Errorf("%w: invalid task id", ErrNotFound)
 	}
 	reply := make(chan peersResult, 1)
-	if err := s.sendAcquire(ctx, reqGetPeers{ctx: ctx, gid: gid, reply: reply}); err != nil {
+	if err := s.sendAcquire(ctx, reqGetPeers{ctx: ctx, id: id, reply: reply}); err != nil {
 		return nil, err
 	}
 	select {

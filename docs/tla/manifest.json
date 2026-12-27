@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "hash_baseline_commit": "9a9597c",
+  "hash_baseline_commit": "c2d7759",
   "policies": {
     "forbid_strong_fairness": true,
     "forbid_deadlock_flag": true,
@@ -1142,9 +1142,7 @@
           "funcs": [
             "Scheduler.Shutdown",
             "Scheduler.Pause",
-            "Scheduler.Unpause",
-            "Scheduler.Cancel",
-            "Scheduler.Remove",
+            "Scheduler.Resume",
             "Scheduler.Recheck",
             "Scheduler.AddURI"
           ]
@@ -1159,7 +1157,7 @@
         "core/internal/scheduler/delete_files.go": "7faa5077b49c90061ecd7f6ed7471827bbe534e6a2e69abb1416fa2693d69f72",
         "core/internal/scheduler/messages.go": "02ff67eff15f7790ee03704467f3d4cf4eda4baaa0134ab13ea16065ccd96635",
         "core/internal/scheduler/recheck.go": "a920ff5c222eac96a10ab8e9aacad17d4a129302c2ec9333ace09ca83cf92ee2",
-        "core/internal/scheduler/scheduler.go": "f0ebfa4988def64364d53226bb821fae289b38201f6a1bbc5fd333a276a262ef"
+        "core/internal/scheduler/scheduler.go": "b30712b6e2cd8fb1ab16028956cc9ebad3968458217d4525956eabd0ab913458"
       },
       "escape_hatches": [
         "AllowShutdown"

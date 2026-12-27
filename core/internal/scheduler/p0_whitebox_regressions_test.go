@@ -21,14 +21,14 @@ import (
 	"go.uber.org/goleak"
 )
 
-func makeFloodEvent(t *testing.T, baseTime time.Time, gid task.GID, seq uint64, progress bool) events.Event {
+func makeFloodEvent(t *testing.T, baseTime time.Time, id task.TaskID, seq uint64, progress bool) events.Event {
 	t.Helper()
 	meta, err := events.NewEventMeta(seq, baseTime.Add(time.Duration(seq)*time.Millisecond))
 	if err != nil {
 		t.Fatalf("NewEventMeta: %v", err)
 	}
 	if progress {
-		ev, evErr := events.NewTaskProgressUpdated(meta, gid, events.ProgressSnapshot{
+		ev, evErr := events.NewTaskProgressUpdated(meta, id, events.ProgressSnapshot{
 			TotalLength:     10000,
 			CompletedLength: int64(seq),
 		})
@@ -37,7 +37,7 @@ func makeFloodEvent(t *testing.T, baseTime time.Time, gid task.GID, seq uint64, 
 		}
 		return ev
 	}
-	ev, evErr := events.NewTaskAdded(meta, gid, task.ProtocolHTTP)
+	ev, evErr := events.NewTaskAdded(meta, id, task.ProtocolHTTP)
 	if evErr != nil {
 		t.Fatalf("NewTaskAdded(%d): %v", seq, evErr)
 	}
@@ -67,9 +67,9 @@ func TestOrderedStreamPump_BoundedQueueUnderFloodNoLeak(t *testing.T) {
 			t.Fatalf("nursery.Go: %v", err)
 		}
 
-		gid, _ := task.GIDFromTaskID(100)
+		id := task.TaskID(100)
 		for seq := uint64(1); seq <= 5000; seq++ {
-			pump.enqueue(makeFloodEvent(t, baseTime, gid, seq, seq%2 == 0))
+			pump.enqueue(makeFloodEvent(t, baseTime, id, seq, seq%2 == 0))
 		}
 		synctest.Wait()
 
@@ -124,7 +124,7 @@ func TestOrderedStreamPump_ActiveConsumerExactFIFO(t *testing.T) {
 		}
 		pump := newOrderedStreamPump(stream, 2, nil, clk)
 
-		gid, _ := task.GIDFromTaskID(101)
+		id := task.TaskID(101)
 		const total = 60
 		var received []uint64
 
@@ -139,7 +139,7 @@ func TestOrderedStreamPump_ActiveConsumerExactFIFO(t *testing.T) {
 			}
 			synctest.Wait()
 			for seq := uint64(1); seq <= total; seq++ {
-				pump.enqueue(makeFloodEvent(t, baseTime, gid, seq, false))
+				pump.enqueue(makeFloodEvent(t, baseTime, id, seq, false))
 			}
 			if err := pump.finishAndWait(nctx); err != nil {
 				return err
@@ -181,11 +181,13 @@ var _ ports.FinalizedAwareSession = noopWhiteboxSession{}
 func (noopWhiteboxSession) Pause(_ context.Context) error             { return nil }
 func (noopWhiteboxSession) Cancel(_ context.Context) error            { return nil }
 func (noopWhiteboxSession) UpdateOptions(_ ports.SessionUpdate) error { return nil }
-func (noopWhiteboxSession) Snapshot() task.TaskProgress               { return task.TaskProgress{} }
-func (noopWhiteboxSession) Peers() []ports.PeerInfo                   { return nil }
-func (noopWhiteboxSession) OnFinalized(_ []task.TaskFile) error       { return nil }
+func (noopWhiteboxSession) Snapshot() (task.TaskProgress, task.TaskLiveMetrics) {
+	return task.TaskProgress{}, task.TaskLiveMetrics{}
+}
+func (noopWhiteboxSession) Peers() []ports.PeerInfo             { return nil }
+func (noopWhiteboxSession) OnFinalized(_ []task.TaskFile) error { return nil }
 
-func newWhiteboxScheduler(t *testing.T, domainResolver func([]string) option.TaskOptionLayer) (*Scheduler, *sim.SimTaskRepo, *sim.SynctestClock) {
+func newWhiteboxScheduler(t *testing.T, domainResolver func([]string) option.DomainOptions) (*Scheduler, *sim.SimTaskRepo, *sim.SynctestClock) {
 	t.Helper()
 	clk := sim.NewSynctestClock(time.Date(2026, 9, 11, 0, 0, 0, 0, time.UTC))
 	fs := sim.NewSimScopedFSWithClock(pathalg.LocalPathFlavorPOSIX, clk)
@@ -202,9 +204,7 @@ func newWhiteboxScheduler(t *testing.T, domainResolver func([]string) option.Tas
 		Entropy:          sim.NewSeededRand(701),
 		Engines:          []ports.ProtocolEngine{noopWhiteboxEngine{}},
 		DefaultTargetDir: targetDir,
-		StaticLayers: StaticLayers{
-			DomainResolver: domainResolver,
-		},
+		DomainResolver:   domainResolver,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -214,11 +214,9 @@ func newWhiteboxScheduler(t *testing.T, domainResolver func([]string) option.Tas
 
 func seedWhiteboxEntry(t *testing.T, s *Scheduler, repo *sim.SimTaskRepo, id task.TaskID, state task.TaskStateKind, completed int64) *taskEntry {
 	t.Helper()
-	gid, _ := task.GIDFromTaskID(id)
 	targetDir, _ := pathalg.ParseLocalDirFor("/dl", pathalg.LocalPathFlavorPOSIX)
 	tk := task.Task{
 		ID:         id,
-		GID:        gid,
 		Protocol:   task.ProtocolHTTP,
 		State:      state,
 		QueueOrder: 1,
@@ -232,13 +230,12 @@ func seedWhiteboxEntry(t *testing.T, s *Scheduler, repo *sim.SimTaskRepo, id tas
 	if err := repo.CreateTask(context.Background(), &tk); err != nil {
 		t.Fatalf("CreateTask: %v", err)
 	}
-	st, err := fsm.RestoreState(state, 0, "")
+	st, err := fsm.RestoreState(state, task.ErrorNone, "")
 	if err != nil {
 		t.Fatalf("RestoreState: %v", err)
 	}
 	entry := &taskEntry{task: tk, fsmState: st}
 	s.tasks[id] = entry
-	s.byGID[gid] = id
 	return entry
 }
 
@@ -256,7 +253,6 @@ func TestScheduler_StaleSessionStoppedCannotUnderflowOrOverwriteProgress(t *test
 		unit := &Scheduler{
 			cfg:        s.cfg,
 			tasks:      make(map[task.TaskID]*taskEntry),
-			byGID:      make(map[task.GID]task.TaskID),
 			taskDrains: make(map[task.TaskID]*taskDrainState),
 			runCtx:     s.runCtx,
 		}
@@ -336,11 +332,11 @@ func TestScheduler_HandleSessionErrorRejectsZeroGenAndStaleStartupGen(t *testing
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.Background()
 		failResolve := true
-		s, repo, _ := newWhiteboxScheduler(t, func(_ []string) option.TaskOptionLayer {
+		s, repo, _ := newWhiteboxScheduler(t, func(_ []string) option.DomainOptions {
 			if failResolve {
-				return option.TaskOptionLayer{Split: algebraic.Some(-1)}
+				return option.DomainOptions{Split: algebraic.Some(-1)}
 			}
-			return option.TaskOptionLayer{}
+			return option.DomainOptions{}
 		})
 		defer func() {
 			_ = s.Shutdown(ctx)
@@ -354,7 +350,6 @@ func TestScheduler_HandleSessionErrorRejectsZeroGenAndStaleStartupGen(t *testing
 			cfg:        s.cfg,
 			actor:      captureActor,
 			tasks:      make(map[task.TaskID]*taskEntry),
-			byGID:      make(map[task.GID]task.TaskID),
 			taskDrains: make(map[task.TaskID]*taskDrainState),
 			runCtx:     s.runCtx,
 		}
@@ -382,7 +377,7 @@ func TestScheduler_HandleSessionErrorRejectsZeroGenAndStaleStartupGen(t *testing
 		staleMsgs := []ctrlSessionError{
 			sent1,
 			sent2,
-			{id: entry.task.ID, gen: 0, code: errCodeUnknown, err: errors.New("zero-gen bypass attempt")},
+			{id: entry.task.ID, gen: 0, kind: task.ErrorUnknown, err: errors.New("zero-gen bypass attempt")},
 		}
 		for _, stale := range staleMsgs {
 			unit.handleSessionError(stale)
@@ -395,7 +390,7 @@ func TestScheduler_HandleSessionErrorRejectsZeroGenAndStaleStartupGen(t *testing
 		unit.handleSessionError(ctrlSessionError{
 			id:   entry.task.ID,
 			gen:  gen3,
-			code: errCodeUnknown,
+			kind: task.ErrorUnknown,
 			err:  errors.New("real gen3 error"),
 		})
 		if entry.task.State != task.StateError {
@@ -404,13 +399,13 @@ func TestScheduler_HandleSessionErrorRejectsZeroGenAndStaleStartupGen(t *testing
 	})
 }
 
-func makeCompletedEvent(t *testing.T, baseTime time.Time, gid task.GID, seq uint64) events.Event {
+func makeCompletedEvent(t *testing.T, baseTime time.Time, id task.TaskID, seq uint64) events.Event {
 	t.Helper()
 	meta, err := events.NewEventMeta(seq, baseTime.Add(time.Duration(seq)*time.Millisecond))
 	if err != nil {
 		t.Fatalf("NewEventMeta: %v", err)
 	}
-	ev, err := events.NewTaskCompleted(meta, gid)
+	ev, err := events.NewTaskCompleted(meta, id)
 	if err != nil {
 		t.Fatalf("NewTaskCompleted(%d): %v", seq, err)
 	}
@@ -422,26 +417,23 @@ func enqueueBurstTasks(t *testing.T, pump *orderedStreamPump, baseTime time.Time
 	expectedStateSeqs := make([]uint64, 0, numTasks*2)
 	var seq uint64
 	for i := range numTasks {
-		gid, err := task.GIDFromTaskID(task.TaskID(10000 + i))
-		if err != nil {
-			t.Fatalf("GIDFromTaskID: %v", err)
-		}
+		id := task.TaskID(10000 + i)
 		seq++
-		pump.enqueue(makeFloodEvent(t, baseTime, gid, seq, false))
+		pump.enqueue(makeFloodEvent(t, baseTime, id, seq, false))
 		expectedStateSeqs = append(expectedStateSeqs, seq)
 
 		seq++
 		meta1, _ := events.NewEventMeta(seq, baseTime.Add(time.Duration(seq)*time.Millisecond))
-		p1, _ := events.NewTaskProgressUpdated(meta1, gid, events.ProgressSnapshot{TotalLength: 1000, CompletedLength: 500})
+		p1, _ := events.NewTaskProgressUpdated(meta1, id, events.ProgressSnapshot{TotalLength: 1000, CompletedLength: 500})
 		pump.enqueue(p1)
 
 		seq++
 		meta2, _ := events.NewEventMeta(seq, baseTime.Add(time.Duration(seq)*time.Millisecond))
-		p2, _ := events.NewTaskProgressUpdated(meta2, gid, events.ProgressSnapshot{TotalLength: 1000, CompletedLength: 1000})
+		p2, _ := events.NewTaskProgressUpdated(meta2, id, events.ProgressSnapshot{TotalLength: 1000, CompletedLength: 1000})
 		pump.enqueue(p2)
 
 		seq++
-		pump.enqueue(makeCompletedEvent(t, baseTime, gid, seq))
+		pump.enqueue(makeCompletedEvent(t, baseTime, id, seq))
 		expectedStateSeqs = append(expectedStateSeqs, seq)
 	}
 	return expectedStateSeqs
@@ -453,16 +445,16 @@ type burstDrainResult struct {
 }
 
 func drainBurstStream(ctx context.Context, stream *events.OperationStream, numTasks int, out *burstDrainResult) error {
-	progressBeforeTerminal := make(map[task.GID]int64, numTasks)
+	progressBeforeTerminal := make(map[task.TaskID]int64, numTasks)
 	for ev, iterErr := range stream.All(ctx) {
 		if iterErr != nil {
 			return iterErr
 		}
 		if p, ok := ev.(*events.TaskProgressUpdated); ok {
-			progressBeforeTerminal[p.GID()] = p.Progress().CompletedLength
+			progressBeforeTerminal[p.TaskID()] = p.Progress().CompletedLength
 			continue
 		}
-		if ev.Kind() == events.EventKindTaskCompleted && progressBeforeTerminal[ev.GID()] != 1000 {
+		if ev.Kind() == events.EventKindTaskCompleted && progressBeforeTerminal[ev.TaskID()] != 1000 {
 			out.terminalWithoutFinalProg++
 		}
 		if ev.Backpressure() == events.BackpressureBlockWithContext {
@@ -571,9 +563,9 @@ func testEarlyStreamCloseBlocksSubsequentEnqueue(t *testing.T) {
 			t.Fatalf("nursery.Go: %v", err)
 		}
 
-		gid, _ := task.GIDFromTaskID(200)
+		id := task.TaskID(200)
 		for seq := uint64(1); seq <= 5; seq++ {
-			pump.enqueue(makeFloodEvent(t, baseTime, gid, seq, false))
+			pump.enqueue(makeFloodEvent(t, baseTime, id, seq, false))
 		}
 		synctest.Wait()
 
@@ -581,7 +573,7 @@ func testEarlyStreamCloseBlocksSubsequentEnqueue(t *testing.T) {
 		<-pump.doneCh
 
 		for seq := uint64(6); seq <= 25; seq++ {
-			pump.enqueue(makeFloodEvent(t, baseTime, gid, seq, seq%2 == 0))
+			pump.enqueue(makeFloodEvent(t, baseTime, id, seq, seq%2 == 0))
 		}
 		pump.mu.Lock()
 		aborted, count, ringNil := pump.abort, pump.count, pump.ring == nil
@@ -654,8 +646,8 @@ func testIdleEmitCtxCancelSetsAbortAndBlocksRefill(t *testing.T) {
 			t.Fatalf("nursery.Close: %v", err)
 		}
 
-		gid, _ := task.GIDFromTaskID(201)
-		pump.enqueue(makeFloodEvent(t, baseTime, gid, 1, false))
+		id := task.TaskID(201)
+		pump.enqueue(makeFloodEvent(t, baseTime, id, 1, false))
 		pump.mu.Lock()
 		aborted, count, ringNil := pump.abort, pump.count, pump.ring == nil
 		pump.mu.Unlock()
@@ -680,7 +672,6 @@ func TestScheduler_ShutdownSessionStoppedDoesNotOverwriteVerifyingOrSeeding(t *t
 		unit := &Scheduler{
 			cfg:        s.cfg,
 			tasks:      make(map[task.TaskID]*taskEntry),
-			byGID:      make(map[task.GID]task.TaskID),
 			taskDrains: make(map[task.TaskID]*taskDrainState),
 			runCtx:     s.runCtx,
 		}
@@ -785,9 +776,8 @@ func TestScheduler_RetrySessionlessSeedingPreservesPendingFlagWhileDraining(t *t
 			actor:               captureActor,
 			workerNursery:       workerNursery,
 			tasks:               make(map[task.TaskID]*taskEntry),
-			byGID:               make(map[task.GID]task.TaskID),
 			taskDrains:          make(map[task.TaskID]*taskDrainState),
-			effGlobal:           s.effGlobal,
+			globalOpts:          s.globalOpts,
 			runCtx:              s.runCtx,
 			seedingRetryPending: true,
 		}
@@ -850,8 +840,8 @@ func (s *blockingCancelWhiteboxSession) Cancel(ctx context.Context) error {
 	return nil
 }
 func (s *blockingCancelWhiteboxSession) UpdateOptions(_ ports.SessionUpdate) error { return nil }
-func (s *blockingCancelWhiteboxSession) Snapshot() task.TaskProgress {
-	return task.TaskProgress{TotalLength: 1000, CompletedLength: 50}
+func (s *blockingCancelWhiteboxSession) Snapshot() (task.TaskProgress, task.TaskLiveMetrics) {
+	return task.TaskProgress{TotalLength: 1000, CompletedLength: 50}, task.TaskLiveMetrics{}
 }
 func (s *blockingCancelWhiteboxSession) Peers() []ports.PeerInfo { return nil }
 
@@ -913,14 +903,12 @@ func TestScheduler_HandleSessionStartedPreservesEvictedGenAcrossStopHandoff(t *t
 			actor:         captureActor,
 			workerNursery: workerNursery,
 			tasks:         make(map[task.TaskID]*taskEntry),
-			byGID:         make(map[task.GID]task.TaskID),
 			taskDrains:    make(map[task.TaskID]*taskDrainState),
 			runCtx:        s.runCtx,
 		}
 
 		evictedEntry := seedWhiteboxEntry(t, unit, repo, 6601, task.StateError, 400)
 		delete(unit.tasks, evictedEntry.task.ID)
-		delete(unit.byGID, evictedEntry.task.GID)
 
 		unit.inFlightStarts = 1
 		unit.addInFlightStart(evictedEntry.task.ID, 1)
@@ -941,7 +929,7 @@ func TestScheduler_HandleSessionStartedPreservesEvictedGenAcrossStopHandoff(t *t
 			t.Fatalf("unexpected drain maps after start->stop handoff: inFlight=%d stopping=%d",
 				len(d.inFlightStarts), len(d.stoppingSessions))
 		}
-		reloaded, err := unit.lookupOrLoadEntry(ctx, evictedEntry.task.GID)
+		reloaded, err := unit.lookupOrLoadEntry(ctx, evictedEntry.task.ID)
 		if err != nil {
 			t.Fatalf("lookupOrLoadEntry: %v", err)
 		}
