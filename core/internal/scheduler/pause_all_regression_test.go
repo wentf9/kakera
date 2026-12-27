@@ -50,6 +50,8 @@ func runPauseAllTransientPendingCase(t *testing.T, failFirstSchedule bool) {
 		var releaseOnce sync.Once
 		releaseGate := func() { releaseOnce.Do(func() { close(eng.pauseGate) }) }
 
+		globalOpts := option.DefaultGlobalOptions()
+		globalOpts.MaxConcurrentDownloads = 1
 		sched, err := scheduler.New(scheduler.Config{
 			Repo:                  repo,
 			FS:                    fs,
@@ -58,9 +60,7 @@ func runPauseAllTransientPendingCase(t *testing.T, failFirstSchedule bool) {
 			Engines:               []ports.ProtocolEngine{eng},
 			DefaultTargetDir:      targetDir,
 			ProgressFlushInterval: 50 * time.Millisecond,
-			StaticLayers: scheduler.StaticLayers{
-				YAML: option.GlobalOptionLayer{MaxConcurrentDownloads: algebraic.Some(1)},
-			},
+			GlobalOptions:         algebraic.Some(globalOpts),
 		})
 		if err != nil {
 			t.Fatalf("scheduler.New: %v", err)
@@ -73,10 +73,10 @@ func runPauseAllTransientPendingCase(t *testing.T, failFirstSchedule bool) {
 
 		t1 := mustAddTestURI(t, ctx, sched, "https://example.com/first.bin")
 		t2 := mustAddTestURI(t, ctx, sched, "https://example.com/second.bin")
-		waitTaskState(t, sched, clk, t1.GID, task.StateActive)
+		waitTaskState(t, sched, clk, t1.ID, task.StateActive)
 		synctest.Wait()
 
-		got2, err := sched.GetTask(ctx, t2.GID)
+		got2, err := sched.GetTask(ctx, t2.ID)
 		if err != nil || got2.State != task.StatePending {
 			t.Fatalf("t2 before PauseAll = (%v, %v), want Pending", got2, err)
 		}
@@ -98,12 +98,12 @@ func runPauseAllTransientPendingCase(t *testing.T, failFirstSchedule bool) {
 			t.Fatalf("PauseAll err = %v, want %v", pauseErr, transientErr)
 		}
 
-		got1, err := sched.GetTask(ctx, t1.GID)
+		got1, err := sched.GetTask(ctx, t1.ID)
 		if err != nil || got1.State != task.StatePaused {
 			t.Fatalf("t1 after PauseAll = (%v, %v), want Paused", got1, err)
 		}
 
-		waitTaskState(t, sched, clk, t2.GID, task.StateActive)
+		waitTaskState(t, sched, clk, t2.ID, task.StateActive)
 		if starts := eng.startCount.Load(); starts != 2 {
 			t.Fatalf("engine startCount = %d, want 2 (t1 then t2)", starts)
 		}

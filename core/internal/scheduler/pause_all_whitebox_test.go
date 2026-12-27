@@ -14,25 +14,25 @@ import (
 	"go.uber.org/goleak"
 )
 
-func setBridgeProgress(b *sessionBridge, snap task.TaskProgress) {
+func setBridgeProgress(b *sessionBridge, snap task.TaskProgress, metrics task.TaskLiveMetrics) {
 	b.mu.Lock()
 	b.latestProg = snap.Clone()
+	b.latestMetrics = metrics.Clone()
 	b.hasProgress = true
 	b.mu.Unlock()
 }
 
 func newPauseAllWhiteboxUnit(t *testing.T, s *Scheduler) *Scheduler {
 	t.Helper()
-	effGlobal := s.effGlobal
-	effGlobal.MaxConcurrentDownloads = 1
+	globalOpts := s.globalOpts.Clone()
+	globalOpts.MaxConcurrentDownloads = 1
 	return &Scheduler{
 		cfg:           s.cfg,
 		actor:         s.actor,
 		workerNursery: s.workerNursery,
 		runCtx:        s.runCtx,
-		effGlobal:     effGlobal,
+		globalOpts:    globalOpts,
 		tasks:         make(map[task.TaskID]*taskEntry),
-		byGID:         make(map[task.GID]task.TaskID),
 		taskDrains:    make(map[task.TaskID]*taskDrainState),
 	}
 }
@@ -110,13 +110,14 @@ func TestScheduler_StateVerifyingSessionCallbackGuards(t *testing.T) {
 		}()
 
 		unit := newPauseAllWhiteboxUnit(t, s)
-		staleSnap := task.TaskProgress{TotalLength: 1000, CompletedLength: 123, DownloadSpeed: 999}
+		staleSnap := task.TaskProgress{TotalLength: 1000, CompletedLength: 123}
+		staleMetrics := task.TaskLiveMetrics{DownloadSpeed: 999}
 		entry := seedVerifyingGuardEntry(t, unit, repo, 8201, 2)
 		bridge := &sessionBridge{sched: unit, taskID: entry.task.ID, gen: 1, sessionCtx: unit.runCtx}
 
-		assertVerifyingIgnoresMetadataProgressAndCompleted(t, unit, entry, bridge, staleSnap)
-		assertFinalizingIgnoresProgress(t, unit, repo, staleSnap)
-		assertVerifyingSessionErrorPreservesProgress(t, unit, repo, entry, bridge, staleSnap)
+		assertVerifyingIgnoresMetadataProgressAndCompleted(t, unit, entry, bridge, staleSnap, staleMetrics)
+		assertFinalizingIgnoresProgress(t, unit, repo, staleSnap, staleMetrics)
+		assertVerifyingSessionErrorPreservesProgress(t, unit, repo, entry, bridge, staleSnap, staleMetrics)
 	})
 }
 
@@ -126,7 +127,7 @@ func seedVerifyingGuardEntry(t *testing.T, unit *Scheduler, repo *sim.SimTaskRep
 	entry.activeSessionGen = 1
 	entry.lastSessionGen = 1
 	entry.activeVerifyGen = verifyGen
-	entry.task.Progress.VerifiedLength = 512
+	entry.task.Metrics.VerifiedLength = 512
 	entry.dirtyProgress = false
 	return entry
 }
@@ -137,6 +138,7 @@ func assertVerifyingIgnoresMetadataProgressAndCompleted(
 	entry *taskEntry,
 	bridge *sessionBridge,
 	staleSnap task.TaskProgress,
+	staleMetrics task.TaskLiveMetrics,
 ) {
 	t.Helper()
 	rel, _ := pathalg.ParseLocalRootedDestFor("clobbered.bin", pathalg.LocalPathFlavorPOSIX)
@@ -146,42 +148,42 @@ func assertVerifyingIgnoresMetadataProgressAndCompleted(
 		meta: ports.ResolvedMetadata{
 			Name:          "clobbered.bin",
 			TotalLength:   500,
-			Files:         []task.TaskFile{{Index: 1, RelPath: rel, Length: 500, Selected: true}},
+			Files:         []task.TaskFile{{Index: 0, RelPath: rel, Length: 500, Selected: true}},
 			ResetProgress: true,
 		},
 	})
 	if !errors.Is(metaErr, ErrIllegalState) {
 		t.Fatalf("handleSessionMetadata in StateVerifying = %v, want ErrIllegalState", metaErr)
 	}
-	if entry.task.Name != "wb.bin" || entry.task.Progress.CompletedLength != 1000 || entry.task.Progress.VerifiedLength != 512 {
+	if entry.task.Name != "wb.bin" || entry.task.Progress.CompletedLength != 1000 || entry.task.Metrics.VerifiedLength != 512 {
 		t.Fatalf("handleSessionMetadata mutated verifying task: name=%q completed=%d verified=%d",
-			entry.task.Name, entry.task.Progress.CompletedLength, entry.task.Progress.VerifiedLength)
+			entry.task.Name, entry.task.Progress.CompletedLength, entry.task.Metrics.VerifiedLength)
 	}
 
-	setBridgeProgress(bridge, staleSnap)
+	setBridgeProgress(bridge, staleSnap, staleMetrics)
 	unit.handleSessionProgress(ctrlSessionProgress{id: entry.task.ID, gen: 1, bridge: bridge})
-	if entry.task.Progress.CompletedLength != 1000 || entry.task.Progress.VerifiedLength != 512 || entry.dirtyProgress {
+	if entry.task.Progress.CompletedLength != 1000 || entry.task.Metrics.VerifiedLength != 512 || entry.dirtyProgress {
 		t.Fatalf("handleSessionProgress mutated StateVerifying: completed=%d verified=%d dirty=%v",
-			entry.task.Progress.CompletedLength, entry.task.Progress.VerifiedLength, entry.dirtyProgress)
+			entry.task.Progress.CompletedLength, entry.task.Metrics.VerifiedLength, entry.dirtyProgress)
 	}
 
-	setBridgeProgress(bridge, staleSnap)
+	setBridgeProgress(bridge, staleSnap, staleMetrics)
 	unit.handleSessionCompleted(ctrlSessionCompleted{id: entry.task.ID, gen: 1, bridge: bridge})
 	if entry.task.State != task.StateVerifying || entry.task.Progress.CompletedLength != 1000 ||
-		entry.task.Progress.VerifiedLength != 512 || entry.dirtyProgress {
+		entry.task.Metrics.VerifiedLength != 512 || entry.dirtyProgress {
 		t.Fatalf("handleSessionCompleted mutated StateVerifying: state=%s completed=%d verified=%d dirty=%v",
-			entry.task.State, entry.task.Progress.CompletedLength, entry.task.Progress.VerifiedLength, entry.dirtyProgress)
+			entry.task.State, entry.task.Progress.CompletedLength, entry.task.Metrics.VerifiedLength, entry.dirtyProgress)
 	}
 }
 
-func assertFinalizingIgnoresProgress(t *testing.T, unit *Scheduler, repo *sim.SimTaskRepo, staleSnap task.TaskProgress) {
+func assertFinalizingIgnoresProgress(t *testing.T, unit *Scheduler, repo *sim.SimTaskRepo, staleSnap task.TaskProgress, staleMetrics task.TaskLiveMetrics) {
 	t.Helper()
 	finEntry := seedWhiteboxEntry(t, unit, repo, 8202, task.StateFinalizing, 1000)
 	finEntry.activeSessionGen = 1
 	finEntry.lastSessionGen = 1
 	finEntry.dirtyProgress = false
 	finBridge := &sessionBridge{sched: unit, taskID: finEntry.task.ID, gen: 1, sessionCtx: unit.runCtx}
-	setBridgeProgress(finBridge, staleSnap)
+	setBridgeProgress(finBridge, staleSnap, staleMetrics)
 	unit.handleSessionProgress(ctrlSessionProgress{id: finEntry.task.ID, gen: 1, bridge: finBridge})
 	if finEntry.task.Progress.CompletedLength != 1000 || finEntry.dirtyProgress {
 		t.Fatalf("handleSessionProgress mutated StateFinalizing: completed=%d dirty=%v",
@@ -196,15 +198,16 @@ func assertVerifyingSessionErrorPreservesProgress(
 	entry *taskEntry,
 	bridge *sessionBridge,
 	staleSnap task.TaskProgress,
+	staleMetrics task.TaskLiveMetrics,
 ) {
 	t.Helper()
 	errEntry := seedVerifyingGuardEntry(t, unit, repo, 8203, 3)
 	errBridge := &sessionBridge{sched: unit, taskID: errEntry.task.ID, gen: 1, sessionCtx: unit.runCtx}
-	setBridgeProgress(errBridge, staleSnap)
+	setBridgeProgress(errBridge, staleSnap, staleMetrics)
 	unit.handleSessionError(ctrlSessionError{
 		id:     errEntry.task.ID,
 		gen:    1,
-		code:   1,
+		kind:   task.ErrorUnknown,
 		err:    errors.New("fatal session error"),
 		bridge: errBridge,
 	})
@@ -217,7 +220,7 @@ func assertVerifyingSessionErrorPreservesProgress(
 			errEntry.task.Progress.CompletedLength, errEntry.dirtyProgress)
 	}
 
-	setBridgeProgress(bridge, staleSnap)
+	setBridgeProgress(bridge, staleSnap, staleMetrics)
 	repo.SetFaultHook(func(op sim.RepoOp) error {
 		if op == sim.RepoOpUpdateTask {
 			return errors.New("transient error")
@@ -227,13 +230,13 @@ func assertVerifyingSessionErrorPreservesProgress(
 	unit.handleSessionError(ctrlSessionError{
 		id:     entry.task.ID,
 		gen:    1,
-		code:   1,
+		kind:   task.ErrorUnknown,
 		err:    errors.New("session error"),
 		bridge: bridge,
 	})
 	if entry.task.State != task.StateVerifying || entry.task.Progress.CompletedLength != 1000 ||
-		entry.task.Progress.VerifiedLength != 512 || entry.dirtyProgress {
+		entry.task.Metrics.VerifiedLength != 512 || entry.dirtyProgress {
 		t.Fatalf("handleSessionError (failed persist) corrupted StateVerifying: state=%s completed=%d verified=%d dirty=%v",
-			entry.task.State, entry.task.Progress.CompletedLength, entry.task.Progress.VerifiedLength, entry.dirtyProgress)
+			entry.task.State, entry.task.Progress.CompletedLength, entry.task.Metrics.VerifiedLength, entry.dirtyProgress)
 	}
 }
