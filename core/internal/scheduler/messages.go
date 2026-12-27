@@ -44,14 +44,8 @@ type stateCountsResult struct {
 	err    error
 }
 
-type globalOptsResult struct {
-	eff option.EffectiveGlobalOptions
-	dyn option.GlobalOptionLayer
-	err error
-}
-
-type globalOptsSnapshotResult struct {
-	snap GlobalOptionsSnapshot
+type globalRuntimeSnapshotResult struct {
+	snap GlobalRuntimeSnapshot
 	err  error
 }
 
@@ -66,13 +60,7 @@ type peersResult struct {
 }
 
 type serversResult struct {
-	servers []FileServers
-	err     error
-}
-
-type changeURIResult struct {
-	deleted int
-	added   int
+	servers []ports.ServerInfo
 	err     error
 }
 
@@ -99,50 +87,35 @@ type (
 	}
 	reqGetTask struct {
 		ctx   context.Context
-		gid   task.GID
+		id    task.TaskID
 		reply chan taskResult
 	}
-	reqTellActive struct {
-		ctx   context.Context
-		reply chan taskListResult
-	}
-	reqTellWaiting struct {
-		ctx    context.Context
-		offset int
-		num    int
-		reply  chan taskListResult
-	}
-	reqTellStopped struct {
-		ctx    context.Context
-		offset int
-		num    int
-		reply  chan taskListResult
+	reqFindByInfoHash struct {
+		ctx      context.Context
+		infoHash task.InfoHash
+		reply    chan taskListResult
 	}
 	reqGlobalStat struct {
 		ctx   context.Context
 		reply chan globalStatResult
 	}
-	reqGetGlobalOptions struct {
+	reqGetGlobalRuntimeSnapshot struct {
 		ctx   context.Context
-		reply chan globalOptsResult
-	}
-	reqGetEffectiveGlobalOptions struct {
-		ctx   context.Context
-		reply chan globalOptsSnapshotResult
+		reply chan globalRuntimeSnapshotResult
 	}
 	reqGetEffectiveOptions struct {
 		ctx   context.Context
-		gid   task.GID
+		id    task.TaskID
 		reply chan effectiveOptsResult
 	}
 	reqGetPeers struct {
 		ctx   context.Context
-		gid   task.GID
+		id    task.TaskID
 		reply chan peersResult
 	}
 	reqGetServers struct {
 		ctx   context.Context
-		gid   task.GID
+		id    task.TaskID
 		reply chan serversResult
 	}
 	reqSearchTasks struct {
@@ -157,21 +130,18 @@ type (
 	reqFlushProgress struct{}
 )
 
-func (reqAddURI) isSchedReq()                    {}
-func (reqAddTorrent) isSchedReq()                {}
-func (reqGetTask) isSchedReq()                   {}
-func (reqTellActive) isSchedReq()                {}
-func (reqTellWaiting) isSchedReq()               {}
-func (reqTellStopped) isSchedReq()               {}
-func (reqGlobalStat) isSchedReq()                {}
-func (reqGetGlobalOptions) isSchedReq()          {}
-func (reqGetEffectiveGlobalOptions) isSchedReq() {}
-func (reqGetEffectiveOptions) isSchedReq()       {}
-func (reqGetPeers) isSchedReq()                  {}
-func (reqGetServers) isSchedReq()                {}
-func (reqSearchTasks) isSchedReq()               {}
-func (reqStateCounts) isSchedReq()               {}
-func (reqFlushProgress) isSchedReq()             {}
+func (reqAddURI) isSchedReq()                   {}
+func (reqAddTorrent) isSchedReq()               {}
+func (reqGetTask) isSchedReq()                  {}
+func (reqFindByInfoHash) isSchedReq()           {}
+func (reqGlobalStat) isSchedReq()               {}
+func (reqGetGlobalRuntimeSnapshot) isSchedReq() {}
+func (reqGetEffectiveOptions) isSchedReq()      {}
+func (reqGetPeers) isSchedReq()                 {}
+func (reqGetServers) isSchedReq()               {}
+func (reqSearchTasks) isSchedReq()              {}
+func (reqStateCounts) isSchedReq()              {}
+func (reqFlushProgress) isSchedReq()            {}
 
 type (
 	ctrlBootstrap struct {
@@ -180,7 +150,7 @@ type (
 	}
 	ctrlPause struct {
 		ctx   context.Context
-		gid   task.GID
+		id    task.TaskID
 		force bool
 		reply chan error
 	}
@@ -189,82 +159,56 @@ type (
 		force bool
 		reply chan error
 	}
-	ctrlUnpause struct {
+	ctrlResume struct {
 		ctx   context.Context
-		gid   task.GID
+		id    task.TaskID
 		reply chan error
 	}
-	ctrlUnpauseAll struct {
+	ctrlResumeAll struct {
 		ctx   context.Context
 		reply chan error
 	}
-	ctrlCancel struct {
-		ctx   context.Context
-		gid   task.GID
-		reply chan error
-	}
-	ctrlRemove struct {
-		ctx   context.Context
-		gid   task.GID
-		force bool
-		reply chan error
-	}
-	ctrlRemoveDownloadResult struct {
-		ctx   context.Context
-		gid   task.GID
-		reply chan error
-	}
-	ctrlPurgeDownloadResult struct {
+	ctrlPurgeStopped struct {
 		ctx   context.Context
 		reply chan int64Result
 	}
-	ctrlChangePosition struct {
-		ctx   context.Context
-		gid   task.GID
-		pos   int
-		how   PositionHow
-		reply chan intResult
+	ctrlMovePosition struct {
+		ctx    context.Context
+		id     task.TaskID
+		pos    int
+		origin QueueMoveOrigin
+		reply  chan intResult
 	}
-	ctrlChangeOption struct {
+	ctrlPatchOptions struct {
 		ctx   context.Context
-		gid   task.GID
-		layer option.TaskOptionLayer
+		id    task.TaskID
+		patch option.TaskOptionsPatch
 		reply chan error
 	}
 	ctrlRecheck struct {
 		ctx   context.Context
-		gid   task.GID
+		id    task.TaskID
 		reply chan error
 	}
 	ctrlSetFilePriorities struct {
 		ctx        context.Context
-		gid        task.GID
+		id         task.TaskID
 		priorities map[int]int
 		reply      chan error
 	}
-	ctrlChangeGlobalOption struct {
-		ctx   context.Context
-		layer option.GlobalOptionLayer
+	ctrlApplyGlobalOptions struct {
+		snap  GlobalRuntimeSnapshot
 		reply chan error
 	}
-	ctrlUpdateStaticConfig struct {
-		upd   StaticConfigUpdate
+	ctrlSetDynamicDownloadLimit struct {
+		limit algebraic.Option[option.ByteRate]
 		reply chan error
 	}
 	ctrlUpdateURIs struct {
 		ctx   context.Context
-		gid   task.GID
+		id    task.TaskID
 		uris  []string
 		reply chan error
-	}
-	ctrlChangeURI struct {
-		ctx       context.Context
-		gid       task.GID
-		fileIndex int
-		delURIs   []string
-		addURIs   []string
-		position  algebraic.Option[int]
-		reply     chan changeURIResult
 	}
 	ctrlBeginShutdown struct {
 		ctx   context.Context
@@ -304,7 +248,7 @@ type (
 	ctrlSessionError struct {
 		id     task.TaskID
 		gen    uint64
-		code   int
+		kind   task.ErrorKind
 		err    error
 		bridge *sessionBridge
 	}
@@ -346,56 +290,50 @@ type (
 	}
 )
 
-func (ctrlBootstrap) isSchedCtrl()            {}
-func (ctrlPause) isSchedCtrl()                {}
-func (ctrlPauseAll) isSchedCtrl()             {}
-func (ctrlUnpause) isSchedCtrl()              {}
-func (ctrlUnpauseAll) isSchedCtrl()           {}
-func (ctrlCancel) isSchedCtrl()               {}
-func (ctrlRemove) isSchedCtrl()               {}
-func (ctrlRemoveDownloadResult) isSchedCtrl() {}
-func (ctrlPurgeDownloadResult) isSchedCtrl()  {}
-func (ctrlChangePosition) isSchedCtrl()       {}
-func (ctrlChangeOption) isSchedCtrl()         {}
-func (ctrlRecheck) isSchedCtrl()              {}
-func (ctrlSetFilePriorities) isSchedCtrl()    {}
-func (ctrlChangeGlobalOption) isSchedCtrl()   {}
-func (ctrlUpdateStaticConfig) isSchedCtrl()   {}
-func (ctrlUpdateURIs) isSchedCtrl()           {}
-func (ctrlChangeURI) isSchedCtrl()            {}
-func (ctrlBeginShutdown) isSchedCtrl()        {}
-func (ctrlFinalFlush) isSchedCtrl()           {}
-func (ctrlSessionStarted) isSchedCtrl()       {}
-func (ctrlSessionMetadata) isSchedCtrl()      {}
-func (ctrlSessionProgress) isSchedCtrl()      {}
-func (ctrlSessionStateHint) isSchedCtrl()     {}
-func (ctrlSessionCompleted) isSchedCtrl()     {}
-func (ctrlSessionError) isSchedCtrl()         {}
-func (ctrlSessionStopped) isSchedCtrl()       {}
-func (ctrlVerifyProgress) isSchedCtrl()       {}
-func (ctrlVerifyDone) isSchedCtrl()           {}
-func (ctrlVerifyExited) isSchedCtrl()         {}
-func (ctrlFinalizePhaseSync) isSchedCtrl()    {}
-func (ctrlFinalizeDone) isSchedCtrl()         {}
-func (ctrlRetryPendingOps) isSchedCtrl()      {}
+func (ctrlBootstrap) isSchedCtrl()               {}
+func (ctrlPause) isSchedCtrl()                   {}
+func (ctrlPauseAll) isSchedCtrl()                {}
+func (ctrlResume) isSchedCtrl()                  {}
+func (ctrlResumeAll) isSchedCtrl()               {}
+func (ctrlPurgeStopped) isSchedCtrl()            {}
+func (ctrlMovePosition) isSchedCtrl()            {}
+func (ctrlPatchOptions) isSchedCtrl()            {}
+func (ctrlRecheck) isSchedCtrl()                 {}
+func (ctrlSetFilePriorities) isSchedCtrl()       {}
+func (ctrlApplyGlobalOptions) isSchedCtrl()      {}
+func (ctrlSetDynamicDownloadLimit) isSchedCtrl() {}
+func (ctrlUpdateURIs) isSchedCtrl()              {}
+func (ctrlBeginShutdown) isSchedCtrl()           {}
+func (ctrlFinalFlush) isSchedCtrl()              {}
+func (ctrlSessionStarted) isSchedCtrl()          {}
+func (ctrlSessionMetadata) isSchedCtrl()         {}
+func (ctrlSessionProgress) isSchedCtrl()         {}
+func (ctrlSessionStateHint) isSchedCtrl()        {}
+func (ctrlSessionCompleted) isSchedCtrl()        {}
+func (ctrlSessionError) isSchedCtrl()            {}
+func (ctrlSessionStopped) isSchedCtrl()          {}
+func (ctrlVerifyProgress) isSchedCtrl()          {}
+func (ctrlVerifyDone) isSchedCtrl()              {}
+func (ctrlVerifyExited) isSchedCtrl()            {}
+func (ctrlFinalizePhaseSync) isSchedCtrl()       {}
+func (ctrlFinalizeDone) isSchedCtrl()            {}
+func (ctrlRetryPendingOps) isSchedCtrl()         {}
 
 type deferredKind uint8
 
 const (
 	deferredPause deferredKind = iota + 1
 	deferredPauseBestEffort
-	deferredCancel
 	deferredRemove
 )
 
 type deferredControl struct {
-	kind          deferredKind
-	force         bool
-	ctx           context.Context
-	reply         chan error
-	hasRemoveOpts bool
-	removeOpts    RemoveOptions
-	removeReply   chan removeResult
+	kind        deferredKind
+	force       bool
+	ctx         context.Context
+	reply       chan error
+	removeOpts  RemoveOptions
+	removeReply chan removeResult
 }
 
 type persistRetryKind uint8
@@ -415,7 +353,7 @@ const (
 
 type persistRetryState struct {
 	kind             persistRetryKind
-	code             int
+	errKind          task.ErrorKind
 	msg              string
 	hasVerifyFlag    bool
 	verifyChecksum   bool
@@ -488,10 +426,11 @@ type sessionBridge struct {
 	gen        uint64
 	sessionCtx context.Context
 
-	mu          sync.Mutex
-	hasProgress bool
-	latestProg  task.TaskProgress
-	progQueued  bool
+	mu            sync.Mutex
+	hasProgress   bool
+	latestProg    task.TaskProgress
+	latestMetrics task.TaskLiveMetrics
+	progQueued    bool
 }
 
 var _ ports.SessionCallbacks = (*sessionBridge)(nil)
@@ -531,9 +470,10 @@ func (b *sessionBridge) OnMetadataResolved(ctx context.Context, meta ports.Resol
 	}
 }
 
-func (b *sessionBridge) OnProgress(snapshot task.TaskProgress) {
+func (b *sessionBridge) OnProgress(snapshot task.TaskProgress, metrics task.TaskLiveMetrics) {
 	b.mu.Lock()
 	b.latestProg = snapshot.Clone()
+	b.latestMetrics = metrics.Clone()
 	b.hasProgress = true
 	shouldSend := !b.progQueued
 	if shouldSend {
@@ -550,16 +490,17 @@ func (b *sessionBridge) OnProgress(snapshot task.TaskProgress) {
 	}
 }
 
-func (b *sessionBridge) takeProgress() (task.TaskProgress, bool) {
+func (b *sessionBridge) takeProgress() (task.TaskProgress, task.TaskLiveMetrics, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.progQueued = false
 	if !b.hasProgress {
-		return task.TaskProgress{}, false
+		return task.TaskProgress{}, task.TaskLiveMetrics{}, false
 	}
 	snap := b.latestProg.Clone()
+	metrics := b.latestMetrics.Clone()
 	b.hasProgress = false
-	return snap, true
+	return snap, metrics, true
 }
 
 func (b *sessionBridge) OnStateHint(state task.TaskStateKind) {
@@ -578,11 +519,11 @@ func (b *sessionBridge) OnCompleted() {
 	})
 }
 
-func (b *sessionBridge) OnError(code int, err error) {
+func (b *sessionBridge) OnError(kind task.ErrorKind, err error) {
 	b.sched.actor.SendControl(ctrlSessionError{
 		id:     b.taskID,
 		gen:    b.gen,
-		code:   code,
+		kind:   kind,
 		err:    err,
 		bridge: b,
 	})

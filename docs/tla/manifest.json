@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "hash_baseline_commit": "c2d7759",
+  "hash_baseline_commit": "731ddd4",
   "policies": {
     "forbid_strong_fairness": true,
     "forbid_deadlock_flag": true,
@@ -1155,7 +1155,7 @@
         "core/domain/fsm/transition.go": "3a6031a029b16c83d305f5d2593b362e783932ed0a70a36707cd815cd665e149",
         "core/domain/task/state.go": "d56219735bb574b8bc3dfffebb5ecf7b3e490b95dd75fe9db0609838514d18f5",
         "core/internal/scheduler/delete_files.go": "7faa5077b49c90061ecd7f6ed7471827bbe534e6a2e69abb1416fa2693d69f72",
-        "core/internal/scheduler/messages.go": "02ff67eff15f7790ee03704467f3d4cf4eda4baaa0134ab13ea16065ccd96635",
+        "core/internal/scheduler/messages.go": "750018344f749c7df5c2de61075ce42e0a7e049183d39f9c440c8bef8c279a52",
         "core/internal/scheduler/recheck.go": "a920ff5c222eac96a10ab8e9aacad17d4a129302c2ec9333ace09ca83cf92ee2",
         "core/internal/scheduler/scheduler.go": "b30712b6e2cd8fb1ab16028956cc9ebad3968458217d4525956eabd0ab913458"
       },

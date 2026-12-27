@@ -11,6 +11,8 @@ import (
 	"go.uber.org/goleak"
 
 	"github.com/wentf9/kakera/core/conc"
+	"github.com/wentf9/kakera/core/domain/task"
+	"github.com/wentf9/kakera/core/internal/foundation/actor"
 	"github.com/wentf9/kakera/core/internal/sim"
 	"github.com/wentf9/kakera/core/ports"
 )
@@ -163,6 +165,81 @@ func testSessionBridgeActorDone(t *testing.T) {
 		}
 		if err := bridge.OnMetadataResolved(ctx, ports.ResolvedMetadata{Name: "closed.bin", TotalLength: 1}); !errors.Is(err, ErrSchedulerClosed) {
 			t.Fatalf("closed actor err = %v, want ErrSchedulerClosed", err)
+		}
+	})
+}
+
+func TestSessionBridge_CoalescesProgressMetricsAndForwardsErrorKind(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		progCh := make(chan ctrlSessionProgress, 4)
+		errCh := make(chan ctrlSessionError, 4)
+		captureActor, err := actor.NewDualActor(actor.DualActorConfig[schedReq, schedCtrl]{
+			AcquireBuffer: 4,
+			OnRequest:     func(schedReq) {},
+			OnControl: func(ctrl schedCtrl) {
+				switch c := ctrl.(type) {
+				case ctrlSessionProgress:
+					progCh <- c
+				case ctrlSessionError:
+					errCh <- c
+				}
+			},
+			OnDrainRequest: func(schedReq) {},
+		})
+		if err != nil {
+			t.Fatalf("NewDualActor: %v", err)
+		}
+		nursery, err := conc.NewNursery(ctx)
+		if err != nil {
+			t.Fatalf("NewNursery: %v", err)
+		}
+		if err := nursery.Go(func(runCtx context.Context) error {
+			_ = captureActor.Run(runCtx)
+			return nil
+		}); err != nil {
+			t.Fatalf("nursery.Go: %v", err)
+		}
+		defer func() {
+			captureActor.Stop()
+			<-captureActor.Done()
+			_ = nursery.Close()
+		}()
+
+		unit := &Scheduler{actor: captureActor}
+		bridge := &sessionBridge{sched: unit, taskID: 9804, gen: 7, sessionCtx: ctx}
+
+		fileLens := []int64{100}
+		bridge.OnProgress(
+			task.TaskProgress{TotalLength: 1000, CompletedLength: 100},
+			task.TaskLiveMetrics{DownloadSpeed: 500, Connections: 2, FileCompletedLengths: fileLens},
+		)
+		fileLens[0] = 999
+		bridge.OnProgress(
+			task.TaskProgress{TotalLength: 1000, CompletedLength: 400},
+			task.TaskLiveMetrics{DownloadSpeed: 1200, Connections: 4, FileCompletedLengths: []int64{400}},
+		)
+
+		msg := <-progCh
+		if msg.id != 9804 || msg.gen != 7 {
+			t.Fatalf("progress msg = (%d, %d), want (9804, 7)", msg.id, msg.gen)
+		}
+		prog, metrics, ok := bridge.takeProgress()
+		if !ok || prog.CompletedLength != 400 || metrics.DownloadSpeed != 1200 || metrics.Connections != 4 ||
+			len(metrics.FileCompletedLengths) != 1 || metrics.FileCompletedLengths[0] != 400 {
+			t.Fatalf("takeProgress = (%+v, %+v, %v), want latest coalesced progress+metrics", prog, metrics, ok)
+		}
+		if _, _, ok2 := bridge.takeProgress(); ok2 {
+			t.Fatal("second takeProgress should return ok=false")
+		}
+
+		boom := errors.New("upstream auth failed")
+		bridge.OnError(task.ErrorAuthFailed, boom)
+		errMsg := <-errCh
+		if errMsg.id != 9804 || errMsg.gen != 7 || errMsg.kind != task.ErrorAuthFailed || !errors.Is(errMsg.err, boom) {
+			t.Fatalf("errMsg = %+v, want (9804, 7, ErrorAuthFailed, boom)", errMsg)
 		}
 	})
 }

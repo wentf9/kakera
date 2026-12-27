@@ -143,7 +143,7 @@ func (s *Scheduler) markTaskDrainEvicted(id task.TaskID) {
 }
 
 func (s *Scheduler) tryScheduleNext() {
-	if s.shuttingDown || s.bootstrapMode || s.suppressSchedule || s.cfg.offlineImport {
+	if s.shuttingDown || s.bootstrapMode || s.suppressSchedule {
 		return
 	}
 	s.scheduleRetryPending = false
@@ -151,7 +151,7 @@ func (s *Scheduler) tryScheduleNext() {
 	if len(pending) == 0 {
 		return
 	}
-	maxConcurrent := s.effGlobal.MaxConcurrentDownloads
+	maxConcurrent := s.globalOpts.MaxConcurrentDownloads
 	reservedSlots := 0
 	retryNeeded := false
 
@@ -188,7 +188,7 @@ func (s *Scheduler) tryScheduleNext() {
 }
 
 func (s *Scheduler) retryPendingSchedule() {
-	if s.shuttingDown || s.bootstrapMode || s.suppressSchedule || s.cfg.offlineImport {
+	if s.shuttingDown || s.bootstrapMode || s.suppressSchedule {
 		return
 	}
 	needSchedule := s.scheduleRetryPending
@@ -559,7 +559,7 @@ func (s *Scheduler) retrySinglePersist(entry *taskEntry) {
 			entry.persistRetry = nil
 			return
 		}
-		_ = s.applyTransition(entry, &fsm.InputFatalError{Code: retry.code, Message: retry.msg})
+		_ = s.applyTransition(entry, &fsm.InputFatalError{Kind: retry.errKind, Message: retry.msg})
 	case persistRetryDownloadFinished:
 		if entry.task.State != task.StateResolving && entry.task.State != task.StateActive && entry.task.State != task.StateSeeding {
 			entry.persistRetry = nil
@@ -577,7 +577,7 @@ func (s *Scheduler) retrySinglePersist(entry *taskEntry) {
 			entry.persistRetry = nil
 			return
 		}
-		_ = s.applyTransition(entry, &fsm.InputFatalError{Code: retry.code, Message: retry.msg})
+		_ = s.applyTransition(entry, &fsm.InputFatalError{Kind: retry.errKind, Message: retry.msg})
 	case persistRetryVerifyOk:
 		if entry.task.State != task.StateVerifying {
 			entry.persistRetry = nil
@@ -595,7 +595,7 @@ func (s *Scheduler) retrySinglePersist(entry *taskEntry) {
 		}
 		prev := entry.task.Clone()
 		applyRecheckProgress(&entry.task, retry.recheckProgress)
-		if err := s.applyTransition(entry, &fsm.InputVerifyFailed{Code: retry.code, Message: retry.msg}); err != nil {
+		if err := s.applyTransition(entry, &fsm.InputVerifyFailed{Kind: retry.errKind, Message: retry.msg}); err != nil {
 			entry.task = prev
 		}
 	case persistRetryFinalizeOk:
@@ -605,7 +605,7 @@ func (s *Scheduler) retrySinglePersist(entry *taskEntry) {
 			entry.persistRetry = nil
 			return
 		}
-		s.commitFinalizeFailed(entry, retry.code, retry.msg)
+		s.commitFinalizeFailed(entry, retry.errKind, retry.msg)
 	case persistRetryStagedRecheck:
 		s.retryStagedRecheck(entry, retry)
 	case persistRetryNone:
@@ -728,15 +728,6 @@ func isWaitingReportState(k task.TaskStateKind) bool {
 	default:
 		return false
 	}
-}
-
-func zeroTransientMetrics(p *task.TaskProgress) {
-	p.DownloadSpeed = 0
-	p.UploadSpeed = 0
-	p.Connections = 0
-	p.NumSeeders = 0
-	p.FileCompletedLengths = nil
-	p.VerifiedLength = 0
 }
 
 func compareEntryQueueAsc(a, b *taskEntry) int {
