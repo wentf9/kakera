@@ -39,19 +39,19 @@ func consumesDownloadSlotForEntry(e *taskEntry) bool {
 	return consumesDownloadSlot(e.task.State)
 }
 
-func (s *Scheduler) handleRecheck(ctx context.Context, gid task.GID) error {
+func (s *Scheduler) handleRecheck(ctx context.Context, id task.TaskID) error {
 	if s.shuttingDown {
 		return ErrSchedulerClosed
 	}
-	entry, err := s.lookupOrLoadEntry(ctx, gid)
+	entry, err := s.lookupOrLoadEntry(ctx, id)
 	if err != nil {
 		return err
 	}
-	id := entry.task.ID
+	id = entry.task.ID
 	if _, deleting := s.pendingFileDeletes[id]; deleting {
-		return fmt.Errorf("%w: task %s is pending file deletion", ErrIllegalState, entry.task.GID)
+		return fmt.Errorf("%w: task %s is pending file deletion", ErrIllegalState, id)
 	}
-	if err := s.rejectIfPendingFileMove(id, entry.task.GID); err != nil {
+	if err := s.rejectIfPendingFileMove(id); err != nil {
 		return err
 	}
 	var mode recheckKind
@@ -70,13 +70,13 @@ func (s *Scheduler) handleRecheck(ctx context.Context, gid task.GID) error {
 		return fmt.Errorf("%w: cannot recheck task in state %s", ErrIllegalState, entry.task.State)
 	}
 	if s.isTaskDraining(id) || entry.hasLiveWorker() {
-		return fmt.Errorf("%w: task %s has an active worker", ErrIllegalState, entry.task.GID)
+		return fmt.Errorf("%w: task %s has an active worker", ErrIllegalState, id)
 	}
 	if len(entry.task.Files) == 0 {
-		return fmt.Errorf("%w: task %s has no files to recheck", ErrIllegalState, entry.task.GID)
+		return fmt.Errorf("%w: task %s has no files to recheck", ErrIllegalState, id)
 	}
 	if entry.task.Protocol == task.ProtocolBitTorrent && len(entry.task.MetaBlob) == 0 {
-		return fmt.Errorf("%w: BitTorrent task %s has no metadata blob", ErrIllegalState, entry.task.GID)
+		return fmt.Errorf("%w: BitTorrent task %s has no metadata blob", ErrIllegalState, id)
 	}
 	eff, err := s.resolveTaskOptions(&entry.task)
 	if err != nil {
@@ -93,14 +93,12 @@ func (s *Scheduler) handleRecheck(ctx context.Context, gid task.GID) error {
 	_, wasTracked := s.tasks[id]
 	if !wasTracked && !entry.fsmState.IsTerminal() {
 		s.tasks[id] = entry
-		s.byGID[gid] = id
 	}
 	entry.recheckMode = mode
 	if err := s.applyTransitionWithRecheck(entry, &fsm.InputRecheck{}, prep); err != nil {
 		entry.recheckMode = recheckNone
 		if !wasTracked && !entry.fsmState.IsTerminal() {
 			delete(s.tasks, id)
-			delete(s.byGID, gid)
 		}
 		return err
 	}
@@ -141,14 +139,14 @@ func (s *Scheduler) buildProtectionSetsForRecheck(
 
 func (s *Scheduler) execManualRecheck(entry *taskEntry, prep *manualRecheckPrep) {
 	entry.needsBootReconcile = false
-	entry.task.Progress.VerifiedLength = 0
+	entry.task.Metrics.VerifiedLength = 0
 	s.nextOpGen++
 	gen := s.nextOpGen
 	entry.activeVerifyGen = gen
 	id := entry.task.ID
 	if prep == nil {
 		err := fmt.Errorf("%w: missing manual recheck preparation", ErrIllegalState)
-		rep := recheckFailReport(err, errorCodeFromErr(err), err.Error())
+		rep := recheckFailReport(err, errorKindFromErr(err), err.Error())
 		s.actor.SendControl(ctrlVerifyDone{id: id, gen: gen, err: err, report: &rep})
 		return
 	}
@@ -194,7 +192,7 @@ func (s *Scheduler) handleVerifyDoneReport(entry *taskEntry, c ctrlVerifyDone) {
 		entry.activeVerifyGen = 0
 		entry.verifyCancel = nil
 		entry.recheckMode = recheckNone
-		entry.task.Progress.VerifiedLength = 0
+		entry.task.Metrics.VerifiedLength = 0
 		return
 	}
 	if entry.persistRetry != nil {
@@ -208,9 +206,9 @@ func (s *Scheduler) handleVerifyDoneReport(entry *taskEntry, c ctrlVerifyDone) {
 	prev := entry.task.Clone()
 	applyRecheckProgress(&entry.task, rep.Progress)
 	if rep.Err != nil || c.err != nil || (!rep.Complete && entry.recheckMode != recheckFromPaused) {
-		code, msg := rep.ErrCode, rep.Message
-		if code <= 0 {
-			code = errorCodeFromErr(c.err)
+		kind, msg := rep.ErrKind, rep.Message
+		if !kind.IsError() {
+			kind = errorKindFromErr(c.err)
 		}
 		if msg == "" {
 			msg = redact.Error(c.err)
@@ -218,9 +216,9 @@ func (s *Scheduler) handleVerifyDoneReport(entry *taskEntry, c ctrlVerifyDone) {
 		if msg == "" {
 			msg = "integrity check failed"
 		}
-		if err := s.applyTransition(entry, &fsm.InputVerifyFailed{Code: code, Message: msg}); err != nil {
+		if err := s.applyTransition(entry, &fsm.InputVerifyFailed{Kind: kind, Message: msg}); err != nil {
 			entry.task = prev
-			s.enqueuePersistRetry(entry, persistRetryState{kind: persistRetryVerifyFail, code: code, msg: msg, recheckProgress: rep.Progress})
+			s.enqueuePersistRetry(entry, persistRetryState{kind: persistRetryVerifyFail, errKind: kind, msg: msg, recheckProgress: rep.Progress})
 		}
 		return
 	}
@@ -238,9 +236,9 @@ func (s *Scheduler) handleVerifyDoneReport(entry *taskEntry, c ctrlVerifyDone) {
 
 func (s *Scheduler) handleAutoVerifyDone(entry *taskEntry, vErr error) {
 	if vErr != nil {
-		code, msg := errorCodeFromErr(vErr), redact.Error(vErr)
-		if err := s.applyTransition(entry, &fsm.InputVerifyFailed{Code: code, Message: msg}); err != nil {
-			s.enqueuePersistRetry(entry, persistRetryState{kind: persistRetryVerifyFail, code: code, msg: msg})
+		kind, msg := errorKindFromErr(vErr), redact.Error(vErr)
+		if err := s.applyTransition(entry, &fsm.InputVerifyFailed{Kind: kind, Message: msg}); err != nil {
+			s.enqueuePersistRetry(entry, persistRetryState{kind: persistRetryVerifyFail, errKind: kind, msg: msg})
 		}
 		return
 	}
@@ -514,7 +512,7 @@ func clearTaskProgressFields(t *task.Task) {
 	t.Progress.Bitfield = nil
 	t.Progress.PieceLength = 0
 	t.Progress.NumPieces = 0
-	zeroTransientMetrics(&t.Progress)
+	t.Metrics = task.TaskLiveMetrics{}
 	for i := range t.Files {
 		t.Files[i].CompletedLength = 0
 	}
@@ -532,7 +530,7 @@ func (s *Scheduler) hasStagedRepairPart(t *task.Task) (bool, error) {
 		if !tf.Selected || !tf.RelPath.IsValid() {
 			continue
 		}
-		_, partExists, err := resolveTaskPartDest(s.cfg.fs, workDir, t.GID, tf, s.cfg.partSuffix)
+		_, partExists, err := resolveTaskPartDest(s.cfg.fs, workDir, t.ID, tf, s.cfg.partSuffix)
 		if err != nil {
 			return false, err
 		}

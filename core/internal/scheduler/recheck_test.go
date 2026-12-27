@@ -40,17 +40,17 @@ func buildSingleFileTorrent(name string, pieceLen int64, data []byte) []byte {
 	return b.Bytes()
 }
 
-func waitForTaskState(t *testing.T, sched *scheduler.Scheduler, gid task.GID, want task.TaskStateKind) *task.Task {
+func waitForTaskState(t *testing.T, sched *scheduler.Scheduler, id task.TaskID, want task.TaskStateKind) *task.Task {
 	t.Helper()
 	for range 20 {
 		synctest.Wait()
-		tk, err := sched.GetTask(context.Background(), gid)
+		tk, err := sched.GetTask(context.Background(), id)
 		if err == nil && tk.State == want {
 			return tk
 		}
 	}
-	tk, err := sched.GetTask(context.Background(), gid)
-	t.Fatalf("timed out waiting for %s state %s (got %+v, err=%v)", gid, want, tk, err)
+	tk, err := sched.GetTask(context.Background(), id)
+	t.Fatalf("timed out waiting for %s state %s (got %+v, err=%v)", id, want, tk, err)
 	return nil
 }
 
@@ -79,10 +79,10 @@ func TestRecheck_CompletedIntactCorruptAndPausedFlows(t *testing.T) {
 			t.Fatal(err)
 		}
 		origDone := t1.CompletedAt
-		if err := env.sched.Recheck(ctx, t1.GID); err != nil {
+		if err := env.sched.Recheck(ctx, t1.ID); err != nil {
 			t.Fatalf("Recheck intact completed: %v", err)
 		}
-		got1 := waitForTaskState(t, env.sched, t1.GID, task.StateCompleted)
+		got1 := waitForTaskState(t, env.sched, t1.ID, task.StateCompleted)
 		if got1.CompletedAt != origDone {
 			t.Fatalf("CompletedAt changed: got %v, want %v", got1.CompletedAt, origDone)
 		}
@@ -92,12 +92,12 @@ func TestRecheck_CompletedIntactCorruptAndPausedFlows(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := env.sched.Recheck(ctx, t1.GID); err != nil {
+		if err := env.sched.Recheck(ctx, t1.ID); err != nil {
 			t.Fatalf("Recheck corrupt completed: %v", err)
 		}
-		gotErr := waitForTaskState(t, env.sched, t1.GID, task.StateError)
-		if gotErr.CompletedAt.IsSome() || gotErr.ErrorCode != 32 {
-			t.Fatalf("expected Error(32) with cleared CompletedAt, got %+v", gotErr)
+		gotErr := waitForTaskState(t, env.sched, t1.ID, task.StateError)
+		if gotErr.CompletedAt.IsSome() || gotErr.ErrorKind != task.ErrorChecksumMismatch {
+			t.Fatalf("expected Error(ChecksumMismatch) with cleared CompletedAt, got %+v", gotErr)
 		}
 		if err := env.fs.WithRoot(env.work, func(root ports.RootHandle) error {
 			_, err := root.Lstat(mustDest(t, "a.bin.part", pathalg.LocalPathFlavorPOSIX))
@@ -137,13 +137,13 @@ func TestRecheck_PausedAndGuards(t *testing.T) {
 		if err := env.repo.UpdateTask(ctx, t2); err != nil {
 			t.Fatal(err)
 		}
-		if err := env.sched.Recheck(ctx, t2.GID); err != nil {
+		if err := env.sched.Recheck(ctx, t2.ID); err != nil {
 			t.Fatalf("Recheck paused HTTP: %v", err)
 		}
-		waitForTaskState(t, env.sched, t2.GID, task.StatePaused)
+		waitForTaskState(t, env.sched, t2.ID, task.StatePaused)
 
 		t3 := env.seedPersistedTask(t, 3, task.StateFinalizing, false, []string{"f.bin"}, []bool{true})
-		if err := env.sched.Recheck(ctx, t3.GID); !errors.Is(err, scheduler.ErrNotInterruptible) {
+		if err := env.sched.Recheck(ctx, t3.ID); !errors.Is(err, scheduler.ErrNotInterruptible) {
 			t.Fatalf("finalizing Recheck err = %v, want ErrNotInterruptible", err)
 		}
 		t4 := env.seedPersistedTask(t, 4, task.StatePaused, false, []string{"nometa.bin"}, []bool{true})
@@ -151,7 +151,7 @@ func TestRecheck_PausedAndGuards(t *testing.T) {
 		if err := env.repo.UpdateTask(ctx, t4); err != nil {
 			t.Fatal(err)
 		}
-		if err := env.sched.Recheck(ctx, t4.GID); !errors.Is(err, scheduler.ErrIllegalState) {
+		if err := env.sched.Recheck(ctx, t4.ID); !errors.Is(err, scheduler.ErrIllegalState) {
 			t.Fatalf("missing MetaBlob Recheck err = %v, want ErrIllegalState", err)
 		}
 	})
@@ -209,15 +209,17 @@ func newRecheckEnv(
 	if fsWrap != nil {
 		fs = fsWrap(baseFS)
 	}
-	var layers scheduler.StaticLayers
+	var globalOptsOpt algebraic.Option[option.GlobalOptions]
 	if maxConcurrent > 0 {
-		layers.YAML = option.GlobalOptionLayer{MaxConcurrentDownloads: algebraic.Some(maxConcurrent)}
+		goOpts := option.DefaultGlobalOptions()
+		goOpts.MaxConcurrentDownloads = maxConcurrent
+		globalOptsOpt = algebraic.Some(goOpts)
 	}
 	sched, err := scheduler.New(scheduler.Config{
 		Repo: repo, FS: fs, Clock: clk, Entropy: sim.NewSeededRand(99),
 		Engines: []ports.ProtocolEngine{eng}, Hooks: hooks,
 		DefaultTargetDir: target, DefaultTempDir: algebraic.Some(work),
-		ProgressFlushInterval: 50 * time.Millisecond, StaticLayers: layers,
+		ProgressFlushInterval: 50 * time.Millisecond, GlobalOptions: globalOptsOpt,
 		DuplicatePolicy: scheduler.DuplicateAllow,
 	})
 	if err != nil {
@@ -273,8 +275,8 @@ func TestRecheck_SlotIsolationThroughFinalizing(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		waitForTaskState(t, env.sched, t1.GID, task.StateActive)
-		if got2, _ := env.sched.GetTask(ctx, t2.GID); got2.State != task.StatePending {
+		waitForTaskState(t, env.sched, t1.ID, task.StateActive)
+		if got2, _ := env.sched.GetTask(ctx, t2.ID); got2.State != task.StatePending {
 			t.Fatalf("t2 = %s, want pending", got2.State)
 		}
 
@@ -300,21 +302,21 @@ func TestRecheck_SlotIsolationThroughFinalizing(t *testing.T) {
 		}
 
 		gate.armed.Store(true)
-		if err := env.sched.Recheck(ctx, t3.GID); err != nil {
+		if err := env.sched.Recheck(ctx, t3.ID); err != nil {
 			t.Fatalf("Recheck t3: %v", err)
 		}
 		<-gate.entered
 		gate.armed.Store(false)
-		waitForTaskState(t, env.sched, t3.GID, task.StateFinalizing)
+		waitForTaskState(t, env.sched, t3.ID, task.StateFinalizing)
 
-		if err := env.sched.Pause(ctx, t1.GID, false); err != nil {
+		if err := env.sched.Pause(ctx, t1.ID, false); err != nil {
 			t.Fatalf("Pause t1: %v", err)
 		}
-		waitForTaskState(t, env.sched, t1.GID, task.StatePaused)
-		waitForTaskState(t, env.sched, t2.GID, task.StateActive)
+		waitForTaskState(t, env.sched, t1.ID, task.StatePaused)
+		waitForTaskState(t, env.sched, t2.ID, task.StateActive)
 
 		releaseOnce.Do(func() { close(gate.release) })
-		waitForTaskState(t, env.sched, t3.GID, task.StateCompleted)
+		waitForTaskState(t, env.sched, t3.ID, task.StateCompleted)
 	})
 }
 
@@ -365,10 +367,10 @@ func TestRecheck_HooksAndErrorClear(t *testing.T) {
 		if err := env.repo.UpdateTask(ctx, t1); err != nil {
 			t.Fatal(err)
 		}
-		if err := env.sched.Recheck(ctx, t1.GID); err != nil {
+		if err := env.sched.Recheck(ctx, t1.ID); err != nil {
 			t.Fatal(err)
 		}
-		waitForTaskState(t, env.sched, t1.GID, task.StateCompleted)
+		waitForTaskState(t, env.sched, t1.ID, task.StateCompleted)
 
 		t2 := env.seedPersistedTask(t, 2, task.StatePaused, false, []string{"p.bin"}, []bool{true})
 		t2.URIs = []string{"https://example.com/p.bin"}
@@ -379,43 +381,43 @@ func TestRecheck_HooksAndErrorClear(t *testing.T) {
 		if err := env.repo.UpdateTask(ctx, t2); err != nil {
 			t.Fatal(err)
 		}
-		if err := env.sched.Recheck(ctx, t2.GID); err != nil {
+		if err := env.sched.Recheck(ctx, t2.ID); err != nil {
 			t.Fatal(err)
 		}
-		waitForTaskState(t, env.sched, t2.GID, task.StatePaused)
+		waitForTaskState(t, env.sched, t2.ID, task.StatePaused)
 
 		t3 := env.seedPersistedTask(t, 3, task.StateError, true, []string{"a.bin"}, []bool{true})
 		t3.Protocol = task.ProtocolBitTorrent
 		t3.MetaBlob = t1.MetaBlob
-		t3.ErrorCode = 32
+		t3.ErrorKind = task.ErrorChecksumMismatch
 		t3.ErrorMessage = "previous mismatch"
 		t3.Files[0].Length = int64(len(data))
 		t3.Progress.TotalLength = int64(len(data))
 		if err := env.repo.UpdateTask(ctx, t3); err != nil {
 			t.Fatal(err)
 		}
-		if err := env.sched.Recheck(ctx, t3.GID); err != nil {
+		if err := env.sched.Recheck(ctx, t3.ID); err != nil {
 			t.Fatal(err)
 		}
-		got3 := waitForTaskState(t, env.sched, t3.GID, task.StateCompleted)
-		if got3.ErrorCode != 0 || got3.ErrorMessage != "" {
-			t.Fatalf("expected cleared error fields, got code=%d msg=%q", got3.ErrorCode, got3.ErrorMessage)
+		got3 := waitForTaskState(t, env.sched, t3.ID, task.StateCompleted)
+		if got3.ErrorKind != task.ErrorNone || got3.ErrorMessage != "" {
+			t.Fatalf("expected cleared error fields, got kind=%v msg=%q", got3.ErrorKind, got3.ErrorMessage)
 		}
 		if err := hooks.Flush(ctx); err != nil {
 			t.Fatal(err)
 		}
-		assertNoUnexpectedRecheckHooks(t, hooks.DeliveredEvents(), t1.GID, t2.GID)
+		assertNoUnexpectedRecheckHooks(t, hooks.DeliveredEvents(), t1.ID, t2.ID)
 	})
 }
 
-func assertNoUnexpectedRecheckHooks(t *testing.T, delivered []ports.HookEvent, completedGID, pausedGID task.GID) {
+func assertNoUnexpectedRecheckHooks(t *testing.T, delivered []ports.HookEvent, completedID, pausedID task.TaskID) {
 	t.Helper()
 	for _, ev := range delivered {
-		if ev.GID == completedGID && ev.Hook == fsm.HookComplete {
-			t.Fatalf("unexpected HookComplete for intact completed task %s", completedGID)
+		if ev.TaskID == completedID && ev.Hook == fsm.HookComplete {
+			t.Fatalf("unexpected HookComplete for intact completed task %s", completedID)
 		}
-		if ev.GID == pausedGID && ev.Hook == fsm.HookPause {
-			t.Fatalf("unexpected HookPause for paused incomplete task %s", pausedGID)
+		if ev.TaskID == pausedID && ev.Hook == fsm.HookPause {
+			t.Fatalf("unexpected HookPause for paused incomplete task %s", pausedID)
 		}
 	}
 }
@@ -450,23 +452,23 @@ func TestRecheck_CompletedPauseUnpauseClearsCompletedAt(t *testing.T) {
 		}
 		blockRead.Store(true)
 		eng.holdStart = true
-		if err := env.sched.Recheck(ctx, t1.GID); err != nil {
+		if err := env.sched.Recheck(ctx, t1.ID); err != nil {
 			t.Fatal(err)
 		}
-		waitForTaskState(t, env.sched, t1.GID, task.StateVerifying)
-		if err := env.sched.Pause(ctx, t1.GID, false); err != nil {
+		waitForTaskState(t, env.sched, t1.ID, task.StateVerifying)
+		if err := env.sched.Pause(ctx, t1.ID, false); err != nil {
 			t.Fatal(err)
 		}
-		waitForTaskState(t, env.sched, t1.GID, task.StatePaused)
+		waitForTaskState(t, env.sched, t1.ID, task.StatePaused)
 		blockRead.Store(false)
 		close(releaseRead)
 		synctest.Wait()
-		if err := env.sched.Unpause(ctx, t1.GID); err != nil {
+		if err := env.sched.Resume(ctx, t1.ID); err != nil {
 			t.Fatal(err)
 		}
-		gotRes := waitForTaskState(t, env.sched, t1.GID, task.StateActive)
+		gotRes := waitForTaskState(t, env.sched, t1.ID, task.StateActive)
 		if gotRes.CompletedAt.IsSome() {
-			t.Fatalf("expected CompletedAt cleared after Unpause, got %v", gotRes.CompletedAt)
+			t.Fatalf("expected CompletedAt cleared after Resume, got %v", gotRes.CompletedAt)
 		}
 	})
 }
@@ -494,12 +496,12 @@ func TestRecheck_GuardsAndPendingDelete(t *testing.T) {
 			task.StatePending, task.StateActive, task.StateVerifying, task.StateSeeding, task.StateRemoved,
 		} {
 			tk := env.seedPersistedTask(t, uint64(20+i), st, st == task.StateSeeding, []string{"g.bin"}, []bool{true})
-			if err := env.sched.Recheck(ctx, tk.GID); !errors.Is(err, scheduler.ErrIllegalState) {
+			if err := env.sched.Recheck(ctx, tk.ID); !errors.Is(err, scheduler.ErrIllegalState) {
 				t.Fatalf("Recheck(%s) err = %v, want ErrIllegalState", st, err)
 			}
 		}
 		empty := env.seedPersistedTask(t, 30, task.StatePaused, false, nil, nil)
-		if err := env.sched.Recheck(ctx, empty.GID); !errors.Is(err, scheduler.ErrIllegalState) {
+		if err := env.sched.Recheck(ctx, empty.ID); !errors.Is(err, scheduler.ErrIllegalState) {
 			t.Fatalf("Recheck(empty files) err = %v, want ErrIllegalState", err)
 		}
 
@@ -507,12 +509,12 @@ func TestRecheck_GuardsAndPendingDelete(t *testing.T) {
 		tDel := env.seedPersistedTask(t, 31, task.StateCompleted, true, []string{"del.bin"}, []bool{true})
 		rmDone := make(chan error, 1)
 		n := spawnTest(t, func(ctx context.Context) error {
-			_, err := env.sched.RemoveWithOptions(ctx, tDel.GID, scheduler.RemoveOptions{DeleteFiles: true})
+			_, err := env.sched.Remove(ctx, tDel.ID, scheduler.RemoveOptions{DeleteFiles: true})
 			rmDone <- err
 			return nil
 		})
 		<-rmEntered
-		if err := env.sched.Recheck(ctx, tDel.GID); !errors.Is(err, scheduler.ErrIllegalState) {
+		if err := env.sched.Recheck(ctx, tDel.ID); !errors.Is(err, scheduler.ErrIllegalState) {
 			t.Fatalf("Recheck(pendingFileDeletes) err = %v, want ErrIllegalState", err)
 		}
 		close(releaseRm)
@@ -552,23 +554,23 @@ func TestRecheck_PauseAndRemoveMidRecheckDrain(t *testing.T) {
 		if err := env.repo.UpdateTask(ctx, tMid); err != nil {
 			t.Fatal(err)
 		}
-		if err := env.sched.Recheck(ctx, tMid.GID); err != nil {
+		if err := env.sched.Recheck(ctx, tMid.ID); err != nil {
 			t.Fatal(err)
 		}
 		<-readEntered
-		if err := env.sched.Pause(ctx, tMid.GID, false); err != nil {
+		if err := env.sched.Pause(ctx, tMid.ID, false); err != nil {
 			t.Fatal(err)
 		}
-		waitForTaskState(t, env.sched, tMid.GID, task.StatePaused)
-		if err := env.sched.Recheck(ctx, tMid.GID); !errors.Is(err, scheduler.ErrIllegalState) {
+		waitForTaskState(t, env.sched, tMid.ID, task.StatePaused)
+		if err := env.sched.Recheck(ctx, tMid.ID); !errors.Is(err, scheduler.ErrIllegalState) {
 			t.Fatalf("Recheck(draining verifier) err = %v, want ErrIllegalState", err)
 		}
-		if err := env.sched.Remove(ctx, tMid.GID, false); err != nil {
+		if _, err := env.sched.Remove(ctx, tMid.ID, scheduler.RemoveOptions{}); err != nil {
 			t.Fatal(err)
 		}
 		close(releaseRead)
 		synctest.Wait()
-		waitForTaskState(t, env.sched, tMid.GID, task.StateRemoved)
+		waitForTaskState(t, env.sched, tMid.ID, task.StateRemoved)
 	})
 }
 
@@ -604,7 +606,7 @@ func TestRecheck_PersistRetryPreservesOutcomeAndProgress(t *testing.T) {
 		fault.targetID = t1.ID
 		fault.targetState = task.StateCompleted
 		fault.armed.Store(true)
-		if err := env.sched.Recheck(ctx, t1.GID); err != nil {
+		if err := env.sched.Recheck(ctx, t1.ID); err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()
@@ -614,7 +616,7 @@ func TestRecheck_PersistRetryPreservesOutcomeAndProgress(t *testing.T) {
 		waitRetry := env.clk.NewTimer(100 * time.Millisecond)
 		<-waitRetry.C()
 		waitRetry.Stop()
-		got1 := waitForTaskState(t, env.sched, t1.GID, task.StateCompleted)
+		got1 := waitForTaskState(t, env.sched, t1.ID, task.StateCompleted)
 		if got1.CompletedAt != origDone || got1.Files[0].CompletedLength != int64(len(data)) {
 			t.Fatalf("VerifyOk retry lost state: done=%v want=%v fileDone=%d",
 				got1.CompletedAt, origDone, got1.Files[0].CompletedLength)
@@ -627,7 +629,7 @@ func TestRecheck_PersistRetryPreservesOutcomeAndProgress(t *testing.T) {
 		}
 		fault.targetState = task.StateError
 		fault.armed.Store(true)
-		if err := env.sched.Recheck(ctx, t1.GID); err != nil {
+		if err := env.sched.Recheck(ctx, t1.ID); err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()
@@ -637,8 +639,8 @@ func TestRecheck_PersistRetryPreservesOutcomeAndProgress(t *testing.T) {
 		waitRetry2 := env.clk.NewTimer(100 * time.Millisecond)
 		<-waitRetry2.C()
 		waitRetry2.Stop()
-		gotErr := waitForTaskState(t, env.sched, t1.GID, task.StateError)
-		if gotErr.CompletedAt.IsSome() || gotErr.ErrorCode != 32 {
+		gotErr := waitForTaskState(t, env.sched, t1.ID, task.StateError)
+		if gotErr.CompletedAt.IsSome() || gotErr.ErrorKind != task.ErrorChecksumMismatch {
 			t.Fatalf("VerifyFail retry lost state: %+v", gotErr)
 		}
 	})
@@ -707,7 +709,7 @@ func testRecheckPauseDuringVerifyFailPersistRetry(t *testing.T) {
 		fault.targetID = tk.ID
 		fault.targetState = task.StateError
 		fault.armed.Store(true)
-		if err := env.sched.Recheck(ctx, tk.GID); err != nil {
+		if err := env.sched.Recheck(ctx, tk.ID); err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()
@@ -715,19 +717,19 @@ func testRecheckPauseDuringVerifyFailPersistRetry(t *testing.T) {
 			t.Fatalf("expected 1 VerifyFail transient DB failure, got %d", fault.fired.Load())
 		}
 
-		if err := env.sched.Pause(ctx, tk.GID, false); err != nil {
+		if err := env.sched.Pause(ctx, tk.ID, false); err != nil {
 			t.Fatalf("Pause during persistRetryVerifyFail: %v", err)
 		}
-		paused := waitForTaskState(t, env.sched, tk.GID, task.StatePaused)
+		paused := waitForTaskState(t, env.sched, tk.ID, task.StatePaused)
 		if paused.CompletedAt.IsSome() || paused.Progress.CompletedLength != 16 {
 			t.Fatalf("expected Paused with CompletedAt=None and CompletedLength=16, got %+v", paused)
 		}
 
 		eng.holdStart = true
-		if err := env.sched.Unpause(ctx, tk.GID); err != nil {
-			t.Fatalf("Unpause: %v", err)
+		if err := env.sched.Resume(ctx, tk.ID); err != nil {
+			t.Fatalf("Resume: %v", err)
 		}
-		active := waitForTaskState(t, env.sched, tk.GID, task.StateActive)
+		active := waitForTaskState(t, env.sched, tk.ID, task.StateActive)
 		if active.CompletedAt.IsSome() {
 			t.Fatalf("expected Active download with CompletedAt=None, got %+v", active)
 		}
@@ -756,22 +758,22 @@ func testRecheckPauseUnpauseRaceAfterRepairRename(t *testing.T) {
 
 		tk := seedCorruptCompletedBTRecheckTask(t, env, 52, "race.bin")
 		gate.armed.Store(true)
-		if err := env.sched.Recheck(ctx, tk.GID); err != nil {
+		if err := env.sched.Recheck(ctx, tk.ID); err != nil {
 			t.Fatal(err)
 		}
 		<-gate.entered
 
-		if err := env.sched.Pause(ctx, tk.GID, false); err != nil {
+		if err := env.sched.Pause(ctx, tk.ID, false); err != nil {
 			t.Fatalf("Pause: %v", err)
 		}
-		if err := env.sched.Unpause(ctx, tk.GID); err != nil {
-			t.Fatalf("Unpause: %v", err)
+		if err := env.sched.Resume(ctx, tk.ID); err != nil {
+			t.Fatalf("Resume: %v", err)
 		}
 		synctest.Wait()
 
 		eng.holdStart = true
 		releaseGate()
-		active := waitForTaskState(t, env.sched, tk.GID, task.StateActive)
+		active := waitForTaskState(t, env.sched, tk.ID, task.StateActive)
 		if active.CompletedAt.IsSome() {
 			t.Fatalf("expected download repair (Active, CompletedAt=None), got %+v", active)
 		}
@@ -806,7 +808,7 @@ func TestRecheck_RemoveWithoutDeleteFilesDuringVerifyFailPersistRetryPreservesPa
 		fault.targetID = tk.ID
 		fault.targetState = task.StateError
 		fault.armed.Store(true)
-		if err := env.sched.Recheck(ctx, tk.GID); err != nil {
+		if err := env.sched.Recheck(ctx, tk.ID); err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()
@@ -814,10 +816,10 @@ func TestRecheck_RemoveWithoutDeleteFilesDuringVerifyFailPersistRetryPreservesPa
 			t.Fatalf("expected 1 VerifyFail transient DB failure, got %d", fault.fired.Load())
 		}
 
-		if err := env.sched.Remove(ctx, tk.GID, false); err != nil {
+		if _, err := env.sched.Remove(ctx, tk.ID, scheduler.RemoveOptions{}); err != nil {
 			t.Fatalf("Remove during persistRetryVerifyFail: %v", err)
 		}
-		removed := waitForTaskState(t, env.sched, tk.GID, task.StateRemoved)
+		removed := waitForTaskState(t, env.sched, tk.ID, task.StateRemoved)
 		if removed.CompletedAt.IsSome() || removed.Progress.CompletedLength != 16 {
 			t.Fatalf("expected Removed with CompletedAt=None and CompletedLength=16, got %+v", removed)
 		}
@@ -893,17 +895,17 @@ func testRecheckShutdownDrainsGatedBTRepairVerifier(t *testing.T, unpauseBeforeS
 		}
 
 		gate.armed.Store(true)
-		if err := env.sched.Recheck(ctx, tk.GID); err != nil {
+		if err := env.sched.Recheck(ctx, tk.ID); err != nil {
 			t.Fatalf("Recheck: %v", err)
 		}
 		<-gate.entered
 
-		if err := env.sched.Pause(ctx, tk.GID, false); err != nil {
+		if err := env.sched.Pause(ctx, tk.ID, false); err != nil {
 			t.Fatalf("Pause: %v", err)
 		}
 		if unpauseBeforeShutdown {
-			if err := env.sched.Unpause(ctx, tk.GID); err != nil {
-				t.Fatalf("Unpause: %v", err)
+			if err := env.sched.Resume(ctx, tk.ID); err != nil {
+				t.Fatalf("Resume: %v", err)
 			}
 		}
 		synctest.Wait()
@@ -928,7 +930,7 @@ func testRecheckShutdownDrainsGatedBTRepairVerifier(t *testing.T, unpauseBeforeS
 			t.Fatal(err)
 		}
 
-		assertPostShutdownReconciledAndBootstrapRepair(t, ctx, env, clk, tk.ID, tk.GID, partDest, wantCorruptPayload, unpauseBeforeShutdown)
+		assertPostShutdownReconciledAndBootstrapRepair(t, ctx, env, clk, tk.ID, partDest, wantCorruptPayload, unpauseBeforeShutdown)
 	})
 }
 
@@ -938,7 +940,6 @@ func assertPostShutdownReconciledAndBootstrapRepair(
 	env *deleteTestEnv,
 	clk *sim.SynctestClock,
 	id task.TaskID,
-	gid task.GID,
 	partDest pathalg.LocalRootedDest,
 	wantPayload []byte,
 	unpauseBeforeShutdown bool,
@@ -983,15 +984,15 @@ func assertPostShutdownReconciledAndBootstrapRepair(
 	}
 
 	if !unpauseBeforeShutdown {
-		gotPaused := waitForTaskState(t, sched2, gid, task.StatePaused)
+		gotPaused := waitForTaskState(t, sched2, id, task.StatePaused)
 		if gotPaused.CompletedAt.IsSome() {
 			t.Fatalf("expected Paused with CompletedAt=None after Bootstrap, got %v", gotPaused.CompletedAt)
 		}
-		if err := sched2.Unpause(ctx, gid); err != nil {
-			t.Fatalf("sched2.Unpause: %v", err)
+		if err := sched2.Resume(ctx, id); err != nil {
+			t.Fatalf("sched2.Resume: %v", err)
 		}
 	}
-	gotResolving := waitForTaskState(t, sched2, gid, task.StateResolving)
+	gotResolving := waitForTaskState(t, sched2, id, task.StateResolving)
 	if gotResolving.CompletedAt.IsSome() {
 		t.Fatalf("expected download repair (Resolving, CompletedAt=None), got %+v", gotResolving)
 	}
@@ -1037,23 +1038,23 @@ func testRecheckSharedTempDirDeleteProtectsDrainingVerifier(t *testing.T) {
 		writeDurableFile(t, env.fs, otherTarget, mustDest(t, "shared-drain.bin", pathalg.LocalPathFlavorPOSIX), []byte("other-target"))
 
 		gate.armed.Store(true)
-		if err := env.sched.Recheck(ctx, t1.GID); err != nil {
+		if err := env.sched.Recheck(ctx, t1.ID); err != nil {
 			t.Fatalf("Recheck t1: %v", err)
 		}
 		<-gate.entered
-		if err := env.sched.Pause(ctx, t1.GID, false); err != nil {
+		if err := env.sched.Pause(ctx, t1.ID, false); err != nil {
 			t.Fatalf("Pause t1: %v", err)
 		}
 		synctest.Wait()
 
-		if _, err := env.sched.RemoveWithOptions(ctx, t2.GID, scheduler.RemoveOptions{DeleteFiles: true}); err != nil {
-			t.Fatalf("RemoveWithOptions(t2): %v", err)
+		if _, err := env.sched.Remove(ctx, t2.ID, scheduler.RemoveOptions{DeleteFiles: true}); err != nil {
+			t.Fatalf("Remove(t2): %v", err)
 		}
 		assertFileExists(t, env.fs, env.work, partDest, true)
 
 		releaseGate()
 		synctest.Wait()
-		got1 := waitForTaskState(t, env.sched, t1.GID, task.StatePaused)
+		got1 := waitForTaskState(t, env.sched, t1.ID, task.StatePaused)
 		if got1.CompletedAt.IsSome() {
 			t.Fatalf("expected t1 CompletedAt=None after verifier exit, got %v", got1.CompletedAt)
 		}
@@ -1158,21 +1159,21 @@ func triggerStagedRecheckCancelGate(
 	ctx context.Context,
 	sched *scheduler.Scheduler,
 	gate *postRenameGateFS,
-	gid task.GID,
+	id task.TaskID,
 	unpause bool,
 ) {
 	t.Helper()
 	gate.armed.Store(true)
-	if err := sched.Recheck(ctx, gid); err != nil {
+	if err := sched.Recheck(ctx, id); err != nil {
 		t.Fatalf("Recheck: %v", err)
 	}
 	<-gate.entered
-	if err := sched.Pause(ctx, gid, false); err != nil {
+	if err := sched.Pause(ctx, id, false); err != nil {
 		t.Fatalf("Pause: %v", err)
 	}
 	if unpause {
-		if err := sched.Unpause(ctx, gid); err != nil {
-			t.Fatalf("Unpause: %v", err)
+		if err := sched.Resume(ctx, id); err != nil {
+			t.Fatalf("Resume: %v", err)
 		}
 	}
 }
@@ -1189,11 +1190,11 @@ func assertStagedCancelRetryBlocked(
 	if fault.firedCount() < 1 {
 		t.Fatalf("expected reconcileStagedRecheckAfterCancel DB failure, got %d", fault.firedCount())
 	}
-	got1, err := env.sched.GetTask(ctx, t1.GID)
+	got1, err := env.sched.GetTask(ctx, t1.ID)
 	if err != nil || got1.State != task.StatePending || got1.CompletedAt.IsNone() {
 		t.Fatalf("expected t1 blocked in Pending with CompletedAt=Some while retry armed, got (%+v, %v)", got1, err)
 	}
-	got3, err := env.sched.GetTask(ctx, t3.GID)
+	got3, err := env.sched.GetTask(ctx, t3.ID)
 	if err != nil || got3.State != task.StatePending {
 		t.Fatalf("expected t3 blocked by t1 reserved download slot, got (%+v, %v)", got3, err)
 	}
@@ -1203,7 +1204,7 @@ func assertStagedCancelRetryBlocked(
 	if startsWhileBlocked != 0 {
 		t.Fatalf("expected 0 engine starts while persistRetryStagedRecheck armed, got %d", startsWhileBlocked)
 	}
-	if err := env.sched.Recheck(ctx, t1.GID); !errors.Is(err, scheduler.ErrIllegalState) {
+	if err := env.sched.Recheck(ctx, t1.ID); !errors.Is(err, scheduler.ErrIllegalState) {
 		t.Fatalf("Recheck while persistRetryStagedRecheck armed = %v, want ErrIllegalState", err)
 	}
 }
@@ -1221,10 +1222,13 @@ func testRecheckStagedCancelRetryPauseUnpause(t *testing.T) {
 		if err := env.sched.Bootstrap(ctx); err != nil {
 			t.Fatalf("Bootstrap: %v", err)
 		}
-		if err := env.sched.ChangeGlobalOption(ctx, option.GlobalOptionLayer{
-			MaxConcurrentDownloads: algebraic.Some(1),
-		}); err != nil {
-			t.Fatalf("ChangeGlobalOption: %v", err)
+		snap, err := env.sched.GetGlobalRuntimeSnapshot(ctx)
+		if err != nil {
+			t.Fatalf("GetGlobalRuntimeSnapshot: %v", err)
+		}
+		snap.Options.MaxConcurrentDownloads = 1
+		if err := env.sched.ApplyGlobalOptions(ctx, snap); err != nil {
+			t.Fatalf("ApplyGlobalOptions: %v", err)
 		}
 		wantPayload := append(bytes.Repeat([]byte("A"), 16), bytes.Repeat([]byte("X"), 16)...)
 		partDest, err := mustDest(t, "retry-race.bin", pathalg.LocalPathFlavorPOSIX).WithSuffix(".part")
@@ -1232,7 +1236,7 @@ func testRecheckStagedCancelRetryPauseUnpause(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		triggerStagedRecheckCancelGate(t, ctx, env.sched, gate, t1.GID, true)
+		triggerStagedRecheckCancelGate(t, ctx, env.sched, gate, t1.ID, true)
 		fault.setRule(-1, func(tk *task.Task) bool {
 			return tk.ID == t1.ID && tk.State == task.StatePending && tk.CompletedAt.IsNone()
 		})
@@ -1240,15 +1244,15 @@ func testRecheckStagedCancelRetryPauseUnpause(t *testing.T) {
 		releaseGate()
 		synctest.Wait()
 
-		if err := env.sched.Unpause(ctx, t3.GID); err != nil {
-			t.Fatalf("Unpause t3: %v", err)
+		if err := env.sched.Resume(ctx, t3.ID); err != nil {
+			t.Fatalf("Resume t3: %v", err)
 		}
 		synctest.Wait()
 
 		assertStagedCancelRetryBlocked(t, ctx, env, eng, fault, t1, t3)
 
-		if _, err := env.sched.RemoveWithOptions(ctx, t2.GID, scheduler.RemoveOptions{DeleteFiles: true}); err != nil {
-			t.Fatalf("RemoveWithOptions t2: %v", err)
+		if _, err := env.sched.Remove(ctx, t2.ID, scheduler.RemoveOptions{DeleteFiles: true}); err != nil {
+			t.Fatalf("Remove t2: %v", err)
 		}
 		assertFileExists(t, env.fs, env.work, partDest, true)
 
@@ -1256,11 +1260,11 @@ func testRecheckStagedCancelRetryPauseUnpause(t *testing.T) {
 		_ = env.clk.Sleep(ctx, 100*time.Millisecond)
 		synctest.Wait()
 
-		resolving := waitForTaskState(t, env.sched, t1.GID, task.StateResolving)
+		resolving := waitForTaskState(t, env.sched, t1.ID, task.StateResolving)
 		if resolving.CompletedAt.IsSome() || resolving.Progress.CompletedLength != 16 {
 			t.Fatalf("expected download repair (Resolving, CompletedAt=None, CompletedLength=16), got %+v", resolving)
 		}
-		if got3After, _ := env.sched.GetTask(ctx, t3.GID); got3After.State != task.StatePending {
+		if got3After, _ := env.sched.GetTask(ctx, t3.ID); got3After.State != task.StatePending {
 			t.Fatalf("expected t3 still Pending while t1 holds slot, got %s", got3After.State)
 		}
 		if gotBytes := readFileMust(t, env.fs, env.work, partDest); !bytes.Equal(gotBytes, wantPayload) {
@@ -1284,11 +1288,11 @@ func testRecheckStagedCancelRetryUserUnpause(t *testing.T) {
 		}
 
 		gate.armed.Store(true)
-		if err := env.sched.Recheck(ctx, t1.GID); err != nil {
+		if err := env.sched.Recheck(ctx, t1.ID); err != nil {
 			t.Fatalf("Recheck t1: %v", err)
 		}
 		<-gate.entered
-		if err := env.sched.Pause(ctx, t1.GID, false); err != nil {
+		if err := env.sched.Pause(ctx, t1.ID, false); err != nil {
 			t.Fatalf("Pause t1: %v", err)
 		}
 		fault.setRule(-1, func(tk *task.Task) bool {
@@ -1300,22 +1304,22 @@ func testRecheckStagedCancelRetryUserUnpause(t *testing.T) {
 			t.Fatalf("expected initial reconcileStagedRecheckAfterCancel DB failure")
 		}
 
-		if err := env.sched.Unpause(ctx, t1.GID); err == nil {
-			t.Fatalf("expected Unpause error while DB fault active")
+		if err := env.sched.Resume(ctx, t1.ID); err == nil {
+			t.Fatalf("expected Resume error while DB fault active")
 		}
-		if got1, _ := env.sched.GetTask(ctx, t1.GID); got1.State != task.StatePaused || got1.CompletedAt.IsNone() {
+		if got1, _ := env.sched.GetTask(ctx, t1.ID); got1.State != task.StatePaused || got1.CompletedAt.IsNone() {
 			t.Fatalf("expected rollback to Paused with CompletedAt=Some, got %+v", got1)
 		}
-		if _, err := env.sched.RemoveWithOptions(ctx, tSib.GID, scheduler.RemoveOptions{DeleteFiles: true}); err != nil {
-			t.Fatalf("RemoveWithOptions sibling: %v", err)
+		if _, err := env.sched.Remove(ctx, tSib.ID, scheduler.RemoveOptions{DeleteFiles: true}); err != nil {
+			t.Fatalf("Remove sibling: %v", err)
 		}
 		assertFileExists(t, env.fs, env.work, partDest1, true)
 
 		fault.setRule(0, nil)
-		if err := env.sched.Unpause(ctx, t1.GID); err != nil {
-			t.Fatalf("Unpause t1: %v", err)
+		if err := env.sched.Resume(ctx, t1.ID); err != nil {
+			t.Fatalf("Resume t1: %v", err)
 		}
-		gotRes := waitForTaskState(t, env.sched, t1.GID, task.StateResolving)
+		gotRes := waitForTaskState(t, env.sched, t1.ID, task.StateResolving)
 		if gotRes.CompletedAt.IsSome() || gotRes.Progress.CompletedLength != 16 {
 			t.Fatalf("expected download repair (Resolving, CompletedAt=None, CompletedLength=16), got %+v", gotRes)
 		}
@@ -1339,11 +1343,11 @@ func testRecheckStagedCancelRetryUserRemove(t *testing.T) {
 		wantPayload := append(bytes.Repeat([]byte("A"), 16), bytes.Repeat([]byte("X"), 16)...)
 
 		gate.armed.Store(true)
-		if err := env.sched.Recheck(ctx, tk.GID); err != nil {
+		if err := env.sched.Recheck(ctx, tk.ID); err != nil {
 			t.Fatalf("Recheck: %v", err)
 		}
 		<-gate.entered
-		if err := env.sched.Pause(ctx, tk.GID, false); err != nil {
+		if err := env.sched.Pause(ctx, tk.ID, false); err != nil {
 			t.Fatalf("Pause: %v", err)
 		}
 		fault.setRule(-1, func(cur *task.Task) bool {
@@ -1356,10 +1360,10 @@ func testRecheckStagedCancelRetryUserRemove(t *testing.T) {
 		}
 
 		fault.setRule(0, nil)
-		if err := env.sched.Remove(ctx, tk.GID, false); err != nil {
+		if _, err := env.sched.Remove(ctx, tk.ID, scheduler.RemoveOptions{}); err != nil {
 			t.Fatalf("Remove during persistRetryStagedRecheck: %v", err)
 		}
-		removed := waitForTaskState(t, env.sched, tk.GID, task.StateRemoved)
+		removed := waitForTaskState(t, env.sched, tk.ID, task.StateRemoved)
 		if removed.CompletedAt.IsSome() || removed.Progress.CompletedLength != 16 {
 			t.Fatalf("expected Removed with CompletedAt=None and CompletedLength=16, got %+v", removed)
 		}
@@ -1403,13 +1407,16 @@ func testRecheckStagedCancelRetryPauseUnblocksSibling(t *testing.T) {
 		if err := env.sched.Bootstrap(ctx); err != nil {
 			t.Fatalf("Bootstrap: %v", err)
 		}
-		if err := env.sched.ChangeGlobalOption(ctx, option.GlobalOptionLayer{
-			MaxConcurrentDownloads: algebraic.Some(1),
-		}); err != nil {
-			t.Fatalf("ChangeGlobalOption: %v", err)
+		snap, err := env.sched.GetGlobalRuntimeSnapshot(ctx)
+		if err != nil {
+			t.Fatalf("GetGlobalRuntimeSnapshot: %v", err)
+		}
+		snap.Options.MaxConcurrentDownloads = 1
+		if err := env.sched.ApplyGlobalOptions(ctx, snap); err != nil {
+			t.Fatalf("ApplyGlobalOptions: %v", err)
 		}
 
-		triggerStagedRecheckCancelGate(t, ctx, env.sched, gate, t1.GID, true)
+		triggerStagedRecheckCancelGate(t, ctx, env.sched, gate, t1.ID, true)
 		fault.setRule(-1, func(tk *task.Task) bool {
 			return tk.ID == t1.ID && tk.State == task.StatePending && tk.CompletedAt.IsNone()
 		})
@@ -1418,23 +1425,23 @@ func testRecheckStagedCancelRetryPauseUnblocksSibling(t *testing.T) {
 		if fault.firedCount() < 1 {
 			t.Fatalf("expected reconcileStagedRecheckAfterCancel DB failure")
 		}
-		if err := env.sched.Unpause(ctx, t2.GID); err != nil {
-			t.Fatalf("Unpause t2: %v", err)
+		if err := env.sched.Resume(ctx, t2.ID); err != nil {
+			t.Fatalf("Resume t2: %v", err)
 		}
 		synctest.Wait()
-		if got2, _ := env.sched.GetTask(ctx, t2.GID); got2.State != task.StatePending {
+		if got2, _ := env.sched.GetTask(ctx, t2.ID); got2.State != task.StatePending {
 			t.Fatalf("expected t2 waiting behind t1 reserved slot, got %s", got2.State)
 		}
 
 		fault.setRule(0, nil)
-		if err := env.sched.Pause(ctx, t1.GID, false); err != nil {
+		if err := env.sched.Pause(ctx, t1.ID, false); err != nil {
 			t.Fatalf("Pause t1: %v", err)
 		}
-		got1 := waitForTaskState(t, env.sched, t1.GID, task.StatePaused)
+		got1 := waitForTaskState(t, env.sched, t1.ID, task.StatePaused)
 		if got1.CompletedAt.IsSome() || got1.Progress.CompletedLength != 16 {
 			t.Fatalf("expected t1 Paused with CompletedAt=None and CompletedLength=16, got %+v", got1)
 		}
-		waitForTaskState(t, env.sched, t2.GID, task.StateResolving)
+		waitForTaskState(t, env.sched, t2.ID, task.StateResolving)
 	})
 }
 
@@ -1462,16 +1469,16 @@ func testRecheckStagedCancelRetryShutdownTransient(t *testing.T, unpauseBeforeSh
 		}
 
 		gate.armed.Store(true)
-		if err := env.sched.Recheck(ctx, tk.GID); err != nil {
+		if err := env.sched.Recheck(ctx, tk.ID); err != nil {
 			t.Fatalf("Recheck: %v", err)
 		}
 		<-gate.entered
-		if err := env.sched.Pause(ctx, tk.GID, false); err != nil {
+		if err := env.sched.Pause(ctx, tk.ID, false); err != nil {
 			t.Fatalf("Pause: %v", err)
 		}
 		if unpauseBeforeShutdown {
-			if err := env.sched.Unpause(ctx, tk.GID); err != nil {
-				t.Fatalf("Unpause: %v", err)
+			if err := env.sched.Resume(ctx, tk.ID); err != nil {
+				t.Fatalf("Resume: %v", err)
 			}
 		}
 		synctest.Wait()
@@ -1503,7 +1510,7 @@ func testRecheckStagedCancelRetryShutdownTransient(t *testing.T, unpauseBeforeSh
 			t.Fatalf("expected 2 transient DB failures before Shutdown succeeded, got %d", fault.firedCount())
 		}
 
-		assertPostShutdownReconciledAndBootstrapRepair(t, ctx, env, env.clk, tk.ID, tk.GID, partDest, wantPayload, unpauseBeforeShutdown)
+		assertPostShutdownReconciledAndBootstrapRepair(t, ctx, env, env.clk, tk.ID, partDest, wantPayload, unpauseBeforeShutdown)
 	})
 }
 
@@ -1511,7 +1518,7 @@ func assertWatchdogAbandonedBootstrapRepair(
 	t *testing.T,
 	ctx context.Context,
 	env *deleteTestEnv,
-	gid task.GID,
+	id task.TaskID,
 	partDest pathalg.LocalRootedDest,
 	wantPayload []byte,
 ) {
@@ -1535,14 +1542,14 @@ func assertWatchdogAbandonedBootstrapRepair(
 	if got := readFileMust(t, env.fs, env.work, partDest); !bytes.Equal(got, wantPayload) {
 		t.Fatalf("staged .part lost after watchdog Bootstrap: got %q, want %q", got, wantPayload)
 	}
-	gotPaused := waitForTaskState(t, sched2, gid, task.StatePaused)
+	gotPaused := waitForTaskState(t, sched2, id, task.StatePaused)
 	if gotPaused.CompletedAt.IsSome() {
 		t.Fatalf("expected Bootstrap to clear CompletedAt, got %v", gotPaused.CompletedAt)
 	}
-	if err := sched2.Unpause(ctx, gid); err != nil {
-		t.Fatalf("Unpause after Bootstrap: %v", err)
+	if err := sched2.Resume(ctx, id); err != nil {
+		t.Fatalf("Resume after Bootstrap: %v", err)
 	}
-	gotRes := waitForTaskState(t, sched2, gid, task.StateResolving)
+	gotRes := waitForTaskState(t, sched2, id, task.StateResolving)
 	if gotRes.CompletedAt.IsSome() {
 		t.Fatalf("expected download repair (Resolving, CompletedAt=None), got %+v", gotRes)
 	}
@@ -1563,7 +1570,7 @@ func testRecheckStagedCancelRetryShutdownWatchdog(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		triggerStagedRecheckCancelGate(t, ctx, env.sched, gate, tk.GID, false)
+		triggerStagedRecheckCancelGate(t, ctx, env.sched, gate, tk.ID, false)
 		fault.setRule(-1, func(cur *task.Task) bool {
 			return cur.ID == tk.ID && cur.State == task.StatePaused && cur.CompletedAt.IsNone()
 		})
@@ -1591,6 +1598,6 @@ func testRecheckStagedCancelRetryShutdownWatchdog(t *testing.T) {
 			t.Fatalf("expected Paused with CompletedAt=Some after watchdog abandon, got (%+v, %v)", persisted, err)
 		}
 		fault.setRule(0, nil)
-		assertWatchdogAbandonedBootstrapRepair(t, ctx, env, tk.GID, partDest, wantPayload)
+		assertWatchdogAbandonedBootstrapRepair(t, ctx, env, tk.ID, partDest, wantPayload)
 	})
 }

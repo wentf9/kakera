@@ -33,7 +33,7 @@ type recheckReport struct {
 	StagedForRepair bool
 	Progress        *recheckProgressUpdate
 	Err             error
-	ErrCode         int
+	ErrKind         task.ErrorKind
 	Message         string
 }
 
@@ -139,17 +139,17 @@ func verifyBitTorrentRecheck(
 	onProgress func(verified int64),
 ) recheckReport {
 	if ctx == nil || fs == nil || t == nil {
-		return recheckFailReport(ErrInvalidConfig, errCodeUnknown, "invalid BitTorrent recheck arguments")
+		return recheckFailReport(ErrInvalidConfig, task.ErrorUnknown, "invalid BitTorrent recheck arguments")
 	}
 	if err := ctx.Err(); err != nil {
-		return recheckFailReport(err, errorCodeFromErr(err), err.Error())
+		return recheckFailReport(err, errorKindFromErr(err), err.Error())
 	}
 	meta, err := task.ParseTorrentMeta(t.MetaBlob)
 	if err != nil {
-		return recheckFailReport(err, errorCodeFromErr(err), "invalid torrent metadata: "+err.Error())
+		return recheckFailReport(err, errorKindFromErr(err), "invalid torrent metadata: "+err.Error())
 	}
 	if len(t.Files) != len(meta.Files) {
-		return recheckFailReport(ErrInvalidOption, errCodeUnknown, fmt.Sprintf("torrent file count mismatch: task=%d meta=%d", len(t.Files), len(meta.Files)))
+		return recheckFailReport(ErrInvalidOption, task.ErrorUnknown, fmt.Sprintf("torrent file count mismatch: task=%d meta=%d", len(t.Files), len(meta.Files)))
 	}
 	workDir := t.TempDir.OrElse(t.TargetDir)
 	diskDir := workDir
@@ -158,7 +158,7 @@ func verifyBitTorrentRecheck(
 	}
 	files, err := buildBTRecheckFiles(fs, diskDir, partSuffix, t, meta, wasFinalized)
 	if err != nil {
-		return recheckFailReport(err, errorCodeFromErr(err), err.Error())
+		return recheckFailReport(err, errorKindFromErr(err), err.Error())
 	}
 	numPieces := len(meta.Pieces) / 20
 	if numPieces == 0 {
@@ -166,7 +166,7 @@ func verifyBitTorrentRecheck(
 	}
 	validMask, reqCnt, badCnt, err := hashBTPieces(ctx, fs, diskDir, meta, files, numPieces, onProgress)
 	if err != nil {
-		return recheckFailReport(err, errorCodeFromErr(err), err.Error())
+		return recheckFailReport(err, errorKindFromErr(err), err.Error())
 	}
 	progress := buildBTProgressUpdate(meta, files, validMask)
 	if badCnt == 0 {
@@ -174,18 +174,18 @@ func verifyBitTorrentRecheck(
 	}
 	if !wasFinalized {
 		msg := fmt.Sprintf("integrity check failed: %d/%d pieces invalid", badCnt, reqCnt)
-		return recheckReport{Progress: progress, Err: ErrChecksumMismatch, ErrCode: errCodeChecksumMismatch, Message: redact.Text(msg)}
+		return recheckReport{Progress: progress, Err: ErrChecksumMismatch, ErrKind: task.ErrorChecksumMismatch, Message: redact.Text(msg)}
 	}
 	stagedAny, err := stageBTFilesForRepair(ctx, fs, workDir, partSuffix, t, files, protectedParts)
 	if err != nil {
 		if stagedAny {
 			progress.ClearCompletedAt = true
 		}
-		return recheckReport{StagedForRepair: stagedAny, Progress: progress, Err: err, ErrCode: errorCodeFromErr(err), Message: redact.Text(err.Error())}
+		return recheckReport{StagedForRepair: stagedAny, Progress: progress, Err: err, ErrKind: errorKindFromErr(err), Message: redact.Text(err.Error())}
 	}
 	progress.ClearCompletedAt = true
 	msg := fmt.Sprintf("integrity check failed: %d/%d pieces invalid; intact data staged for incremental repair", badCnt, reqCnt)
-	return recheckReport{StagedForRepair: true, Progress: progress, Err: ErrChecksumMismatch, ErrCode: errCodeChecksumMismatch, Message: redact.Text(msg)}
+	return recheckReport{StagedForRepair: true, Progress: progress, Err: ErrChecksumMismatch, ErrKind: task.ErrorChecksumMismatch, Message: redact.Text(msg)}
 }
 
 func buildBTRecheckFiles(fs ports.ScopedRootFS, diskDir pathalg.LocalDir, partSuffix string, t *task.Task, meta task.TorrentMeta, wasFinalized bool) ([]btRecheckFile, error) {
@@ -199,7 +199,7 @@ func buildBTRecheckFiles(fs ports.ScopedRootFS, diskDir pathalg.LocalDir, partSu
 			if wasFinalized {
 				rf.diskDest = tf.RelPath
 			} else {
-				partDest, _, err := resolveTaskPartDest(fs, diskDir, t.GID, tf, partSuffix)
+				partDest, _, err := resolveTaskPartDest(fs, diskDir, t.ID, tf, partSuffix)
 				if err != nil {
 					return nil, err
 				}
@@ -428,7 +428,7 @@ func moveBTRepairFile(
 	} else if !errors.Is(err, ports.ErrCrossVolume) {
 		return false, err
 	}
-	if err := copyFileCrossVolumeToPart(ctx, fs, t.GID, t.TargetDir, m.file.relPath, workDir, m.partDest, m.file.index); err != nil {
+	if err := copyFileCrossVolumeToPart(ctx, fs, t.ID, t.TargetDir, m.file.relPath, workDir, m.partDest, m.file.index); err != nil {
 		return false, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -508,7 +508,7 @@ func rollbackSingleBTFile(
 	} else if !errors.Is(err, ports.ErrCrossVolume) {
 		return err
 	}
-	if err := copyFileCrossVolumeToPart(context.Background(), fs, t.GID, workDir, m.partDest, t.TargetDir, m.file.relPath, m.file.index); err != nil {
+	if err := copyFileCrossVolumeToPart(context.Background(), fs, t.ID, workDir, m.partDest, t.TargetDir, m.file.relPath, m.file.index); err != nil {
 		return err
 	}
 	return removeIfPresent(fs, workDir, m.partDest)
@@ -533,7 +533,7 @@ func stageSingleBTFileForRepair(
 			return err
 		}
 	}
-	if err := copyFileCrossVolumeToPart(ctx, fs, t.GID, t.TargetDir, tf.RelPath, workDir, partDest, tf.Index); err != nil {
+	if err := copyFileCrossVolumeToPart(ctx, fs, t.ID, t.TargetDir, tf.RelPath, workDir, partDest, tf.Index); err != nil {
 		return err
 	}
 	if preserveTarget {
@@ -546,10 +546,10 @@ func stageSingleBTFileForRepair(
 }
 
 func copyFileCrossVolumeToPart(
-	ctx context.Context, fs ports.ScopedRootFS, gid task.GID,
+	ctx context.Context, fs ports.ScopedRootFS, id task.TaskID,
 	srcDir pathalg.LocalDir, srcDest pathalg.LocalRootedDest, dstDir pathalg.LocalDir, dstDest pathalg.LocalRootedDest, fileIndex int,
 ) error {
-	stagingDest, err := stagingDestFor(gid, fileIndex, dstDest)
+	stagingDest, err := stagingDestFor(id, fileIndex, dstDest)
 	if err != nil {
 		return mapPathErr(err)
 	}
@@ -568,6 +568,6 @@ func copyFileCrossVolumeToPart(
 	})
 }
 
-func recheckFailReport(err error, code int, msg string) recheckReport {
-	return recheckReport{Err: err, ErrCode: code, Message: redact.Text(msg)}
+func recheckFailReport(err error, kind task.ErrorKind, msg string) recheckReport {
+	return recheckReport{Err: err, ErrKind: kind, Message: redact.Text(msg)}
 }

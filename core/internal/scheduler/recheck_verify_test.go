@@ -113,14 +113,10 @@ func makeRecheckBTTask(
 	selected []bool,
 ) *task.Task {
 	t.Helper()
-	gid, err := task.GIDFromTaskID(task.TaskID(99))
-	if err != nil {
-		t.Fatal(err)
-	}
 	files := make([]task.TaskFile, len(rels))
 	for i := range rels {
 		files[i] = task.TaskFile{
-			Index:    i + 1,
+			Index:    i,
 			RelPath:  mustRecheckDest(t, rels[i]),
 			Length:   lens[i],
 			Selected: selected[i],
@@ -128,7 +124,7 @@ func makeRecheckBTTask(
 	}
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	return &task.Task{
-		ID: 99, GID: gid, Protocol: task.ProtocolBitTorrent, State: task.StateCompleted,
+		ID: 99, Protocol: task.ProtocolBitTorrent, State: task.StateCompleted,
 		TargetDir: target, TempDir: algebraic.Some(work), MetaBlob: blob,
 		Files: files, Progress: task.TaskProgress{TotalLength: total},
 		CreatedAt: now, UpdatedAt: now, CompletedAt: algebraic.Some(now),

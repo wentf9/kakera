@@ -97,7 +97,7 @@ func resolveNonBTTarget(fs ports.ScopedRootFS, partSuffix string, t *task.Task, 
 		return t.TargetDir, f.RelPath, nil
 	}
 	workDir := t.TempDir.OrElse(t.TargetDir)
-	partDest, _, err := resolveTaskPartDest(fs, workDir, t.GID, f, partSuffix)
+	partDest, _, err := resolveTaskPartDest(fs, workDir, t.ID, f, partSuffix)
 	return workDir, partDest, err
 }
 
@@ -106,21 +106,21 @@ func verifyNonBTRecheck(
 	eff option.EffectiveTaskOptions, wasFinalized bool, onProgress func(verified int64),
 ) recheckReport {
 	if ctx == nil || fs == nil || t == nil || len(t.Files) == 0 {
-		return recheckFailReport(ErrInvalidConfig, errCodeUnknown, "invalid recheck arguments")
+		return recheckFailReport(ErrInvalidConfig, task.ErrorUnknown, "invalid recheck arguments")
 	}
 	if err := ctx.Err(); err != nil {
-		return recheckFailReport(err, errorCodeFromErr(err), err.Error())
+		return recheckFailReport(err, errorKindFromErr(err), err.Error())
 	}
 	if len(t.Files) > 1 {
 		return verifyMultiFileNonBTRecheck(ctx, fs, partSuffix, t, eff, wasFinalized, onProgress)
 	}
 	dir, dest, err := resolveNonBTTarget(fs, partSuffix, t, wasFinalized)
 	if err != nil {
-		return recheckFailReport(err, errorCodeFromErr(err), err.Error())
+		return recheckFailReport(err, errorKindFromErr(err), err.Error())
 	}
 	exists, isRegular, size, err := statEntryInRoot(fs, dir, dest)
 	if err != nil {
-		return recheckFailReport(err, errorCodeFromErr(err), err.Error())
+		return recheckFailReport(err, errorKindFromErr(err), err.Error())
 	}
 	if !exists || !isRegular {
 		return nonBTMissingOrNonRegularReport(dest, exists, t, wasFinalized)
@@ -136,7 +136,7 @@ func verifyMultiFileNonBTRecheck(
 	eff option.EffectiveTaskOptions, wasFinalized bool, onProgress func(verified int64),
 ) recheckReport {
 	if eff.Checksum.IsSome() {
-		return recheckFailReport(ErrInvalidOption, errorCodeFromErr(ErrInvalidOption), "single-file checksum is not supported for multi-file tasks")
+		return recheckFailReport(ErrInvalidOption, errorKindFromErr(ErrInvalidOption), "single-file checksum is not supported for multi-file tasks")
 	}
 	buf := make([]byte, recheckCopyBufBytes)
 	prog := cumulativeVerifyProgress{onProgress: onProgress}
@@ -154,25 +154,25 @@ func verifyMultiFileFinalizedNonBT(
 			continue
 		}
 		if err := ctx.Err(); err != nil {
-			return recheckFailReport(err, errorCodeFromErr(err), err.Error())
+			return recheckFailReport(err, errorKindFromErr(err), err.Error())
 		}
 		exists, isRegular, size, err := statEntryInRoot(fs, t.TargetDir, tf.RelPath)
 		if err != nil {
-			return recheckFailReport(err, errorCodeFromErr(err), err.Error())
+			return recheckFailReport(err, errorKindFromErr(err), err.Error())
 		}
 		if !exists || !isRegular {
 			return nonBTMissingOrNonRegularReport(tf.RelPath, exists, t, true)
 		}
 		if err := verifyFileReadableAccumulating(ctx, fs, t.TargetDir, tf.RelPath, buf, prog); err != nil {
 			if ctx.Err() != nil {
-				return recheckFailReport(ctx.Err(), errorCodeFromErr(ctx.Err()), ctx.Err().Error())
+				return recheckFailReport(ctx.Err(), errorKindFromErr(ctx.Err()), ctx.Err().Error())
 			}
-			return nonBTFailReport(err, errorCodeFromErr(err), err.Error(), t, true)
+			return nonBTFailReport(err, errorKindFromErr(err), err.Error(), t, true)
 		}
 		if tf.Length >= 0 && size != tf.Length {
 			return nonBTFailReport(
 				ErrChecksumMismatch,
-				errCodeChecksumMismatch,
+				task.ErrorChecksumMismatch,
 				fmt.Sprintf("size mismatch for %s: got %d bytes, want %d bytes", tf.RelPath.SlashPath(), size, tf.Length),
 				t,
 				true,
@@ -195,7 +195,7 @@ func verifyMultiFileUnfinalizedNonBT(
 			continue
 		}
 		if err := ctx.Err(); err != nil {
-			return recheckFailReport(err, errorCodeFromErr(err), err.Error())
+			return recheckFailReport(err, errorKindFromErr(err), err.Error())
 		}
 		vStart := vOffset
 		vEnd := vStart
@@ -266,14 +266,14 @@ func verifyZeroByteUnfinalizedNonBTFile(
 	ctx context.Context, fs ports.ScopedRootFS, workDir pathalg.LocalDir, partSuffix string,
 	t *task.Task, tf task.TaskFile, buf []byte, prog *cumulativeVerifyProgress,
 ) unfinalizedFileCheckResult {
-	partDest, _, err := resolveTaskPartDest(fs, workDir, t.GID, tf, partSuffix)
+	partDest, _, err := resolveTaskPartDest(fs, workDir, t.ID, tf, partSuffix)
 	if err != nil {
-		rep := recheckFailReport(err, errorCodeFromErr(err), err.Error())
+		rep := recheckFailReport(err, errorKindFromErr(err), err.Error())
 		return unfinalizedFileCheckResult{fail: &rep}
 	}
 	exists, isRegular, size, err := statEntryInRoot(fs, workDir, partDest)
 	if err != nil {
-		rep := recheckFailReport(err, errorCodeFromErr(err), err.Error())
+		rep := recheckFailReport(err, errorKindFromErr(err), err.Error())
 		return unfinalizedFileCheckResult{fail: &rep}
 	}
 	if !exists {
@@ -285,10 +285,10 @@ func verifyZeroByteUnfinalizedNonBTFile(
 	}
 	if err := verifyFileReadableAccumulating(ctx, fs, workDir, partDest, buf, prog); err != nil {
 		if ctx.Err() != nil {
-			rep := recheckFailReport(ctx.Err(), errorCodeFromErr(ctx.Err()), ctx.Err().Error())
+			rep := recheckFailReport(ctx.Err(), errorKindFromErr(ctx.Err()), ctx.Err().Error())
 			return unfinalizedFileCheckResult{fail: &rep}
 		}
-		rep := nonBTFailReport(err, errorCodeFromErr(err), err.Error(), t, false)
+		rep := nonBTFailReport(err, errorKindFromErr(err), err.Error(), t, false)
 		return unfinalizedFileCheckResult{fail: &rep}
 	}
 	return unfinalizedFileCheckResult{complete: size == 0}
@@ -298,14 +298,14 @@ func verifyPartialNonBTFileOnDisk(
 	ctx context.Context, fs ports.ScopedRootFS, workDir pathalg.LocalDir, partSuffix string,
 	t *task.Task, tf task.TaskFile, minSize int64, buf []byte, prog *cumulativeVerifyProgress,
 ) partialFileCheckResult {
-	partDest, _, err := resolveTaskPartDest(fs, workDir, t.GID, tf, partSuffix)
+	partDest, _, err := resolveTaskPartDest(fs, workDir, t.ID, tf, partSuffix)
 	if err != nil {
-		rep := recheckFailReport(err, errorCodeFromErr(err), err.Error())
+		rep := recheckFailReport(err, errorKindFromErr(err), err.Error())
 		return partialFileCheckResult{fail: &rep}
 	}
 	exists, isRegular, size, err := statEntryInRoot(fs, workDir, partDest)
 	if err != nil {
-		rep := recheckFailReport(err, errorCodeFromErr(err), err.Error())
+		rep := recheckFailReport(err, errorKindFromErr(err), err.Error())
 		return partialFileCheckResult{fail: &rep}
 	}
 	if !exists || !isRegular {
@@ -314,16 +314,16 @@ func verifyPartialNonBTFileOnDisk(
 	}
 	if err := verifyFileReadableAccumulating(ctx, fs, workDir, partDest, buf, prog); err != nil {
 		if ctx.Err() != nil {
-			rep := recheckFailReport(ctx.Err(), errorCodeFromErr(ctx.Err()), ctx.Err().Error())
+			rep := recheckFailReport(ctx.Err(), errorKindFromErr(ctx.Err()), ctx.Err().Error())
 			return partialFileCheckResult{fail: &rep}
 		}
-		rep := nonBTFailReport(err, errorCodeFromErr(err), err.Error(), t, false)
+		rep := nonBTFailReport(err, errorKindFromErr(err), err.Error(), t, false)
 		return partialFileCheckResult{fail: &rep}
 	}
 	if size < minSize {
 		rep := nonBTFailReport(
 			ErrChecksumMismatch,
-			errCodeChecksumMismatch,
+			task.ErrorChecksumMismatch,
 			fmt.Sprintf("partial file %s truncated: got %d bytes, need at least %d bytes", partDest.SlashPath(), size, minSize),
 			t,
 			false,
@@ -338,7 +338,7 @@ func nonBTMissingOrNonRegularReport(dest pathalg.LocalRootedDest, exists bool, t
 	if exists {
 		failErr, msg = ports.ErrInvalidArgument, "target is not a regular file: "+dest.SlashPath()
 	}
-	return nonBTFailReport(failErr, errorCodeFromErr(failErr), msg, t, wasFinalized)
+	return nonBTFailReport(failErr, errorKindFromErr(failErr), msg, t, wasFinalized)
 }
 
 type cumulativeVerifyProgress struct {
@@ -399,9 +399,9 @@ func checkNonBTWithDigest(
 ) recheckReport {
 	if err := VerifyFileChecksumWithProgress(ctx, fs, dir, dest, cs, onProgress); err != nil {
 		if ctx.Err() != nil {
-			return recheckFailReport(ctx.Err(), errorCodeFromErr(ctx.Err()), ctx.Err().Error())
+			return recheckFailReport(ctx.Err(), errorKindFromErr(ctx.Err()), ctx.Err().Error())
 		}
-		return nonBTFailReport(err, errorCodeFromErr(err), err.Error(), t, wasFinalized)
+		return nonBTFailReport(err, errorKindFromErr(err), err.Error(), t, wasFinalized)
 	}
 	return recheckReport{Complete: isNonBTComplete(t, size, wasFinalized)}
 }
@@ -412,9 +412,9 @@ func checkNonBTReadableAndSize(
 ) recheckReport {
 	if err := verifyFileReadableWithProgress(ctx, fs, dir, dest, onProgress); err != nil {
 		if ctx.Err() != nil {
-			return recheckFailReport(ctx.Err(), errorCodeFromErr(ctx.Err()), ctx.Err().Error())
+			return recheckFailReport(ctx.Err(), errorKindFromErr(ctx.Err()), ctx.Err().Error())
 		}
-		return nonBTFailReport(err, errorCodeFromErr(err), err.Error(), t, wasFinalized)
+		return nonBTFailReport(err, errorKindFromErr(err), err.Error(), t, wasFinalized)
 	}
 	if wasFinalized {
 		expected := t.Files[0].Length
@@ -422,12 +422,12 @@ func checkNonBTReadableAndSize(
 			expected = t.Progress.TotalLength
 		}
 		if expected >= 0 && size != expected {
-			return nonBTFailReport(ErrChecksumMismatch, errCodeChecksumMismatch, fmt.Sprintf("size mismatch: got %d bytes, want %d bytes", size, expected), t, true)
+			return nonBTFailReport(ErrChecksumMismatch, task.ErrorChecksumMismatch, fmt.Sprintf("size mismatch: got %d bytes, want %d bytes", size, expected), t, true)
 		}
 		return recheckReport{Complete: true}
 	}
 	if minSize := maxSegmentEnd(t.Progress.Segments); size < minSize {
-		return nonBTFailReport(ErrChecksumMismatch, errCodeChecksumMismatch, fmt.Sprintf("partial file truncated: got %d bytes, need at least %d bytes", size, minSize), t, false)
+		return nonBTFailReport(ErrChecksumMismatch, task.ErrorChecksumMismatch, fmt.Sprintf("partial file truncated: got %d bytes, need at least %d bytes", size, minSize), t, false)
 	}
 	return recheckReport{Complete: isNonBTComplete(t, size, false)}
 }
@@ -484,8 +484,8 @@ func maxSegmentEnd(segs interval.Set) int64 {
 	return maxEnd
 }
 
-func nonBTFailReport(err error, code int, msg string, t *task.Task, wasFinalized bool) recheckReport {
-	rep := recheckFailReport(err, code, msg)
+func nonBTFailReport(err error, kind task.ErrorKind, msg string, t *task.Task, wasFinalized bool) recheckReport {
+	rep := recheckFailReport(err, kind, msg)
 	if wasFinalized && t != nil {
 		rep.Progress = &recheckProgressUpdate{
 			TotalLength: t.Progress.TotalLength, FileCompletedLengths: make([]int64, len(t.Files)),

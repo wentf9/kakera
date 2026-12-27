@@ -45,14 +45,10 @@ func TestVerifyNonBTRecheck_CasesAndCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 	rel := mustRecheckDest(t, "file.bin")
-	httpGID, err := task.GIDFromTaskID(task.TaskID(1))
-	if err != nil {
-		t.Fatal(err)
-	}
 	tk := &task.Task{
-		ID: 1, GID: httpGID, Protocol: task.ProtocolHTTP,
+		ID: 1, Protocol: task.ProtocolHTTP,
 		TargetDir: target, TempDir: algebraic.Some(work),
-		Files:    []task.TaskFile{{Index: 1, RelPath: rel, Length: int64(len(payload)), Selected: true}},
+		Files:    []task.TaskFile{{Index: 0, RelPath: rel, Length: int64(len(payload)), Selected: true}},
 		Progress: task.TaskProgress{TotalLength: int64(len(payload)), CompletedLength: int64(len(payload))},
 	}
 
@@ -69,7 +65,7 @@ func TestVerifyNonBTRecheck_CasesAndCancel(t *testing.T) {
 		t.Fatalf("valid no-checksum = %+v", rep)
 	}
 	repWrong := verifyNonBTRecheck(ctx, fs, ".part", tk, option.EffectiveTaskOptions{Checksum: algebraic.Some(wrongCS)}, true, nil)
-	if !errors.Is(repWrong.Err, ErrChecksumMismatch) || repWrong.ErrCode != errCodeChecksumMismatch || !repWrong.Progress.ResetSegments {
+	if !errors.Is(repWrong.Err, ErrChecksumMismatch) || repWrong.ErrKind != task.ErrorChecksumMismatch || !repWrong.Progress.ResetSegments {
 		t.Fatalf("wrong checksum = %+v", repWrong)
 	}
 
@@ -145,13 +141,8 @@ func newMultiFileNonBTTask(
 	prog task.TaskProgress,
 ) *task.Task {
 	t.Helper()
-	gid, err := task.GIDFromTaskID(task.TaskID(42))
-	if err != nil {
-		t.Fatal(err)
-	}
 	return &task.Task{
 		ID:        42,
-		GID:       gid,
 		Protocol:  proto,
 		TargetDir: target,
 		TempDir:   algebraic.Some(work),
@@ -172,10 +163,10 @@ func assertMonotonicProgress(t *testing.T, seen []int64, wantFinal int64) {
 	}
 }
 
-func assertFinalizedFailureReset(t *testing.T, label string, rep recheckReport, wantErr error, wantCode int, fileCount int) {
+func assertFinalizedFailureReset(t *testing.T, label string, rep recheckReport, wantErr error, wantKind task.ErrorKind, fileCount int) {
 	t.Helper()
-	if !errors.Is(rep.Err, wantErr) || (wantCode != 0 && rep.ErrCode != wantCode) {
-		t.Fatalf("%s = %+v, want err=%v code=%d", label, rep, wantErr, wantCode)
+	if !errors.Is(rep.Err, wantErr) || (wantKind != task.ErrorNone && rep.ErrKind != wantKind) {
+		t.Fatalf("%s = %+v, want err=%v kind=%v", label, rep, wantErr, wantKind)
 	}
 	if rep.Progress == nil || !rep.Progress.ResetSegments || !rep.Progress.ClearCompletedAt || len(rep.Progress.FileCompletedLengths) != fileCount {
 		t.Fatalf("%s progress = %+v, want reset segments + clear completed + %d file lengths", label, rep.Progress, fileCount)
@@ -232,10 +223,10 @@ func TestVerifyNonBTRecheck_MultiFileFinalized(t *testing.T) {
 	totalLen := int64(len(p1) + len(p3))
 
 	tk := newMultiFileNonBTTask(t, task.ProtocolS3, target, work, []task.TaskFile{
-		{Index: 1, RelPath: f1, Length: int64(len(p1)), CompletedLength: int64(len(p1)), Selected: true},
-		{Index: 2, RelPath: f2, Length: 999, Selected: false},
-		{Index: 3, RelPath: f3, Length: int64(len(p3)), CompletedLength: int64(len(p3)), Selected: true},
-		{Index: 4, RelPath: f4, Length: 0, Selected: true},
+		{Index: 0, RelPath: f1, Length: int64(len(p1)), CompletedLength: int64(len(p1)), Selected: true},
+		{Index: 1, RelPath: f2, Length: 999, Selected: false},
+		{Index: 2, RelPath: f3, Length: int64(len(p3)), CompletedLength: int64(len(p3)), Selected: true},
+		{Index: 3, RelPath: f4, Length: 0, Selected: true},
 	}, task.TaskProgress{TotalLength: totalLen, CompletedLength: totalLen})
 
 	writeRecheckFile(t, fs, target, f1, p1)
@@ -263,24 +254,24 @@ func TestVerifyNonBTRecheck_MultiFileFinalized(t *testing.T) {
 	writeRecheckFile(t, fs, target, f4, []byte("x"))
 	assertFinalizedFailureReset(t, "non-empty 0-byte finalized",
 		verifyNonBTRecheck(ctx, fs, ".part", tk, option.EffectiveTaskOptions{}, true, nil),
-		ErrChecksumMismatch, errCodeChecksumMismatch, len(tk.Files))
+		ErrChecksumMismatch, task.ErrorChecksumMismatch, len(tk.Files))
 	writeRecheckFile(t, fs, target, f4, nil)
 
 	writeRecheckFile(t, fs, target, f3, p3[:10])
 	assertFinalizedFailureReset(t, "truncated finalized",
 		verifyNonBTRecheck(ctx, fs, ".part", tk, option.EffectiveTaskOptions{}, true, nil),
-		ErrChecksumMismatch, errCodeChecksumMismatch, len(tk.Files))
+		ErrChecksumMismatch, task.ErrorChecksumMismatch, len(tk.Files))
 	writeRecheckFile(t, fs, target, f3, p3)
 
 	replaceWithDirRecheck(t, fs, target, f3)
 	assertFinalizedFailureReset(t, "non-regular finalized",
 		verifyNonBTRecheck(ctx, fs, ".part", tk, option.EffectiveTaskOptions{}, true, nil),
-		ports.ErrInvalidArgument, 0, len(tk.Files))
+		ports.ErrInvalidArgument, task.ErrorNone, len(tk.Files))
 
 	removeRecheckEntry(t, fs, target, f3)
 	assertFinalizedFailureReset(t, "missing finalized",
 		verifyNonBTRecheck(ctx, fs, ".part", tk, option.EffectiveTaskOptions{}, true, nil),
-		ports.ErrNotFound, errCodeFileIO, len(tk.Files))
+		ports.ErrNotFound, task.ErrorNotFound, len(tk.Files))
 
 	writeRecheckFile(t, fs, target, f3, p3)
 	midCtx, midCancel := context.WithCancel(ctx)
@@ -312,11 +303,11 @@ func TestVerifyNonBTRecheck_MultiFileUnfinalized(t *testing.T) {
 	f5Part, _ := f5.WithSuffix(".part")
 
 	files := []task.TaskFile{
-		{Index: 1, RelPath: f1, Length: int64(len(p1)), CompletedLength: int64(len(p1)), Selected: true},
-		{Index: 2, RelPath: f2, Length: 500, Selected: false},
-		{Index: 3, RelPath: f3, Length: int64(len(p3)), CompletedLength: int64(len(p3)), Selected: true},
-		{Index: 4, RelPath: f4, Length: 0, Selected: true},
-		{Index: 5, RelPath: f5, Length: int64(len(p5)), CompletedLength: int64(len(p5)), Selected: true},
+		{Index: 0, RelPath: f1, Length: int64(len(p1)), CompletedLength: int64(len(p1)), Selected: true},
+		{Index: 1, RelPath: f2, Length: 500, Selected: false},
+		{Index: 2, RelPath: f3, Length: int64(len(p3)), CompletedLength: int64(len(p3)), Selected: true},
+		{Index: 3, RelPath: f4, Length: 0, Selected: true},
+		{Index: 4, RelPath: f5, Length: int64(len(p5)), CompletedLength: int64(len(p5)), Selected: true},
 	}
 	totalLen := int64(len(p1) + len(p3) + len(p5))
 	fullSegs, err := interval.New(interval.Range{Start: 0, End: totalLen})
@@ -395,7 +386,7 @@ func checkUnfinalizedPartialAndErrorCases(
 	}
 
 	// Step0 renamed .part file must also be resolved transparently.
-	step0F1, err := step0PartDestFor(partialTask.GID, 1, partialTask.Files[0].RelPath, ".part")
+	step0F1, err := step0PartDestFor(partialTask.ID, 0, partialTask.Files[0].RelPath, ".part")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -408,13 +399,13 @@ func checkUnfinalizedPartialAndErrorCases(
 	writeRecheckFile(t, fs, work, f1Part, p1)
 
 	writeRecheckFile(t, fs, work, f3Part, p3[:len(p3)-1])
-	if rep := verifyNonBTRecheck(ctx, fs, ".part", &partialTask, option.EffectiveTaskOptions{}, false, nil); !errors.Is(rep.Err, ErrChecksumMismatch) || rep.ErrCode != errCodeChecksumMismatch {
+	if rep := verifyNonBTRecheck(ctx, fs, ".part", &partialTask, option.EffectiveTaskOptions{}, false, nil); !errors.Is(rep.Err, ErrChecksumMismatch) || rep.ErrKind != task.ErrorChecksumMismatch {
 		t.Fatalf("truncated non-contiguous .part = %+v, want ErrChecksumMismatch", rep)
 	}
 
 	writeRecheckFile(t, fs, work, f3Part, p3)
 	removeRecheckEntry(t, fs, work, f1Part)
-	if rep := verifyNonBTRecheck(ctx, fs, ".part", &partialTask, option.EffectiveTaskOptions{}, false, nil); !errors.Is(rep.Err, ports.ErrNotFound) || rep.ErrCode != errCodeFileIO {
+	if rep := verifyNonBTRecheck(ctx, fs, ".part", &partialTask, option.EffectiveTaskOptions{}, false, nil); !errors.Is(rep.Err, ports.ErrNotFound) || rep.ErrKind != task.ErrorNotFound {
 		t.Fatalf("missing progressed .part = %+v, want ErrNotFound", rep)
 	}
 
