@@ -340,7 +340,6 @@ func AllowSecretPlaintext(info PkgInfo) bool {
 	switch info.Subpath {
 	case "core/domain/secret",
 		"internal/entry/httpserver",
-		"internal/entry/aria2rpc",
 		"internal/host/config",
 		"internal/host/httpauth",
 		"internal/host/sys",

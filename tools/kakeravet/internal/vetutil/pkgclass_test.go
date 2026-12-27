@@ -174,7 +174,7 @@ func TestClassifyPackageAndWhitelists(t *testing.T) {
 			wantClass: vetutil.ClassEntry, wantSubpath: "internal/entry/httpserver",
 			wantRepo: true, wantExtTest: true,
 		},
-		{name: "entry_aria2rpc", pkgPath: root + "/internal/entry/aria2rpc", wantClass: vetutil.ClassEntry, wantSubpath: "internal/entry/aria2rpc", wantRepo: true, wantAllowSecret: true},
+		{name: "entry_aria2rpc", pkgPath: root + "/internal/entry/aria2rpc", wantClass: vetutil.ClassEntry, wantSubpath: "internal/entry/aria2rpc", wantRepo: true},
 		{name: "entry_api", pkgPath: root + "/internal/entry/api", wantClass: vetutil.ClassEntry, wantSubpath: "internal/entry/api", wantRepo: true},
 		{name: "entry_compat", pkgPath: root + "/internal/entry/compat", wantClass: vetutil.ClassEntry, wantSubpath: "internal/entry/compat", wantRepo: true},
 		{name: "entry_qbittorrent", pkgPath: root + "/internal/entry/qbittorrent", wantClass: vetutil.ClassEntry, wantSubpath: "internal/entry/qbittorrent", wantRepo: true},

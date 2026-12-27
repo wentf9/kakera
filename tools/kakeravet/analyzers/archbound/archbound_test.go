@@ -369,13 +369,14 @@ func TestArchBoundAnalysis(t *testing.T) {
 		"github.com/wentf9/kakera/internal/entry/aria2rpc/rpc.go": strings.Join([]string{
 			"package aria2rpc",
 			"import (",
+			`	"crypto/tls" // want "archbound: crypto/tls is only allowed in internal/entry/httpserver"`,
 			`	"github.com/coder/websocket"`,
 			`	"golang.org/x/time/rate" // want "archbound: package .* is forbidden from importing external dependency"`,
 			`	"github.com/wentf9/kakera/core/engine"`,
 			`	"github.com/wentf9/kakera/internal/host/storage/sqlite" // want "archbound: layer internal/entry is forbidden from importing internal/host"`,
 			`	"github.com/wentf9/kakera/internal/routeprefix"`,
 			")",
-			"func Serve() { websocket.Accept(); _ = rate.NewLimiter(); engine.Start(); sqlite.Init(); _ = routeprefix.Validate(\"/compat/aria2\") }",
+			"func Serve() { var _ *tls.Config; websocket.Accept(); _ = rate.NewLimiter(); engine.Start(); sqlite.Init(); _ = routeprefix.Validate(\"/compat/aria2\") }",
 			"",
 		}, "\n"),
 

@@ -1,8 +1,6 @@
 package aria2rpc
 
 import (
-	"crypto/subtle"
-	"crypto/tls"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"fmt"
@@ -57,40 +55,14 @@ func okValueParam(b secret.Box) secret.Box { return b }
 
 func stealGeneric[T any](x T) T { return x }
 
-func okAllowlistedBoundary(box, keyBox secret.Box, certPEM []byte, cand, rawURL string, err error) (bool, tls.Certificate, error) {
-	plain, ok := box.Reveal()
-	matched := ok && subtle.ConstantTimeCompare([]byte(plain), []byte(cand)) == 1
-
-	var cert tls.Certificate
-	if keyPEM, hasKey := keyBox.Reveal(); hasKey {
-		var pairErr error
-		cert, pairErr = tls.X509KeyPair(certPEM, []byte(keyPEM))
-		if pairErr != nil {
-			return false, tls.Certificate{}, pairErr
-		}
-	}
-
+func okAria2EqualString(box secret.Box, cand, rawURL string, err error) bool {
+	matched := box.EqualString(cand)
 	slog.Info("request handled", "url", redact.URL(rawURL), "err", redact.Error(err))
-	return matched, cert, nil
+	return matched
 }
 
-//kakera:secretuse
-func okDirectSecretHelper(plain, expected string) bool { // want okDirectSecretHelper:"secretuse"
-	return subtle.ConstantTimeCompare([]byte(plain), []byte(expected)) == 1
-}
-
-//kakera:secretuse
-type secretHandler func(plain string) error // want secretHandler:"secretuse"
-
-func okNamedSecretFuncType(box secret.Box, expected string) error {
-	var fn secretHandler = func(plain string) error {
-		_ = okDirectSecretHelper(plain, expected)
-		return nil
-	}
-	if plain, ok := box.Reveal(); ok {
-		return fn(plain)
-	}
-	return nil
+func badAria2Reveal(box secret.Box) (string, bool) {
+	return box.Reveal() // want "secretguard: calling or referencing Box\\.Reveal or //kakera:secretuse is forbidden outside allowlisted security boundary packages"
 }
 
 type revealer interface {
