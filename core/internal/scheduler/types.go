@@ -60,59 +60,50 @@ func (p DuplicatePolicy) String() string {
 }
 
 //kakera:failclosed
-type PositionHow uint8
+type QueueMoveOrigin uint8
 
 const (
-	PositionHowInvalid PositionHow = iota
-	PositionSet
-	PositionCur
-	PositionEnd
+	QueueMoveOriginInvalid QueueMoveOrigin = iota
+	QueueStart
+	QueueCurrent
+	QueueEnd
 )
 
-func (h PositionHow) IsValid() bool {
-	switch h {
-	case PositionSet, PositionCur, PositionEnd:
+func (o QueueMoveOrigin) IsValid() bool {
+	switch o {
+	case QueueStart, QueueCurrent, QueueEnd:
 		return true
 	default:
 		return false
 	}
 }
 
-func (h PositionHow) String() string {
-	switch h {
-	case PositionSet:
-		return "POS_SET"
-	case PositionCur:
-		return "POS_CUR"
-	case PositionEnd:
-		return "POS_END"
+func (o QueueMoveOrigin) String() string {
+	switch o {
+	case QueueStart:
+		return "start"
+	case QueueCurrent:
+		return "current"
+	case QueueEnd:
+		return "end"
 	default:
 		return "invalid"
 	}
 }
 
-type StaticLayers struct {
-	EnvCLI         option.GlobalOptionLayer
-	YAML           option.GlobalOptionLayer
-	DomainResolver func(uris []string) option.TaskOptionLayer
-}
-
-type StaticConfigUpdate struct {
-	YAMLLayer        option.GlobalOptionLayer
+type GlobalRuntimeSnapshot struct {
+	Options          option.GlobalOptions
 	DefaultTargetDir pathalg.LocalDir
 	DefaultTempDir   algebraic.Option[pathalg.LocalDir]
 	DuplicatePolicy  DuplicatePolicy
 }
 
-type GlobalOptionsSnapshot struct {
-	Global   option.EffectiveGlobalOptions
-	Defaults option.EffectiveTaskOptions
-}
-
-func (g GlobalOptionsSnapshot) Clone() GlobalOptionsSnapshot {
-	return GlobalOptionsSnapshot{
-		Global:   g.Global,
-		Defaults: g.Defaults.Clone(),
+func (g GlobalRuntimeSnapshot) Clone() GlobalRuntimeSnapshot {
+	return GlobalRuntimeSnapshot{
+		Options:          g.Options.Clone(),
+		DefaultTargetDir: g.DefaultTargetDir,
+		DefaultTempDir:   g.DefaultTempDir,
+		DuplicatePolicy:  g.DuplicatePolicy,
 	}
 }
 
@@ -130,14 +121,14 @@ type Config struct {
 	Hooks                ports.HookDispatcher
 	GlobalLimiter        *limiter.Bucket
 
-	StaticLayers     StaticLayers
+	GlobalOptions    algebraic.Option[option.GlobalOptions]
+	DomainResolver   func(uris []string) option.DomainOptions
 	DefaultTargetDir pathalg.LocalDir
 	DefaultTempDir   algebraic.Option[pathalg.LocalDir]
 	PartSuffix       string
 
 	ProgressFlushInterval time.Duration
 	AutoResumeOnBootstrap algebraic.Option[bool]
-	OfflineImport         bool
 	DuplicatePolicy       DuplicatePolicy
 	AcquireBuffer         int
 }
@@ -150,7 +141,8 @@ func (c *Config) validateAndNormalize() (normalizedConfig, error) {
 	if !flavor.IsValid() {
 		return normalizedConfig{}, fmt.Errorf("%w: filesystem returned invalid path flavor %v", ErrInvalidConfig, flavor)
 	}
-	if err := c.validateStaticLayersAndPaths(flavor); err != nil {
+	globalOpts, err := c.validateGlobalOptionsAndPaths(flavor)
+	if err != nil {
 		return normalizedConfig{}, err
 	}
 	partSuffix, err := normalizePartSuffix(c.PartSuffix, flavor)
@@ -194,13 +186,13 @@ func (c *Config) validateAndNormalize() (normalizedConfig, error) {
 		streamConsumerActive:  c.StreamConsumerActive,
 		hooks:                 c.Hooks,
 		globalLimiter:         c.GlobalLimiter,
-		staticLayers:          cloneStaticLayers(c.StaticLayers),
+		globalOpts:            globalOpts,
+		domainResolver:        c.DomainResolver,
 		defaultTargetDir:      c.DefaultTargetDir,
 		defaultTempDir:        c.DefaultTempDir,
 		partSuffix:            partSuffix,
 		progressFlushInterval: flushInterval,
 		autoResumeOnBootstrap: c.AutoResumeOnBootstrap.OrElse(true),
-		offlineImport:         c.OfflineImport,
 		duplicatePolicy:       dupPolicy,
 		acquireBuffer:         acqBuf,
 	}, nil
@@ -216,7 +208,7 @@ func (c *Config) validateRequiredPorts() error {
 		return fmt.Errorf("%w: Clock is required", ErrInvalidConfig)
 	case c.Entropy == nil:
 		return fmt.Errorf("%w: Entropy is required", ErrInvalidConfig)
-	case !c.OfflineImport && len(c.Engines) == 0:
+	case len(c.Engines) == 0:
 		return fmt.Errorf("%w: at least one ProtocolEngine is required", ErrInvalidConfig)
 	}
 	for i, eng := range c.Engines {
@@ -230,23 +222,24 @@ func (c *Config) validateRequiredPorts() error {
 	return nil
 }
 
-func (c *Config) validateStaticLayersAndPaths(flavor pathalg.LocalPathFlavor) error {
-	if err := c.StaticLayers.EnvCLI.ValidateGlobalScope(); err != nil {
-		return fmt.Errorf("%w: env/cli static layer: %w", ErrInvalidConfig, err)
-	}
-	if err := c.StaticLayers.YAML.ValidateGlobalScope(); err != nil {
-		return fmt.Errorf("%w: yaml static layer: %w", ErrInvalidConfig, err)
+func (c *Config) validateGlobalOptionsAndPaths(flavor pathalg.LocalPathFlavor) (option.GlobalOptions, error) {
+	globalOpts := option.DefaultGlobalOptions()
+	if configured, ok := c.GlobalOptions.Get(); ok {
+		if err := configured.Validate(); err != nil {
+			return option.GlobalOptions{}, fmt.Errorf("%w: global options: %w", ErrInvalidConfig, err)
+		}
+		globalOpts = configured.Clone()
 	}
 	if c.DefaultTargetDir.IsValid() && c.DefaultTargetDir.Flavor() != flavor {
-		return fmt.Errorf("%w: DefaultTargetDir flavor %s does not match filesystem flavor %s",
+		return option.GlobalOptions{}, fmt.Errorf("%w: DefaultTargetDir flavor %s does not match filesystem flavor %s",
 			ErrInvalidConfig, c.DefaultTargetDir.Flavor(), flavor)
 	}
 	if td, ok := c.DefaultTempDir.Get(); ok {
 		if !td.IsValid() || td.Flavor() != flavor {
-			return fmt.Errorf("%w: DefaultTempDir is invalid or flavor mismatch", ErrInvalidConfig)
+			return option.GlobalOptions{}, fmt.Errorf("%w: DefaultTempDir is invalid or flavor mismatch", ErrInvalidConfig)
 		}
 	}
-	return nil
+	return globalOpts, nil
 }
 
 func normalizePartSuffix(raw string, flavor pathalg.LocalPathFlavor) (string, error) {
@@ -269,14 +262,6 @@ func normalizeDuplicatePolicy(p DuplicatePolicy) (DuplicatePolicy, error) {
 	return p, nil
 }
 
-func cloneStaticLayers(s StaticLayers) StaticLayers {
-	return StaticLayers{
-		EnvCLI:         s.EnvCLI.Clone(),
-		YAML:           s.YAML.Clone(),
-		DomainResolver: s.DomainResolver,
-	}
-}
-
 type normalizedConfig struct {
 	repo                  ports.TaskRepo
 	fs                    ports.ScopedRootFS
@@ -290,20 +275,20 @@ type normalizedConfig struct {
 	streamConsumerActive  func() bool
 	hooks                 ports.HookDispatcher
 	globalLimiter         *limiter.Bucket
-	staticLayers          StaticLayers
+	globalOpts            option.GlobalOptions
+	domainResolver        func(uris []string) option.DomainOptions
 	defaultTargetDir      pathalg.LocalDir
 	defaultTempDir        algebraic.Option[pathalg.LocalDir]
 	partSuffix            string
 	progressFlushInterval time.Duration
 	autoResumeOnBootstrap bool
-	offlineImport         bool
 	duplicatePolicy       DuplicatePolicy
 	acquireBuffer         int
 }
 
 type AddURIRequest struct {
 	URIs     []string
-	Options  option.TaskOptionLayer
+	Options  option.TaskOptions
 	Category algebraic.Option[task.CategoryName]
 	Tags     []task.TagName
 	Position algebraic.Option[int]
@@ -316,40 +301,9 @@ type AddURIRequest struct {
 type AddTorrentRequest struct {
 	MetaBlob []byte
 	URIs     []string
-	Options  option.TaskOptionLayer
+	Options  option.TaskOptions
 	Category algebraic.Option[task.CategoryName]
 	Tags     []task.TagName
 	Position algebraic.Option[int]
 	Paused   bool
-}
-
-type FileServers struct {
-	Index   int
-	Servers []ports.ServerInfo
-}
-
-func PaginateAria2[T any](items []T, offset, num int) []T {
-	n := len(items)
-	if n == 0 || num <= 0 {
-		return []T{}
-	}
-	if offset >= 0 {
-		if offset >= n {
-			return []T{}
-		}
-		count := min(num, n-offset)
-		out := make([]T, count)
-		copy(out, items[offset:offset+count])
-		return out
-	}
-	start := n + offset
-	if start < 0 {
-		return []T{}
-	}
-	count := min(num, start+1)
-	out := make([]T, count)
-	for i := range count {
-		out[i] = items[start-i]
-	}
-	return out
 }
