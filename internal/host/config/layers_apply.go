@@ -49,6 +49,8 @@ func applySparseKey(
 		return applyStreamingKey(&cfg.Streaming, spec, raw)
 	case "extproto":
 		return applyExtProtoKey(&cfg.ExtProto, spec, raw)
+	case "download":
+		return applyDownloadKey(&cfg.Download, spec, raw)
 	default:
 		return fmt.Errorf("%w: unknown config key %q", ErrInvalidConfig, redact.Text(spec.Key))
 	}
@@ -60,8 +62,10 @@ func applyServerKey(dst *ServerConfig, spec FieldSpec, raw jsontext.Value) error
 		return decodeTrimmedNoCtrl(raw, spec.Key, &dst.ListenAddr)
 	case "server.listen_port":
 		return decodeSparseJSON(raw, spec.Key, false, &dst.ListenPort)
-	case "server.rpc_secret":
-		return decodeSecretBox(raw, spec.Key, &dst.RPCSecret)
+	case "server.secret":
+		return decodeSecretBox(raw, spec.Key, &dst.Secret)
+	case "server.cors_allow_origin":
+		return decodeTrimmedNoCtrl(raw, spec.Key, &dst.CORSAllowOrigin)
 	case "server.tls_cert":
 		return decodeSparseJSON(raw, spec.Key, false, &dst.TLSCert)
 	case "server.tls_key":

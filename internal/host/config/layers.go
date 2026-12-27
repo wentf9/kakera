@@ -12,33 +12,30 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/domain/pathalg"
 	"github.com/wentf9/kakera/core/domain/redact"
 	"github.com/wentf9/kakera/core/ports"
 )
 
 type LayerStack struct {
-	YAML, DB, Env, CLI, Runtime            SparseLayer
-	YAMLDownload, EnvDownload, CLIDownload option.GlobalOptionLayer
+	YAML, DB, Env, CLI, Runtime SparseLayer
 }
 
 type ResolvedConfig struct {
-	Config       *Config
-	Sources      map[string]LayerSource
-	YAMLDownload option.GlobalOptionLayer
+	Config  *Config
+	Sources map[string]LayerSource
 }
 
 func LoadSparseFromScopedFS(
 	fs ports.ScopedRootFS,
 	dir pathalg.LocalDir,
 	dest pathalg.LocalRootedDest,
-) (SparseLayer, option.GlobalOptionLayer, error) {
+) (SparseLayer, error) {
 	if fs == nil {
-		return SparseLayer{}, option.GlobalOptionLayer{}, fmt.Errorf("%w: nil ScopedRootFS", ErrInvalidConfig)
+		return SparseLayer{}, fmt.Errorf("%w: nil ScopedRootFS", ErrInvalidConfig)
 	}
 	if !dir.IsValid() || !dest.IsValid() {
-		return SparseLayer{}, option.GlobalOptionLayer{}, fmt.Errorf("%w: invalid config directory or file path", ErrInvalidConfig)
+		return SparseLayer{}, fmt.Errorf("%w: invalid config directory or file path", ErrInvalidConfig)
 	}
 	var rawBytes []byte
 	err := fs.WithRoot(dir, func(root ports.RootHandle) error {
@@ -58,49 +55,42 @@ func LoadSparseFromScopedFS(
 		return nil
 	})
 	if err != nil {
-		return SparseLayer{}, option.GlobalOptionLayer{}, fmt.Errorf("config: read %q: %w", dest.SlashPath(), err)
+		return SparseLayer{}, fmt.Errorf("config: read %q: %w", dest.SlashPath(), err)
 	}
 	return ParseYAMLBytesToSparse(rawBytes)
 }
 
-func LoadSparseFromReader(r io.Reader) (SparseLayer, option.GlobalOptionLayer, error) {
+func LoadSparseFromReader(r io.Reader) (SparseLayer, error) {
 	if r == nil {
-		return SparseLayer{}, option.GlobalOptionLayer{}, fmt.Errorf("%w: nil YAML reader", ErrInvalidConfig)
+		return SparseLayer{}, fmt.Errorf("%w: nil YAML reader", ErrInvalidConfig)
 	}
 	rawBytes, err := readBoundedYAML(r)
 	if err != nil {
-		return SparseLayer{}, option.GlobalOptionLayer{}, err
+		return SparseLayer{}, err
 	}
 	return ParseYAMLBytesToSparse(rawBytes)
 }
 
-func ParseYAMLBytesToSparse(rawBytes []byte) (SparseLayer, option.GlobalOptionLayer, error) {
+func ParseYAMLBytesToSparse(rawBytes []byte) (SparseLayer, error) {
 	if len(rawBytes) > MaxConfigFileBytes {
-		return SparseLayer{}, option.GlobalOptionLayer{}, fmt.Errorf("%w: exceeds %d bytes", ErrConfigTooLarge, MaxConfigFileBytes)
+		return SparseLayer{}, fmt.Errorf("%w: exceeds %d bytes", ErrConfigTooLarge, MaxConfigFileBytes)
 	}
 	if len(bytes.TrimSpace(rawBytes)) == 0 {
-		return NewSparseLayer(), option.GlobalOptionLayer{}, nil
+		return NewSparseLayer(), nil
 	}
 	rawCfg, err := decodeStrictYAML(rawBytes)
 	if err != nil {
-		return SparseLayer{}, option.GlobalOptionLayer{}, err
-	}
-	dlLayer, err := YAMLToOptionLayer(rawCfg.Download)
-	if err != nil {
-		return SparseLayer{}, option.GlobalOptionLayer{}, err
-	}
-	if err := dlLayer.ValidateGlobalScope(); err != nil {
-		return SparseLayer{}, option.GlobalOptionLayer{}, fmt.Errorf("%w: download global scope: %w", ErrInvalidConfig, err)
+		return SparseLayer{}, err
 	}
 	present, err := collectYAMLPresence(rawBytes)
 	if err != nil {
-		return SparseLayer{}, option.GlobalOptionLayer{}, err
+		return SparseLayer{}, err
 	}
 	layer, err := buildSparseFromYAML(&rawCfg, present)
 	if err != nil {
-		return SparseLayer{}, option.GlobalOptionLayer{}, err
+		return SparseLayer{}, err
 	}
-	return layer, dlLayer, nil
+	return layer, nil
 }
 
 func DecodeDBSparse(entries map[string]string) (SparseLayer, error) {
@@ -226,9 +216,6 @@ func walkYAMLMapping(node *yaml.Node, prefix string, present map[string]bool, ac
 		return err
 	}
 	for _, entry := range entries {
-		if prefix == "" && entry.key == "download" {
-			continue
-		}
 		val, err := unwrapYAMLAlias(entry.val)
 		if err != nil {
 			return err
@@ -373,9 +360,8 @@ func buildSparseFromYAML(raw *YAMLConfig, present map[string]bool) (SparseLayer,
 func populateYAMLCore(b *yamlSparseBuilder, raw *YAMLConfig) {
 	b.addStr("server.listen_addr", raw.Server.ListenAddr)
 	addYAMLPtr(b, "server.listen_port", raw.Server.ListenPort)
-	b.addStr("server.rpc_secret", raw.Server.RPCSecret)
+	b.addStr("server.secret", raw.Server.Secret)
 	addYAMLPtr(b, "server.cors_allow_origin", raw.Server.CORSAllowOrigin)
-	addYAMLPtr(b, "server.allow_origin_all", raw.Server.AllowOriginAll)
 	b.addStr("server.tls_cert", raw.Server.TLSCert)
 	b.addStr("server.tls_key", raw.Server.TLSKey)
 
@@ -447,6 +433,11 @@ func populateYAMLExt(b *yamlSparseBuilder, raw *YAMLConfig) {
 	addYAMLPtr(b, "api.enable_metrics", raw.API.EnableMetrics)
 	addYAMLPtr(b, "api.enable_pprof", raw.API.EnablePprof)
 
+	addYAMLPtr(b, "compat.aria2.enabled", raw.Compat.Aria2.Enabled)
+	b.addStr("compat.aria2.path_prefix", raw.Compat.Aria2.PathPrefix)
+	b.addStr("compat.aria2.secret", raw.Compat.Aria2.Secret)
+	addYAMLPtr(b, "compat.aria2.allow_shutdown", raw.Compat.Aria2.AllowShutdown)
+
 	addYAMLPtr(b, "compat.qbittorrent.enabled", raw.Compat.QBittorrent.Enabled)
 	b.addStr("compat.qbittorrent.path_prefix", raw.Compat.QBittorrent.PathPrefix)
 	addYAMLPtr(b, "compat.qbittorrent.username", raw.Compat.QBittorrent.Username)
@@ -472,6 +463,8 @@ func populateYAMLExt(b *yamlSparseBuilder, raw *YAMLConfig) {
 	b.addStr("extproto.sftp.password", raw.ExtProto.SFTP.Password)
 	b.addStr("extproto.sftp.private_key_file", raw.ExtProto.SFTP.PrivateKeyFile)
 	b.addStr("extproto.sftp.passphrase", raw.ExtProto.SFTP.Passphrase)
+
+	populateYAMLDownload(b, &raw.Download)
 }
 
 func populateYAMLBTAntiLeech(b *yamlSparseBuilder, al *YAMLBitTorrentAntiLeechConfig) {

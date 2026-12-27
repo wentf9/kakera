@@ -11,43 +11,42 @@ import (
 	"github.com/wentf9/kakera/internal/host/sys"
 )
 
-func ParseEnvToSparse(env ports.EnvPort) (SparseLayer, option.GlobalOptionLayer, error) {
+func ParseEnvToSparse(env ports.EnvPort) (SparseLayer, error) {
 	layer := NewSparseLayer()
-	var dl option.GlobalOptionLayer
 	if env == nil {
-		return layer, dl, nil
+		return layer, nil
 	}
 	if err := parseServerEnvSparse(&layer, env); err != nil {
-		return SparseLayer{}, option.GlobalOptionLayer{}, err
+		return SparseLayer{}, err
 	}
-	if err := parseStorageEnvSparse(&layer, &dl, env); err != nil {
-		return SparseLayer{}, option.GlobalOptionLayer{}, err
+	if err := parseStorageEnvSparse(&layer, env); err != nil {
+		return SparseLayer{}, err
 	}
 	if err := parseLogEnvSparse(&layer, env); err != nil {
-		return SparseLayer{}, option.GlobalOptionLayer{}, err
+		return SparseLayer{}, err
 	}
-	if err := parseProxyEnvSparse(&layer, &dl, env); err != nil {
-		return SparseLayer{}, option.GlobalOptionLayer{}, err
+	if err := parseProxyEnvSparse(&layer, env); err != nil {
+		return SparseLayer{}, err
 	}
 	if err := parseNetworkEnvSparse(&layer, env); err != nil {
-		return SparseLayer{}, option.GlobalOptionLayer{}, err
+		return SparseLayer{}, err
 	}
 	if err := parseWebUIAndAPIEnvSparse(&layer, env); err != nil {
-		return SparseLayer{}, option.GlobalOptionLayer{}, err
+		return SparseLayer{}, err
 	}
 	if err := parseCompatEnvSparse(&layer, env); err != nil {
-		return SparseLayer{}, option.GlobalOptionLayer{}, err
+		return SparseLayer{}, err
 	}
 	if err := parseAutomationEnvSparse(&layer, env); err != nil {
-		return SparseLayer{}, option.GlobalOptionLayer{}, err
+		return SparseLayer{}, err
 	}
 	if err := parseStreamingEnvSparse(&layer, env); err != nil {
-		return SparseLayer{}, option.GlobalOptionLayer{}, err
+		return SparseLayer{}, err
 	}
-	if err := applyDownloadEnv(&dl, env); err != nil {
-		return SparseLayer{}, option.GlobalOptionLayer{}, err
+	if err := parseDownloadEnvSparse(&layer, env); err != nil {
+		return SparseLayer{}, err
 	}
-	return layer, dl, nil
+	return layer, nil
 }
 
 func parseServerEnvSparse(layer *SparseLayer, env ports.EnvPort) error {
@@ -67,11 +66,11 @@ func parseServerEnvSparse(layer *SparseLayer, env ports.EnvPort) error {
 	if err := parseCleanIntEnv(layer, env, EnvListenPort, "server.listen_port"); err != nil {
 		return err
 	}
-	if v, ok := env.LookupEnv(EnvRPCSecret); ok && v != "" {
+	if v, ok := env.LookupEnv(EnvSecret); ok && v != "" {
 		if strings.ContainsAny(v, "\x00\r\n") {
-			return fmt.Errorf("%w: %s must not contain control characters", ErrInvalidConfig, EnvRPCSecret)
+			return fmt.Errorf("%w: %s must not contain control characters", ErrInvalidConfig, EnvSecret)
 		}
-		if err := setSparseJSON(layer, "server.rpc_secret", v); err != nil {
+		if err := setSparseJSON(layer, "server.secret", v); err != nil {
 			return err
 		}
 	}
@@ -83,23 +82,13 @@ func parseServerEnvSparse(layer *SparseLayer, env ports.EnvPort) error {
 			return err
 		}
 	}
-	return parseCleanBoolEnv(layer, env, EnvAllowOriginAll, "server.allow_origin_all")
+	return nil
 }
 
-func parseStorageEnvSparse(layer *SparseLayer, dl *option.GlobalOptionLayer, env ports.EnvPort) error {
-	if v, ok := lookupNonEmpty(env, EnvDir); ok {
-		dl.Dir = algebraic.Some(v)
-		if err := setSparseJSON(layer, "storage.dir", v); err != nil {
-			return err
-		}
-	}
-	if v, ok := lookupNonEmpty(env, EnvTempDir); ok {
-		dl.TempDir = algebraic.Some(v)
-		if err := setSparseJSON(layer, "storage.temp_dir", v); err != nil {
-			return err
-		}
-	}
+func parseStorageEnvSparse(layer *SparseLayer, env ports.EnvPort) error {
 	for _, b := range []struct{ envKey, cfgKey string }{
+		{EnvDir, "storage.dir"},
+		{EnvTempDir, "storage.temp_dir"},
 		{EnvStateDir, "storage.state_dir"},
 		{EnvDBName, "storage.db_name"},
 		{EnvPartSuffix, "storage.part_suffix"},
@@ -173,12 +162,11 @@ func parseLogEnvSparse(layer *SparseLayer, env ports.EnvPort) error {
 	return nil
 }
 
-func parseProxyEnvSparse(layer *SparseLayer, dl *option.GlobalOptionLayer, env ports.EnvPort) error {
+func parseProxyEnvSparse(layer *SparseLayer, env ports.EnvPort) error {
 	if v, ok := env.LookupEnv(EnvAllProxy); ok {
 		if _, err := sys.ParseProxyTarget(v); err != nil {
 			return fmt.Errorf("%w: %s: %w", ErrInvalidConfig, EnvAllProxy, err)
 		}
-		dl.AllProxy = algebraic.Some("")
 		if err := setSparseJSON(layer, "proxy.all_proxy", strings.TrimSpace(v)); err != nil {
 			return err
 		}
@@ -284,10 +272,43 @@ func parseWebUIAndAPIEnvSparse(layer *SparseLayer, env ports.EnvPort) error {
 }
 
 func parseCompatEnvSparse(layer *SparseLayer, env ports.EnvPort) error {
+	if err := parseCompatAria2EnvSparse(layer, env); err != nil {
+		return err
+	}
 	for _, s := range compatEnvSpecs() {
 		if err := parseCompatProtocolEnvSparse(layer, env, s); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func parseCompatAria2EnvSparse(layer *SparseLayer, env ports.EnvPort) error {
+	if b, ok, err := lookupCompatBoolEnv(env, EnvCompatAria2Enabled); err != nil {
+		return err
+	} else if ok {
+		if err := setSparseJSON(layer, "compat.aria2.enabled", b); err != nil {
+			return err
+		}
+	}
+	if v, ok, err := lookupCompatNoCtrlEnv(env, EnvCompatAria2PathPrefix, false); err != nil {
+		return err
+	} else if ok {
+		if err := setSparseJSON(layer, "compat.aria2.path_prefix", v); err != nil {
+			return err
+		}
+	}
+	if v, ok, err := lookupCompatNoCtrlEnv(env, EnvCompatAria2Secret, true); err != nil {
+		return err
+	} else if ok {
+		if err := setSparseJSON(layer, "compat.aria2.secret", v); err != nil {
+			return err
+		}
+	}
+	if b, ok, err := lookupCompatBoolEnv(env, EnvCompatAria2AllowShutdown); err != nil {
+		return err
+	} else if ok {
+		return setSparseJSON(layer, "compat.aria2.allow_shutdown", b)
 	}
 	return nil
 }
