@@ -1,6 +1,7 @@
 package aria2rpc
 
 import (
+	"cmp"
 	"encoding/hex"
 	"fmt"
 	"slices"
@@ -114,27 +115,26 @@ func MapPeers(peers []engine.PeerInfo) []PeerDTO {
 	return out
 }
 
-func MapFileServers(files []engine.FileServers) []FileServersDTO {
-	out := make([]FileServersDTO, len(files))
-	for i, f := range files {
-		srvs := make([]ServerDTO, len(f.Servers))
-		for j, srv := range f.Servers {
-			cur := srv.CurrentURI
-			if cur == "" {
-				cur = srv.URI
-			}
-			srvs[j] = ServerDTO{
-				URI:           redact.URL(srv.URI),
-				CurrentURI:    redact.URL(cur),
-				DownloadSpeed: formatNonNegInt64(srv.DownloadSpeed),
-			}
+func MapFileServers(servers []engine.ServerInfo) []FileServersDTO {
+	if len(servers) == 0 {
+		return []FileServersDTO{}
+	}
+	srvs := make([]ServerDTO, len(servers))
+	for i, srv := range servers {
+		cur := srv.CurrentURI
+		if cur == "" {
+			cur = srv.URI
 		}
-		out[i] = FileServersDTO{
-			Index:   strconv.Itoa(max(f.Index, 1)),
-			Servers: srvs,
+		srvs[i] = ServerDTO{
+			URI:           redact.URL(srv.URI),
+			CurrentURI:    redact.URL(cur),
+			DownloadSpeed: formatNonNegInt64(srv.DownloadSpeed),
 		}
 	}
-	return out
+	return []FileServersDTO{{
+		Index:   "1",
+		Servers: srvs,
+	}}
 }
 
 func MapTaskURIs(uris []string, state task.TaskStateKind) []URIDTO {
@@ -158,11 +158,15 @@ func MapTaskFiles(t *task.Task) []FileDTO {
 	if len(t.Files) > 0 {
 		out := make([]FileDTO, len(t.Files))
 		for i, f := range t.Files {
+			completed := f.CompletedLength
+			if i < len(t.Metrics.FileCompletedLengths) && t.Metrics.FileCompletedLengths[i] > completed {
+				completed = t.Metrics.FileCompletedLengths[i]
+			}
 			out[i] = FileDTO{
-				Index:           strconv.Itoa(f.Index),
+				Index:           strconv.Itoa(f.Index + 1),
 				Path:            joinDirAndDest(t.TargetDir, f.RelPath),
 				Length:          formatNonNegInt64(f.Length),
-				CompletedLength: formatNonNegInt64(f.CompletedLength),
+				CompletedLength: formatNonNegInt64(completed),
 				Selected:        strconv.FormatBool(f.Selected),
 				URIs:            cloneURIDTOs(uris),
 			}
@@ -203,66 +207,47 @@ func isMagnetURI(u string) bool {
 }
 
 func MapTaskStatus(t *task.Task, keys []string) (map[string]any, error) {
-	return mapTaskStatusWithExtraTrackers(t, keys, nil)
+	return mapTaskStatusWithTrackers(t, keys, nil)
 }
 
-func mapTaskStatusWithExtraTrackers(t *task.Task, keys, extraTrackers []string) (map[string]any, error) {
-	if t == nil || !t.GID.IsValid() {
-		return nil, fmt.Errorf("%w: missing or invalid task", engine.ErrInvalidGID)
+func mapTaskStatusWithTrackers(t *task.Task, keys []string, liveTrackers []engine.TrackerInfo) (map[string]any, error) {
+	if t == nil || !t.ID.IsValid() {
+		return nil, fmt.Errorf("%w: missing or invalid task", engine.ErrInvalidTaskID)
 	}
 	status, err := MapTaskState(t.State)
 	if err != nil {
 		return nil, err
 	}
 	needBitTorrent := len(keys) == 0 || slices.Contains(keys, "bittorrent")
-	full := buildFullTaskStatusMap(t, status, needBitTorrent, extraTrackers)
+	full := buildFullTaskStatusMap(t, status, needBitTorrent, liveTrackers)
 	if len(keys) == 0 {
 		return full, nil
 	}
 	return projectStatusKeys(full, keys), nil
 }
 
-func (s *Server) lookupActiveBTTrackers(t *task.Task, keys []string) []string {
-	if s == nil || s.activeBTTrackers == nil || t == nil || t.Protocol != task.ProtocolBitTorrent {
-		return nil
-	}
-	if len(keys) > 0 && !slices.Contains(keys, "bittorrent") {
-		return nil
-	}
-	switch t.State {
-	case task.StateActive, task.StateVerifying, task.StateFinalizing, task.StateSeeding:
-	default:
-		return nil
-	}
-	ih, ok := t.InfoHash.Get()
-	if !ok || !ih.IsValid() {
-		return nil
-	}
-	return s.activeBTTrackers(ih.String())
-}
-
-func buildFullTaskStatusMap(t *task.Task, status string, needBitTorrent bool, extraTrackers []string) map[string]any {
+func buildFullTaskStatusMap(t *task.Task, status string, needBitTorrent bool, liveTrackers []engine.TrackerInfo) map[string]any {
 	full := map[string]any{
-		"gid":             t.GID.String(),
+		"gid":             t.ID.String(),
 		"status":          status,
 		"totalLength":     formatNonNegInt64(t.Progress.TotalLength),
 		"completedLength": formatNonNegInt64(t.Progress.CompletedLength),
 		"uploadLength":    formatNonNegInt64(t.Progress.UploadedLength),
-		"downloadSpeed":   formatNonNegInt64(t.Progress.DownloadSpeed),
-		"uploadSpeed":     formatNonNegInt64(t.Progress.UploadSpeed),
-		"connections":     strconv.Itoa(max(t.Progress.Connections, 0)),
+		"downloadSpeed":   formatNonNegInt64(t.Metrics.DownloadSpeed),
+		"uploadSpeed":     formatNonNegInt64(t.Metrics.UploadSpeed),
+		"connections":     strconv.Itoa(max(t.Metrics.Connections, 0)),
 		"dir":             t.TargetDir.Raw(),
 		"files":           MapTaskFiles(t),
 	}
 	if t.State == task.StateVerifying {
-		full["verifiedLength"] = formatNonNegInt64(t.Progress.VerifiedLength)
+		full["verifiedLength"] = formatNonNegInt64(t.Metrics.VerifiedLength)
 	}
-	populateBitfieldAndProtocolFields(full, t, needBitTorrent, extraTrackers)
+	populateBitfieldAndProtocolFields(full, t, needBitTorrent, liveTrackers)
 	populateTaskErrorFields(full, t)
 	return full
 }
 
-func populateBitfieldAndProtocolFields(full map[string]any, t *task.Task, needBitTorrent bool, extraTrackers []string) {
+func populateBitfieldAndProtocolFields(full map[string]any, t *task.Task, needBitTorrent bool, liveTrackers []engine.TrackerInfo) {
 	if t.Protocol == task.ProtocolBitTorrent {
 		if len(t.Progress.Bitfield) > 0 {
 			full["bitfield"] = hex.EncodeToString(t.Progress.Bitfield)
@@ -272,10 +257,10 @@ func populateBitfieldAndProtocolFields(full map[string]any, t *task.Task, needBi
 		if ih, ok := t.InfoHash.Get(); ok && ih.IsValid() {
 			full["infoHash"] = ih.String()
 		}
-		full["numSeeders"] = strconv.Itoa(max(t.Progress.NumSeeders, 0))
+		full["numSeeders"] = strconv.Itoa(max(t.Metrics.NumSeeders, 0))
 		full["seeder"] = strconv.FormatBool(t.State == task.StateSeeding)
 		if needBitTorrent {
-			if btMap := buildBitTorrentStatus(t, extraTrackers); len(btMap) > 0 {
+			if btMap := buildBitTorrentStatus(t, liveTrackers); len(btMap) > 0 {
 				full["bittorrent"] = btMap
 			}
 		}
@@ -289,14 +274,14 @@ func populateBitfieldAndProtocolFields(full map[string]any, t *task.Task, needBi
 	full["numPieces"] = strconv.Itoa(max(numPieces, 0))
 }
 
-func buildBitTorrentStatus(t *task.Task, extraTrackers []string) map[string]any {
+func buildBitTorrentStatus(t *task.Task, liveTrackers []engine.TrackerInfo) map[string]any {
 	btMap := make(map[string]any)
 	if len(t.MetaBlob) > 0 {
 		if meta, err := task.ParseTorrentDisplayMeta(t.MetaBlob); err == nil {
 			if meta.Mode != "" {
 				btMap["mode"] = meta.Mode
 			}
-			announceList := mergeExtraTrackers(redactAnnounceList(meta.AnnounceList), extraTrackers)
+			announceList := mergeLiveTrackers(redactAnnounceList(meta.AnnounceList), liveTrackers)
 			if len(announceList) > 0 {
 				btMap["announceList"] = announceList
 			}
@@ -316,7 +301,7 @@ func buildBitTorrentStatus(t *task.Task, extraTrackers []string) map[string]any 
 			return btMap
 		}
 	}
-	announceList := mergeExtraTrackers(extractMagnetAnnounceList(t.URIs), extraTrackers)
+	announceList := mergeLiveTrackers(extractMagnetAnnounceList(t.URIs), liveTrackers)
 	if len(announceList) > 0 {
 		btMap["announceList"] = announceList
 	}
@@ -326,18 +311,30 @@ func buildBitTorrentStatus(t *task.Task, extraTrackers []string) map[string]any 
 	return btMap
 }
 
-func mergeExtraTrackers(announceList [][]string, extra []string) [][]string {
-	if len(extra) == 0 {
+func mergeLiveTrackers(announceList [][]string, live []engine.TrackerInfo) [][]string {
+	if len(live) == 0 {
 		return announceList
 	}
-	seen := make(map[string]struct{}, len(announceList)+len(extra))
+	seen := make(map[string]struct{}, len(announceList)+len(live))
 	for _, tier := range announceList {
 		for _, u := range tier {
 			seen[u] = struct{}{}
 		}
 	}
-	for _, raw := range extra {
-		redacted := redact.TrackerURL(raw)
+	sorted := slices.Clone(live)
+	slices.SortStableFunc(sorted, func(a, b engine.TrackerInfo) int {
+		return cmp.Compare(a.Tier, b.Tier)
+	})
+	var curTier int
+	var curGroup []string
+	flush := func() {
+		if len(curGroup) > 0 {
+			announceList = append(announceList, curGroup)
+			curGroup = nil
+		}
+	}
+	for i, tr := range sorted {
+		redacted := redact.TrackerURL(tr.URL)
 		if redacted == "" {
 			continue
 		}
@@ -345,8 +342,13 @@ func mergeExtraTrackers(announceList [][]string, extra []string) [][]string {
 			continue
 		}
 		seen[redacted] = struct{}{}
-		announceList = append(announceList, []string{redacted})
+		if len(curGroup) > 0 && (i == 0 || tr.Tier != curTier) {
+			flush()
+		}
+		curTier = tr.Tier
+		curGroup = append(curGroup, redacted)
 	}
+	flush()
 	return announceList
 }
 
@@ -397,7 +399,7 @@ func populateTaskErrorFields(full map[string]any, t *task.Task) {
 	case t.State == task.StateCompleted:
 		full["errorCode"] = "0"
 	case t.State == task.StateError:
-		code := t.ErrorCode
+		code := aria2CodeForErrorKind(t.ErrorKind)
 		if code <= 0 {
 			code = CodeAria2Unknown
 		}
@@ -405,8 +407,8 @@ func populateTaskErrorFields(full map[string]any, t *task.Task) {
 		if t.ErrorMessage != "" {
 			full["errorMessage"] = ensureValidUTF8(redact.Text(t.ErrorMessage))
 		}
-	case t.ErrorCode > 0:
-		full["errorCode"] = strconv.Itoa(t.ErrorCode)
+	case t.ErrorKind.IsError():
+		full["errorCode"] = strconv.Itoa(aria2CodeForErrorKind(t.ErrorKind))
 		if t.ErrorMessage != "" {
 			full["errorMessage"] = ensureValidUTF8(redact.Text(t.ErrorMessage))
 		}
