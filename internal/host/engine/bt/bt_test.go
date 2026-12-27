@@ -60,14 +60,14 @@ func TestBT_SingleGIDMagnetAndMultiFileSelectFile(t *testing.T) {
 		t.Fatal("CanHandle must match magnet: URIs case-insensitively")
 	}
 
-	sel, err := option.ParseFileSelection("1")
+	sel, err := option.ParseFileSelection("0")
 	if err != nil {
 		t.Fatalf("ParseFileSelection: %v", err)
 	}
 	opts := defaultTestEffectiveOptions()
 	opts.SelectFile = algebraic.Some(sel)
 	opts.SeedRatio = 100.0
-	opts.SeedTime = algebraic.Some(algebraic.FromStdDuration(200 * time.Millisecond))
+	opts.SeedTime = mustSeedTimeDuration(t, 200*time.Millisecond)
 
 	tk := makeTestBTTask(t, targetDir, algebraic.Some(workDir), task.StateResolving, nil, []string{built.magnetURI})
 	cb := newRecordingCallbacks(fs, workDir, targetDir, true)
@@ -149,7 +149,7 @@ func assertUnselectedFileNeverCreated(
 
 func assertMagnetSelectFileSnapshot(t *testing.T, sess ports.ProtocolSession, wantCompleted int64) {
 	t.Helper()
-	snap := sess.Snapshot()
+	snap, metrics := sess.Snapshot()
 	if err := snap.Validate(); err != nil {
 		t.Fatalf("Snapshot().Validate(): %v", err)
 	}
@@ -159,8 +159,8 @@ func assertMagnetSelectFileSnapshot(t *testing.T, sess ports.ProtocolSession, wa
 	if snap.CompletedLength != wantCompleted {
 		t.Fatalf("CompletedLength = %d, want %d", snap.CompletedLength, wantCompleted)
 	}
-	if len(snap.FileCompletedLengths) != 2 || snap.FileCompletedLengths[0] != wantCompleted || snap.FileCompletedLengths[1] != 0 {
-		t.Fatalf("FileCompletedLengths = %v, want [%d 0]", snap.FileCompletedLengths, wantCompleted)
+	if len(metrics.FileCompletedLengths) != 2 || metrics.FileCompletedLengths[0] != wantCompleted || metrics.FileCompletedLengths[1] != 0 {
+		t.Fatalf("FileCompletedLengths = %v, want [%d 0]", metrics.FileCompletedLengths, wantCompleted)
 	}
 	if len(snap.Bitfield) != 1 || snap.Bitfield[0]&0b1100_0000 != 0b1100_0000 {
 		t.Fatalf("expected pieces 0 and 1 set in MSB bitfield, got %08b", snap.Bitfield)
@@ -196,7 +196,7 @@ func TestBT_SeedingRatioAutoStopAndDirectSeedingFromTargetFiles(t *testing.T) {
 		t.Fatalf("LocalRootedDestFromComponentsFor: %v", err)
 	}
 	tk.Files = []task.TaskFile{{
-		Index:    1,
+		Index:    0,
 		RelPath:  dest,
 		Length:   int64(len(payload)),
 		Selected: true,
@@ -252,7 +252,7 @@ func TestBT_SeedingRatioAutoStopAndDirectSeedingFromTargetFiles(t *testing.T) {
 
 	cb.waitCompleted(t, 1, 20*time.Second)
 
-	snap := sess.Snapshot()
+	snap, _ := sess.Snapshot()
 	if snap.UploadedLength < int64(len(payload))/2 {
 		t.Fatalf("UploadedLength = %d, want >= %d", snap.UploadedLength, len(payload)/2)
 	}
@@ -269,7 +269,7 @@ func TestBT_SeedingRatioAutoStopAndDirectSeedingFromTargetFiles(t *testing.T) {
 
 	zeroOpts := defaultTestEffectiveOptions()
 	zeroOpts.SeedRatio = 0
-	zeroOpts.SeedTime = algebraic.None[algebraic.Duration]()
+	zeroOpts.SeedTime = option.SeedTimeUnlimited()
 	cbZero := newRecordingCallbacks(fs, targetDir, targetDir, false)
 	sessZero, err := eng.Start(context.Background(), tk, zeroOpts, cbZero)
 	if err != nil {
@@ -282,9 +282,9 @@ func TestBT_SeedingRatioAutoStopAndDirectSeedingFromTargetFiles(t *testing.T) {
 	prematureCompleted := cbZero.completedCnt
 	cbZero.mu.Unlock()
 	if prematureCompleted != 0 {
-		t.Fatalf("SeedRatio == 0 + SeedTime == None must keep seeding (got %d premature OnCompleted calls)", prematureCompleted)
+		t.Fatalf("SeedRatio == 0 + SeedTime == Unlimited must keep seeding (got %d premature OnCompleted calls)", prematureCompleted)
 	}
-	zeroOpts.SeedTime = algebraic.Some(algebraic.FromStdDuration(0))
+	zeroOpts.SeedTime = mustSeedTimeDuration(t, 0)
 	if err := sessZero.UpdateOptions(ports.SessionUpdate{Options: zeroOpts}); err != nil {
 		t.Fatalf("UpdateOptions(SeedTime=0): %v", err)
 	}
@@ -343,7 +343,7 @@ func TestBT_PeersLiveUpdateOptionsAndFailClosedZeroValues(t *testing.T) {
 	waitForLoopbackPeer(t, sess, 10*time.Second)
 
 	opts.MaxDownloadLimit = option.UnlimitedByteRate()
-	opts.SeedTime = algebraic.Some(algebraic.FromStdDuration(100 * time.Millisecond))
+	opts.SeedTime = mustSeedTimeDuration(t, 100*time.Millisecond)
 	if err := sess.UpdateOptions(ports.SessionUpdate{Options: opts}); err != nil {
 		t.Fatalf("UpdateOptions: %v", err)
 	}
@@ -427,7 +427,7 @@ func TestBT_SequentialDownloadPrioritiesAndLiveToggle(t *testing.T) {
 
 	opts := defaultTestEffectiveOptions()
 	opts.SequentialDownload = true
-	opts.SeedTime = algebraic.Some(algebraic.FromStdDuration(50 * time.Millisecond))
+	opts.SeedTime = mustSeedTimeDuration(t, 50*time.Millisecond)
 
 	tk := makeTestBTTask(t, dlDir, algebraic.None[pathalgDirAlias](), task.StateResolving, built.metaBlob, nil)
 	cb := newRecordingCallbacks(fs, dlDir, dlDir, true)
@@ -503,7 +503,7 @@ func assertSequentialPriorityPlanner(t *testing.T) {
 		numPieces:   10,
 		totalLength: 1000,
 		files: []layoutFile{
-			{index: 1, offset: 0, length: 1000, selected: true},
+			{index: 0, offset: 0, length: 1000, selected: true},
 		},
 	}
 	mask := make([]bool, 10)
@@ -548,8 +548,8 @@ func assertSequentialPriorityPlanner(t *testing.T) {
 		numPieces:   12,
 		totalLength: 1200,
 		files: []layoutFile{
-			{index: 1, offset: 0, length: 400, selected: false},
-			{index: 2, offset: 400, length: 800, selected: true},
+			{index: 0, offset: 0, length: 400, selected: false},
+			{index: 1, offset: 400, length: 800, selected: true},
 		},
 	}
 	multiMask := []bool{false, false, false, false, true, true, true, true, true, true, true, true}
@@ -751,9 +751,9 @@ func TestBT_UpdateOptionsRejectsInvalidSelectFileAtomically(t *testing.T) {
 	}
 	defer func() { _ = eng.Close() }()
 
-	sel1, err := option.ParseFileSelection("1")
+	sel1, err := option.ParseFileSelection("0")
 	if err != nil {
-		t.Fatalf("ParseFileSelection(1): %v", err)
+		t.Fatalf("ParseFileSelection(0): %v", err)
 	}
 	dlInit, err := option.NewByteRate(64 << 10)
 	if err != nil {
@@ -824,9 +824,9 @@ func TestBT_UpdateOptionsRejectsInvalidSelectFileAtomically(t *testing.T) {
 		t.Fatalf("rejected UpdateOptions mutated selectedFiles: %v, want [true false]", selFiles)
 	}
 
-	sel2, err := option.ParseFileSelection("2")
+	sel2, err := option.ParseFileSelection("1")
 	if err != nil {
-		t.Fatalf("ParseFileSelection(2): %v", err)
+		t.Fatalf("ParseFileSelection(1): %v", err)
 	}
 	goodOpts := initOpts.Clone()
 	goodOpts.SelectFile = algebraic.Some(sel2)

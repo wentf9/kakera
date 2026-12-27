@@ -414,6 +414,7 @@
         "injectedSubTrackers",
         "isPrivate",
         "progress",
+        "metrics",
         "lastReadBytes",
         "lastSentBytes"
       ]

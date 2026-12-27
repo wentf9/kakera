@@ -153,7 +153,7 @@ func buildTorrentLayout(
 	var selectedCount int
 
 	for i, fi := range upverted {
-		fileIdx := i + 1
+		fileIdx := i
 		isPad := strings.Contains(fi.Attr, "p")
 		selected := !isPad
 		if hasSelectFile && !isPad {
@@ -251,7 +251,7 @@ func resolveInitialLayoutFileDest(
 	flavor pathalg.LocalPathFlavor,
 ) (pathalg.LocalRootedDest, bool, error) {
 	var zeroDest pathalg.LocalRootedDest
-	if idx < len(existingFiles) && existingFiles[idx].Index == idx+1 &&
+	if idx < len(existingFiles) && existingFiles[idx].Index == idx &&
 		existingFiles[idx].RelPath.IsValid() && existingFiles[idx].RelPath.Flavor() == flavor {
 		dest := existingFiles[idx].RelPath
 		if _, err := dest.WithSuffix(partSuffix); err == nil {

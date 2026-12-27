@@ -65,7 +65,7 @@ func (c *shutdownSilencedCallbacks) OnMetadataResolved(context.Context, ports.Re
 	return c.metaErr
 }
 
-func (c *shutdownSilencedCallbacks) OnProgress(task.TaskProgress) {
+func (c *shutdownSilencedCallbacks) OnProgress(task.TaskProgress, task.TaskLiveMetrics) {
 	c.checkPostReturn()
 }
 
@@ -81,7 +81,7 @@ func (c *shutdownSilencedCallbacks) OnCompleted() {
 	c.completedCnt.Add(1)
 }
 
-func (c *shutdownSilencedCallbacks) OnError(int, error) {
+func (c *shutdownSilencedCallbacks) OnError(task.ErrorKind, error) {
 	c.checkPostReturn()
 	c.errCnt.Add(1)
 }
@@ -482,8 +482,8 @@ func runFinalizerExclusivityRAFTest(t *testing.T) {
 	rel1 := mustTestDest(t, rawFS.LocalPathFlavor(), "exclusivity/f1 (1).bin")
 	rel2 := mustTestDest(t, rawFS.LocalPathFlavor(), "exclusivity/f2 (1).bin")
 	if err := st.ApplyFinalizedAndEnterSeeding([]task.TaskFile{
-		{Index: 1, RelPath: rel1, Length: pieceLen, Selected: true},
-		{Index: 2, RelPath: rel2, Length: pieceLen, Selected: true},
+		{Index: 0, RelPath: rel1, Length: pieceLen, Selected: true},
+		{Index: 1, RelPath: rel2, Length: pieceLen, Selected: true},
 	}); err != nil {
 		t.Fatalf("ApplyFinalizedAndEnterSeeding: %v", err)
 	}
@@ -757,7 +757,7 @@ func runSetupWithInitialFlags(
 	defer func() { _ = nursery.Close() }()
 
 	var errCnt atomic.Int32
-	cb := &phaseInspectingCallbacks{onError: func(int, error) { errCnt.Add(1) }}
+	cb := &phaseInspectingCallbacks{onError: func(task.ErrorKind, error) { errCnt.Add(1) }}
 	sess := newInitializingTestSession(eng, dlDir, cb, nursery, defaultTestEffectiveOptions())
 	sess.taskSnapshot = tk.Clone()
 	if stopped {

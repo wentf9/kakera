@@ -96,10 +96,10 @@ func (s *Session) markClosed() {
 
 func (s *Session) markClosedLocked() {
 	_ = s.transitionPhaseLocked(phaseClosed)
-	s.progress.DownloadSpeed = 0
-	s.progress.UploadSpeed = 0
-	s.progress.Connections = 0
-	s.progress.NumSeeders = 0
+	s.metrics.DownloadSpeed = 0
+	s.metrics.UploadSpeed = 0
+	s.metrics.Connections = 0
+	s.metrics.NumSeeders = 0
 }
 
 func selectFileLockedErr(phase btSessionPhase) error {

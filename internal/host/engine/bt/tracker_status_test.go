@@ -153,14 +153,12 @@ func startTestBTSession(t *testing.T, eng *Engine, sfs ports.ScopedRootFS, built
 	if err != nil {
 		t.Fatalf("ParseLocalDirFor: %v", err)
 	}
-	gid, _ := task.ParseGID("0123456789abcdef")
 	ih, err := task.ParseInfoHash(built.infoHash.HexString())
 	if err != nil {
 		t.Fatalf("ParseInfoHash: %v", err)
 	}
 	tk := &task.Task{
 		ID:        1,
-		GID:       gid,
 		Protocol:  task.ProtocolBitTorrent,
 		State:     task.StateActive,
 		Name:      built.info.Name,

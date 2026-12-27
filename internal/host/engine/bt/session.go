@@ -70,6 +70,7 @@ type Session struct {
 	injectedSubTrackers map[string]struct{}
 	isPrivate           bool
 	progress            task.TaskProgress
+	metrics             task.TaskLiveMetrics
 	lastReadBytes       int64
 	lastSentBytes       int64
 }
@@ -139,16 +140,16 @@ func (s *Session) Cancel(ctx context.Context) error {
 	return s.shutdown(ctx, false)
 }
 
-func (s *Session) Snapshot() task.TaskProgress {
+func (s *Session) Snapshot() (task.TaskProgress, task.TaskLiveMetrics) {
 	if !s.IsValid() {
-		return task.TaskProgress{}
+		return task.TaskProgress{}, task.TaskLiveMetrics{}
 	}
 	if !s.stopped.Load() && s.currentPhase() != phaseClosed {
 		s.refreshSnapshot(false)
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.progress.Clone()
+	return s.progress.Clone(), s.metrics.Clone()
 }
 
 func (s *Session) Peers() []ports.PeerInfo {
@@ -209,7 +210,7 @@ func (s *Session) OnFinalized(finalFiles []task.TaskFile) error {
 		}
 		return fmt.Errorf("%w: %w: cannot finalize in phase %s", ErrIllegalState, fsm.ErrIllegalTransition, curPhase)
 	}
-	s.progress.DownloadSpeed = 0
+	s.metrics.DownloadSpeed = 0
 	s.finalizedOnce.Do(func() {
 		close(s.finalizedCh)
 	})
@@ -236,7 +237,7 @@ func (s *Session) run(ctx context.Context) error {
 	if err := s.setupTorrent(ctx); err != nil {
 		s.markClosed()
 		if ctx.Err() == nil && !s.stopped.Load() && !s.isGracefulSetupAbortErr(err) {
-			s.cb.OnError(errorCodeForBT(err), err)
+			s.cb.OnError(errorKindForBT(err), err)
 		}
 		if !s.stopped.Load() {
 			s.cleanupOnExit(ctx)
@@ -284,7 +285,7 @@ func (s *Session) runDownloadPhase(ctx context.Context) error {
 		if s.stopped.Load() {
 			return context.Canceled
 		}
-		_, complete := s.refreshSnapshotWithCompletion(true)
+		_, _, complete := s.refreshSnapshotWithCompletion(true)
 		if s.allSelectedPiecesCompleteFromMask(complete) {
 			finished, err := s.finishDownloadAndNotify(ctx, complete)
 			if err != nil {
@@ -344,7 +345,7 @@ func (s *Session) finishDownloadAndNotify(ctx context.Context, complete []bool) 
 				s.cleanupOnExit(ctx)
 			}
 			if ctx.Err() == nil && !s.stopped.Load() {
-				s.cb.OnError(errorCodeForBT(err), err)
+				s.cb.OnError(errorKindForBT(err), err)
 			}
 			return false, err
 		}
@@ -393,7 +394,7 @@ func (s *Session) runSeedingPhase(ctx context.Context, transitionedFromDownload 
 			s.cleanupIfUnstopped(ctx)
 			return
 		}
-		snap := s.refreshSnapshot(true)
+		snap, _ := s.refreshSnapshot(true)
 		if s.seedingGoalReached(snap.UploadedLength, seedingStarted) {
 			stopCtx := context.WithoutCancel(ctx)
 			boundedCtx, cancel := context.WithTimeout(stopCtx, defaultStopAnnounceCap)
@@ -437,7 +438,7 @@ func (s *Session) enterSeedingPhase(ctx context.Context, transitionedFromDownloa
 		s.mu.Unlock()
 		return context.Canceled
 	}
-	s.progress.DownloadSpeed = 0
+	s.metrics.DownloadSpeed = 0
 	tor := s.tor
 	s.mu.Unlock()
 
@@ -460,8 +461,8 @@ func (s *Session) cleanupIfUnstopped(ctx context.Context) {
 
 func (s *Session) seedingGoalReached(uploaded int64, seedingStarted time.Time) bool {
 	opts := s.currentOptions()
-	if seedTimeOpt, ok := opts.SeedTime.Get(); ok {
-		d := seedTimeOpt.Std()
+	if seedDur, ok := opts.SeedTime.Duration(); ok {
+		d := seedDur.Std()
 		if d <= 0 || s.engine.cfg.Clock.Since(seedingStarted) >= d {
 			return true
 		}
@@ -501,17 +502,18 @@ func (s *Session) allSelectedPiecesCompleteLocked(complete []bool) bool {
 	return true
 }
 
-func (s *Session) refreshSnapshot(emit bool) task.TaskProgress {
-	snap, _ := s.refreshSnapshotWithCompletion(emit)
-	return snap
+func (s *Session) refreshSnapshot(emit bool) (task.TaskProgress, task.TaskLiveMetrics) {
+	snap, metrics, _ := s.refreshSnapshotWithCompletion(emit)
+	return snap, metrics
 }
 
-func (s *Session) refreshSnapshotWithCompletion(emit bool) (task.TaskProgress, []bool) {
+func (s *Session) refreshSnapshotWithCompletion(emit bool) (task.TaskProgress, task.TaskLiveMetrics, []bool) {
 	s.mu.RLock()
 	if s.stopped.Load() || s.currentPhase() == phaseClosed {
 		snap := s.progress.Clone()
+		metrics := s.metrics.Clone()
 		s.mu.RUnlock()
-		return snap, nil
+		return snap, metrics, nil
 	}
 	tor := s.tor
 	st := s.storage
@@ -565,23 +567,24 @@ func (s *Session) refreshSnapshotWithCompletion(emit bool) (task.TaskProgress, [
 
 		s.progress.TotalLength = totalLen
 		s.progress.CompletedLength = completed
-		s.progress.FileCompletedLengths = perFile
 		s.progress.UploadedLength = uploaded
-		s.progress.DownloadSpeed = dlSpeed
-		s.progress.UploadSpeed = ulSpeed
-		s.progress.Connections = max(stats.ActivePeers, 0)
-		s.progress.NumSeeders = max(stats.ConnectedSeeders, 0)
 		s.progress.PieceLength = pieceLen
 		s.progress.NumPieces = numPieces
 		s.progress.Bitfield = bf
+		s.metrics.FileCompletedLengths = perFile
+		s.metrics.DownloadSpeed = dlSpeed
+		s.metrics.UploadSpeed = ulSpeed
+		s.metrics.Connections = max(stats.ActivePeers, 0)
+		s.metrics.NumSeeders = max(stats.ConnectedSeeders, 0)
 	}
 	snap := s.progress.Clone()
+	metrics := s.metrics.Clone()
 	s.mu.Unlock()
 
 	if emit && !s.stopped.Load() && s.currentPhase() != phaseClosed && snap.Validate() == nil {
-		s.cb.OnProgress(snap)
+		s.cb.OnProgress(snap, metrics)
 	}
-	return snap, complete
+	return snap, metrics, complete
 }
 
 func (s *Session) updateDownloadMeterLocked(active bool, sampleAt time.Time, readBytes int64) int64 {
@@ -746,10 +749,10 @@ func (s *Session) stopTorrentAndAnnounce(ctx context.Context, syncFiles bool) er
 	skipVerify := !s.opts.CheckCertificate
 	s.tor = nil
 	s.storage = nil
-	s.progress.DownloadSpeed = 0
-	s.progress.UploadSpeed = 0
-	s.progress.Connections = 0
-	s.progress.NumSeeders = 0
+	s.metrics.DownloadSpeed = 0
+	s.metrics.UploadSpeed = 0
+	s.metrics.Connections = 0
+	s.metrics.NumSeeders = 0
 	s.mu.Unlock()
 
 	var stopSnap stoppedAnnounceSnapshot
@@ -841,24 +844,4 @@ func (s *Session) isGracefulSetupAbortErr(err error) bool {
 			strings.Contains(msg, "scheduler: closed")
 	}
 	return false
-}
-
-const (
-	aria2ErrUnknown           = fsm.ErrorCodeUnknown
-	aria2ErrInsufficientSpace = 9
-	aria2ErrOptionProcessing  = 28
-)
-
-func errorCodeForBT(err error) int {
-	switch {
-	case err == nil:
-		return 0
-	case errors.Is(err, ErrInvalidTorrent), errors.Is(err, ErrInvalidMagnet),
-		errors.Is(err, ErrEmptySelection), errors.Is(err, ports.ErrInvalidArgument):
-		return aria2ErrOptionProcessing
-	case errors.Is(err, ports.ErrInsufficientSpace):
-		return aria2ErrInsufficientSpace
-	default:
-		return aria2ErrUnknown
-	}
 }

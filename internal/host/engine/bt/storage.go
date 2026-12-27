@@ -504,7 +504,7 @@ func (s *scopedTorrentStorage) ApplyFinalizedAndEnterSeeding(finalFiles []task.T
 	if len(finalFiles) > 0 {
 		byIndex := make(map[int]task.TaskFile, len(finalFiles))
 		for _, tf := range finalFiles {
-			if tf.Index <= 0 || !tf.RelPath.IsValid() {
+			if tf.Index < 0 || !tf.RelPath.IsValid() {
 				return fmt.Errorf("%w: invalid finalized task file index=%d", ports.ErrInvalidArgument, tf.Index)
 			}
 			byIndex[tf.Index] = tf

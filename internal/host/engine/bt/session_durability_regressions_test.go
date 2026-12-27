@@ -16,6 +16,7 @@ import (
 	"github.com/wentf9/kakera/core/conc"
 	"github.com/wentf9/kakera/core/domain/algebraic"
 	"github.com/wentf9/kakera/core/domain/fsm"
+	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/domain/pathalg"
 	"github.com/wentf9/kakera/core/domain/task"
 	"github.com/wentf9/kakera/core/osfs"
@@ -130,7 +131,7 @@ func setupFinalizingSessionForRace(
 
 	opts := defaultTestEffectiveOptions()
 	opts.SeedRatio = 0
-	opts.SeedTime = algebraic.None[algebraic.Duration]()
+	opts.SeedTime = option.SeedTimeUnlimited()
 
 	tk := makeTestBTTask(t, targetDir, algebraic.Some(workDir), task.StateResolving, built.metaBlob, nil)
 	cb := newRecordingCallbacks(rawFS, workDir, targetDir, false)
@@ -617,7 +618,7 @@ func TestBT_FinishDownloadSyncErrorCleansUpBeforeOnError(t *testing.T) {
 		sessRef         atomic.Pointer[Session]
 	)
 	cb := &phaseInspectingCallbacks{
-		onError: func(_ int, gotErr error) {
+		onError: func(_ task.ErrorKind, gotErr error) {
 			if !errors.Is(gotErr, simSyncErr) {
 				t.Errorf("OnError err = %v, want %v", gotErr, simSyncErr)
 			}
@@ -853,7 +854,7 @@ func runShutdownDrainsUpdateMuTest(t *testing.T) {
 	assertStorageModeAndZeroHandles(t, st, storageModeClosed)
 
 	nextOpts := defaultTestEffectiveOptions()
-	nextOpts.SelectFile = algebraic.Some(mustParseSelection(t, "1"))
+	nextOpts.SelectFile = algebraic.Some(mustParseSelection(t, "0"))
 	if uErr := sess.UpdateOptions(ports.SessionUpdate{Options: nextOpts}); !errors.Is(uErr, ErrIllegalState) || !errors.Is(uErr, fsm.ErrIllegalTransition) {
 		t.Fatalf("post-shutdown UpdateOptions(SelectFile) err = %v, want ErrIllegalState + fsm.ErrIllegalTransition", uErr)
 	}
@@ -1385,7 +1386,7 @@ func runStalledMetadataAbortTest(t *testing.T, isPause bool) {
 				activeHint.Add(1)
 			}
 		},
-		onError: func(int, error) {
+		onError: func(task.ErrorKind, error) {
 			errCount.Add(1)
 		},
 	}

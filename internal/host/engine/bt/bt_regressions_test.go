@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -61,7 +62,7 @@ func TestBT_GlobalDownloadLimitThrottlingAndHotUncap(t *testing.T) {
 	opts := defaultTestEffectiveOptions()
 	opts.MaxDownloadLimit = option.UnlimitedByteRate()
 	opts.SeedRatio = 0
-	opts.SeedTime = algebraic.None[algebraic.Duration]()
+	opts.SeedTime = option.SeedTimeUnlimited()
 
 	cb := newRecordingCallbacks(fs, dlDir, dlDir, true)
 	sess, err := eng.Start(context.Background(), tk, opts, cb)
@@ -72,13 +73,14 @@ func TestBT_GlobalDownloadLimitThrottlingAndHotUncap(t *testing.T) {
 	defer func() { _ = sess.Cancel(context.Background()) }()
 
 	waitCondition(t, 10*time.Second, "first piece downloaded", func() bool {
-		return sess.Snapshot().CompletedLength >= 16<<10
+		snap, _ := sess.Snapshot()
+		return snap.CompletedLength >= 16<<10
 	})
 
 	if err := clk.Sleep(context.Background(), 500*time.Millisecond); err != nil {
 		t.Fatalf("sleep: %v", err)
 	}
-	snap := sess.Snapshot()
+	snap, _ := sess.Snapshot()
 	if snap.CompletedLength >= int64(len(payload)) || snap.CompletedLength > 224<<10 {
 		t.Fatalf("global 32 KiB/s download cap did not throttle BT: completed=%d / %d",
 			snap.CompletedLength, len(payload))
@@ -273,7 +275,7 @@ func TestBT_DiskSinkFactoryTelemetryAndResumeUpgrade(t *testing.T) {
 	tk := makeTestBTTask(t, dlDir, algebraic.None[pathalgDirAlias](), task.StateResolving, built.metaBlob, nil)
 	opts := defaultTestEffectiveOptions()
 	opts.SeedRatio = 0
-	opts.SeedTime = algebraic.None[algebraic.Duration]()
+	opts.SeedTime = option.SeedTimeUnlimited()
 
 	cb := newRecordingCallbacks(fs, dlDir, dlDir, true)
 	sess, err := eng.Start(context.Background(), tk, opts, cb)
@@ -342,7 +344,7 @@ func TestBT_DownloadSpeedZerosImmediatelyAt100PercentAndSeeding(t *testing.T) {
 	tk := makeTestBTTask(t, dlDir, algebraic.None[pathalgDirAlias](), task.StateResolving, built.metaBlob, nil)
 	opts := defaultTestEffectiveOptions()
 	opts.SeedRatio = 0
-	opts.SeedTime = algebraic.None[algebraic.Duration]()
+	opts.SeedTime = option.SeedTimeUnlimited()
 
 	cb := newRecordingCallbacks(fs, dlDir, dlDir, true)
 	sess, err := eng.Start(context.Background(), tk, opts, cb)
@@ -363,8 +365,8 @@ func TestBT_DownloadSpeedZerosImmediatelyAt100PercentAndSeeding(t *testing.T) {
 		t.Fatalf("sleep: %v", err)
 	}
 
-	if snap := sess.Snapshot(); snap.DownloadSpeed != 0 {
-		t.Fatalf("seeding Snapshot().DownloadSpeed = %d, want 0", snap.DownloadSpeed)
+	if _, metrics := sess.Snapshot(); metrics.DownloadSpeed != 0 {
+		t.Fatalf("seeding Snapshot() metrics.DownloadSpeed = %d, want 0", metrics.DownloadSpeed)
 	}
 	for _, p := range sess.Peers() {
 		if p.DownloadSpeed != 0 {
@@ -374,14 +376,18 @@ func TestBT_DownloadSpeedZerosImmediatelyAt100PercentAndSeeding(t *testing.T) {
 
 	cb.mu.Lock()
 	progs := append([]task.TaskProgress(nil), cb.progresses...)
+	mets := append([]task.TaskLiveMetrics(nil), cb.metrics...)
 	cb.mu.Unlock()
+	if len(progs) != len(mets) {
+		t.Fatalf("progress/metrics callback count mismatch: %d vs %d", len(progs), len(mets))
+	}
 	seen100 := false
 	for i, pr := range progs {
 		if pr.TotalLength > 0 && pr.CompletedLength >= pr.TotalLength {
 			seen100 = true
-			if pr.DownloadSpeed != 0 {
+			if mets[i].DownloadSpeed != 0 {
 				t.Fatalf("progress[%d] at 100%% (%d/%d) reported non-zero DownloadSpeed=%d (expected immediate 0)",
-					i, pr.CompletedLength, pr.TotalLength, pr.DownloadSpeed)
+					i, pr.CompletedLength, pr.TotalLength, mets[i].DownloadSpeed)
 			}
 		}
 	}
@@ -694,32 +700,36 @@ func TestBT_PhaseClosedSnapshotInvariants(t *testing.T) {
 	sess.selectedFiles = []bool{true}
 	sess.filePriorities = []int{1}
 	sess.progress = task.TaskProgress{
-		TotalLength:          32 * 1024,
-		CompletedLength:      32 * 1024,
+		TotalLength:     32 * 1024,
+		CompletedLength: 32 * 1024,
+		UploadedLength:  4096,
+		PieceLength:     16 * 1024,
+		NumPieces:       2,
+		Bitfield:        bytes.Clone(wantBitfield),
+	}
+	sess.metrics = task.TaskLiveMetrics{
 		FileCompletedLengths: []int64{32 * 1024},
-		UploadedLength:       4096,
 		DownloadSpeed:        128 << 10,
 		UploadSpeed:          64 << 10,
 		Connections:          7,
 		NumSeeders:           3,
-		PieceLength:          16 * 1024,
-		NumPieces:            2,
-		Bitfield:             bytes.Clone(wantBitfield),
 	}
 	sess.mu.Unlock()
 
 	sess.markClosed()
 	tor.Drop()
 
-	snap := sess.Snapshot()
-	assertClosedProgressSnapshot(t, snap, 32*1024, 4096, 16*1024, 2, wantBitfield)
+	wantFileCompleted := []int64{32 * 1024}
+	snap, metrics := sess.Snapshot()
+	assertClosedProgressSnapshot(t, snap, metrics, 32*1024, 4096, 16*1024, 2, wantBitfield, wantFileCompleted)
 
 	snap.Bitfield[0] = 0x00
-	snap2, comp := sess.refreshSnapshotWithCompletion(true)
+	metrics.FileCompletedLengths[0] = 0
+	snap2, metrics2, comp := sess.refreshSnapshotWithCompletion(true)
 	if comp != nil {
 		t.Fatalf("refreshSnapshotWithCompletion in phaseClosed returned non-nil completion: %v", comp)
 	}
-	assertClosedProgressSnapshot(t, snap2, 32*1024, 4096, 16*1024, 2, wantBitfield)
+	assertClosedProgressSnapshot(t, snap2, metrics2, 32*1024, 4096, 16*1024, 2, wantBitfield, wantFileCompleted)
 
 	cb.mu.Lock()
 	emitted := len(cb.progresses)
@@ -758,14 +768,19 @@ func TestBT_PhaseClosedSnapshotInvariants(t *testing.T) {
 func assertClosedProgressSnapshot(
 	t *testing.T,
 	snap task.TaskProgress,
+	metrics task.TaskLiveMetrics,
 	wantTotal, wantUploaded, wantPieceLen int64,
 	wantNumPieces int,
 	wantBitfield []byte,
+	wantFileCompleted []int64,
 ) {
 	t.Helper()
-	if snap.DownloadSpeed != 0 || snap.UploadSpeed != 0 || snap.Connections != 0 || snap.NumSeeders != 0 {
+	if metrics.DownloadSpeed != 0 || metrics.UploadSpeed != 0 || metrics.Connections != 0 || metrics.NumSeeders != 0 {
 		t.Fatalf("phaseClosed leaked live stats: dl=%d ul=%d conns=%d seeders=%d",
-			snap.DownloadSpeed, snap.UploadSpeed, snap.Connections, snap.NumSeeders)
+			metrics.DownloadSpeed, metrics.UploadSpeed, metrics.Connections, metrics.NumSeeders)
+	}
+	if !slices.Equal(metrics.FileCompletedLengths, wantFileCompleted) {
+		t.Fatalf("phaseClosed FileCompletedLengths = %v, want %v", metrics.FileCompletedLengths, wantFileCompleted)
 	}
 	if snap.TotalLength != wantTotal || snap.CompletedLength != wantTotal || snap.UploadedLength != wantUploaded {
 		t.Fatalf("phaseClosed totals = (%d/%d, ul=%d), want (%d/%d, ul=%d)",
@@ -774,5 +789,41 @@ func assertClosedProgressSnapshot(
 	if snap.PieceLength != wantPieceLen || snap.NumPieces != wantNumPieces || !bytes.Equal(snap.Bitfield, wantBitfield) {
 		t.Fatalf("phaseClosed piece metadata = (pieceLen=%d numPieces=%d bf=%x), want (%d, %d, %x)",
 			snap.PieceLength, snap.NumPieces, snap.Bitfield, wantPieceLen, wantNumPieces, wantBitfield)
+	}
+}
+
+func TestBT_ErrorKindMapping(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		err  error
+		want task.ErrorKind
+	}{
+		{name: "nil_fails_closed_to_unknown", err: nil, want: task.ErrorUnknown},
+		{name: "invalid_torrent", err: ErrInvalidTorrent, want: task.ErrorInvalidInput},
+		{name: "invalid_magnet", err: ErrInvalidMagnet, want: task.ErrorInvalidInput},
+		{name: "empty_selection", err: ErrEmptySelection, want: task.ErrorInvalidInput},
+		{name: "invalid_argument", err: ports.ErrInvalidArgument, want: task.ErrorInvalidInput},
+		{name: "flavor_mismatch", err: ports.ErrFlavorMismatch, want: task.ErrorInvalidInput},
+		{name: "insufficient_space", err: ports.ErrInsufficientSpace, want: task.ErrorInsufficientSpace},
+		{name: "deadline_exceeded", err: context.DeadlineExceeded, want: task.ErrorTimeout},
+		{name: "path_escape", err: ports.ErrPathEscape, want: task.ErrorDiskIO},
+		{name: "read_only", err: ports.ErrReadOnly, want: task.ErrorDiskIO},
+		{name: "already_exists", err: ports.ErrAlreadyExists, want: task.ErrorDiskIO},
+		{name: "sink_closed", err: ports.ErrSinkClosed, want: task.ErrorDiskIO},
+		{name: "storage_closed", err: ErrStorageClosed, want: task.ErrorDiskIO},
+		{name: "unclassified", err: errors.New("boom"), want: task.ErrorUnknown},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := errorKindForBT(tc.err)
+			if got != tc.want {
+				t.Fatalf("errorKindForBT(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+			if !got.IsError() {
+				t.Fatalf("errorKindForBT(%v) = %v must satisfy IsError()", tc.err, got)
+			}
+		})
 	}
 }

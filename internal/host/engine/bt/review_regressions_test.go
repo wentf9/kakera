@@ -84,7 +84,7 @@ func runConcurrentSnapshotPauseRound(
 	for range 4 {
 		if err := nursery.Go(func(ctx context.Context) error {
 			for ctx.Err() == nil {
-				_ = sess.Snapshot()
+				_, _ = sess.Snapshot()
 				_ = sess.Peers()
 				snapshots.Add(1)
 			}
@@ -309,6 +309,15 @@ func TestBT_PauseSyncsPartFilesBeforeDropAndReportsLiveLeft(t *testing.T) {
 		t.Fatalf("Session.Pause: %v", err)
 	}
 
+	pauseSnap, pauseMetrics := sess.Snapshot()
+	if pauseMetrics.DownloadSpeed != 0 || pauseMetrics.UploadSpeed != 0 || pauseMetrics.Connections != 0 || pauseMetrics.NumSeeders != 0 {
+		t.Fatalf("Pause() leaked live metrics: %+v", pauseMetrics)
+	}
+	if len(pauseMetrics.FileCompletedLengths) != 1 || pauseMetrics.FileCompletedLengths[0] != pauseSnap.CompletedLength || pauseMetrics.FileCompletedLengths[0] <= 0 {
+		t.Fatalf("Pause() did not preserve FileCompletedLengths: metrics=%v completed=%d",
+			pauseMetrics.FileCompletedLengths, pauseSnap.CompletedLength)
+	}
+
 	if gotSyncs := countingFS.partSyncCount.Load(); gotSyncs == 0 {
 		t.Fatal("Pause(ctx) MUST fsync open .part files before tor.Drop() closes handles (got 0 Sync calls)")
 	}
@@ -331,7 +340,7 @@ func waitUntilPartialProgress(t *testing.T, sess ports.ProtocolSession, total in
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
 	for {
-		snap := sess.Snapshot()
+		snap, _ := sess.Snapshot()
 		if snap.CompletedLength > 0 && snap.CompletedLength < total {
 			return
 		}

@@ -217,7 +217,7 @@ func TestBT_PerTaskUploadLimitThrottlingAndHotUpdate(t *testing.T) {
 	opts := defaultTestEffectiveOptions()
 	opts.MaxUploadLimit = ulLow
 	opts.SeedRatio = 0
-	opts.SeedTime = algebraic.None[algebraic.Duration]()
+	opts.SeedTime = option.SeedTimeUnlimited()
 
 	sess := startDirectSeedingSession(t, eng, fs, seedDir, "task-ul-limit.bin", built, opts)
 	defer func() { _ = sess.Cancel(context.Background()) }()
@@ -277,7 +277,7 @@ func TestBT_GlobalUploadLimitThrottlingAndHotUpdate(t *testing.T) {
 	opts := defaultTestEffectiveOptions()
 	opts.MaxUploadLimit = option.UnlimitedByteRate()
 	opts.SeedRatio = 0
-	opts.SeedTime = algebraic.None[algebraic.Duration]()
+	opts.SeedTime = option.SeedTimeUnlimited()
 
 	sess := startDirectSeedingSession(t, eng, fs, seedDir, "global-ul-limit.bin", built, opts)
 	defer func() { _ = sess.Cancel(context.Background()) }()
@@ -346,7 +346,7 @@ func TestBT_SharedGlobalUploadLimitAcrossPublicAndPrivateClients(t *testing.T) {
 	opts := defaultTestEffectiveOptions()
 	opts.MaxUploadLimit = option.UnlimitedByteRate()
 	opts.SeedRatio = 0
-	opts.SeedTime = algebraic.None[algebraic.Duration]()
+	opts.SeedTime = option.SeedTimeUnlimited()
 
 	pubSess := startDirectSeedingSession(t, eng, fs, pubSeedDir, "shared-pub.bin", pubBuilt, opts)
 	defer func() { _ = pubSess.Cancel(context.Background()) }()
@@ -420,7 +420,7 @@ func startDirectSeedingSession(
 		t.Fatalf("LocalRootedDestFromComponentsFor(%s): %v", fileName, err)
 	}
 	tk.Files = []task.TaskFile{{
-		Index:    1,
+		Index:    0,
 		RelPath:  dest,
 		Length:   built.info.TotalLength(),
 		Selected: true,

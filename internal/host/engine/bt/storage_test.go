@@ -173,7 +173,7 @@ func runCrossFileBoundaryAndSeedingTest(t *testing.T) {
 		},
 		Pieces: make([]byte, 3*20),
 	}
-	sel, err := option.ParseFileSelection("1")
+	sel, err := option.ParseFileSelection("0")
 	if err != nil {
 		t.Fatalf("ParseFileSelection: %v", err)
 	}
@@ -257,9 +257,14 @@ func commitSelectedFileAndVerifySeeding(
 	if err := fs.RenameAcrossDirs(workDir, layout.files[0].partDest, targetDir, renamedDest); err != nil {
 		t.Fatalf("RenameAcrossDirs: %v", err)
 	}
+	if err := st.ApplyFinalizedAndEnterSeeding([]task.TaskFile{
+		{Index: -1, RelPath: renamedDest, Length: layout.files[0].length, Selected: true},
+	}); !errors.Is(err, ports.ErrInvalidArgument) {
+		t.Fatalf("ApplyFinalizedAndEnterSeeding(Index=-1) err = %v, want ports.ErrInvalidArgument", err)
+	}
 	finalFiles := []task.TaskFile{
-		{Index: 1, RelPath: renamedDest, Length: layout.files[0].length, Selected: true},
-		{Index: 2, RelPath: layout.files[1].relPath, Length: layout.files[1].length, Selected: false},
+		{Index: 0, RelPath: renamedDest, Length: layout.files[0].length, Selected: true},
+		{Index: 1, RelPath: layout.files[1].relPath, Length: layout.files[1].length, Selected: false},
 	}
 	if err := st.ApplyFinalizedAndEnterSeeding(finalFiles); err != nil {
 		t.Fatalf("ApplyFinalizedAndEnterSeeding: %v", err)
@@ -333,7 +338,7 @@ func runBoundaryCacheSpanAndEvictionTest(t *testing.T) {
 		},
 		Pieces: make([]byte, 3*20),
 	}
-	sel, err := option.ParseFileSelection("1,3,5")
+	sel, err := option.ParseFileSelection("0,2,4")
 	if err != nil {
 		t.Fatalf("ParseFileSelection: %v", err)
 	}
@@ -425,7 +430,7 @@ func TestBT_SelectedCompletedBytesByFileAndSanitizeErrors(t *testing.T) {
 		},
 		Pieces: make([]byte, 4*20),
 	}
-	sel, err := option.ParseFileSelection("1,4,5")
+	sel, err := option.ParseFileSelection("0,3,4")
 	if err != nil {
 		t.Fatalf("ParseFileSelection: %v", err)
 	}

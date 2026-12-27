@@ -27,10 +27,10 @@ func TestComputePiecePriorities_NonSequentialTiersAndBoundary(t *testing.T) {
 			numPieces:   5,
 			totalLength: 500,
 			files: []layoutFile{
-				{index: 1, offset: 0, length: 150, selected: true, priority: task.FilePriorityNormal},
-				{index: 2, offset: 150, length: 150, selected: true, priority: task.FilePriorityHigh},
-				{index: 3, offset: 300, length: 100, selected: true, priority: task.FilePriorityHighest},
-				{index: 4, offset: 400, length: 100, selected: false, isPadding: true, priority: task.FilePriorityHighest},
+				{index: 0, offset: 0, length: 150, selected: true, priority: task.FilePriorityNormal},
+				{index: 1, offset: 150, length: 150, selected: true, priority: task.FilePriorityHigh},
+				{index: 2, offset: 300, length: 100, selected: true, priority: task.FilePriorityHighest},
+				{index: 3, offset: 400, length: 100, selected: false, isPadding: true, priority: task.FilePriorityHighest},
 			},
 		}
 		maskNoLow := []bool{true, true, true, true, false}
@@ -53,11 +53,11 @@ func TestComputePiecePriorities_NonSequentialTiersAndBoundary(t *testing.T) {
 		numPieces:   5,
 		totalLength: 500,
 		files: []layoutFile{
-			{index: 1, offset: 0, length: 100, selected: true, priority: task.FilePriorityLow},
-			{index: 2, offset: 100, length: 100, selected: true, priority: task.FilePriorityNormal},
-			{index: 3, offset: 200, length: 100, selected: true, priority: task.FilePriorityHigh},
-			{index: 4, offset: 300, length: 100, selected: true, priority: task.FilePriorityHighest},
-			{index: 5, offset: 400, length: 100, selected: false, priority: task.FilePriorityHighest},
+			{index: 0, offset: 0, length: 100, selected: true, priority: task.FilePriorityLow},
+			{index: 1, offset: 100, length: 100, selected: true, priority: task.FilePriorityNormal},
+			{index: 2, offset: 200, length: 100, selected: true, priority: task.FilePriorityHigh},
+			{index: 3, offset: 300, length: 100, selected: true, priority: task.FilePriorityHighest},
+			{index: 4, offset: 400, length: 100, selected: false, priority: task.FilePriorityHighest},
 		},
 	}
 	maskWithLow := []bool{true, true, true, true, false}
@@ -101,8 +101,8 @@ func TestComputePiecePriorities_SequentialTierHandoffAndDefaultRegression(t *tes
 		numPieces:   12,
 		totalLength: 1200,
 		files: []layoutFile{
-			{index: 1, offset: 0, length: 900, selected: true, priority: task.FilePriorityHighest},
-			{index: 2, offset: 900, length: 300, selected: true, priority: task.FilePriorityNormal},
+			{index: 0, offset: 0, length: 900, selected: true, priority: task.FilePriorityHighest},
+			{index: 1, offset: 900, length: 300, selected: true, priority: task.FilePriorityNormal},
 		},
 	}
 	mask := slices.Repeat([]bool{true}, 12)
@@ -147,7 +147,7 @@ func TestComputePiecePriorities_SequentialTierHandoffAndDefaultRegression(t *tes
 			pieceLength: 100,
 			numPieces:   10,
 			totalLength: 1000,
-			files:       []layoutFile{{index: 1, offset: 0, length: 1000, selected: true}},
+			files:       []layoutFile{{index: 0, offset: 0, length: 1000, selected: true}},
 		}
 		gotDefault := computePiecePriorities(single, slices.Repeat([]bool{true}, 10), []bool{true}, []int{0}, make([]bool, 10), true)
 		wantDefault := []types.PiecePriority{
@@ -181,7 +181,7 @@ func TestBuildTorrentLayoutAndResolvedMetadata_PreservesPriorities(t *testing.T)
 			{Path: []string{"b.bin"}, Length: 200},
 		},
 	}
-	destA, err := pathalg.ParseLocalRootedDestFor("album/a.bin", pathalg.LocalPathFlavorPOSIX)
+	destA, err := pathalg.ParseLocalRootedDestFor("album/a (1).bin", pathalg.LocalPathFlavorPOSIX)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,14 +194,18 @@ func TestBuildTorrentLayoutAndResolvedMetadata_PreservesPriorities(t *testing.T)
 		t.Fatal(err)
 	}
 	existing := []task.TaskFile{
-		{Index: 1, RelPath: destA, Length: 100, Selected: true, Priority: task.FilePriorityHighest},
-		{Index: 2, RelPath: destPad, Length: 64, Selected: false, Priority: task.FilePriorityHigh},
-		{Index: 3, RelPath: destB, Length: 200, Selected: true, Priority: task.FilePriorityLow},
+		{Index: 0, RelPath: destA, Length: 100, Selected: true, Priority: task.FilePriorityHighest},
+		{Index: 1, RelPath: destPad, Length: 64, Selected: false, Priority: task.FilePriorityHigh},
+		{Index: 2, RelPath: destB, Length: 200, Selected: true, Priority: task.FilePriorityLow},
 	}
 
 	layout, err := buildTorrentLayout(info, option.EffectiveTaskOptions{}, existing, ".part", pathalg.LocalPathFlavorPOSIX)
 	if err != nil {
 		t.Fatalf("buildTorrentLayout: %v", err)
+	}
+	if layout.taskFiles[0].Index != 0 || !layout.files[0].relPath.Equal(destA) {
+		t.Fatalf("resume failed to preserve 0-based existingFiles[0]: index=%d relPath=%s want (0, %s)",
+			layout.taskFiles[0].Index, layout.files[0].relPath.SlashPath(), destA.SlashPath())
 	}
 	if layout.files[0].priority != 2 || layout.files[1].priority != 0 || layout.files[2].priority != -1 {
 		t.Fatalf("layout.files priorities = (%d, %d, %d), want (2, 0, -1)",
@@ -249,8 +253,8 @@ func TestSessionUpdateOptions_FilePrioritiesLifecycleAndLocks(t *testing.T) {
 		numPieces:   2,
 		pieceLength: 100,
 		files: []layoutFile{
-			{index: 1, offset: 0, length: 100, selected: true},
-			{index: 2, offset: 100, length: 100, selected: false, isPadding: true},
+			{index: 0, offset: 0, length: 100, selected: true},
+			{index: 1, offset: 100, length: 100, selected: false, isPadding: true},
 		},
 	}
 	sess.phase.Store(int32(phaseDownloading))

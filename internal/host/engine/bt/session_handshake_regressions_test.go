@@ -89,8 +89,8 @@ func runUpdateOptionsCloseDuringReapplyTest(t *testing.T) {
 	}
 	defer func() { _ = eng.Close() }()
 
-	sel1 := mustParseSelection(t, "1")
-	sel2 := mustParseSelection(t, "2")
+	sel1 := mustParseSelection(t, "0")
+	sel2 := mustParseSelection(t, "1")
 	initOpts := defaultTestEffectiveOptions()
 	initOpts.SelectFile = algebraic.Some(sel1)
 
@@ -213,8 +213,8 @@ func runConcurrentUpdateOptionsAndCancelStressTest(t *testing.T) {
 	}
 	defer func() { _ = eng.Close() }()
 
-	sel1 := mustParseSelection(t, "1")
-	sel2 := mustParseSelection(t, "2")
+	sel1 := mustParseSelection(t, "0")
+	sel2 := mustParseSelection(t, "1")
 	opts := defaultTestEffectiveOptions()
 	opts.SelectFile = algebraic.Some(sel1)
 
@@ -552,8 +552,8 @@ func assertMidReconcileStopRejected(
 	parsed *parsedTorrentMeta,
 ) {
 	t.Helper()
-	sel1 := mustParseSelection(t, "1")
-	sel2 := mustParseSelection(t, "2")
+	sel1 := mustParseSelection(t, "0")
+	sel2 := mustParseSelection(t, "1")
 	setupOpts := defaultTestEffectiveOptions()
 	setupOpts.SelectFile = algebraic.Some(sel1)
 
@@ -710,7 +710,7 @@ func assertClosedEngineSetupSuppressesError(t *testing.T, rawFS ports.ScopedRoot
 
 	var errCount atomic.Int32
 	cb := &phaseInspectingCallbacks{
-		onError: func(int, error) { errCount.Add(1) },
+		onError: func(task.ErrorKind, error) { errCount.Add(1) },
 	}
 	sess := newInitializingTestSession(closedEng, dlDir, cb, nursery, defaultTestEffectiveOptions())
 	sess.taskSnapshot = tk.Clone()
@@ -742,7 +742,7 @@ func assertNonGracefulMetadataErrorEmitsOnError(t *testing.T, eng *Engine, tk *t
 		onMeta: func(ports.ResolvedMetadata) error {
 			return metaErr
 		},
-		onError: func(_ int, err error) {
+		onError: func(_ task.ErrorKind, err error) {
 			select {
 			case errSeen <- err:
 			default:
@@ -781,7 +781,7 @@ func assertPhaseClosedAtGenuineMetadataError(t *testing.T, eng *Engine, tk *task
 		onMeta: func(ports.ResolvedMetadata) error {
 			return errors.New("simulated repo write failure")
 		},
-		onError: func(_ int, err error) {
+		onError: func(_ task.ErrorKind, err error) {
 			if s := sessRef.Load(); s != nil {
 				phaseAtOnError.Store(int32(s.currentPhase()))
 			}
@@ -824,7 +824,7 @@ func assertGracefulMetadataAbortSuppressesError(t *testing.T, eng *Engine, tk *t
 			}
 			return metaErr
 		},
-		onError: func(int, error) {
+		onError: func(task.ErrorKind, error) {
 			errCount.Add(1)
 		},
 	}
@@ -854,7 +854,7 @@ type phaseInspectingCallbacks struct {
 	onMetaCtx   func(context.Context, ports.ResolvedMetadata) error
 	onStateHint func(task.TaskStateKind)
 	onCompleted func()
-	onError     func(int, error)
+	onError     func(task.ErrorKind, error)
 }
 
 func (c *phaseInspectingCallbacks) OnMetadataResolved(ctx context.Context, meta ports.ResolvedMetadata) error {
@@ -867,7 +867,7 @@ func (c *phaseInspectingCallbacks) OnMetadataResolved(ctx context.Context, meta 
 	return nil
 }
 
-func (c *phaseInspectingCallbacks) OnProgress(task.TaskProgress) {}
+func (c *phaseInspectingCallbacks) OnProgress(task.TaskProgress, task.TaskLiveMetrics) {}
 
 func (c *phaseInspectingCallbacks) OnStateHint(state task.TaskStateKind) {
 	if c.onStateHint != nil {
@@ -881,9 +881,9 @@ func (c *phaseInspectingCallbacks) OnCompleted() {
 	}
 }
 
-func (c *phaseInspectingCallbacks) OnError(code int, err error) {
+func (c *phaseInspectingCallbacks) OnError(kind task.ErrorKind, err error) {
 	if c.onError != nil {
-		c.onError(code, err)
+		c.onError(kind, err)
 	}
 }
 
@@ -980,7 +980,7 @@ func runNoMetadataOrActiveHintAfterStopTest(t *testing.T) {
 				activeHints.Add(1)
 			}
 		},
-		onError: func(int, error) {
+		onError: func(task.ErrorKind, error) {
 			errCount.Add(1)
 		},
 	}
@@ -1165,7 +1165,7 @@ func runShutdownDuringSetupNoSpuriousErrorTest(t *testing.T) {
 	for round := range 8 {
 		var errCount atomic.Int32
 		cb := &phaseInspectingCallbacks{
-			onError: func(int, error) { errCount.Add(1) },
+			onError: func(task.ErrorKind, error) { errCount.Add(1) },
 		}
 		sess, sErr := eng.Start(context.Background(), tk, defaultTestEffectiveOptions(), cb)
 		if sErr != nil {
@@ -1294,11 +1294,11 @@ func runSeedingStopAnnounceSurvivesPauseTest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LocalRootedDestFromComponentsFor: %v", err)
 	}
-	tk.Files = []task.TaskFile{{Index: 1, RelPath: dest, Length: int64(len(payload)), Selected: true}}
+	tk.Files = []task.TaskFile{{Index: 0, RelPath: dest, Length: int64(len(payload)), Selected: true}}
 
 	opts := defaultTestEffectiveOptions()
 	opts.SeedRatio = 0
-	opts.SeedTime = algebraic.Some(algebraic.FromStdDuration(20 * time.Millisecond))
+	opts.SeedTime = mustSeedTimeDuration(t, 20*time.Millisecond)
 
 	var completedAfterStop atomic.Int32
 	var paused atomic.Bool
@@ -1474,7 +1474,7 @@ func runOnFinalizedFailClosedTest(t *testing.T) {
 
 	opts := defaultTestEffectiveOptions()
 	opts.SeedRatio = 0
-	opts.SeedTime = algebraic.None[algebraic.Duration]()
+	opts.SeedTime = option.SeedTimeUnlimited()
 	cb2 := newRecordingCallbacks(rawFS, workDir, targetDir, false)
 	rawSess2, err := eng.Start(context.Background(), tk1, opts, cb2)
 	if err != nil {
@@ -1563,14 +1563,14 @@ func TestSessionHandshake_UntrustedMagnetSchedulerSubstringEmitsOnError(t *testi
 func assertUntrustedMagnetEmitsOnError(t *testing.T, eng *Engine, dlDir pathalg.LocalDir, uri, wantSubstr string) {
 	t.Helper()
 	type emittedErr struct {
-		code int
+		kind task.ErrorKind
 		err  error
 	}
 	errCh := make(chan emittedErr, 1)
 	cb := &phaseInspectingCallbacks{
-		onError: func(code int, err error) {
+		onError: func(kind task.ErrorKind, err error) {
 			select {
-			case errCh <- emittedErr{code: code, err: err}:
+			case errCh <- emittedErr{kind: kind, err: err}:
 			default:
 			}
 		},
@@ -1584,8 +1584,8 @@ func assertUntrustedMagnetEmitsOnError(t *testing.T, eng *Engine, dlDir pathalg.
 
 	select {
 	case got := <-errCh:
-		if got.code != 28 {
-			t.Fatalf("OnError code = %d, want 28 (err=%v)", got.code, got.err)
+		if got.kind != task.ErrorInvalidInput {
+			t.Fatalf("OnError kind = %v, want ErrorInvalidInput (err=%v)", got.kind, got.err)
 		}
 		if !errors.Is(got.err, ErrInvalidMagnet) {
 			t.Fatalf("OnError err = %v, want ErrInvalidMagnet", got.err)

@@ -403,17 +403,25 @@ func mustTestDir(t *testing.T, raw string) pathalg.LocalDir {
 }
 
 func defaultTestEffectiveOptions() option.EffectiveTaskOptions {
-	eff, err := option.ResolveEffectiveOptions(
-		option.TaskOptionLayer{},
-		option.TaskOptionLayer{},
-		option.GlobalOptionLayer{},
-		option.GlobalOptionLayer{},
-		option.GlobalOptionLayer{},
+	eff, err := option.Resolve(
+		option.TaskOptions{},
+		option.CategoryOptions{},
+		option.DomainOptions{},
+		option.DefaultGlobalOptions(),
 	)
 	if err != nil {
 		panic(err)
 	}
 	return eff
+}
+
+func mustSeedTimeDuration(t *testing.T, d time.Duration) option.SeedTime {
+	t.Helper()
+	st, err := option.SeedTimeDuration(algebraic.FromStdDuration(d))
+	if err != nil {
+		t.Fatalf("SeedTimeDuration(%v): %v", d, err)
+	}
+	return st
 }
 
 func makeTestBTTask(
@@ -426,10 +434,6 @@ func makeTestBTTask(
 ) *task.Task {
 	t.Helper()
 	id := task.TaskID(1001)
-	gid, err := task.GIDFromTaskID(id)
-	if err != nil {
-		t.Fatalf("GIDFromTaskID: %v", err)
-	}
 	now := time.Now().UTC()
 	var ihOpt algebraic.Option[task.InfoHash]
 	if len(metaBlob) > 0 {
@@ -445,7 +449,6 @@ func makeTestBTTask(
 	}
 	tk := &task.Task{
 		ID:              id,
-		GID:             gid,
 		Protocol:        task.ProtocolBitTorrent,
 		State:           state,
 		FinalizingPhase: task.FinalizingPhaseNone,
@@ -480,9 +483,10 @@ type recordingCallbacks struct {
 	finalizedErr      error
 	metas             []ports.ResolvedMetadata
 	progresses        []task.TaskProgress
+	metrics           []task.TaskLiveMetrics
 	stateHints        []task.TaskStateKind
 	completedCnt      int
-	errCode           int
+	errKind           task.ErrorKind
 	errVal            error
 	metaCh            chan ports.ResolvedMetadata
 	completedCh       chan int
@@ -537,10 +541,12 @@ func (c *recordingCallbacks) OnMetadataResolved(_ context.Context, meta ports.Re
 	return metaErr
 }
 
-func (c *recordingCallbacks) OnProgress(snapshot task.TaskProgress) {
+func (c *recordingCallbacks) OnProgress(snapshot task.TaskProgress, metrics task.TaskLiveMetrics) {
 	cp := snapshot.Clone()
+	mc := metrics.Clone()
 	c.mu.Lock()
 	c.progresses = append(c.progresses, cp)
+	c.metrics = append(c.metrics, mc)
 	c.mu.Unlock()
 }
 
@@ -627,9 +633,9 @@ func (c *recordingCallbacks) notifyFinalized(committed []task.TaskFile) {
 	}
 }
 
-func (c *recordingCallbacks) OnError(code int, err error) {
+func (c *recordingCallbacks) OnError(kind task.ErrorKind, err error) {
 	c.mu.Lock()
-	c.errCode = code
+	c.errKind = kind
 	c.errVal = err
 	c.mu.Unlock()
 	select {

@@ -125,7 +125,7 @@ func runStorageApplySelectionModeGuardTest(t *testing.T) {
 		Pieces: make([]byte, 2*20),
 	}
 	opts := defaultTestEffectiveOptions()
-	opts.SelectFile = algebraic.Some(mustParseSelection(t, "1"))
+	opts.SelectFile = algebraic.Some(mustParseSelection(t, "0"))
 	layout, err := buildTorrentLayout(info, opts, nil, DefaultPartSuffix, rawFS.LocalPathFlavor())
 	if err != nil {
 		t.Fatalf("buildTorrentLayout: %v", err)
@@ -286,14 +286,14 @@ func runFinalizingSeedingClosedUpdateOptionsGuardTest(t *testing.T) {
 	}
 	defer func() { _ = eng.Close() }()
 
-	sel1 := mustParseSelection(t, "1")
-	sel2 := mustParseSelection(t, "2")
+	sel1 := mustParseSelection(t, "0")
+	sel2 := mustParseSelection(t, "1")
 	opts := defaultTestEffectiveOptions()
 	opts.SelectFile = algebraic.Some(sel1)
 	opts.MaxDownloadLimit = mustByteRate(t, 512<<10)
 	opts.MaxUploadLimit = mustByteRate(t, 64<<10)
 	opts.SeedRatio = 0
-	opts.SeedTime = algebraic.None[algebraic.Duration]()
+	opts.SeedTime = option.SeedTimeUnlimited()
 
 	tk := makeTestBTTask(t, targetDir, algebraic.Some(workDir), task.StateResolving, built.metaBlob, nil)
 	cb := newRecordingCallbacks(rawFS, workDir, targetDir, false)
@@ -396,14 +396,14 @@ func runInitialSeedLifecycleGuardTest(t *testing.T) {
 	}
 	defer func() { _ = eng.Close() }()
 
-	sel1 := mustParseSelection(t, "1")
-	sel2 := mustParseSelection(t, "2")
+	sel1 := mustParseSelection(t, "0")
+	sel2 := mustParseSelection(t, "1")
 	opts := defaultTestEffectiveOptions()
 	opts.SelectFile = algebraic.Some(sel1)
 	opts.MaxDownloadLimit = mustByteRate(t, 64<<10)
 	opts.MaxUploadLimit = mustByteRate(t, 64<<10)
 	opts.SeedRatio = 0
-	opts.SeedTime = algebraic.None[algebraic.Duration]()
+	opts.SeedTime = option.SeedTimeUnlimited()
 
 	tk := makeTestBTTask(t, seedDir, algebraic.None[pathalgDirAlias](), task.StateSeeding, built.metaBlob, nil)
 	cb := newRecordingCallbacks(rawFS, seedDir, seedDir, false)
@@ -458,11 +458,11 @@ func runDirectStartupTOCTOUAttachTest(t *testing.T) {
 	defer func() { _ = eng.Close() }()
 
 	setupOpts := defaultTestEffectiveOptions()
-	setupOpts.SelectFile = algebraic.Some(mustParseSelection(t, "1"))
+	setupOpts.SelectFile = algebraic.Some(mustParseSelection(t, "0"))
 	setupOpts.MaxDownloadLimit = mustByteRate(t, 64<<10)
 	setupOpts.MaxUploadLimit = mustByteRate(t, 32<<10)
 
-	runDirectAttachTOCTOUCase(t, eng, rawFS, dlDir, built, setupOpts, mustParseSelection(t, "2"), false)
+	runDirectAttachTOCTOUCase(t, eng, rawFS, dlDir, built, setupOpts, mustParseSelection(t, "1"), false)
 
 	runDirectAttachTOCTOUCase(t, eng, rawFS, dlDir, built, setupOpts, mustParseSelection(t, "99"), true)
 }
@@ -619,10 +619,10 @@ func assertDirectAttachReconciled(t *testing.T, sess *Session, st *scopedTorrent
 	if sess.currentPhase() != phaseDownloading {
 		t.Fatalf("phase after attach = %s, want downloading", sess.currentPhase())
 	}
-	snap := sess.Snapshot()
-	if snap.CompletedLength != 0 || !slices.Equal(snap.FileCompletedLengths, []int64{0, 0}) {
-		t.Fatalf("reconciled progress = (completed=%d perFile=%v), want (0, [0 0]) after switching away from completed file #1",
-			snap.CompletedLength, snap.FileCompletedLengths)
+	snap, metrics := sess.Snapshot()
+	if snap.CompletedLength != 0 || !slices.Equal(metrics.FileCompletedLengths, []int64{0, 0}) {
+		t.Fatalf("reconciled progress = (completed=%d perFile=%v), want (0, [0 0]) after switching away from completed file #0",
+			snap.CompletedLength, metrics.FileCompletedLengths)
 	}
 }
 
@@ -648,8 +648,8 @@ func runMagnetStartupTOCTOUUpdateOptionsTest(t *testing.T) {
 	defer func() { _ = eng.Close() }()
 
 	opts := defaultTestEffectiveOptions()
-	opts.SelectFile = algebraic.Some(mustParseSelection(t, "1"))
-	opts.SeedTime = algebraic.Some(algebraic.FromStdDuration(100 * time.Millisecond))
+	opts.SelectFile = algebraic.Some(mustParseSelection(t, "0"))
+	opts.SeedTime = mustSeedTimeDuration(t, 100*time.Millisecond)
 
 	tk := makeTestBTTask(t, targetDir, algebraic.Some(workDir), task.StateResolving, nil, []string{built.magnetURI})
 	cb := newRecordingCallbacks(rawFS, workDir, targetDir, true)
@@ -669,7 +669,7 @@ func runMagnetStartupTOCTOUUpdateOptionsTest(t *testing.T) {
 	}
 
 	updatedOpts := opts.Clone()
-	updatedOpts.SelectFile = algebraic.Some(mustParseSelection(t, "2"))
+	updatedOpts.SelectFile = algebraic.Some(mustParseSelection(t, "1"))
 	if err := sess.UpdateOptions(ports.SessionUpdate{Options: updatedOpts}); err != nil {
 		t.Fatalf("UpdateOptions during magnet startup: %v", err)
 	}
@@ -710,7 +710,7 @@ func runSyncUpdateOptionsInsideMetadataCallbackTest(t *testing.T) {
 	defer func() { _ = eng.Close() }()
 
 	opts := defaultTestEffectiveOptions()
-	opts.SelectFile = algebraic.Some(mustParseSelection(t, "1"))
+	opts.SelectFile = algebraic.Some(mustParseSelection(t, "0"))
 
 	var sessPtr atomic.Pointer[Session]
 	var hooked atomic.Bool
@@ -722,7 +722,7 @@ func runSyncUpdateOptionsInsideMetadataCallbackTest(t *testing.T) {
 		}
 		if s := sessPtr.Load(); s != nil {
 			nextOpts := opts.Clone()
-			nextOpts.SelectFile = algebraic.Some(mustParseSelection(t, "2"))
+			nextOpts.SelectFile = algebraic.Some(mustParseSelection(t, "1"))
 			if err := s.UpdateOptions(ports.SessionUpdate{Options: nextOpts}); err != nil {
 				hookErr.Store(&err)
 			}
@@ -778,7 +778,7 @@ func TestBT_ConcurrentGlobalUploadLimitAndUpdateOptionsRace(t *testing.T) {
 	defer func() { _ = eng.Close() }()
 
 	opts := defaultTestEffectiveOptions()
-	opts.SelectFile = algebraic.Some(mustParseSelection(t, "1"))
+	opts.SelectFile = algebraic.Some(mustParseSelection(t, "0"))
 
 	tk := makeTestBTTask(t, dlDir, algebraic.None[pathalgDirAlias](), task.StateResolving, built.metaBlob, nil)
 	cb := newRecordingCallbacks(rawFS, dlDir, dlDir, false)
@@ -798,9 +798,9 @@ func TestBT_ConcurrentGlobalUploadLimitAndUpdateOptionsRace(t *testing.T) {
 	}
 
 	sels := []option.FileSelection{
+		mustParseSelection(t, "0"),
 		mustParseSelection(t, "1"),
-		mustParseSelection(t, "2"),
-		mustParseSelection(t, "1,2"),
+		mustParseSelection(t, "0,1"),
 	}
 	rates := []int64{0, 1, 16 << 10, 64 << 10, 128 << 10, 256 << 10, 1 << 20}
 
@@ -880,7 +880,7 @@ func spawnSnapshotReadWorkers(n *conc.Nursery, sess *Session) error {
 	for range 2 {
 		if err := n.Go(func(context.Context) error {
 			for range 120 {
-				_ = sess.Snapshot()
+				_, _ = sess.Snapshot()
 				_ = sess.Peers()
 			}
 			return nil
@@ -915,7 +915,7 @@ func verifyPostStressConsistency(t *testing.T, eng *Engine, sess *Session) {
 	if !ok {
 		t.Fatal("expected non-empty final SelectFile option")
 	}
-	want := []bool{selVal.Contains(1), selVal.Contains(2)}
+	want := []bool{selVal.Contains(0), selVal.Contains(1)}
 	if !slices.Equal(sessSelFiles, want) {
 		t.Fatalf("final s.opts.SelectFile (%s) disagrees with selectedFiles (%v)", selVal.String(), sessSelFiles)
 	}
@@ -975,7 +975,7 @@ func TestBT_LayoutNoNameParityWithTaskBuildTorrentTaskFiles(t *testing.T) {
 				"piece length": int64(16384),
 				"pieces":       string(pieces),
 			},
-			selectRaw: "2",
+			selectRaw: "1",
 			outRaw:    "ignored-for-multi.bin",
 			wantPaths: []string{"sub/a.bin", "b.bin"},
 		},

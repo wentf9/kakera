@@ -1,10 +1,13 @@
 package bt
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
 	"github.com/wentf9/kakera/core/domain/redact"
+	"github.com/wentf9/kakera/core/domain/task"
+	"github.com/wentf9/kakera/core/ports"
 )
 
 var (
@@ -54,5 +57,26 @@ func wrapRedactedErr(sentinel error, contextMsg string, err error) error {
 	return &redactedError{
 		msg:   msg,
 		cause: sentinel,
+	}
+}
+
+func errorKindForBT(err error) task.ErrorKind {
+	switch {
+	case err == nil:
+		return task.ErrorUnknown
+	case errors.Is(err, ErrInvalidTorrent), errors.Is(err, ErrInvalidMagnet),
+		errors.Is(err, ErrEmptySelection), errors.Is(err, ports.ErrInvalidArgument),
+		errors.Is(err, ports.ErrFlavorMismatch):
+		return task.ErrorInvalidInput
+	case errors.Is(err, ports.ErrInsufficientSpace):
+		return task.ErrorInsufficientSpace
+	case errors.Is(err, context.DeadlineExceeded):
+		return task.ErrorTimeout
+	case errors.Is(err, ports.ErrPathEscape), errors.Is(err, ports.ErrReadOnly),
+		errors.Is(err, ports.ErrAlreadyExists), errors.Is(err, ports.ErrSinkClosed),
+		errors.Is(err, ErrStorageClosed):
+		return task.ErrorDiskIO
+	default:
+		return task.ErrorUnknown
 	}
 }

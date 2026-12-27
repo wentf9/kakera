@@ -384,10 +384,10 @@ func (s *Session) abortSetupTorrent(
 	if st != nil && s.storage == st {
 		s.storage = nil
 	}
-	s.progress.DownloadSpeed = 0
-	s.progress.UploadSpeed = 0
-	s.progress.Connections = 0
-	s.progress.NumSeeders = 0
+	s.metrics.DownloadSpeed = 0
+	s.metrics.UploadSpeed = 0
+	s.metrics.Connections = 0
+	s.metrics.NumSeeders = 0
 	s.mu.Unlock()
 
 	syncFiles := s.syncOnStop.Load()
@@ -523,10 +523,10 @@ func (s *Session) reconcileAndPublishMetadata(
 	}
 	s.progress.TotalLength = p.layout.totalLength
 	s.progress.CompletedLength = completed
-	s.progress.FileCompletedLengths = perFile
 	s.progress.PieceLength = p.layout.pieceLength
 	s.progress.NumPieces = p.layout.numPieces
 	s.progress.Bitfield = bf
+	s.metrics.FileCompletedLengths = perFile
 	s.mu.Unlock()
 
 	if !s.initialSeed {
