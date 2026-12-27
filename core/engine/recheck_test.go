@@ -17,8 +17,8 @@ func TestTasksFacade_Recheck(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.Background()
 		var zero engine.TasksFacade
-		var badGID task.GID
-		if err := zero.Recheck(ctx, badGID); !errors.Is(err, engine.ErrEngineClosed) {
+		var badID task.TaskID
+		if err := zero.Recheck(ctx, badID); !errors.Is(err, engine.ErrEngineClosed) {
 			t.Fatalf("zero facade err = %v, want ErrEngineClosed", err)
 		}
 
@@ -29,21 +29,21 @@ func TestTasksFacade_Recheck(t *testing.T) {
 		}
 		defer func() { _ = eng.Close(context.Background()) }()
 
-		if err := eng.Tasks().Recheck(ctx, badGID); !errors.Is(err, engine.ErrInvalidGID) {
-			t.Fatalf("invalid gid err = %v, want ErrInvalidGID", err)
+		if err := eng.Tasks().Recheck(ctx, badID); !errors.Is(err, engine.ErrInvalidTaskID) {
+			t.Fatalf("invalid id err = %v, want ErrInvalidTaskID", err)
 		}
 		if err := h.fs.EnsureRoot(h.targetDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
 		rel := mustLocalDest(t, "recheck-ok.bin")
 		writeTestFile(t, h, h.targetDir, rel, []byte("payload"))
-		gid := seedTestTask(t, h, 701, task.StateCompleted, rel, 7, true)
+		id := seedTestTask(t, h, 701, task.StateCompleted, rel, 7, true)
 
-		if err := eng.Tasks().Recheck(ctx, gid); err != nil {
+		if err := eng.Tasks().Recheck(ctx, id); err != nil {
 			t.Fatalf("Recheck: %v", err)
 		}
 		synctest.Wait()
-		got, err := eng.Tasks().Get(ctx, gid)
+		got, err := eng.Tasks().Get(ctx, id)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -53,7 +53,7 @@ func TestTasksFacade_Recheck(t *testing.T) {
 		if err := eng.Close(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		if err := eng.Tasks().Recheck(ctx, gid); !errors.Is(err, engine.ErrEngineClosed) {
+		if err := eng.Tasks().Recheck(ctx, id); !errors.Is(err, engine.ErrEngineClosed) {
 			t.Fatalf("closed engine err = %v, want ErrEngineClosed", err)
 		}
 	})

@@ -15,13 +15,13 @@ import (
 
 // AddMetalinkRequest 描述向引擎提交 Metalink（v4/v3）文档以拆分创建任务的请求。
 // 行为约定：
-//   - 若 Options.SelectFile 已设置，按 1-based 索引筛选文档内的 <file> 条目，且不向子任务继续透传 SelectFile；
+//   - 若 Options.SelectFile 已设置，按 0-based 索引筛选文档内的 <file> 条目，且不向子任务继续透传 SelectFile；
 //   - 仅选中单个文件时，显式 Options.Out 与 Options.Checksum 会覆盖 Metalink 声明；
 //   - 选中多个文件时，禁止显式指定 Options.Out 或 Options.Checksum（请使用 Options.Dir 指定目标目录），
 //     各文件自动使用其声明的相对路径与最强受支持摘要。
 type AddMetalinkRequest struct {
 	MetaBlob []byte
-	Options  option.TaskOptionLayer
+	Options  option.TaskOptions
 	Category algebraic.Option[task.CategoryName]
 	Tags     []task.TagName
 	Position algebraic.Option[int]
@@ -42,7 +42,7 @@ func (f *TasksFacade) AddMetalink(ctx context.Context, req AddMetalinkRequest) (
 	if cs, ok := req.Options.Checksum.Get(); ok && !cs.IsValid() {
 		return nil, fmt.Errorf("%w: empty or unparsed checksum", ErrInvalidChecksum)
 	}
-	if err := req.Options.ValidateTaskScope(); err != nil {
+	if err := req.Options.Validate(); err != nil {
 		return nil, f.engine.mapOpErr(runCtx, err)
 	}
 
@@ -92,9 +92,13 @@ func selectMetalinkFiles(files []task.MetalinkFile, selectOpt algebraic.Option[o
 	if !sel.IsValid() {
 		return nil, fmt.Errorf("%w: invalid select-file", option.ErrInvalidFileSelection)
 	}
+	ranges := sel.Ranges()
+	if len(ranges) > 0 && ranges[len(ranges)-1].Hi >= len(files) {
+		return nil, fmt.Errorf("%w: selection %q out of range for %d metalink files", option.ErrInvalidFileSelection, sel.String(), len(files))
+	}
 	selected := make([]task.MetalinkFile, 0, len(files))
 	for i, mf := range files {
-		if sel.Contains(i + 1) {
+		if sel.Contains(i) {
 			selected = append(selected, mf)
 		}
 	}

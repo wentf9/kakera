@@ -13,19 +13,7 @@ import (
 
 type CreateCategoryRequest struct {
 	Name    task.CategoryName
-	Options option.CategoryOptionLayer
-}
-
-type CategoryOptionPatch struct {
-	Layer     option.CategoryOptionLayer
-	ClearKeys []string
-}
-
-func (p CategoryOptionPatch) Clone() CategoryOptionPatch {
-	return CategoryOptionPatch{
-		Layer:     p.Layer.Clone(),
-		ClearKeys: slices.Clone(p.ClearKeys),
-	}
+	Options option.CategoryOptions
 }
 
 type CategorySummary struct {
@@ -110,18 +98,15 @@ func (f *CategoriesFacade) List(ctx context.Context) ([]CategorySummary, error) 
 	return out, nil
 }
 
-func (f *CategoriesFacade) Update(ctx context.Context, name task.CategoryName, opts option.CategoryOptionLayer) (CategorySummary, error) {
+func (f *CategoriesFacade) Update(ctx context.Context, name task.CategoryName, opts option.CategoryOptions) (CategorySummary, error) {
 	return f.runSummaryOp(ctx, func(runCtx context.Context) (scheduler.CategorySummary, error) {
 		return f.engine.sched.UpdateCategory(runCtx, name, opts.Clone())
 	})
 }
 
-func (f *CategoriesFacade) Patch(ctx context.Context, name task.CategoryName, patch CategoryOptionPatch) (CategorySummary, error) {
+func (f *CategoriesFacade) Patch(ctx context.Context, name task.CategoryName, patch option.CategoryOptionsPatch) (CategorySummary, error) {
 	return f.runSummaryOp(ctx, func(runCtx context.Context) (scheduler.CategorySummary, error) {
-		return f.engine.sched.PatchCategory(runCtx, name, scheduler.CategoryOptionPatch{
-			Layer:     patch.Layer.Clone(),
-			ClearKeys: slices.Clone(patch.ClearKeys),
-		})
+		return f.engine.sched.PatchCategory(runCtx, name, patch)
 	})
 }
 
@@ -206,7 +191,7 @@ func (f *TagsFacade) Delete(ctx context.Context, name task.TagName) (affectedTas
 
 func (f *TasksFacade) runTaskTaxonomyOp(
 	ctx context.Context,
-	gid task.GID,
+	id task.TaskID,
 	fn func(runCtx context.Context) (*task.Task, error),
 ) (*task.Task, error) {
 	if !f.IsValid() {
@@ -218,8 +203,8 @@ func (f *TasksFacade) runTaskTaxonomyOp(
 	}
 	defer release()
 
-	if !gid.IsValid() {
-		return nil, fmt.Errorf("%w: empty or malformed gid", ErrInvalidGID)
+	if !id.IsValid() {
+		return nil, fmt.Errorf("%w: empty or malformed task id", ErrInvalidTaskID)
 	}
 	t, err := fn(runCtx)
 	if err != nil {
@@ -228,26 +213,26 @@ func (f *TasksFacade) runTaskTaxonomyOp(
 	return t, nil
 }
 
-func (f *TasksFacade) SetCategory(ctx context.Context, gid task.GID, category algebraic.Option[task.CategoryName]) (*task.Task, error) {
-	return f.runTaskTaxonomyOp(ctx, gid, func(runCtx context.Context) (*task.Task, error) {
-		return f.engine.sched.SetTaskCategory(runCtx, gid, category)
+func (f *TasksFacade) SetCategory(ctx context.Context, id task.TaskID, category algebraic.Option[task.CategoryName]) (*task.Task, error) {
+	return f.runTaskTaxonomyOp(ctx, id, func(runCtx context.Context) (*task.Task, error) {
+		return f.engine.sched.SetTaskCategory(runCtx, id, category)
 	})
 }
 
-func (f *TasksFacade) SetTags(ctx context.Context, gid task.GID, tags []task.TagName) (*task.Task, error) {
-	return f.runTaskTaxonomyOp(ctx, gid, func(runCtx context.Context) (*task.Task, error) {
-		return f.engine.sched.SetTaskTags(runCtx, gid, slices.Clone(tags))
+func (f *TasksFacade) SetTags(ctx context.Context, id task.TaskID, tags []task.TagName) (*task.Task, error) {
+	return f.runTaskTaxonomyOp(ctx, id, func(runCtx context.Context) (*task.Task, error) {
+		return f.engine.sched.SetTaskTags(runCtx, id, slices.Clone(tags))
 	})
 }
 
-func (f *TasksFacade) AddTags(ctx context.Context, gid task.GID, tags []task.TagName) (*task.Task, error) {
-	return f.runTaskTaxonomyOp(ctx, gid, func(runCtx context.Context) (*task.Task, error) {
-		return f.engine.sched.AddTaskTags(runCtx, gid, slices.Clone(tags))
+func (f *TasksFacade) AddTags(ctx context.Context, id task.TaskID, tags []task.TagName) (*task.Task, error) {
+	return f.runTaskTaxonomyOp(ctx, id, func(runCtx context.Context) (*task.Task, error) {
+		return f.engine.sched.AddTaskTags(runCtx, id, slices.Clone(tags))
 	})
 }
 
-func (f *TasksFacade) RemoveTags(ctx context.Context, gid task.GID, tags []task.TagName) (*task.Task, error) {
-	return f.runTaskTaxonomyOp(ctx, gid, func(runCtx context.Context) (*task.Task, error) {
-		return f.engine.sched.RemoveTaskTags(runCtx, gid, slices.Clone(tags))
+func (f *TasksFacade) RemoveTags(ctx context.Context, id task.TaskID, tags []task.TagName) (*task.Task, error) {
+	return f.runTaskTaxonomyOp(ctx, id, func(runCtx context.Context) (*task.Task, error) {
+		return f.engine.sched.RemoveTaskTags(runCtx, id, slices.Clone(tags))
 	})
 }

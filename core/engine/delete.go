@@ -9,9 +9,10 @@ import (
 )
 
 type RemoveOptions struct {
-	Force       bool
-	Purge       bool
-	DeleteFiles bool
+	Force         bool
+	Purge         bool
+	DeleteFiles   bool
+	OnlyIfStopped bool
 }
 
 type RemoveResult struct {
@@ -19,7 +20,7 @@ type RemoveResult struct {
 	Warnings     []string
 }
 
-func (f *TasksFacade) RemoveWithOptions(ctx context.Context, gid task.GID, opts RemoveOptions) (RemoveResult, error) {
+func (f *TasksFacade) Remove(ctx context.Context, id task.TaskID, opts RemoveOptions) (RemoveResult, error) {
 	if !f.IsValid() {
 		return RemoveResult{}, ErrEngineClosed
 	}
@@ -29,13 +30,14 @@ func (f *TasksFacade) RemoveWithOptions(ctx context.Context, gid task.GID, opts 
 	}
 	defer release()
 
-	if !gid.IsValid() {
-		return RemoveResult{}, fmt.Errorf("%w: empty or malformed gid", ErrInvalidGID)
+	if !id.IsValid() {
+		return RemoveResult{}, fmt.Errorf("%w: empty or malformed task id", ErrInvalidTaskID)
 	}
-	res, err := f.engine.sched.RemoveWithOptions(runCtx, gid, scheduler.RemoveOptions{
-		Force:       opts.Force,
-		Purge:       opts.Purge,
-		DeleteFiles: opts.DeleteFiles,
+	res, err := f.engine.sched.Remove(runCtx, id, scheduler.RemoveOptions{
+		Force:         opts.Force,
+		Purge:         opts.Purge,
+		DeleteFiles:   opts.DeleteFiles,
+		OnlyIfStopped: opts.OnlyIfStopped,
 	})
 	out := RemoveResult{
 		DeletedFiles: res.DeletedFiles,

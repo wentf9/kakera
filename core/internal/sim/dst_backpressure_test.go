@@ -99,12 +99,12 @@ func runDSTBackpressureSeed(t *testing.T, seed uint64) [32]byte {
 
 	eng := buildBPEngine(t, spec, repo, sfs, clk, rng.Derive(3), targetDir, tempDir, fetcher, sinkFactory)
 	defer func() { _ = eng.Close(ctx) }()
-	gids := addBPTasks(t, ctx, eng, spec, uris, outs)
+	ids := addBPTasks(t, ctx, eng, spec, uris, outs)
 
 	_ = clk.Sleep(ctx, 15*time.Millisecond)
 	assertBPBudgetCeiling(t, seed, budget)
 
-	removedLast, ctrlErr := runBPControlOps(t, seed, ctx, eng, clk, budget, gids, spec)
+	removedLast, ctrlErr := runBPControlOps(t, seed, ctx, eng, clk, budget, ids, spec)
 	if ctrlErr != nil {
 		_ = eng.Close(ctx)
 		dstFailf(t, dstSuiteBackpressure, seed, "backpressure control ops failed: %v", ctrlErr)
@@ -115,7 +115,7 @@ func runDSTBackpressureSeed(t *testing.T, seed uint64) [32]byte {
 		return tr.sum()
 	}
 
-	verifyBPCompletedTasks(t, ctx, eng, clk, sfs, targetDir, budget, gids, outs, removedLast, spec, tr)
+	verifyBPCompletedTasks(t, ctx, eng, clk, sfs, targetDir, budget, ids, outs, removedLast, spec, tr)
 	if err := eng.Close(ctx); err != nil {
 		dstFailf(t, dstSuiteBackpressure, seed, "Engine.Close: %v", err)
 	}
@@ -186,11 +186,9 @@ func buildBPEngine(
 		RangeFetcher:          fetcher,
 		DiskSinkFactory:       sinkFactory,
 		ProgressFlushInterval: 100 * time.Millisecond,
-		StaticLayers: engine.StaticLayers{
-			YAML: option.GlobalOptionLayer{
-				MaxConcurrentDownloads: algebraic.Some(max(spec.numTasks, 4)),
-			},
-		},
+		GlobalOptions: algebraic.Some(dstGlobalOptsWith(func(g *option.GlobalOptions) {
+			g.MaxConcurrentDownloads = max(spec.numTasks, 4)
+		})),
 		RangeStealConfig: engine.RangeStealConfig{
 			ReadBufferSize:    8 << 10,
 			ProgressInterval:  30 * time.Millisecond,
@@ -205,13 +203,13 @@ func buildBPEngine(
 	return eng
 }
 
-func addBPTasks(t *testing.T, ctx context.Context, eng *engine.Engine, spec bpSeedSpec, uris, outs []string) []task.GID {
+func addBPTasks(t *testing.T, ctx context.Context, eng *engine.Engine, spec bpSeedSpec, uris, outs []string) []task.TaskID {
 	t.Helper()
-	gids := make([]task.GID, spec.numTasks)
+	ids := make([]task.TaskID, spec.numTasks)
 	for i := range spec.numTasks {
 		tk, addErr := eng.Tasks().AddURI(ctx, engine.AddURIRequest{
 			URIs: []string{uris[i]},
-			Options: option.TaskOptionLayer{
+			Options: option.TaskOptions{
 				Out:                    algebraic.Some(outs[i]),
 				Split:                  algebraic.Some(spec.conns),
 				MaxConnectionPerServer: algebraic.Some(spec.conns),
@@ -222,9 +220,9 @@ func addBPTasks(t *testing.T, ctx context.Context, eng *engine.Engine, spec bpSe
 			_ = eng.Close(ctx)
 			dstFailf(t, dstSuiteBackpressure, spec.seed, "AddURI(%d): %v", i, addErr)
 		}
-		gids[i] = tk.GID
+		ids[i] = tk.ID
 	}
-	return gids
+	return ids
 }
 
 func closeBPMidPressure(
@@ -264,17 +262,17 @@ func verifyBPCompletedTasks(
 	sfs *sim.SimScopedFS,
 	targetDir pathalg.LocalDir,
 	budget *sim.SimBufferBudget,
-	gids []task.GID,
+	ids []task.TaskID,
 	outs []string,
 	removedLast bool,
 	spec bpSeedSpec,
 	tr *dstTranscript,
 ) {
 	t.Helper()
-	for i, gid := range gids {
-		finalTask := dstWaitTerminal(t, dstSuiteBackpressure, spec.seed, ctx, eng, clk, gid)
+	for i, id := range ids {
+		finalTask := dstWaitTerminal(t, dstSuiteBackpressure, spec.seed, ctx, eng, clk, id)
 		assertBPBudgetCeiling(t, spec.seed, budget)
-		if removedLast && i == len(gids)-1 {
+		if removedLast && i == len(ids)-1 {
 			if finalTask.State != task.StateRemoved && finalTask.State != task.StateCompleted {
 				_ = eng.Close(ctx)
 				dstFailf(t, dstSuiteBackpressure, spec.seed, "removed task state = %s, want removed|completed", finalTask.State)
@@ -302,26 +300,26 @@ func runBPControlOps(
 	eng *engine.Engine,
 	clk *sim.SynctestClock,
 	budget *sim.SimBufferBudget,
-	gids []task.GID,
+	ids []task.TaskID,
 	spec bpSeedSpec,
 ) (bool, error) {
 	t.Helper()
-	removedLast := len(gids) >= 2 && !spec.closeMidPressure
+	removedLast := len(ids) >= 2 && !spec.closeMidPressure
 	err := conc.RunWait(ctx, func(_ context.Context, n *conc.Nursery) error {
 		if gErr := n.Go(func(c context.Context) error {
-			return runBPPauseResumeCtrl(c, eng, clk, gids[0], spec.forceControl)
+			return runBPPauseResumeCtrl(c, eng, clk, ids[0], spec.forceControl)
 		}); gErr != nil {
 			return gErr
 		}
 		if gErr := n.Go(func(c context.Context) error {
-			return runBPRateUpdateCtrl(t, c, eng, clk, gids[0], spec.diskBps)
+			return runBPRateUpdateCtrl(t, c, eng, clk, ids[0], spec.diskBps)
 		}); gErr != nil {
 			return gErr
 		}
 		if removedLast {
-			lastGID := gids[len(gids)-1]
+			lastID := ids[len(ids)-1]
 			if gErr := n.Go(func(c context.Context) error {
-				return runBPRemoveCtrl(c, eng, clk, lastGID, spec.forceControl)
+				return runBPRemoveCtrl(c, eng, clk, lastID, spec.forceControl)
 			}); gErr != nil {
 				return gErr
 			}
@@ -332,15 +330,10 @@ func runBPControlOps(
 	return removedLast, err
 }
 
-func runBPPauseResumeCtrl(ctx context.Context, eng *engine.Engine, clk *sim.SynctestClock, gid task.GID, force bool) error {
+func runBPPauseResumeCtrl(ctx context.Context, eng *engine.Engine, clk *sim.SynctestClock, id task.TaskID, force bool) error {
 	const maxCtrlLatency = 5 * time.Second
 	start := clk.Now()
-	var pErr error
-	if force {
-		pErr = eng.Tasks().ForcePause(ctx, gid)
-	} else {
-		pErr = eng.Tasks().Pause(ctx, gid)
-	}
+	pErr := eng.Tasks().Pause(ctx, id, engine.PauseOptions{Force: force})
 	if pErr != nil && !isExpectedBPCtrlRaceErr(pErr) {
 		return fmt.Errorf("Pause(0): %w", pErr)
 	}
@@ -349,44 +342,41 @@ func runBPPauseResumeCtrl(ctx context.Context, eng *engine.Engine, clk *sim.Sync
 	}
 	if pErr == nil {
 		_ = clk.Sleep(ctx, 5*time.Millisecond)
-		if uErr := eng.Tasks().Unpause(ctx, gid); uErr != nil && !isExpectedBPCtrlRaceErr(uErr) {
-			return fmt.Errorf("Unpause(0): %w", uErr)
+		if uErr := eng.Tasks().Resume(ctx, id); uErr != nil && !isExpectedBPCtrlRaceErr(uErr) {
+			return fmt.Errorf("Resume(0): %w", uErr)
 		}
 	}
 	return nil
 }
 
-func runBPRateUpdateCtrl(t *testing.T, ctx context.Context, eng *engine.Engine, clk *sim.SynctestClock, gid task.GID, diskBps int64) error {
+func runBPRateUpdateCtrl(t *testing.T, ctx context.Context, eng *engine.Engine, clk *sim.SynctestClock, id task.TaskID, diskBps int64) error {
 	t.Helper()
 	const maxCtrlLatency = 5 * time.Second
 	start := clk.Now()
-	if oErr := eng.Options().ChangeTaskOption(ctx, gid, option.TaskOptionLayer{
-		MaxDownloadLimit: algebraic.Some(dstMustRate(t, diskBps*4)),
+	if oErr := eng.Tasks().PatchOptions(ctx, id, option.TaskOptionsPatch{
+		MaxDownloadLimit: algebraic.SetPatch(dstMustRate(t, diskBps*4)),
 	}); oErr != nil && !isExpectedBPCtrlRaceErr(oErr) {
-		return fmt.Errorf("ChangeTaskOption(0): %w", oErr)
+		return fmt.Errorf("PatchOptions(0): %w", oErr)
 	}
-	if gOptErr := eng.Options().ChangeGlobalOption(ctx, option.GlobalOptionLayer{
-		MaxOverallDownloadLimit: algebraic.Some(dstMustRate(t, diskBps*8)),
-	}); gOptErr != nil {
-		return fmt.Errorf("ChangeGlobalOption: %w", gOptErr)
+	snap, sErr := eng.RuntimeConfig().GlobalOptions(ctx)
+	if sErr != nil {
+		return fmt.Errorf("GlobalOptions: %w", sErr)
+	}
+	snap.Options.MaxOverallDownloadLimit = dstMustRate(t, diskBps*8)
+	if gOptErr := eng.RuntimeConfig().ApplyGlobalOptions(ctx, snap); gOptErr != nil {
+		return fmt.Errorf("ApplyGlobalOptions: %w", gOptErr)
 	}
 	if clk.Since(start) > maxCtrlLatency {
-		return fmt.Errorf("ChangeOption deadlocked/slow under backpressure: %v", clk.Since(start))
+		return fmt.Errorf("ApplyGlobalOptions deadlocked/slow under backpressure: %v", clk.Since(start))
 	}
-	return eng.Options().ChangeGlobalOption(ctx, option.GlobalOptionLayer{
-		MaxOverallDownloadLimit: algebraic.Some(dstMustRate(t, 0)),
-	})
+	snap.Options.MaxOverallDownloadLimit = dstMustRate(t, 0)
+	return eng.RuntimeConfig().ApplyGlobalOptions(ctx, snap)
 }
 
-func runBPRemoveCtrl(ctx context.Context, eng *engine.Engine, clk *sim.SynctestClock, gid task.GID, force bool) error {
+func runBPRemoveCtrl(ctx context.Context, eng *engine.Engine, clk *sim.SynctestClock, id task.TaskID, force bool) error {
 	const maxCtrlLatency = 5 * time.Second
 	start := clk.Now()
-	var rErr error
-	if force {
-		rErr = eng.Tasks().ForceRemove(ctx, gid)
-	} else {
-		rErr = eng.Tasks().Remove(ctx, gid)
-	}
+	_, rErr := eng.Tasks().Remove(ctx, id, engine.RemoveOptions{Force: force})
 	if rErr != nil && !isExpectedBPCtrlRaceErr(rErr) {
 		return fmt.Errorf("Remove(last): %w", rErr)
 	}

@@ -94,15 +94,15 @@ func TestTasksFacade_AddMetalink_MultiFileSelectPositionAndDownload(t *testing.T
 			t.Fatalf("AddURI existing: %v", err)
 		}
 
-		// 使用 select-file=1,3 筛选第 1 和第 3 个文件，验证位置递进、自动注入 Out/Checksum 且不透传 select-file。
-		sel, err := option.ParseFileSelection("1,3")
+		// 使用 0-based select-file=0,2 筛选第 1 和第 3 个文件，验证位置递进、自动注入 Out/Checksum 且不透传 select-file。
+		sel, err := option.ParseFileSelection("0,2")
 		if err != nil {
 			t.Fatalf("ParseFileSelection: %v", err)
 		}
 		tagRelease, _ := task.ParseTagName("release")
 		created, err := eng.Tasks().AddMetalink(ctx, engine.AddMetalinkRequest{
 			MetaBlob: []byte(doc),
-			Options: option.TaskOptionLayer{
+			Options: option.TaskOptions{
 				SelectFile: algebraic.Some(sel),
 			},
 			Tags:     []task.TagName{tagRelease},
@@ -113,13 +113,13 @@ func TestTasksFacade_AddMetalink_MultiFileSelectPositionAndDownload(t *testing.T
 			t.Fatalf("AddMetalink: %v", err)
 		}
 		assertMetalinkSelectedTasks(t, created, payloadA, tagRelease)
-		assertMetalinkQueueOrder(t, ctx, eng, created[0].GID, created[1].GID, existing.GID)
+		assertMetalinkQueueOrder(t, ctx, eng, created[0].ID, created[1].ID, existing.ID)
 
 		// 恢复第 1 个子任务并验证多镜像下载 + 自动注入 SHA-256 校验通过并交付到相对子路径 pack/a.bin。
-		if err := eng.Tasks().Unpause(ctx, created[0].GID); err != nil {
-			t.Fatalf("Unpause: %v", err)
+		if err := eng.Tasks().Resume(ctx, created[0].ID); err != nil {
+			t.Fatalf("Resume: %v", err)
 		}
-		done := waitTaskState(t, eng, h.clk, created[0].GID, task.StateCompleted)
+		done := waitTaskState(t, eng, h.clk, created[0].ID, task.StateCompleted)
 		if done.Progress.CompletedLength != int64(len(payloadA)) {
 			t.Fatalf("completed length = %d, want %d", done.Progress.CompletedLength, len(payloadA))
 		}
@@ -152,17 +152,19 @@ func assertMetalinkSelectedTasks(t *testing.T, created []*task.Task, payloadA []
 	}
 }
 
-func assertMetalinkQueueOrder(t *testing.T, ctx context.Context, eng *engine.Engine, first, second, third task.GID) {
+func assertMetalinkQueueOrder(t *testing.T, ctx context.Context, eng *engine.Engine, first, second, third task.TaskID) {
 	t.Helper()
-	waiting, err := eng.Queue().TellWaiting(ctx, 0, 10)
+	res, err := eng.Tasks().Search(ctx, engine.TaskFilter{
+		States: []task.TaskStateKind{task.StatePending, task.StatePaused},
+	})
 	if err != nil {
-		t.Fatalf("TellWaiting: %v", err)
+		t.Fatalf("Search(waiting): %v", err)
 	}
-	if len(waiting) != 3 ||
-		!waiting[0].GID.Equal(first) ||
-		!waiting[1].GID.Equal(second) ||
-		!waiting[2].GID.Equal(third) {
-		t.Fatalf("queue order mismatch: got %d tasks, want [%s, %s, %s]", len(waiting), first, second, third)
+	if len(res.Items) != 3 ||
+		res.Items[0].ID != first ||
+		res.Items[1].ID != second ||
+		res.Items[2].ID != third {
+		t.Fatalf("queue order mismatch: got %d tasks, want [%s, %s, %s]", len(res.Items), first, second, third)
 	}
 }
 
@@ -202,9 +204,11 @@ func assertMetalinkProtoPrecheckAtomic(t *testing.T, ctx context.Context, eng *e
 	}); !errors.Is(err, engine.ErrUnsupportedProtocol) || len(created) != 0 {
 		t.Fatalf("AddMetalink(second file unsupported proto) = (%v, %v), want (nil, ErrUnsupportedProtocol)", created, err)
 	}
-	waiting, err := eng.Queue().TellWaiting(ctx, 0, 10)
-	if err != nil || len(waiting) != 0 {
-		t.Fatalf("precheck failure must enqueue zero tasks, got waiting=%d err=%v", len(waiting), err)
+	res, err := eng.Tasks().Search(ctx, engine.TaskFilter{
+		States: []task.TaskStateKind{task.StatePending, task.StatePaused},
+	})
+	if err != nil || len(res.Items) != 0 {
+		t.Fatalf("precheck failure must enqueue zero tasks, got waiting=%d err=%v", len(res.Items), err)
 	}
 }
 
@@ -212,14 +216,14 @@ func assertMetalinkMultiFileOptionGuard(t *testing.T, ctx context.Context, eng *
 	t.Helper()
 	if _, err := eng.Tasks().AddMetalink(ctx, engine.AddMetalinkRequest{
 		MetaBlob: []byte(doc),
-		Options:  option.TaskOptionLayer{Out: algebraic.Some("override.bin")},
+		Options:  option.TaskOptions{Out: algebraic.Some("override.bin")},
 		Paused:   true,
 	}); !errors.Is(err, engine.ErrInvalidOption) {
 		t.Fatalf("multi-file Out err = %v, want ErrInvalidOption", err)
 	}
 	if _, err := eng.Tasks().AddMetalink(ctx, engine.AddMetalinkRequest{
 		MetaBlob: []byte(doc),
-		Options:  option.TaskOptionLayer{Checksum: algebraic.Some(cs)},
+		Options:  option.TaskOptions{Checksum: algebraic.Some(cs)},
 		Paused:   true,
 	}); !errors.Is(err, engine.ErrInvalidOption) {
 		t.Fatalf("multi-file Checksum err = %v, want ErrInvalidOption", err)
@@ -228,11 +232,11 @@ func assertMetalinkMultiFileOptionGuard(t *testing.T, ctx context.Context, eng *
 
 func assertMetalinkSingleFileOverride(t *testing.T, ctx context.Context, eng *engine.Engine, doc string, cs option.Checksum) {
 	t.Helper()
-	sel2, _ := option.ParseFileSelection("2")
+	sel1, _ := option.ParseFileSelection("1")
 	single, err := eng.Tasks().AddMetalink(ctx, engine.AddMetalinkRequest{
 		MetaBlob: []byte(doc),
-		Options: option.TaskOptionLayer{
-			SelectFile: algebraic.Some(sel2),
+		Options: option.TaskOptions{
+			SelectFile: algebraic.Some(sel1),
 			Out:        algebraic.Some("custom/two-renamed.bin"),
 			Checksum:   algebraic.Some(cs),
 		},
@@ -254,9 +258,16 @@ func assertMetalinkErrorMappingsAndDupPrecheck(t *testing.T, ctx context.Context
 	sel9, _ := option.ParseFileSelection("9")
 	if _, err := eng.Tasks().AddMetalink(ctx, engine.AddMetalinkRequest{
 		MetaBlob: []byte(doc),
-		Options:  option.TaskOptionLayer{SelectFile: algebraic.Some(sel9)},
+		Options:  option.TaskOptions{SelectFile: algebraic.Some(sel9)},
 	}); !errors.Is(err, engine.ErrInvalidOption) {
 		t.Fatalf("unmatched select-file err = %v, want ErrInvalidOption", err)
+	}
+	selPartialOOB, _ := option.ParseFileSelection("0,2")
+	if _, err := eng.Tasks().AddMetalink(ctx, engine.AddMetalinkRequest{
+		MetaBlob: []byte(doc),
+		Options:  option.TaskOptions{SelectFile: algebraic.Some(selPartialOOB)},
+	}); !errors.Is(err, engine.ErrInvalidOption) {
+		t.Fatalf("partial out-of-bounds select-file err = %v, want ErrInvalidOption", err)
 	}
 	if _, err := eng.Tasks().AddMetalink(ctx, engine.AddMetalinkRequest{
 		MetaBlob: []byte(`<metalink><file name="../escape.bin"><url>https://m1.example/x</url></file></metalink>`),
@@ -271,7 +282,7 @@ func assertMetalinkErrorMappingsAndDupPrecheck(t *testing.T, ctx context.Context
 	var zeroCS option.Checksum
 	if _, err := eng.Tasks().AddMetalink(ctx, engine.AddMetalinkRequest{
 		MetaBlob: []byte(doc),
-		Options:  option.TaskOptionLayer{Checksum: algebraic.Some(zeroCS)},
+		Options:  option.TaskOptions{Checksum: algebraic.Some(zeroCS)},
 	}); !errors.Is(err, engine.ErrInvalidChecksum) {
 		t.Fatalf("unparsed Checksum err = %v, want ErrInvalidChecksum", err)
 	}
@@ -286,9 +297,11 @@ func assertMetalinkErrorMappingsAndDupPrecheck(t *testing.T, ctx context.Context
 	}); !errors.Is(err, engine.ErrDuplicateTask) || len(created) != 0 {
 		t.Fatalf("duplicate precheck = (%v, %v), want (nil, ErrDuplicateTask)", created, err)
 	}
-	waitingAfterDup, err := eng.Queue().TellWaiting(ctx, 0, 10)
-	if err != nil || len(waitingAfterDup) != 1 {
-		t.Fatalf("duplicate precheck must not enqueue fresh.bin, got waiting=%d err=%v", len(waitingAfterDup), err)
+	waitingAfterDup, err := eng.Tasks().Search(ctx, engine.TaskFilter{
+		States: []task.TaskStateKind{task.StatePending, task.StatePaused},
+	})
+	if err != nil || len(waitingAfterDup.Items) != 1 {
+		t.Fatalf("duplicate precheck must not enqueue fresh.bin, got waiting=%d err=%v", len(waitingAfterDup.Items), err)
 	}
 }
 
@@ -350,8 +363,10 @@ type engineLiveHLSSession struct {
 func (s *engineLiveHLSSession) Pause(context.Context) error             { return s.nursery.Close() }
 func (s *engineLiveHLSSession) Cancel(context.Context) error            { return s.nursery.Close() }
 func (s *engineLiveHLSSession) UpdateOptions(ports.SessionUpdate) error { return nil }
-func (s *engineLiveHLSSession) Snapshot() task.TaskProgress             { return task.TaskProgress{} }
-func (s *engineLiveHLSSession) Peers() []ports.PeerInfo                 { return nil }
+func (s *engineLiveHLSSession) Snapshot() (task.TaskProgress, task.TaskLiveMetrics) {
+	return task.TaskProgress{}, task.TaskLiveMetrics{}
+}
+func (s *engineLiveHLSSession) Peers() []ports.PeerInfo { return nil }
 
 func (s *engineLiveHLSSession) FinishRecording(_ context.Context) error {
 	if s.vodOnly {
@@ -366,29 +381,29 @@ func (s *engineLiveHLSSession) run(ctx context.Context) error {
 
 	dest, err := pathalg.ParseLocalRootedDestFor("live.ts", pathalg.LocalPathFlavorPOSIX)
 	if err != nil {
-		s.cb.OnError(16, err)
+		s.cb.OnError(task.ErrorDiskIO, err)
 		return nil
 	}
 	partDest, err := dest.WithSuffix(".part")
 	if err != nil {
-		s.cb.OnError(16, err)
+		s.cb.OnError(task.ErrorDiskIO, err)
 		return nil
 	}
 	workDir := s.task.TempDir.OrElse(s.task.TargetDir)
 	if err := s.fs.EnsureRoot(workDir, 0o755); err != nil {
-		s.cb.OnError(16, err)
+		s.cb.OnError(task.ErrorDiskIO, err)
 		return nil
 	}
 	if err := s.fs.WithRoot(workDir, func(root ports.RootHandle) error {
 		return root.AtomicReplace(partDest, s.payload, 0o644)
 	}); err != nil {
-		s.cb.OnError(16, err)
+		s.cb.OnError(task.ErrorDiskIO, err)
 		return nil
 	}
 	if err := s.cb.OnMetadataResolved(ctx, ports.ResolvedMetadata{
 		Name:        "live.ts",
 		TotalLength: task.UnknownLength,
-		Files:       []task.TaskFile{{Index: 1, RelPath: dest, Length: task.UnknownLength, Selected: true}},
+		Files:       []task.TaskFile{{Index: 0, RelPath: dest, Length: task.UnknownLength, Selected: true}},
 	}); err != nil {
 		return nil
 	}
@@ -400,11 +415,11 @@ func (s *engineLiveHLSSession) run(ctx context.Context) error {
 		if err := s.cb.OnMetadataResolved(ctx, ports.ResolvedMetadata{
 			Name:        "live.ts",
 			TotalLength: n,
-			Files:       []task.TaskFile{{Index: 1, RelPath: dest, Length: n, CompletedLength: n, Selected: true}},
+			Files:       []task.TaskFile{{Index: 0, RelPath: dest, Length: n, CompletedLength: n, Selected: true}},
 		}); err != nil {
 			return nil
 		}
-		s.cb.OnProgress(task.TaskProgress{TotalLength: n, CompletedLength: n, Connections: 1})
+		s.cb.OnProgress(task.TaskProgress{TotalLength: n, CompletedLength: n}, task.TaskLiveMetrics{Connections: 1})
 		s.cb.OnCompleted()
 	case <-ctx.Done():
 	}
@@ -427,10 +442,10 @@ func TestTasksFacade_FinishRecording_EndToEndFinalizeAndErrors(t *testing.T) {
 		}
 		defer func() { _ = eng.Close(context.Background()) }()
 
-		// 无效 GID 返回 ErrInvalidGID。
-		var invalidGID task.GID
-		if err := eng.Tasks().FinishRecording(ctx, invalidGID); !errors.Is(err, engine.ErrInvalidGID) {
-			t.Fatalf("FinishRecording(invalid gid) = %v, want ErrInvalidGID", err)
+		// 无效 TaskID 返回 ErrInvalidTaskID。
+		var invalidID task.TaskID
+		if err := eng.Tasks().FinishRecording(ctx, invalidID); !errors.Is(err, engine.ErrInvalidTaskID) {
+			t.Fatalf("FinishRecording(invalid id) = %v, want ErrInvalidTaskID", err)
 		}
 
 		// 直播录制：调用 FinishRecording 后自动走完 Active -> Finalizing -> Completed 并落盘 live.ts。
@@ -440,12 +455,12 @@ func TestTasksFacade_FinishRecording_EndToEndFinalizeAndErrors(t *testing.T) {
 		if err != nil {
 			t.Fatalf("AddURI live: %v", err)
 		}
-		waitTaskState(t, eng, h.clk, liveTask.GID, task.StateActive)
+		waitTaskState(t, eng, h.clk, liveTask.ID, task.StateActive)
 
-		if err := eng.Tasks().FinishRecording(ctx, liveTask.GID); err != nil {
+		if err := eng.Tasks().FinishRecording(ctx, liveTask.ID); err != nil {
 			t.Fatalf("FinishRecording(live): %v", err)
 		}
-		done := waitTaskState(t, eng, h.clk, liveTask.GID, task.StateCompleted)
+		done := waitTaskState(t, eng, h.clk, liveTask.ID, task.StateCompleted)
 		if done.Progress.TotalLength != int64(len(livePayload)) || done.Progress.CompletedLength != int64(len(livePayload)) {
 			t.Fatalf("unexpected live completed progress: %+v", done.Progress)
 		}
@@ -464,8 +479,8 @@ func TestTasksFacade_FinishRecording_EndToEndFinalizeAndErrors(t *testing.T) {
 		if err != nil {
 			t.Fatalf("AddURI vod: %v", err)
 		}
-		waitTaskState(t, eng, h.clk, vodTask.GID, task.StateActive)
-		if err := eng.Tasks().FinishRecording(ctx, vodTask.GID); !errors.Is(err, engine.ErrIllegalState) {
+		waitTaskState(t, eng, h.clk, vodTask.ID, task.StateActive)
+		if err := eng.Tasks().FinishRecording(ctx, vodTask.ID); !errors.Is(err, engine.ErrIllegalState) {
 			t.Fatalf("FinishRecording(vod) = %v, want ErrIllegalState", err)
 		}
 
@@ -473,7 +488,7 @@ func TestTasksFacade_FinishRecording_EndToEndFinalizeAndErrors(t *testing.T) {
 		if err := eng.Close(context.Background()); err != nil {
 			t.Fatalf("Close: %v", err)
 		}
-		if err := eng.Tasks().FinishRecording(ctx, liveTask.GID); !errors.Is(err, engine.ErrEngineClosed) {
+		if err := eng.Tasks().FinishRecording(ctx, liveTask.ID); !errors.Is(err, engine.ErrEngineClosed) {
 			t.Fatalf("closed FinishRecording = %v, want ErrEngineClosed", err)
 		}
 		if _, err := eng.Tasks().AddMetalink(ctx, engine.AddMetalinkRequest{MetaBlob: []byte("<metalink/>")}); !errors.Is(err, engine.ErrEngineClosed) {
@@ -485,11 +500,11 @@ func TestTasksFacade_FinishRecording_EndToEndFinalizeAndErrors(t *testing.T) {
 func assertZeroMetalinkAndLiveFailClosed(t *testing.T, ctx context.Context) {
 	t.Helper()
 	var zero engine.TasksFacade
-	var zeroGID task.GID
+	var zeroID task.TaskID
 	if _, err := zero.AddMetalink(ctx, engine.AddMetalinkRequest{}); !errors.Is(err, engine.ErrEngineClosed) {
 		t.Fatalf("zero AddMetalink = %v, want ErrEngineClosed", err)
 	}
-	if err := zero.FinishRecording(ctx, zeroGID); !errors.Is(err, engine.ErrEngineClosed) {
+	if err := zero.FinishRecording(ctx, zeroID); !errors.Is(err, engine.ErrEngineClosed) {
 		t.Fatalf("zero FinishRecording = %v, want ErrEngineClosed", err)
 	}
 }

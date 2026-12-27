@@ -548,7 +548,7 @@ func assertBoundaryTaskIDAndChecksumErrors(t *testing.T, ctx context.Context, en
 		}
 	}
 
-	if _, err := eng.Tasks().FindByInfoHash(ctx, task.InfoHash{}); !errors.Is(err, engine.ErrInvalidOption) {
+	if _, err := eng.Tasks().FindByInfoHash(ctx, algebraic.Zero[task.InfoHash]()); !errors.Is(err, engine.ErrInvalidOption) {
 		t.Fatalf("FindByInfoHash(zero) = %v, want ErrInvalidOption", err)
 	}
 	if _, err := eng.Queue().MovePosition(ctx, validID, 0, engine.QueueMoveOriginInvalid); !errors.Is(err, engine.ErrInvalidOption) {

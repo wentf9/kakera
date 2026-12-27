@@ -7,7 +7,7 @@ import (
 	"github.com/wentf9/kakera/core/domain/task"
 )
 
-func (f *TasksFacade) SetFilePriorities(ctx context.Context, gid task.GID, priorities map[int]int) error {
+func (f *TasksFacade) SetFilePriorities(ctx context.Context, id task.TaskID, priorities map[int]int) error {
 	if !f.IsValid() {
 		return ErrEngineClosed
 	}
@@ -17,10 +17,10 @@ func (f *TasksFacade) SetFilePriorities(ctx context.Context, gid task.GID, prior
 	}
 	defer release()
 
-	if !gid.IsValid() {
-		return fmt.Errorf("%w: empty or malformed gid", ErrInvalidGID)
+	if !id.IsValid() {
+		return fmt.Errorf("%w: empty or malformed task id", ErrInvalidTaskID)
 	}
-	if err := f.engine.sched.SetFilePriorities(runCtx, gid, priorities); err != nil {
+	if err := f.engine.sched.SetFilePriorities(runCtx, id, priorities); err != nil {
 		return f.engine.mapOpErr(runCtx, err)
 	}
 	return nil

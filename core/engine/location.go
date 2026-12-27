@@ -20,7 +20,7 @@ type RenamePathRequest struct {
 	AutoResume bool
 }
 
-func (f *TasksFacade) Rename(ctx context.Context, gid task.GID, name string) (*task.Task, error) {
+func (f *TasksFacade) Rename(ctx context.Context, id task.TaskID, name string) (*task.Task, error) {
 	if !f.IsValid() {
 		return nil, ErrEngineClosed
 	}
@@ -30,17 +30,17 @@ func (f *TasksFacade) Rename(ctx context.Context, gid task.GID, name string) (*t
 	}
 	defer release()
 
-	if !gid.IsValid() {
-		return nil, fmt.Errorf("%w: empty or malformed gid", ErrInvalidGID)
+	if !id.IsValid() {
+		return nil, fmt.Errorf("%w: empty or malformed task id", ErrInvalidTaskID)
 	}
-	t, err := f.engine.sched.RenameTask(runCtx, gid, name)
+	t, err := f.engine.sched.RenameTask(runCtx, id, name)
 	if err != nil {
 		return nil, f.engine.mapOpErr(runCtx, err)
 	}
 	return t, nil
 }
 
-func (f *TasksFacade) MoveLocation(ctx context.Context, gid task.GID, req MoveLocationRequest) (*task.Task, error) {
+func (f *TasksFacade) MoveLocation(ctx context.Context, id task.TaskID, req MoveLocationRequest) (*task.Task, error) {
 	if !f.IsValid() {
 		return nil, ErrEngineClosed
 	}
@@ -50,10 +50,10 @@ func (f *TasksFacade) MoveLocation(ctx context.Context, gid task.GID, req MoveLo
 	}
 	defer release()
 
-	if !gid.IsValid() {
-		return nil, fmt.Errorf("%w: empty or malformed gid", ErrInvalidGID)
+	if !id.IsValid() {
+		return nil, fmt.Errorf("%w: empty or malformed task id", ErrInvalidTaskID)
 	}
-	t, err := f.engine.sched.MoveLocation(runCtx, gid, scheduler.MoveLocationRequest{
+	t, err := f.engine.sched.MoveLocation(runCtx, id, scheduler.MoveLocationRequest{
 		Dir:        req.Dir,
 		MoveFiles:  req.MoveFiles,
 		AutoResume: req.AutoResume,
@@ -64,7 +64,7 @@ func (f *TasksFacade) MoveLocation(ctx context.Context, gid task.GID, req MoveLo
 	return t, nil
 }
 
-func (f *TasksFacade) RenamePath(ctx context.Context, gid task.GID, req RenamePathRequest) (*task.Task, error) {
+func (f *TasksFacade) RenamePath(ctx context.Context, id task.TaskID, req RenamePathRequest) (*task.Task, error) {
 	if !f.IsValid() {
 		return nil, ErrEngineClosed
 	}
@@ -74,10 +74,10 @@ func (f *TasksFacade) RenamePath(ctx context.Context, gid task.GID, req RenamePa
 	}
 	defer release()
 
-	if !gid.IsValid() {
-		return nil, fmt.Errorf("%w: empty or malformed gid", ErrInvalidGID)
+	if !id.IsValid() {
+		return nil, fmt.Errorf("%w: empty or malformed task id", ErrInvalidTaskID)
 	}
-	t, err := f.engine.sched.RenamePath(runCtx, gid, scheduler.RenamePathRequest{
+	t, err := f.engine.sched.RenamePath(runCtx, id, scheduler.RenamePathRequest{
 		OldPath:    req.OldPath,
 		NewPath:    req.NewPath,
 		AutoResume: req.AutoResume,

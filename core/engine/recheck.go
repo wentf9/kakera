@@ -7,7 +7,7 @@ import (
 	"github.com/wentf9/kakera/core/domain/task"
 )
 
-func (f *TasksFacade) Recheck(ctx context.Context, gid task.GID) error {
+func (f *TasksFacade) Recheck(ctx context.Context, id task.TaskID) error {
 	if !f.IsValid() {
 		return ErrEngineClosed
 	}
@@ -17,10 +17,10 @@ func (f *TasksFacade) Recheck(ctx context.Context, gid task.GID) error {
 	}
 	defer release()
 
-	if !gid.IsValid() {
-		return fmt.Errorf("%w: empty or malformed gid", ErrInvalidGID)
+	if !id.IsValid() {
+		return fmt.Errorf("%w: empty or malformed task id", ErrInvalidTaskID)
 	}
-	if err := f.engine.sched.Recheck(runCtx, gid); err != nil {
+	if err := f.engine.sched.Recheck(runCtx, id); err != nil {
 		return f.engine.mapOpErr(runCtx, err)
 	}
 	return nil

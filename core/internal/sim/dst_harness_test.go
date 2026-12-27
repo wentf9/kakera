@@ -188,7 +188,7 @@ func (tr *dstTranscript) recordTaskSummary(label string, tk *task.Task) {
 	}
 	tr.recordString(label+".state", tk.State.String())
 	tr.recordString(label+".phase", string(tk.FinalizingPhase))
-	tr.recordInt64(label+".errcode", int64(tk.ErrorCode))
+	tr.recordString(label+".errkind", tk.ErrorKind.String())
 	tr.recordInt64(label+".total", tk.Progress.TotalLength)
 	tr.recordInt64(label+".completed", tk.Progress.CompletedLength)
 	tr.recordInt64(label+".covered", tk.Progress.Segments.TotalCovered())
@@ -262,6 +262,14 @@ func dstMustDuration(t *testing.T, d time.Duration) algebraic.Duration {
 	return algebraic.FromStdDuration(d)
 }
 
+func dstGlobalOptsWith(fn func(*option.GlobalOptions)) option.GlobalOptions {
+	g := option.DefaultGlobalOptions()
+	if fn != nil {
+		fn(&g)
+	}
+	return g
+}
+
 func dstChecksumFor(t *testing.T, algo string, contentSeed uint64, total int64) option.Checksum {
 	t.Helper()
 	var sumHex string
@@ -308,23 +316,23 @@ func dstWaitTask(
 	ctx context.Context,
 	eng *engine.Engine,
 	clk ports.Clock,
-	gid task.GID,
+	id task.TaskID,
 	step time.Duration,
 	maxSteps int,
 	pred func(*task.Task) bool,
 ) *task.Task {
 	t.Helper()
 	for range maxSteps {
-		tk, err := eng.Tasks().Get(ctx, gid)
+		tk, err := eng.Tasks().Get(ctx, id)
 		if err == nil && pred(tk) {
 			return tk
 		}
 		if slErr := clk.Sleep(ctx, step); slErr != nil {
-			dstFailf(t, suite, seed, "wait task %s sleep failed: %v", gid, slErr)
+			dstFailf(t, suite, seed, "wait task %s sleep failed: %v", id, slErr)
 		}
 	}
-	tk, err := eng.Tasks().Get(ctx, gid)
-	dstFailf(t, suite, seed, "timed out waiting for task %s (last=%+v err=%v)", gid, tk, err)
+	tk, err := eng.Tasks().Get(ctx, id)
+	dstFailf(t, suite, seed, "timed out waiting for task %s (last=%+v err=%v)", id, tk, err)
 	return nil
 }
 
@@ -335,10 +343,10 @@ func dstWaitTerminal(
 	ctx context.Context,
 	eng *engine.Engine,
 	clk ports.Clock,
-	gid task.GID,
+	id task.TaskID,
 ) *task.Task {
 	t.Helper()
-	return dstWaitTask(t, suite, seed, ctx, eng, clk, gid, 50*time.Millisecond, 6000, func(tk *task.Task) bool {
+	return dstWaitTask(t, suite, seed, ctx, eng, clk, id, 50*time.Millisecond, 6000, func(tk *task.Task) bool {
 		return tk.State.IsTerminal()
 	})
 }

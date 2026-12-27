@@ -15,13 +15,13 @@ import (
 	"github.com/wentf9/kakera/core/ports"
 )
 
-func TestTasksFacade_RemoveWithOptions(t *testing.T) {
+func TestTasksFacade_Remove(t *testing.T) {
 	defer goleak.VerifyNone(t)
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.Background()
 		var zero engine.TasksFacade
-		var badGID task.GID
-		if _, err := zero.RemoveWithOptions(ctx, badGID, engine.RemoveOptions{}); !errors.Is(err, engine.ErrEngineClosed) {
+		var badID task.TaskID
+		if _, err := zero.Remove(ctx, badID, engine.RemoveOptions{}); !errors.Is(err, engine.ErrEngineClosed) {
 			t.Fatalf("zero facade err = %v, want ErrEngineClosed", err)
 		}
 
@@ -32,15 +32,12 @@ func TestTasksFacade_RemoveWithOptions(t *testing.T) {
 		}
 		defer func() { _ = eng.Close(context.Background()) }()
 
-		if _, err := eng.Tasks().RemoveWithOptions(ctx, badGID, engine.RemoveOptions{}); !errors.Is(err, engine.ErrInvalidGID) {
-			t.Fatalf("invalid gid err = %v, want ErrInvalidGID", err)
+		if _, err := eng.Tasks().Remove(ctx, badID, engine.RemoveOptions{}); !errors.Is(err, engine.ErrInvalidTaskID) {
+			t.Fatalf("invalid id err = %v, want ErrInvalidTaskID", err)
 		}
-		unknownGID, err := task.ParseGID("000000000000ffff")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := eng.Tasks().RemoveWithOptions(ctx, unknownGID, engine.RemoveOptions{DeleteFiles: true}); !errors.Is(err, engine.ErrNotFound) {
-			t.Fatalf("unknown gid err = %v, want ErrNotFound", err)
+		unknownID := task.TaskID(0xffff)
+		if _, err := eng.Tasks().Remove(ctx, unknownID, engine.RemoveOptions{DeleteFiles: true}); !errors.Is(err, engine.ErrNotFound) {
+			t.Fatalf("unknown id err = %v, want ErrNotFound", err)
 		}
 
 		if err := h.fs.EnsureRoot(h.targetDir, 0o755); err != nil {
@@ -48,30 +45,35 @@ func TestTasksFacade_RemoveWithOptions(t *testing.T) {
 		}
 		rel := mustLocalDest(t, "facade-del.bin")
 		writeTestFile(t, h, h.targetDir, rel, []byte("payload"))
-		completedGID := seedTestTask(t, h, 501, task.StateCompleted, rel, 7, true)
+		completedID := seedTestTask(t, h, 501, task.StateCompleted, rel, 7, true)
+		pausedID := seedTestTask(t, h, 503, task.StatePaused, mustLocalDest(t, "facade-paused.bin"), 7, false)
 
-		res, err := eng.Tasks().RemoveWithOptions(ctx, completedGID, engine.RemoveOptions{DeleteFiles: true, Purge: true})
+		if _, err := eng.Tasks().Remove(ctx, pausedID, engine.RemoveOptions{Purge: true, OnlyIfStopped: true}); !errors.Is(err, engine.ErrIllegalState) {
+			t.Fatalf("Remove(OnlyIfStopped on paused) err = %v, want ErrIllegalState", err)
+		}
+
+		res, err := eng.Tasks().Remove(ctx, completedID, engine.RemoveOptions{DeleteFiles: true, Purge: true, OnlyIfStopped: true})
 		if err != nil {
-			t.Fatalf("RemoveWithOptions: %v", err)
+			t.Fatalf("Remove: %v", err)
 		}
 		if len(res.DeletedFiles) != 1 || len(res.Warnings) != 0 {
 			t.Fatalf("res = %+v, want 1 deleted and 0 warnings", res)
 		}
 		assertTestFileExists(t, h, h.targetDir, rel, false)
-		if _, err := eng.Tasks().Get(ctx, completedGID); !errors.Is(err, engine.ErrNotFound) {
+		if _, err := eng.Tasks().Get(ctx, completedID); !errors.Is(err, engine.ErrNotFound) {
 			t.Fatalf("expected purged task ErrNotFound, got %v", err)
 		}
 
 		if err := eng.Close(context.Background()); err != nil {
 			t.Fatalf("Close: %v", err)
 		}
-		if _, err := eng.Tasks().RemoveWithOptions(ctx, completedGID, engine.RemoveOptions{}); !errors.Is(err, engine.ErrEngineClosed) {
+		if _, err := eng.Tasks().Remove(ctx, completedID, engine.RemoveOptions{}); !errors.Is(err, engine.ErrEngineClosed) {
 			t.Fatalf("closed engine err = %v, want ErrEngineClosed", err)
 		}
 	})
 }
 
-func TestTasksFacade_RemoveWithOptions_PausedKeepsTarget(t *testing.T) {
+func TestTasksFacade_Remove_PausedKeepsTarget(t *testing.T) {
 	defer goleak.VerifyNone(t)
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.Background()
@@ -89,30 +91,26 @@ func TestTasksFacade_RemoveWithOptions_PausedKeepsTarget(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		pausedGID := seedTestTask(t, h, 502, task.StatePaused, pausedRel, 4, false)
+		pausedID := seedTestTask(t, h, 502, task.StatePaused, pausedRel, 4, false)
 		writeTestFile(t, h, h.targetDir, pausedPart, []byte("part"))
 		writeTestFile(t, h, h.targetDir, pausedRel, []byte("keep"))
-		if _, err := eng.Tasks().RemoveWithOptions(ctx, pausedGID, engine.RemoveOptions{DeleteFiles: true}); err != nil {
-			t.Fatalf("RemoveWithOptions paused: %v", err)
+		if _, err := eng.Tasks().Remove(ctx, pausedID, engine.RemoveOptions{DeleteFiles: true}); err != nil {
+			t.Fatalf("Remove paused: %v", err)
 		}
 		assertTestFileExists(t, h, h.targetDir, pausedPart, false)
 		assertTestFileExists(t, h, h.targetDir, pausedRel, true)
 	})
 }
 
-func seedTestTask(t *testing.T, h *testHarness, id uint64, state task.TaskStateKind, rel pathalg.LocalRootedDest, length int64, completed bool) task.GID {
+func seedTestTask(t *testing.T, h *testHarness, id int64, state task.TaskStateKind, rel pathalg.LocalRootedDest, length int64, completed bool) task.TaskID {
 	t.Helper()
 	tid := task.TaskID(id)
-	gid, err := task.GIDFromTaskID(tid)
-	if err != nil {
-		t.Fatal(err)
-	}
 	now := h.clk.Now()
 	tk := &task.Task{
-		ID: tid, GID: gid, Protocol: task.ProtocolHTTP, State: state,
-		FinalizingPhase: task.FinalizingPhaseNone, QueueOrder: int64(id), Name: rel.Base(),
+		ID: tid, Protocol: task.ProtocolHTTP, State: state,
+		FinalizingPhase: task.FinalizingPhaseNone, QueueOrder: id, Name: rel.Base(),
 		URIs: []string{"https://example.com/" + rel.Base()}, TargetDir: h.targetDir,
-		Files:     []task.TaskFile{{Index: 1, RelPath: rel, Length: length, CompletedLength: length, Selected: true}},
+		Files:     []task.TaskFile{{Index: 0, RelPath: rel, Length: length, CompletedLength: length, Selected: true}},
 		CreatedAt: now, UpdatedAt: now,
 	}
 	if completed {
@@ -121,7 +119,7 @@ func seedTestTask(t *testing.T, h *testHarness, id uint64, state task.TaskStateK
 	if err := h.repo.CreateTask(context.Background(), tk); err != nil {
 		t.Fatal(err)
 	}
-	return gid
+	return tid
 }
 
 func writeTestFile(t *testing.T, h *testHarness, dir pathalg.LocalDir, dest pathalg.LocalRootedDest, data []byte) {

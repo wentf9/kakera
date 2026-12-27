@@ -54,9 +54,11 @@ type trackerTestPlainSession struct{}
 func (*trackerTestPlainSession) Pause(context.Context) error             { return nil }
 func (*trackerTestPlainSession) Cancel(context.Context) error            { return nil }
 func (*trackerTestPlainSession) UpdateOptions(ports.SessionUpdate) error { return nil }
-func (*trackerTestPlainSession) Snapshot() task.TaskProgress             { return task.TaskProgress{} }
-func (*trackerTestPlainSession) Peers() []ports.PeerInfo                 { return nil }
-func (*trackerTestPlainSession) OnFinalized([]task.TaskFile) error       { return nil }
+func (*trackerTestPlainSession) Snapshot() (task.TaskProgress, task.TaskLiveMetrics) {
+	return task.TaskProgress{}, task.TaskLiveMetrics{}
+}
+func (*trackerTestPlainSession) Peers() []ports.PeerInfo           { return nil }
+func (*trackerTestPlainSession) OnFinalized([]task.TaskFile) error { return nil }
 
 type trackerTestLiveSession struct {
 	trackerTestPlainSession
@@ -115,15 +117,15 @@ func TestTasksFacade_TrackersAndReannounce(t *testing.T) {
 		defer func() { _ = eng.Close(context.Background()) }()
 
 		assertFacadeNonBTAndPausedTrackers(t, ctx, eng)
-		liveGID := assertFacadeLiveTrackersAndReannounce(t, ctx, eng, h, btEng)
+		liveID := assertFacadeLiveTrackersAndReannounce(t, ctx, eng, h, btEng)
 
 		if err := eng.Close(context.Background()); err != nil {
 			t.Fatalf("Close: %v", err)
 		}
-		if _, err := eng.Tasks().Trackers(ctx, liveGID); !errors.Is(err, engine.ErrEngineClosed) {
+		if _, err := eng.Tasks().Trackers(ctx, liveID); !errors.Is(err, engine.ErrEngineClosed) {
 			t.Fatalf("closed Trackers err = %v, want ErrEngineClosed", err)
 		}
-		if err := eng.Tasks().Reannounce(ctx, liveGID); !errors.Is(err, engine.ErrEngineClosed) {
+		if err := eng.Tasks().Reannounce(ctx, liveID); !errors.Is(err, engine.ErrEngineClosed) {
 			t.Fatalf("closed Reannounce err = %v, want ErrEngineClosed", err)
 		}
 	})
@@ -132,11 +134,11 @@ func TestTasksFacade_TrackersAndReannounce(t *testing.T) {
 func assertZeroTrackerFacadeFailClosed(t *testing.T, ctx context.Context) {
 	t.Helper()
 	var zero engine.TasksFacade
-	var badGID task.GID
-	if _, err := zero.Trackers(ctx, badGID); !errors.Is(err, engine.ErrEngineClosed) {
+	var badID task.TaskID
+	if _, err := zero.Trackers(ctx, badID); !errors.Is(err, engine.ErrEngineClosed) {
 		t.Fatalf("zero Trackers err = %v, want ErrEngineClosed", err)
 	}
-	if err := zero.Reannounce(ctx, badGID); !errors.Is(err, engine.ErrEngineClosed) {
+	if err := zero.Reannounce(ctx, badID); !errors.Is(err, engine.ErrEngineClosed) {
 		t.Fatalf("zero Reannounce err = %v, want ErrEngineClosed", err)
 	}
 	if len(engine.AllTrackerStatuses()) != 5 {
@@ -146,12 +148,12 @@ func assertZeroTrackerFacadeFailClosed(t *testing.T, ctx context.Context) {
 
 func assertFacadeNonBTAndPausedTrackers(t *testing.T, ctx context.Context, eng *engine.Engine) {
 	t.Helper()
-	var badGID task.GID
-	if _, err := eng.Tasks().Trackers(ctx, badGID); !errors.Is(err, engine.ErrInvalidGID) {
-		t.Fatalf("invalid gid Trackers err = %v, want ErrInvalidGID", err)
+	var badID task.TaskID
+	if _, err := eng.Tasks().Trackers(ctx, badID); !errors.Is(err, engine.ErrInvalidTaskID) {
+		t.Fatalf("invalid id Trackers err = %v, want ErrInvalidTaskID", err)
 	}
-	if err := eng.Tasks().Reannounce(ctx, badGID); !errors.Is(err, engine.ErrInvalidGID) {
-		t.Fatalf("invalid gid Reannounce err = %v, want ErrInvalidGID", err)
+	if err := eng.Tasks().Reannounce(ctx, badID); !errors.Is(err, engine.ErrInvalidTaskID) {
+		t.Fatalf("invalid id Reannounce err = %v, want ErrInvalidTaskID", err)
 	}
 
 	httpTask, err := eng.Tasks().AddURI(ctx, engine.AddURIRequest{
@@ -161,11 +163,11 @@ func assertFacadeNonBTAndPausedTrackers(t *testing.T, ctx context.Context, eng *
 	if err != nil {
 		t.Fatalf("AddURI http: %v", err)
 	}
-	trHTTP, err := eng.Tasks().Trackers(ctx, httpTask.GID)
+	trHTTP, err := eng.Tasks().Trackers(ctx, httpTask.ID)
 	if err != nil || trHTTP == nil || len(trHTTP) != 0 {
 		t.Fatalf("Trackers(http) = (%#v, %v), want empty slice nil err", trHTTP, err)
 	}
-	if err := eng.Tasks().Reannounce(ctx, httpTask.GID); !errors.Is(err, engine.ErrUnsupportedProtocol) {
+	if err := eng.Tasks().Reannounce(ctx, httpTask.ID); !errors.Is(err, engine.ErrUnsupportedProtocol) {
 		t.Fatalf("Reannounce(http) err = %v, want ErrUnsupportedProtocol", err)
 	}
 
@@ -176,14 +178,14 @@ func assertFacadeNonBTAndPausedTrackers(t *testing.T, ctx context.Context, eng *
 	if err != nil {
 		t.Fatalf("AddTorrent paused: %v", err)
 	}
-	trPaused, err := eng.Tasks().Trackers(ctx, pausedTor.GID)
+	trPaused, err := eng.Tasks().Trackers(ctx, pausedTor.ID)
 	if err != nil || len(trPaused) != 1 {
 		t.Fatalf("Trackers(paused) = (%+v, %v), want 1 tracker", trPaused, err)
 	}
 	if trPaused[0].Status != engine.TrackerStatusDisabled || strings.Contains(trPaused[0].URL, "pausedsecret999") {
 		t.Fatalf("unexpected paused tracker: %+v", trPaused[0])
 	}
-	if err := eng.Tasks().Reannounce(ctx, pausedTor.GID); !errors.Is(err, engine.ErrIllegalState) {
+	if err := eng.Tasks().Reannounce(ctx, pausedTor.ID); !errors.Is(err, engine.ErrIllegalState) {
 		t.Fatalf("Reannounce(paused) err = %v, want ErrIllegalState", err)
 	}
 }
@@ -194,7 +196,7 @@ func assertFacadeLiveTrackersAndReannounce(
 	eng *engine.Engine,
 	h *testHarness,
 	btEng *trackerTestBTEngine,
-) task.GID {
+) task.TaskID {
 	t.Helper()
 	liveBT, err := eng.Tasks().AddURI(ctx, engine.AddURIRequest{
 		URIs: []string{"magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
@@ -202,16 +204,16 @@ func assertFacadeLiveTrackersAndReannounce(
 	if err != nil {
 		t.Fatalf("AddURI liveBT: %v", err)
 	}
-	waitTaskState(t, eng, h.clk, liveBT.GID, task.StateActive)
+	waitTaskState(t, eng, h.clk, liveBT.ID, task.StateActive)
 
-	trLive, err := eng.Tasks().Trackers(ctx, liveBT.GID)
+	trLive, err := eng.Tasks().Trackers(ctx, liveBT.ID)
 	if err != nil || len(trLive) != 1 {
 		t.Fatalf("Trackers(live) = (%+v, %v), want 1 tracker", trLive, err)
 	}
 	if trLive[0].Status != engine.TrackerStatusWorking || trLive[0].NumSeeds != 6 || strings.Contains(trLive[0].URL, "engsecret123") {
 		t.Fatalf("unexpected live tracker: %+v", trLive[0])
 	}
-	if err := eng.Tasks().Reannounce(ctx, liveBT.GID); err != nil {
+	if err := eng.Tasks().Reannounce(ctx, liveBT.ID); err != nil {
 		t.Fatalf("Reannounce(live) err = %v, want nil", err)
 	}
 	btEng.mu.Lock()
@@ -220,5 +222,14 @@ func assertFacadeLiveTrackersAndReannounce(
 	if calls != 1 {
 		t.Fatalf("reannCalls = %d, want 1", calls)
 	}
-	return liveBT.GID
+
+	ih, err := task.ParseInfoHash("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err := eng.Tasks().FindByInfoHash(ctx, ih)
+	if err != nil || len(found) != 1 || found[0].ID != liveBT.ID {
+		t.Fatalf("FindByInfoHash = (%+v, %v), want [%s]", found, err, liveBT.ID)
+	}
+	return liveBT.ID
 }

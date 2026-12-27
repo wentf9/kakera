@@ -194,7 +194,7 @@ func runDSTWorkStealingSeed(t *testing.T, seed uint64) [32]byte {
 		outName = fmt.Sprintf("ws:%d*ok.bin", seed)
 	}
 
-	taskOpts := option.TaskOptionLayer{
+	taskOpts := option.TaskOptions{
 		Out:                    algebraic.Some(outName),
 		Split:                  algebraic.Some(spec.concurrency),
 		MaxConnectionPerServer: algebraic.Some(spec.concurrency),
@@ -216,10 +216,10 @@ func runDSTWorkStealingSeed(t *testing.T, seed uint64) [32]byte {
 	}
 
 	if spec.mode == wsModeHotSwap403 {
-		driveWSHotSwap403(t, seed, ctx, eng, clk, fetcher, tk.GID, primaryURI, freshURI)
+		driveWSHotSwap403(t, seed, ctx, eng, clk, fetcher, tk.ID, primaryURI, freshURI)
 	}
 
-	finalTask := dstWaitTerminal(t, dstSuiteWorkStealing, seed, ctx, eng, clk, tk.GID)
+	finalTask := dstWaitTerminal(t, dstSuiteWorkStealing, seed, ctx, eng, clk, tk.ID)
 	verifyWSOutcome(t, spec, sfs, tempDir, targetDir, outName, finalTask, etagMutated, tr)
 
 	if err := eng.Close(ctx); err != nil {
@@ -518,11 +518,11 @@ func driveWSHotSwap403(
 	eng *engine.Engine,
 	clk ports.Clock,
 	fetcher *sim.SimRangeFetcher,
-	gid task.GID,
+	id task.TaskID,
 	primaryURI, freshURI string,
 ) {
 	t.Helper()
-	errored := dstWaitTask(t, dstSuiteWorkStealing, seed, ctx, eng, clk, gid, 20*time.Millisecond, 1000, func(tk *task.Task) bool {
+	errored := dstWaitTask(t, dstSuiteWorkStealing, seed, ctx, eng, clk, id, 20*time.Millisecond, 1000, func(tk *task.Task) bool {
 		return tk.State == task.StateError || tk.State == task.StateCompleted
 	})
 	if errored.State == task.StateCompleted {
@@ -531,11 +531,11 @@ func driveWSHotSwap403(
 	if !fetcher.RegisterAlias(freshURI, primaryURI) {
 		dstFailf(t, dstSuiteWorkStealing, seed, "RegisterAlias(%s, %s) failed", freshURI, primaryURI)
 	}
-	if err := eng.Tasks().UpdateURIs(ctx, gid, []string{freshURI}); err != nil {
+	if err := eng.Tasks().UpdateURIs(ctx, id, []string{freshURI}); err != nil {
 		dstFailf(t, dstSuiteWorkStealing, seed, "UpdateURIs hot-swap failed: %v", err)
 	}
-	if err := eng.Tasks().Unpause(ctx, gid); err != nil {
-		dstFailf(t, dstSuiteWorkStealing, seed, "Unpause after hot-swap failed: %v", err)
+	if err := eng.Tasks().Resume(ctx, id); err != nil {
+		dstFailf(t, dstSuiteWorkStealing, seed, "Resume after hot-swap failed: %v", err)
 	}
 }
 
@@ -562,8 +562,8 @@ func verifyWSOutcome(
 	}
 
 	if finalTask.State != task.StateCompleted {
-		dstFailf(t, dstSuiteWorkStealing, spec.seed, "final state = %s (code=%d msg=%q), want completed",
-			finalTask.State, finalTask.ErrorCode, finalTask.ErrorMessage)
+		dstFailf(t, dstSuiteWorkStealing, spec.seed, "final state = %s (kind=%s msg=%q), want completed",
+			finalTask.State, finalTask.ErrorKind, finalTask.ErrorMessage)
 	}
 	if finalTask.Progress.CompletedLength != spec.size {
 		dstFailf(t, dstSuiteWorkStealing, spec.seed, "CompletedLength = %d, want %d", finalTask.Progress.CompletedLength, spec.size)
@@ -606,15 +606,15 @@ func verifyWSETagAborted(
 	if finalTask.State != task.StateError {
 		dstFailf(t, dstSuiteWorkStealing, spec.seed, "ETag mutation must abort with StateError, got %s", finalTask.State)
 	}
-	if finalTask.ErrorCode == 0 {
-		dstFailf(t, dstSuiteWorkStealing, spec.seed, "ETag mutation ErrorCode = 0, want non-zero")
+	if finalTask.ErrorKind == task.ErrorNone || !finalTask.ErrorKind.IsValid() {
+		dstFailf(t, dstSuiteWorkStealing, spec.seed, "ETag mutation ErrorKind = %s, want valid non-none ErrorKind", finalTask.ErrorKind)
 	}
 	if dstFileExistsIn(sfs, targetDir, dest) {
 		dstFailf(t, dstSuiteWorkStealing, spec.seed, "ETag mutation delivered stitched target file %s", dest)
 	}
 	tr.recordString("outcome", "etag-aborted")
 	tr.recordString("state", finalTask.State.String())
-	tr.recordInt64("errcode", int64(finalTask.ErrorCode))
+	tr.recordString("errkind", finalTask.ErrorKind.String())
 	tr.recordBool("targetExists", false)
 }
 
@@ -756,28 +756,26 @@ func verifyHighFanout64WorkerSteal(
 		dstFailf(t, dstSuiteWorkStealing, seed, "rangesteal.New(fanout64): %v", err)
 	}
 
-	eff, err := option.ResolveEffectiveOptions(
-		option.TaskOptionLayer{}, option.TaskOptionLayer{},
-		option.GlobalOptionLayer{}, option.GlobalOptionLayer{}, option.GlobalOptionLayer{},
+	eff, err := option.Resolve(
+		option.TaskOptions{}, option.CategoryOptions{},
+		option.DomainOptions{}, option.DefaultGlobalOptions(),
 	)
 	if err != nil {
-		dstFailf(t, dstSuiteWorkStealing, seed, "ResolveEffectiveOptions: %v", err)
+		dstFailf(t, dstSuiteWorkStealing, seed, "option.Resolve: %v", err)
 	}
 	eff.Split = 64
 	eff.MaxConnectionPerServer = 64
 	eff.MinSplitSize = dstMustByteSize(t, 4<<10)
 
-	gid, _ := task.GIDFromTaskID(task.TaskID(seed + 1))
 	dest := mustDest(t, "fanout64.bin", spec.flavor)
 	tk := &task.Task{
 		ID:        task.TaskID(seed + 1),
-		GID:       gid,
 		Protocol:  task.ProtocolHTTP,
 		State:     task.StateResolving,
 		Name:      "fanout64.bin",
 		URIs:      []string{uri},
 		TargetDir: dir,
-		Files:     []task.TaskFile{{Index: 1, RelPath: dest, Length: payloadSize, Selected: true}},
+		Files:     []task.TaskFile{{Index: 0, RelPath: dest, Length: payloadSize, Selected: true}},
 	}
 	doneCh := make(chan error, 1)
 	cb := &wsFanoutCallbacks{doneCh: doneCh}
@@ -788,7 +786,7 @@ func verifyHighFanout64WorkerSteal(
 	if runErr := <-doneCh; runErr != nil {
 		dstFailf(t, dstSuiteWorkStealing, seed, "fanout64 session failed: %v", runErr)
 	}
-	snap := sess.Snapshot()
+	snap, _ := sess.Snapshot()
 	if snap.CompletedLength != payloadSize || !snap.Segments.ContainsRange(0, payloadSize) {
 		dstFailf(t, dstSuiteWorkStealing, seed, "fanout64 segments incomplete: %v", snap.Segments.Ranges())
 	}
@@ -808,7 +806,7 @@ type wsFanoutCallbacks struct {
 func (*wsFanoutCallbacks) OnMetadataResolved(context.Context, ports.ResolvedMetadata) error {
 	return nil
 }
-func (*wsFanoutCallbacks) OnProgress(task.TaskProgress)   {}
-func (*wsFanoutCallbacks) OnStateHint(task.TaskStateKind) {}
-func (c *wsFanoutCallbacks) OnCompleted()                 { c.doneCh <- nil }
-func (c *wsFanoutCallbacks) OnError(_ int, err error)     { c.doneCh <- err }
+func (*wsFanoutCallbacks) OnProgress(task.TaskProgress, task.TaskLiveMetrics) {}
+func (*wsFanoutCallbacks) OnStateHint(task.TaskStateKind)                     {}
+func (c *wsFanoutCallbacks) OnCompleted()                                     { c.doneCh <- nil }
+func (c *wsFanoutCallbacks) OnError(_ task.ErrorKind, err error)              { c.doneCh <- err }

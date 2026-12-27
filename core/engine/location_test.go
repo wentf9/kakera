@@ -19,9 +19,9 @@ func TestTasksFacade_Rename(t *testing.T) {
 		ctx := context.Background()
 
 		var zeroFacade engine.TasksFacade
-		gid1, _ := task.GIDFromTaskID(task.TaskID(1))
-		missingGID, _ := task.GIDFromTaskID(task.TaskID(999))
-		if _, err := zeroFacade.Rename(ctx, gid1, "x"); !errors.Is(err, engine.ErrEngineClosed) {
+		id1 := task.TaskID(1)
+		missingID := task.TaskID(999)
+		if _, err := zeroFacade.Rename(ctx, id1, "x"); !errors.Is(err, engine.ErrEngineClosed) {
 			t.Fatalf("zero facade Rename err = %v, want ErrEngineClosed", err)
 		}
 
@@ -32,12 +32,12 @@ func TestTasksFacade_Rename(t *testing.T) {
 		}
 		defer func() { _ = eng.Close(context.Background()) }()
 
-		var zeroGID task.GID
-		if _, err := eng.Tasks().Rename(ctx, zeroGID, "x"); !errors.Is(err, engine.ErrInvalidGID) {
-			t.Fatalf("empty gid Rename err = %v, want ErrInvalidGID", err)
+		var zeroID task.TaskID
+		if _, err := eng.Tasks().Rename(ctx, zeroID, "x"); !errors.Is(err, engine.ErrInvalidTaskID) {
+			t.Fatalf("empty id Rename err = %v, want ErrInvalidTaskID", err)
 		}
-		if _, err := eng.Tasks().Rename(ctx, missingGID, "x"); !errors.Is(err, engine.ErrNotFound) {
-			t.Fatalf("missing gid Rename err = %v, want ErrNotFound", err)
+		if _, err := eng.Tasks().Rename(ctx, missingID, "x"); !errors.Is(err, engine.ErrNotFound) {
+			t.Fatalf("missing id Rename err = %v, want ErrNotFound", err)
 		}
 
 		added, err := eng.Tasks().AddURI(ctx, engine.AddURIRequest{
@@ -47,18 +47,18 @@ func TestTasksFacade_Rename(t *testing.T) {
 		if err != nil {
 			t.Fatalf("AddURI: %v", err)
 		}
-		if _, err := eng.Tasks().Rename(ctx, added.GID, "bad\nname"); !errors.Is(err, engine.ErrInvalidOption) {
+		if _, err := eng.Tasks().Rename(ctx, added.ID, "bad\nname"); !errors.Is(err, engine.ErrInvalidOption) {
 			t.Fatalf("bad name Rename err = %v, want ErrInvalidOption", err)
 		}
 
-		renamed, err := eng.Tasks().Rename(ctx, added.GID, "  Linux ISO 2026  ")
+		renamed, err := eng.Tasks().Rename(ctx, added.ID, "  Linux ISO 2026  ")
 		if err != nil {
 			t.Fatalf("Rename: %v", err)
 		}
 		if renamed.Name != "Linux ISO 2026" {
 			t.Fatalf("renamed.Name = %q, want %q", renamed.Name, "Linux ISO 2026")
 		}
-		fetched, err := eng.Tasks().Get(ctx, added.GID)
+		fetched, err := eng.Tasks().Get(ctx, added.ID)
 		if err != nil || fetched.Name != "Linux ISO 2026" {
 			t.Fatalf("Get after Rename = %+v err=%v", fetched, err)
 		}
@@ -66,7 +66,7 @@ func TestTasksFacade_Rename(t *testing.T) {
 		if err := eng.Close(ctx); err != nil {
 			t.Fatalf("Close: %v", err)
 		}
-		if _, err := eng.Tasks().Rename(ctx, added.GID, "after close"); !errors.Is(err, engine.ErrEngineClosed) {
+		if _, err := eng.Tasks().Rename(ctx, added.ID, "after close"); !errors.Is(err, engine.ErrEngineClosed) {
 			t.Fatalf("closed Rename err = %v, want ErrEngineClosed", err)
 		}
 	})
@@ -78,8 +78,8 @@ func TestTasksFacade_MoveLocation(t *testing.T) {
 		ctx := context.Background()
 
 		var zeroFacade engine.TasksFacade
-		gid1, _ := task.GIDFromTaskID(task.TaskID(1))
-		if _, err := zeroFacade.MoveLocation(ctx, gid1, engine.MoveLocationRequest{Dir: "/mnt/new"}); !errors.Is(err, engine.ErrEngineClosed) {
+		id1 := task.TaskID(1)
+		if _, err := zeroFacade.MoveLocation(ctx, id1, engine.MoveLocationRequest{Dir: "/mnt/new"}); !errors.Is(err, engine.ErrEngineClosed) {
 			t.Fatalf("zero facade MoveLocation err = %v, want ErrEngineClosed", err)
 		}
 
@@ -90,9 +90,9 @@ func TestTasksFacade_MoveLocation(t *testing.T) {
 		}
 		defer func() { _ = eng.Close(context.Background()) }()
 
-		var zeroGID task.GID
-		if _, err := eng.Tasks().MoveLocation(ctx, zeroGID, engine.MoveLocationRequest{Dir: "/mnt/new"}); !errors.Is(err, engine.ErrInvalidGID) {
-			t.Fatalf("empty gid MoveLocation err = %v, want ErrInvalidGID", err)
+		var zeroID task.TaskID
+		if _, err := eng.Tasks().MoveLocation(ctx, zeroID, engine.MoveLocationRequest{Dir: "/mnt/new"}); !errors.Is(err, engine.ErrInvalidTaskID) {
+			t.Fatalf("empty id MoveLocation err = %v, want ErrInvalidTaskID", err)
 		}
 
 		added, err := eng.Tasks().AddURI(ctx, engine.AddURIRequest{
@@ -102,11 +102,11 @@ func TestTasksFacade_MoveLocation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("AddURI: %v", err)
 		}
-		if _, err := eng.Tasks().MoveLocation(ctx, added.GID, engine.MoveLocationRequest{Dir: "relative/bad"}); !errors.Is(err, engine.ErrInvalidPath) {
+		if _, err := eng.Tasks().MoveLocation(ctx, added.ID, engine.MoveLocationRequest{Dir: "relative/bad"}); !errors.Is(err, engine.ErrInvalidPath) {
 			t.Fatalf("invalid path MoveLocation err = %v, want ErrInvalidPath", err)
 		}
 
-		moved, err := eng.Tasks().MoveLocation(ctx, added.GID, engine.MoveLocationRequest{
+		moved, err := eng.Tasks().MoveLocation(ctx, added.ID, engine.MoveLocationRequest{
 			Dir:       "/mnt/moved-isos",
 			MoveFiles: true,
 		})
@@ -123,7 +123,7 @@ func TestTasksFacade_MoveLocation(t *testing.T) {
 		if err := eng.Close(ctx); err != nil {
 			t.Fatalf("Close: %v", err)
 		}
-		if _, err := eng.Tasks().MoveLocation(ctx, added.GID, engine.MoveLocationRequest{Dir: "/mnt/other"}); !errors.Is(err, engine.ErrEngineClosed) {
+		if _, err := eng.Tasks().MoveLocation(ctx, added.ID, engine.MoveLocationRequest{Dir: "/mnt/other"}); !errors.Is(err, engine.ErrEngineClosed) {
 			t.Fatalf("closed MoveLocation err = %v, want ErrEngineClosed", err)
 		}
 	})
@@ -135,8 +135,8 @@ func TestTasksFacade_RenamePath(t *testing.T) {
 		ctx := context.Background()
 
 		var zeroFacade engine.TasksFacade
-		gid1, _ := task.GIDFromTaskID(task.TaskID(1))
-		if _, err := zeroFacade.RenamePath(ctx, gid1, engine.RenamePathRequest{OldPath: "a", NewPath: "b"}); !errors.Is(err, engine.ErrEngineClosed) {
+		id1 := task.TaskID(1)
+		if _, err := zeroFacade.RenamePath(ctx, id1, engine.RenamePathRequest{OldPath: "a", NewPath: "b"}); !errors.Is(err, engine.ErrEngineClosed) {
 			t.Fatalf("zero facade RenamePath err = %v, want ErrEngineClosed", err)
 		}
 
@@ -149,9 +149,9 @@ func TestTasksFacade_RenamePath(t *testing.T) {
 		}
 		defer func() { _ = eng.Close(context.Background()) }()
 
-		var zeroGID task.GID
-		if _, err := eng.Tasks().RenamePath(ctx, zeroGID, engine.RenamePathRequest{OldPath: "a", NewPath: "b"}); !errors.Is(err, engine.ErrInvalidGID) {
-			t.Fatalf("empty gid RenamePath err = %v, want ErrInvalidGID", err)
+		var zeroID task.TaskID
+		if _, err := eng.Tasks().RenamePath(ctx, zeroID, engine.RenamePathRequest{OldPath: "a", NewPath: "b"}); !errors.Is(err, engine.ErrInvalidTaskID) {
+			t.Fatalf("empty id RenamePath err = %v, want ErrInvalidTaskID", err)
 		}
 
 		added, err := eng.Tasks().AddTorrent(ctx, engine.AddTorrentRequest{
@@ -161,18 +161,18 @@ func TestTasksFacade_RenamePath(t *testing.T) {
 		if err != nil {
 			t.Fatalf("AddTorrent: %v", err)
 		}
-		if _, err := eng.Tasks().RenamePath(ctx, added.GID, engine.RenamePathRequest{
+		if _, err := eng.Tasks().RenamePath(ctx, added.ID, engine.RenamePathRequest{
 			OldPath: "old.iso", NewPath: "../escape.iso",
 		}); !errors.Is(err, engine.ErrInvalidPath) {
 			t.Fatalf("traversal RenamePath err = %v, want ErrInvalidPath", err)
 		}
-		if _, err := eng.Tasks().RenamePath(ctx, added.GID, engine.RenamePathRequest{
+		if _, err := eng.Tasks().RenamePath(ctx, added.ID, engine.RenamePathRequest{
 			OldPath: "missing.iso", NewPath: "new.iso",
 		}); !errors.Is(err, engine.ErrNotFound) {
 			t.Fatalf("missing path RenamePath err = %v, want ErrNotFound", err)
 		}
 
-		renamed, err := eng.Tasks().RenamePath(ctx, added.GID, engine.RenamePathRequest{
+		renamed, err := eng.Tasks().RenamePath(ctx, added.ID, engine.RenamePathRequest{
 			OldPath: added.Files[0].RelPath.SlashPath(),
 			NewPath: "isos/ubuntu.iso",
 		})
@@ -186,7 +186,7 @@ func TestTasksFacade_RenamePath(t *testing.T) {
 		if err := eng.Close(ctx); err != nil {
 			t.Fatalf("Close: %v", err)
 		}
-		if _, err := eng.Tasks().RenamePath(ctx, added.GID, engine.RenamePathRequest{OldPath: "a", NewPath: "b"}); !errors.Is(err, engine.ErrEngineClosed) {
+		if _, err := eng.Tasks().RenamePath(ctx, added.ID, engine.RenamePathRequest{OldPath: "a", NewPath: "b"}); !errors.Is(err, engine.ErrEngineClosed) {
 			t.Fatalf("closed RenamePath err = %v, want ErrEngineClosed", err)
 		}
 	})

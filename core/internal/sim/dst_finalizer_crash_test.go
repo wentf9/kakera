@@ -390,8 +390,8 @@ func runDSTFinalizerCrashSeed(t *testing.T, seed uint64) [32]byte {
 		dstFailf(t, dstSuiteFinalizer, seed, "AddURI: %v", err)
 	}
 
-	eng, sf, budget = driveFinCrashCycle(t, ctx, env, eng, sf, budget, tk.GID)
-	finalTask := dstWaitTerminal(t, dstSuiteFinalizer, seed, ctx, eng, env.clk, tk.GID)
+	eng, sf, budget = driveFinCrashCycle(t, ctx, env, eng, sf, budget, tk.ID)
+	finalTask := dstWaitTerminal(t, dstSuiteFinalizer, seed, ctx, eng, env.clk, tk.ID)
 	verifyFinRecoveryOutcome(t, env, finalTask, tr)
 
 	if err := eng.Close(ctx); err != nil {
@@ -410,12 +410,12 @@ func driveFinCrashCycle(
 	eng *engine.Engine,
 	sf *sim.SimDiskSinkFactory,
 	budget *sim.SimBufferBudget,
-	gid task.GID,
+	id task.TaskID,
 ) (*engine.Engine, *sim.SimDiskSinkFactory, *sim.SimBufferBudget) {
 	t.Helper()
 	spec := env.spec
 	if spec.crashPoint == finCrashAfterDeletePart {
-		_ = dstWaitTerminal(t, dstSuiteFinalizer, spec.seed, ctx, eng, env.clk, gid)
+		_ = dstWaitTerminal(t, dstSuiteFinalizer, spec.seed, ctx, eng, env.clk, id)
 		repoSnap := env.repo.CrashSnapshot()
 		_ = eng.Close(ctx)
 		env.sfs.CrashAndReopen()
@@ -428,14 +428,14 @@ func driveFinCrashCycle(
 		return eng, sf, budget
 	}
 
-	eng, sf, budget = waitCrashAndRebootFin(t, ctx, env, eng, sf, budget, gid, 1, spec.crashPoint, true)
+	eng, sf, budget = waitCrashAndRebootFin(t, ctx, env, eng, sf, budget, id, 1, spec.crashPoint, true)
 	if spec.doubleCrash {
 		env.injector.arm(spec.secondPoint)
 		if bErr := eng.Bootstrap(ctx); bErr != nil {
 			_ = eng.Close(ctx)
 			dstFailf(t, dstSuiteFinalizer, spec.seed, "Bootstrap(double-crash boot 1): %v", bErr)
 		}
-		eng, sf, budget = waitCrashAndRebootFin(t, ctx, env, eng, sf, budget, gid, 2, spec.secondPoint, true)
+		eng, sf, budget = waitCrashAndRebootFin(t, ctx, env, eng, sf, budget, id, 2, spec.secondPoint, true)
 	}
 	env.injector.disarm()
 	if bErr := eng.Bootstrap(ctx); bErr != nil {
@@ -445,9 +445,9 @@ func driveFinCrashCycle(
 	return eng, sf, budget
 }
 
-func buildFinTaskOptions(t *testing.T, spec finSeedSpec, outName string) option.TaskOptionLayer {
+func buildFinTaskOptions(t *testing.T, spec finSeedSpec, outName string) option.TaskOptions {
 	t.Helper()
-	opts := option.TaskOptionLayer{
+	opts := option.TaskOptions{
 		Out:                    algebraic.Some(outName),
 		Split:                  algebraic.Some(4),
 		MaxConnectionPerServer: algebraic.Some(4),
@@ -477,7 +477,7 @@ func waitCrashAndRebootFin(
 	eng *engine.Engine,
 	sf *sim.SimDiskSinkFactory,
 	budget *sim.SimBufferBudget,
-	gid task.GID,
+	id task.TaskID,
 	nextBoot int,
 	point finCrashPoint,
 	requireTrigger bool,
@@ -487,7 +487,7 @@ func waitCrashAndRebootFin(
 		if env.injector.triggered.Load() {
 			break
 		}
-		tk, err := eng.Tasks().Get(ctx, gid)
+		tk, err := eng.Tasks().Get(ctx, id)
 		if err == nil && tk.State.IsTerminal() {
 			break
 		}
@@ -520,8 +520,8 @@ func verifyFinRecoveryOutcome(t *testing.T, env *finEnv, finalTask *task.Task, t
 	spec := env.spec
 	if finalTask.State != task.StateCompleted {
 		dstFailf(t, dstSuiteFinalizer, spec.seed,
-			"final state after Finalizer crash recovery = %s (code=%d msg=%q, point=%d, conflict=%d, crossVol=%v), want completed",
-			finalTask.State, finalTask.ErrorCode, finalTask.ErrorMessage, spec.crashPoint, spec.conflict, spec.crossVolume)
+			"final state after Finalizer crash recovery = %s (kind=%s msg=%q, point=%d, conflict=%d, crossVol=%v), want completed",
+			finalTask.State, finalTask.ErrorKind, finalTask.ErrorMessage, spec.crashPoint, spec.conflict, spec.crossVolume)
 	}
 	if finalTask.FinalizingPhase != task.FinalizingPhaseNone {
 		dstFailf(t, dstSuiteFinalizer, spec.seed, "FinalizingPhase = %q, want empty", finalTask.FinalizingPhase)
@@ -555,7 +555,7 @@ func verifyFinRecoveryOutcome(t *testing.T, env *finEnv, finalTask *task.Task, t
 		}
 	}
 
-	stageDest, sErr := deliveredDest.WithBase(".kakera-stage-" + finalTask.GID.String() + "-1.tmp")
+	stageDest, sErr := deliveredDest.WithBase(".kakera-stage-" + finalTask.ID.String() + "-0.tmp")
 	if sErr == nil && dstFileExistsIn(env.sfs, env.targetDir, stageDest) {
 		dstFailf(t, dstSuiteFinalizer, spec.seed, "leftover staging file %s after completion", stageDest)
 	}

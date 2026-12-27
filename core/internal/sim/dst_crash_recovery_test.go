@@ -320,7 +320,7 @@ func runDSTCrashRecoverySeed(t *testing.T, seed uint64) [32]byte {
 	}()
 	tk, err := eng.Tasks().AddURI(ctx, engine.AddURIRequest{
 		URIs: []string{uri},
-		Options: option.TaskOptionLayer{
+		Options: option.TaskOptions{
 			Out:                    algebraic.Some(outName),
 			Split:                  algebraic.Some(spec.concurrency),
 			MaxConnectionPerServer: algebraic.Some(spec.concurrency),
@@ -333,19 +333,19 @@ func runDSTCrashRecoverySeed(t *testing.T, seed uint64) [32]byte {
 		_ = eng.Close(ctx)
 		dstFailf(t, dstSuiteCrashRecovery, seed, "AddURI: %v", err)
 	}
-	gid := tk.GID
+	id := tk.ID
 
 	switch spec.mode {
 	case crashModePausedMissingPart, crashModePausedTruncatedPart:
-		eng, sf, budget = drivePausedPartRegression(t, ctx, env, eng, sf, budget, gid)
+		eng, sf, budget = drivePausedPartRegression(t, ctx, env, eng, sf, budget, id)
 	case crashModeETagChangeAfterResolve:
-		eng, sf, budget = driveETagChangeAfterResolve(t, ctx, env, eng, sf, budget, gid, uri)
+		eng, sf, budget = driveETagChangeAfterResolve(t, ctx, env, eng, sf, budget, id, uri)
 	default:
 		for crashIdx := range spec.crashes {
 			if slErr := env.clk.Sleep(ctx, spec.crashDelays[crashIdx]); slErr != nil {
 				dstFailf(t, dstSuiteCrashRecovery, seed, "crash sleep: %v", slErr)
 			}
-			cur, getErr := eng.Tasks().Get(ctx, gid)
+			cur, getErr := eng.Tasks().Get(ctx, id)
 			if getErr == nil && cur.State.IsTerminal() {
 				break
 			}
@@ -353,7 +353,7 @@ func runDSTCrashRecoverySeed(t *testing.T, seed uint64) [32]byte {
 		}
 	}
 
-	finalTask := dstWaitTerminal(t, dstSuiteCrashRecovery, seed, ctx, eng, env.clk, gid)
+	finalTask := dstWaitTerminal(t, dstSuiteCrashRecovery, seed, ctx, eng, env.clk, id)
 	gotHash := verifyCrashRecoveryBytes(t, env, finalTask, eng, ctx)
 
 	if err := eng.Close(ctx); err != nil {
@@ -373,7 +373,7 @@ func pauseWithPersistedSegments(
 	env *crashEnv,
 	eng *engine.Engine,
 	sf *sim.SimDiskSinkFactory,
-	gid task.GID,
+	id task.TaskID,
 ) *task.Task {
 	t.Helper()
 	for range 400 {
@@ -387,14 +387,14 @@ func pauseWithPersistedSegments(
 	if env.partWrites.Load() < 2 {
 		dstFailf(t, dstSuiteCrashRecovery, env.spec.seed, "timed out waiting for >=2 .part writes (got %d)", env.partWrites.Load())
 	}
-	if err := eng.Tasks().Pause(ctx, gid); err != nil {
+	if err := eng.Tasks().Pause(ctx, id, engine.PauseOptions{}); err != nil {
 		dstFailf(t, dstSuiteCrashRecovery, env.spec.seed, "Pause mid-download: %v", err)
 	}
 	var paused *task.Task
 	for range 400 {
 		if sf.ActiveSinkCount() == 0 {
 			synctest.Wait()
-			tk, err := env.repo.GetTaskByGID(ctx, gid)
+			tk, err := env.repo.GetTask(ctx, id)
 			if err == nil && tk.State == task.StatePaused && !tk.Progress.Segments.IsEmpty() {
 				paused = tk
 				break
@@ -405,7 +405,7 @@ func pauseWithPersistedSegments(
 		}
 	}
 	if paused == nil {
-		tk, gErr := env.repo.GetTaskByGID(ctx, gid)
+		tk, gErr := env.repo.GetTask(ctx, id)
 		dstFailf(t, dstSuiteCrashRecovery, env.spec.seed,
 			"timed out waiting for paused task with durable segments (sinks=%d task=%+v err=%v)",
 			sf.ActiveSinkCount(), tk, gErr)
@@ -487,23 +487,23 @@ func drivePausedPartRegression(
 	eng *engine.Engine,
 	sf *sim.SimDiskSinkFactory,
 	budget *sim.SimBufferBudget,
-	gid task.GID,
+	id task.TaskID,
 ) (*engine.Engine, *sim.SimDiskSinkFactory, *sim.SimBufferBudget) {
 	t.Helper()
-	paused := pauseWithPersistedSegments(t, ctx, env, eng, sf, gid)
+	paused := pauseWithPersistedSegments(t, ctx, env, eng, sf, id)
 	maxSegEnd := maxSegmentEndForTask(paused)
 	if maxSegEnd <= 0 {
 		dstFailf(t, dstSuiteCrashRecovery, env.spec.seed, "paused task has maxSegEnd=%d, want >0", maxSegEnd)
 	}
 	corruptPausedPartFile(t, env, maxSegEnd)
-	if err := eng.Tasks().Unpause(ctx, gid); err != nil {
-		dstFailf(t, dstSuiteCrashRecovery, env.spec.seed, "Unpause after .part tamper: %v", err)
+	if err := eng.Tasks().Resume(ctx, id); err != nil {
+		dstFailf(t, dstSuiteCrashRecovery, env.spec.seed, "Resume after .part tamper: %v", err)
 	}
 	if env.spec.crashes >= 2 {
 		if slErr := env.clk.Sleep(ctx, env.spec.crashDelays[0]); slErr != nil {
-			dstFailf(t, dstSuiteCrashRecovery, env.spec.seed, "post-unpause crash sleep: %v", slErr)
+			dstFailf(t, dstSuiteCrashRecovery, env.spec.seed, "post-resume crash sleep: %v", slErr)
 		}
-		cur, getErr := eng.Tasks().Get(ctx, gid)
+		cur, getErr := eng.Tasks().Get(ctx, id)
 		if getErr == nil && !cur.State.IsTerminal() {
 			eng, sf, budget = env.injectCrashAndReboot(t, ctx, 0, eng, sf, budget)
 		}
@@ -518,12 +518,12 @@ func driveETagChangeAfterResolve(
 	eng *engine.Engine,
 	sf *sim.SimDiskSinkFactory,
 	budget *sim.SimBufferBudget,
-	gid task.GID,
+	id task.TaskID,
 	uri string,
 ) (*engine.Engine, *sim.SimDiskSinkFactory, *sim.SimBufferBudget) {
 	t.Helper()
 	spec := env.spec
-	paused := pauseWithPersistedSegments(t, ctx, env, eng, sf, gid)
+	paused := pauseWithPersistedSegments(t, ctx, env, eng, sf, id)
 	maxSegEnd := maxSegmentEndForTask(paused)
 	if spec.v2Size < spec.size && spec.v2Size >= maxSegEnd {
 		dstFailf(t, dstSuiteCrashRecovery, spec.seed,
@@ -547,8 +547,8 @@ func driveETagChangeAfterResolve(
 	env.etagCrashSnap.Store(nil)
 	env.etagCrashOp.Store(uint32(targetOp))
 
-	if err := eng.Tasks().Unpause(ctx, gid); err != nil {
-		dstFailf(t, dstSuiteCrashRecovery, spec.seed, "Unpause after ETag mutation: %v", err)
+	if err := eng.Tasks().Resume(ctx, id); err != nil {
+		dstFailf(t, dstSuiteCrashRecovery, spec.seed, "Resume after ETag mutation: %v", err)
 	}
 	for range 1000 {
 		if env.etagCrashTriggered.Load() {
@@ -580,7 +580,7 @@ func driveETagChangeAfterResolve(
 	env.etagCrashOp.Store(0)
 	env.fsFrozen.Store(false)
 	env.repo.RestoreFromCrash(snap)
-	assertPostResolveRepoReset(t, ctx, env, gid, v2ETag)
+	assertPostResolveRepoReset(t, ctx, env, id, v2ETag)
 
 	nextEng, nextSF, nextBudget := env.newEngine(t, 1)
 	if err := nextEng.Bootstrap(ctx); err != nil {
@@ -590,11 +590,11 @@ func driveETagChangeAfterResolve(
 	return nextEng, nextSF, nextBudget
 }
 
-func assertPostResolveRepoReset(t *testing.T, ctx context.Context, env *crashEnv, gid task.GID, wantETag string) {
+func assertPostResolveRepoReset(t *testing.T, ctx context.Context, env *crashEnv, id task.TaskID, wantETag string) {
 	t.Helper()
-	snapped, err := env.repo.GetTaskByGID(ctx, gid)
+	snapped, err := env.repo.GetTask(ctx, id)
 	if err != nil {
-		dstFailf(t, dstSuiteCrashRecovery, env.spec.seed, "GetTaskByGID after ETag crash: %v", err)
+		dstFailf(t, dstSuiteCrashRecovery, env.spec.seed, "GetTask after ETag crash: %v", err)
 	}
 	if snapped.Progress.ETag != wantETag || snapped.Progress.TotalLength != env.spec.v2Size {
 		dstFailf(t, dstSuiteCrashRecovery, env.spec.seed,
@@ -625,8 +625,8 @@ func verifyCrashRecoveryBytes(
 	wantSeed := spec.v2ContentSeed
 	if finalTask.State != task.StateCompleted {
 		_ = eng.Close(ctx)
-		dstFailf(t, dstSuiteCrashRecovery, spec.seed, "final state after crash recovery = %s (code=%d msg=%q), want completed",
-			finalTask.State, finalTask.ErrorCode, finalTask.ErrorMessage)
+		dstFailf(t, dstSuiteCrashRecovery, spec.seed, "final state after crash recovery = %s (kind=%s msg=%q), want completed",
+			finalTask.State, finalTask.ErrorKind, finalTask.ErrorMessage)
 	}
 	if finalTask.Progress.CompletedLength != wantSize {
 		_ = eng.Close(ctx)

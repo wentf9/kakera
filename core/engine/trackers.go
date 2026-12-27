@@ -26,7 +26,7 @@ func AllTrackerStatuses() []TrackerStatus {
 
 type TrackerInfo = ports.TrackerInfo
 
-func (f *TasksFacade) Trackers(ctx context.Context, gid task.GID) ([]TrackerInfo, error) {
+func (f *TasksFacade) Trackers(ctx context.Context, id task.TaskID) ([]TrackerInfo, error) {
 	if !f.IsValid() {
 		return nil, ErrEngineClosed
 	}
@@ -36,10 +36,10 @@ func (f *TasksFacade) Trackers(ctx context.Context, gid task.GID) ([]TrackerInfo
 	}
 	defer release()
 
-	if !gid.IsValid() {
-		return nil, fmt.Errorf("%w: empty or malformed gid", ErrInvalidGID)
+	if !id.IsValid() {
+		return nil, fmt.Errorf("%w: empty or malformed task id", ErrInvalidTaskID)
 	}
-	trackers, err := f.engine.sched.GetTrackers(runCtx, gid)
+	trackers, err := f.engine.sched.GetTrackers(runCtx, id)
 	if err != nil {
 		return nil, f.engine.mapOpErr(runCtx, err)
 	}
@@ -49,7 +49,7 @@ func (f *TasksFacade) Trackers(ctx context.Context, gid task.GID) ([]TrackerInfo
 	return slices.Clone(trackers), nil
 }
 
-func (f *TasksFacade) Reannounce(ctx context.Context, gid task.GID) error {
+func (f *TasksFacade) Reannounce(ctx context.Context, id task.TaskID) error {
 	if !f.IsValid() {
 		return ErrEngineClosed
 	}
@@ -59,10 +59,10 @@ func (f *TasksFacade) Reannounce(ctx context.Context, gid task.GID) error {
 	}
 	defer release()
 
-	if !gid.IsValid() {
-		return fmt.Errorf("%w: empty or malformed gid", ErrInvalidGID)
+	if !id.IsValid() {
+		return fmt.Errorf("%w: empty or malformed task id", ErrInvalidTaskID)
 	}
-	if err := f.engine.sched.Reannounce(runCtx, gid); err != nil {
+	if err := f.engine.sched.Reannounce(runCtx, id); err != nil {
 		return f.engine.mapOpErr(runCtx, err)
 	}
 	return nil

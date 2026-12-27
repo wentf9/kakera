@@ -48,9 +48,7 @@ func TestEngine_TaxonomyFacadesCRUDAndTaskOperations(t *testing.T) {
 		}()
 
 		cfg := h.baseConfig()
-		cfg.OfflineImport = true
-		cfg.RangeFetcher = nil
-		cfg.DiskSinkFactory = nil
+		cfg.ExtraEngines = []ports.ProtocolEngine{&trackerTestBTEngine{}}
 		cfg.Hooks = nil
 		eng, err := engine.New(cfg)
 		if err != nil {
@@ -85,7 +83,7 @@ func assertCategoriesFacadeCRUD(t *testing.T, ctx context.Context, eng *engine.E
 	anime := mustEngineCat(t, "anime")
 	created, err := cats.Create(ctx, engine.CreateCategoryRequest{
 		Name: movies,
-		Options: option.CategoryOptionLayer{
+		Options: option.CategoryOptions{
 			Dir:              algebraic.Some("movies/4k"),
 			MaxDownloadLimit: algebraic.Some(mustRate(t, 5<<20)),
 		},
@@ -105,14 +103,9 @@ func assertCategoriesFacadeCRUD(t *testing.T, ctx context.Context, eng *engine.E
 	if created.Category.Options.Dir.OrElse("") != "movies/4k" {
 		t.Fatal("CategorySummary.Clone mutated original")
 	}
-	patch := engine.CategoryOptionPatch{
-		Layer:     option.CategoryOptionLayer{MaxUploadLimit: algebraic.Some(mustRate(t, 1<<20))},
-		ClearKeys: []string{"max-download-limit"},
-	}
-	cpPatch := patch.Clone()
-	cpPatch.ClearKeys[0] = "dir"
-	if patch.ClearKeys[0] != "max-download-limit" {
-		t.Fatal("CategoryOptionPatch.Clone aliased ClearKeys")
+	patch := option.CategoryOptionsPatch{
+		MaxUploadLimit:   algebraic.SetPatch(mustRate(t, 1<<20)),
+		MaxDownloadLimit: algebraic.ClearPatch[option.ByteRate](),
 	}
 
 	patched, err := cats.Patch(ctx, movies, patch)
@@ -122,7 +115,7 @@ func assertCategoriesFacadeCRUD(t *testing.T, ctx context.Context, eng *engine.E
 		t.Fatalf("Patch(movies) = (%+v, %v)", patched, err)
 	}
 
-	updated, err := cats.Update(ctx, anime, option.CategoryOptionLayer{Dir: algebraic.Some("anime")})
+	updated, err := cats.Update(ctx, anime, option.CategoryOptions{Dir: algebraic.Some("anime")})
 	if err != nil || updated.Category.Options.Dir.OrElse("") != "anime" {
 		t.Fatalf("Update(anime) = (%+v, %v)", updated, err)
 	}
@@ -182,45 +175,45 @@ func assertTagsAndTasksTaxonomyOps(t *testing.T, ctx context.Context, eng *engin
 		t.Fatalf("AddTorrent(taxonomy) = (%+v, %v)", t2, err)
 	}
 
-	assertTaskTaxonomyMutationsAndSearch(t, ctx, eng, t1.GID, t2.GID, movies, t4k, tHDR, tPT)
+	assertTaskTaxonomyMutationsAndSearch(t, ctx, eng, t1.ID, t2.ID, movies, t4k, tHDR, tPT)
 }
 
 func assertTaskTaxonomyMutationsAndSearch(
 	t *testing.T,
 	ctx context.Context,
 	eng *engine.Engine,
-	gid1, gid2 task.GID,
+	id1, id2 task.TaskID,
 	movies task.CategoryName,
 	t4k, tHDR, tPT task.TagName,
 ) {
 	t.Helper()
-	got, err := eng.Tasks().AddTags(ctx, gid1, []task.TagName{tHDR})
+	got, err := eng.Tasks().AddTags(ctx, id1, []task.TagName{tHDR})
 	if err != nil || !slices.Equal(got.Tags, []task.TagName{t4k, tHDR, tPT}) {
 		t.Fatalf("AddTags = (%+v, %v)", got, err)
 	}
-	got, err = eng.Tasks().RemoveTags(ctx, gid1, []task.TagName{tPT})
+	got, err = eng.Tasks().RemoveTags(ctx, id1, []task.TagName{tPT})
 	if err != nil || !slices.Equal(got.Tags, []task.TagName{t4k, tHDR}) {
 		t.Fatalf("RemoveTags = (%+v, %v)", got, err)
 	}
-	got, err = eng.Tasks().SetTags(ctx, gid2, nil)
+	got, err = eng.Tasks().SetTags(ctx, id2, nil)
 	if err != nil || len(got.Tags) != 0 {
 		t.Fatalf("SetTags(nil) = (%+v, %v)", got, err)
 	}
-	got, err = eng.Tasks().SetCategory(ctx, gid2, algebraic.None[task.CategoryName]())
+	got, err = eng.Tasks().SetCategory(ctx, id2, algebraic.None[task.CategoryName]())
 	if err != nil || got.Category.IsSome() || got.TargetDir.Raw() != "/downloads" {
 		t.Fatalf("SetCategory(None) = (%+v, %v)", got, err)
 	}
 
 	resCat, err := eng.Tasks().Search(ctx, engine.TaskFilter{Category: algebraic.Some(movies)})
-	if err != nil || resCat.Total != 1 || resCat.Items[0].GID != gid1 {
+	if err != nil || resCat.Total != 1 || resCat.Items[0].ID != id1 {
 		t.Fatalf("Search(movies) = (%+v, %v)", resCat, err)
 	}
 	resUncat, err := eng.Tasks().Search(ctx, engine.TaskFilter{Uncategorized: true, Untagged: true})
-	if err != nil || resUncat.Total != 1 || resUncat.Items[0].GID != gid2 {
+	if err != nil || resUncat.Total != 1 || resUncat.Items[0].ID != id2 {
 		t.Fatalf("Search(uncat+untagged) = (%+v, %v)", resUncat, err)
 	}
 	resTags, err := eng.Tasks().Search(ctx, engine.TaskFilter{Tags: []task.TagName{t4k, tHDR}})
-	if err != nil || resTags.Total != 1 || resTags.Items[0].GID != gid1 {
+	if err != nil || resTags.Total != 1 || resTags.Items[0].ID != id1 {
 		t.Fatalf("Search(4k+hdr) = (%+v, %v)", resTags, err)
 	}
 
@@ -228,18 +221,18 @@ func assertTaskTaxonomyMutationsAndSearch(
 		t.Fatalf("Tags.Delete(4k) = (%d, %v)", aff, err)
 	}
 
-	zeroGID := algebraic.Zero[task.GID]()
-	if _, err := eng.Tasks().SetCategory(ctx, zeroGID, algebraic.None[task.CategoryName]()); !errors.Is(err, engine.ErrInvalidGID) {
-		t.Fatalf("SetCategory(zero gid) = %v, want ErrInvalidGID", err)
+	var zeroID task.TaskID
+	if _, err := eng.Tasks().SetCategory(ctx, zeroID, algebraic.None[task.CategoryName]()); !errors.Is(err, engine.ErrInvalidTaskID) {
+		t.Fatalf("SetCategory(zero id) = %v, want ErrInvalidTaskID", err)
 	}
-	if _, err := eng.Tasks().SetTags(ctx, zeroGID, nil); !errors.Is(err, engine.ErrInvalidGID) {
-		t.Fatalf("SetTags(zero gid) = %v, want ErrInvalidGID", err)
+	if _, err := eng.Tasks().SetTags(ctx, zeroID, nil); !errors.Is(err, engine.ErrInvalidTaskID) {
+		t.Fatalf("SetTags(zero id) = %v, want ErrInvalidTaskID", err)
 	}
-	if _, err := eng.Tasks().AddTags(ctx, zeroGID, []task.TagName{tHDR}); !errors.Is(err, engine.ErrInvalidGID) {
-		t.Fatalf("AddTags(zero gid) = %v, want ErrInvalidGID", err)
+	if _, err := eng.Tasks().AddTags(ctx, zeroID, []task.TagName{tHDR}); !errors.Is(err, engine.ErrInvalidTaskID) {
+		t.Fatalf("AddTags(zero id) = %v, want ErrInvalidTaskID", err)
 	}
-	if _, err := eng.Tasks().RemoveTags(ctx, zeroGID, []task.TagName{tHDR}); !errors.Is(err, engine.ErrInvalidGID) {
-		t.Fatalf("RemoveTags(zero gid) = %v, want ErrInvalidGID", err)
+	if _, err := eng.Tasks().RemoveTags(ctx, zeroID, []task.TagName{tHDR}); !errors.Is(err, engine.ErrInvalidTaskID) {
+		t.Fatalf("RemoveTags(zero id) = %v, want ErrInvalidTaskID", err)
 	}
 }
 
@@ -251,7 +244,7 @@ func TestEngine_ZeroAndNilTaxonomyFacadesFailClosed(t *testing.T) {
 	var nilEng *engine.Engine
 	cat := mustEngineCat(t, "movies")
 	tag := mustEngineTag(t, "4k")
-	validGID, _ := task.GIDFromTaskID(task.TaskID(1))
+	validID := task.TaskID(1)
 
 	for _, e := range []*engine.Engine{&zeroEng, nilEng} {
 		if e.Categories().IsValid() || e.Tags().IsValid() {
@@ -268,7 +261,7 @@ func TestEngine_ZeroAndNilTaxonomyFacadesFailClosed(t *testing.T) {
 	if _, err := zeroTags.Create(ctx, []task.TagName{tag}); !errors.Is(err, engine.ErrEngineClosed) {
 		t.Fatalf("zero TagsFacade.Create = %v", err)
 	}
-	if _, err := zeroEng.Tasks().SetCategory(ctx, validGID, algebraic.Some(cat)); !errors.Is(err, engine.ErrEngineClosed) {
+	if _, err := zeroEng.Tasks().SetCategory(ctx, validID, algebraic.Some(cat)); !errors.Is(err, engine.ErrEngineClosed) {
 		t.Fatalf("zero TasksFacade.SetCategory = %v", err)
 	}
 }
@@ -277,7 +270,7 @@ func assertClosedTaxonomyFacadesFailClosed(t *testing.T, ctx context.Context, en
 	t.Helper()
 	cat := mustEngineCat(t, "movies")
 	tag := mustEngineTag(t, "4k")
-	gid, _ := task.GIDFromTaskID(task.TaskID(1))
+	id := task.TaskID(1)
 
 	if _, err := eng.Categories().Create(ctx, engine.CreateCategoryRequest{Name: cat}); !errors.Is(err, engine.ErrEngineClosed) {
 		t.Fatalf("Categories.Create = %v, want ErrEngineClosed", err)
@@ -288,10 +281,10 @@ func assertClosedTaxonomyFacadesFailClosed(t *testing.T, ctx context.Context, en
 	if _, err := eng.Categories().List(ctx); !errors.Is(err, engine.ErrEngineClosed) {
 		t.Fatalf("Categories.List = %v, want ErrEngineClosed", err)
 	}
-	if _, err := eng.Categories().Update(ctx, cat, option.CategoryOptionLayer{}); !errors.Is(err, engine.ErrEngineClosed) {
+	if _, err := eng.Categories().Update(ctx, cat, option.CategoryOptions{}); !errors.Is(err, engine.ErrEngineClosed) {
 		t.Fatalf("Categories.Update = %v, want ErrEngineClosed", err)
 	}
-	if _, err := eng.Categories().Patch(ctx, cat, engine.CategoryOptionPatch{}); !errors.Is(err, engine.ErrEngineClosed) {
+	if _, err := eng.Categories().Patch(ctx, cat, option.CategoryOptionsPatch{}); !errors.Is(err, engine.ErrEngineClosed) {
 		t.Fatalf("Categories.Patch = %v, want ErrEngineClosed", err)
 	}
 	if _, err := eng.Categories().Delete(ctx, cat); !errors.Is(err, engine.ErrEngineClosed) {
@@ -306,16 +299,16 @@ func assertClosedTaxonomyFacadesFailClosed(t *testing.T, ctx context.Context, en
 	if _, err := eng.Tags().Delete(ctx, tag); !errors.Is(err, engine.ErrEngineClosed) {
 		t.Fatalf("Tags.Delete = %v, want ErrEngineClosed", err)
 	}
-	if _, err := eng.Tasks().SetCategory(ctx, gid, algebraic.Some(cat)); !errors.Is(err, engine.ErrEngineClosed) {
+	if _, err := eng.Tasks().SetCategory(ctx, id, algebraic.Some(cat)); !errors.Is(err, engine.ErrEngineClosed) {
 		t.Fatalf("Tasks.SetCategory = %v, want ErrEngineClosed", err)
 	}
-	if _, err := eng.Tasks().SetTags(ctx, gid, []task.TagName{tag}); !errors.Is(err, engine.ErrEngineClosed) {
+	if _, err := eng.Tasks().SetTags(ctx, id, []task.TagName{tag}); !errors.Is(err, engine.ErrEngineClosed) {
 		t.Fatalf("Tasks.SetTags = %v, want ErrEngineClosed", err)
 	}
-	if _, err := eng.Tasks().AddTags(ctx, gid, []task.TagName{tag}); !errors.Is(err, engine.ErrEngineClosed) {
+	if _, err := eng.Tasks().AddTags(ctx, id, []task.TagName{tag}); !errors.Is(err, engine.ErrEngineClosed) {
 		t.Fatalf("Tasks.AddTags = %v, want ErrEngineClosed", err)
 	}
-	if _, err := eng.Tasks().RemoveTags(ctx, gid, []task.TagName{tag}); !errors.Is(err, engine.ErrEngineClosed) {
+	if _, err := eng.Tasks().RemoveTags(ctx, id, []task.TagName{tag}); !errors.Is(err, engine.ErrEngineClosed) {
 		t.Fatalf("Tasks.RemoveTags = %v, want ErrEngineClosed", err)
 	}
 }
@@ -350,7 +343,7 @@ func TestEngine_EndToEndHookDispatchCarriesCategoryAndTags(t *testing.T) {
 		tHDR := mustEngineTag(t, "hdr")
 		if _, err := eng.Categories().Create(ctx, engine.CreateCategoryRequest{
 			Name:    movies,
-			Options: option.CategoryOptionLayer{Dir: algebraic.Some("movies/4k")},
+			Options: option.CategoryOptions{Dir: algebraic.Some("movies/4k")},
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -363,7 +356,7 @@ func TestEngine_EndToEndHookDispatchCarriesCategoryAndTags(t *testing.T) {
 		if err != nil {
 			t.Fatalf("AddURI: %v", err)
 		}
-		done := waitTaskState(t, eng, h.clk, tk.GID, task.StateCompleted)
+		done := waitTaskState(t, eng, h.clk, tk.ID, task.StateCompleted)
 		if done.TargetDir.Raw() != "/downloads/movies/4k" {
 			t.Fatalf("completed TargetDir = %q, want /downloads/movies/4k", done.TargetDir.Raw())
 		}
@@ -374,7 +367,7 @@ func TestEngine_EndToEndHookDispatchCarriesCategoryAndTags(t *testing.T) {
 		delivered := h.hooks.DeliveredEvents()
 		hasComplete := slices.ContainsFunc(delivered, func(ev ports.HookEvent) bool {
 			return ev.Hook == fsm.HookComplete &&
-				ev.GID == tk.GID &&
+				ev.TaskID == tk.ID &&
 				ev.Category.OrElse(algebraic.Zero[task.CategoryName]()).Equal(movies) &&
 				slices.Equal(ev.Tags, []task.TagName{t4k, tHDR})
 		})

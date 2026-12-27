@@ -103,11 +103,11 @@ func runDSTSchedulerShutdownSeed(t *testing.T, seed uint64) [32]byte {
 		dstFailf(t, dstSuiteScheduler, seed, "Events.Subscribe: %v", err)
 	}
 
-	gids := addSchedTasksAndVerifyDup(t, seed, ctx, eng, spec, uris, outs, tr)
+	ids := addSchedTasksAndVerifyDup(t, seed, ctx, eng, spec, uris, outs, tr)
 	assertSchedActiveSlotsBounded(t, seed, ctx, eng, spec.initMaxConc)
 	verifySchedQueueReorderingAndPagination(t, seed, ctx, eng, tr)
 
-	removedIdx := runSchedConcurrentMutations(t, seed, ctx, eng, clk, gids, spec)
+	removedIdx := runSchedConcurrentMutations(t, seed, ctx, eng, clk, ids, spec)
 	maxAllowedCap := max(spec.initMaxConc, spec.nextMaxConc)
 	assertSchedActiveSlotsBounded(t, seed, ctx, eng, maxAllowedCap)
 
@@ -123,7 +123,7 @@ func runDSTSchedulerShutdownSeed(t *testing.T, seed uint64) [32]byte {
 		return tr.sum()
 	}
 
-	verifySchedCompletionAndStoppedPagination(t, seed, ctx, eng, clk, sfs, targetDir, gids, outs, removedIdx, spec, maxAllowedCap, tr)
+	verifySchedCompletionAndStoppedPagination(t, seed, ctx, eng, clk, sfs, targetDir, ids, outs, removedIdx, spec, maxAllowedCap, tr)
 
 	if closeErr := eng.Close(ctx); closeErr != nil {
 		dstFailf(t, dstSuiteScheduler, seed, "Engine.Close: %v", closeErr)
@@ -203,11 +203,9 @@ func buildSchedEngine(
 		Hooks:                 hooks,
 		DuplicatePolicy:       spec.dupPolicy,
 		ProgressFlushInterval: 100 * time.Millisecond,
-		StaticLayers: engine.StaticLayers{
-			YAML: option.GlobalOptionLayer{
-				MaxConcurrentDownloads: algebraic.Some(spec.initMaxConc),
-			},
-		},
+		GlobalOptions: algebraic.Some(dstGlobalOptsWith(func(g *option.GlobalOptions) {
+			g.MaxConcurrentDownloads = spec.initMaxConc
+		})),
 		RangeStealConfig: engine.RangeStealConfig{
 			ReadBufferSize:   4 << 10,
 			ProgressInterval: 30 * time.Millisecond,
@@ -229,13 +227,13 @@ func addSchedTasksAndVerifyDup(
 	spec schedSeedSpec,
 	uris, outs []string,
 	tr *dstTranscript,
-) []task.GID {
+) []task.TaskID {
 	t.Helper()
-	gids := make([]task.GID, spec.numTasks)
+	ids := make([]task.TaskID, spec.numTasks)
 	for i := range spec.numTasks {
 		tk, err := eng.Tasks().AddURI(ctx, engine.AddURIRequest{
 			URIs: []string{uris[i]},
-			Options: option.TaskOptionLayer{
+			Options: option.TaskOptions{
 				Out:                    algebraic.Some(outs[i]),
 				Split:                  algebraic.Some(4),
 				MaxConnectionPerServer: algebraic.Some(4),
@@ -246,12 +244,12 @@ func addSchedTasksAndVerifyDup(
 			_ = eng.Close(ctx)
 			dstFailf(t, dstSuiteScheduler, seed, "AddURI(%d): %v", i, err)
 		}
-		gids[i] = tk.GID
+		ids[i] = tk.ID
 	}
 
 	dupReq := engine.AddURIRequest{
 		URIs: []string{uris[0]},
-		Options: option.TaskOptionLayer{
+		Options: option.TaskOptions{
 			Out: algebraic.Some(outs[0]),
 		},
 	}
@@ -267,19 +265,19 @@ func addSchedTasksAndVerifyDup(
 		}
 		tr.recordString("dupResult", "rejected")
 	case engine.DuplicateSkip:
-		if dupErr != nil || dupTask == nil || !dupTask.GID.Equal(gids[0]) {
+		if dupErr != nil || dupTask == nil || dupTask.ID != ids[0] {
 			_ = eng.Close(ctx)
-			dstFailf(t, dstSuiteScheduler, seed, "DuplicateSkip: got (%v, %v), want existing GID %s", dupTask, dupErr, gids[0])
+			dstFailf(t, dstSuiteScheduler, seed, "DuplicateSkip: got (%v, %v), want existing TaskID %s", dupTask, dupErr, ids[0])
 		}
 		tr.recordString("dupResult", "skipped")
 	case engine.DuplicateAllow:
-		if dupErr != nil || dupTask == nil || dupTask.GID.Equal(gids[0]) {
+		if dupErr != nil || dupTask == nil || dupTask.ID == ids[0] {
 			_ = eng.Close(ctx)
-			dstFailf(t, dstSuiteScheduler, seed, "DuplicateAllow: got (%v, %v), want distinct new GID", dupTask, dupErr)
+			dstFailf(t, dstSuiteScheduler, seed, "DuplicateAllow: got (%v, %v), want distinct new TaskID", dupTask, dupErr)
 		}
 		tr.recordString("dupResult", "allowed")
 	}
-	return gids
+	return ids
 }
 
 func verifySchedQueueReorderingAndPagination(
@@ -290,42 +288,49 @@ func verifySchedQueueReorderingAndPagination(
 	tr *dstTranscript,
 ) {
 	t.Helper()
-	waiting, err := eng.Queue().TellWaiting(ctx, 0, 100)
+	waitingStates := []task.TaskStateKind{task.StatePending, task.StatePaused}
+	waitingRes, err := eng.Tasks().Search(ctx, engine.TaskFilter{States: waitingStates, Limit: 100})
 	if err != nil {
 		_ = eng.Close(ctx)
-		dstFailf(t, dstSuiteScheduler, seed, "TellWaiting: %v", err)
+		dstFailf(t, dstSuiteScheduler, seed, "Search(waiting): %v", err)
 	}
+	waiting := waitingRes.Items
 	if len(waiting) < 2 {
 		tr.recordInt64("waitingReorderLen", int64(len(waiting)))
 		return
 	}
 
-	targetGID := waiting[len(waiting)-1].GID
-	if pos, pErr := eng.Queue().ChangePosition(ctx, targetGID, 0, engine.PositionSet); pErr == nil && pos != 0 {
-		dstFailf(t, dstSuiteScheduler, seed, "ChangePosition(SET, 0) = %d, want 0", pos)
+	targetID := waiting[len(waiting)-1].ID
+	if pos, pErr := eng.Queue().MovePosition(ctx, targetID, 0, engine.QueueStart); pErr == nil && pos != 0 {
+		dstFailf(t, dstSuiteScheduler, seed, "MovePosition(Start, 0) = %d, want 0", pos)
 	}
-	if _, pErr := eng.Queue().ChangePosition(ctx, targetGID, 1, engine.PositionCur); pErr != nil && !isExpectedBPCtrlRaceErr(pErr) {
-		dstFailf(t, dstSuiteScheduler, seed, "ChangePosition(CUR, 1): %v", pErr)
+	if _, pErr := eng.Queue().MovePosition(ctx, targetID, 1, engine.QueueCurrent); pErr != nil && !isExpectedBPCtrlRaceErr(pErr) {
+		dstFailf(t, dstSuiteScheduler, seed, "MovePosition(Current, 1): %v", pErr)
 	}
-	if _, pErr := eng.Queue().ChangePosition(ctx, targetGID, 0, engine.PositionEnd); pErr != nil && !isExpectedBPCtrlRaceErr(pErr) {
-		dstFailf(t, dstSuiteScheduler, seed, "ChangePosition(END, 0): %v", pErr)
+	if _, pErr := eng.Queue().MovePosition(ctx, targetID, 0, engine.QueueEnd); pErr != nil && !isExpectedBPCtrlRaceErr(pErr) {
+		dstFailf(t, dstSuiteScheduler, seed, "MovePosition(End, 0): %v", pErr)
 	}
 
-	full, err := eng.Queue().TellWaiting(ctx, 0, 100)
+	fullRes, err := eng.Tasks().Search(ctx, engine.TaskFilter{States: waitingStates, Limit: 100})
 	if err != nil {
-		dstFailf(t, dstSuiteScheduler, seed, "TellWaiting(full): %v", err)
+		dstFailf(t, dstSuiteScheduler, seed, "Search(waiting full): %v", err)
 	}
+	full := fullRes.Items
 	if len(full) >= 2 {
-		neg, nErr := eng.Queue().TellWaiting(ctx, -1, 2)
-		if nErr != nil {
-			dstFailf(t, dstSuiteScheduler, seed, "TellWaiting(-1, 2): %v", nErr)
+		pageRes, pErr := eng.Tasks().Search(ctx, engine.TaskFilter{
+			States: waitingStates,
+			Offset: len(full) - 2,
+			Limit:  2,
+		})
+		if pErr != nil {
+			dstFailf(t, dstSuiteScheduler, seed, "Search(waiting tail page): %v", pErr)
 		}
-		if len(neg) != 2 || !neg[0].GID.Equal(full[len(full)-1].GID) || !neg[1].GID.Equal(full[len(full)-2].GID) {
-			dstFailf(t, dstSuiteScheduler, seed, "TellWaiting(-1, 2) order mismatch: got [%s,%s], want [%s,%s]",
-				neg[0].GID, neg[1].GID, full[len(full)-1].GID, full[len(full)-2].GID)
+		if len(pageRes.Items) != 2 || pageRes.Items[0].ID != full[len(full)-2].ID || pageRes.Items[1].ID != full[len(full)-1].ID {
+			dstFailf(t, dstSuiteScheduler, seed, "Search(waiting tail page) order mismatch: got [%s,%s], want [%s,%s]",
+				pageRes.Items[0].ID, pageRes.Items[1].ID, full[len(full)-2].ID, full[len(full)-1].ID)
 		}
 	}
-	tr.recordBool("waitingNegPageOK", true)
+	tr.recordBool("waitingPageOK", true)
 }
 
 func runSchedConcurrentMutations(
@@ -334,16 +339,16 @@ func runSchedConcurrentMutations(
 	ctx context.Context,
 	eng *engine.Engine,
 	clk *sim.SynctestClock,
-	gids []task.GID,
+	ids []task.TaskID,
 	spec schedSeedSpec,
 ) int {
 	t.Helper()
-	removedIdx := len(gids) - 1
+	removedIdx := len(ids) - 1
 	maxCap := max(spec.initMaxConc, spec.nextMaxConc)
 
 	err := conc.RunWait(ctx, func(_ context.Context, n *conc.Nursery) error {
 		if gErr := n.Go(func(c context.Context) error {
-			return runSchedPauseWorker(c, eng, clk, gids[0], seed%2 != 0)
+			return runSchedPauseWorker(c, eng, clk, ids[0], seed%2 != 0)
 		}); gErr != nil {
 			return gErr
 		}
@@ -353,7 +358,7 @@ func runSchedConcurrentMutations(
 			return gErr
 		}
 		if gErr := n.Go(func(c context.Context) error {
-			return runSchedRemoveWorker(c, eng, clk, gids[removedIdx], seed%3 == 0)
+			return runSchedRemoveWorker(c, eng, clk, ids[removedIdx], seed%3 == 0)
 		}); gErr != nil {
 			return gErr
 		}
@@ -368,21 +373,16 @@ func runSchedConcurrentMutations(
 	return removedIdx
 }
 
-func runSchedPauseWorker(ctx context.Context, eng *engine.Engine, clk *sim.SynctestClock, gid task.GID, force bool) error {
+func runSchedPauseWorker(ctx context.Context, eng *engine.Engine, clk *sim.SynctestClock, id task.TaskID, force bool) error {
 	_ = clk.Sleep(ctx, 5*time.Millisecond)
-	var pErr error
-	if force {
-		pErr = eng.Tasks().ForcePause(ctx, gid)
-	} else {
-		pErr = eng.Tasks().Pause(ctx, gid)
-	}
+	pErr := eng.Tasks().Pause(ctx, id, engine.PauseOptions{Force: force})
 	if pErr != nil && !isExpectedBPCtrlRaceErr(pErr) {
 		return fmt.Errorf("Pause(0): %w", pErr)
 	}
 	_ = clk.Sleep(ctx, 5*time.Millisecond)
 	if pErr == nil {
-		if uErr := eng.Tasks().Unpause(ctx, gid); uErr != nil && !isExpectedBPCtrlRaceErr(uErr) {
-			return fmt.Errorf("Unpause(0): %w", uErr)
+		if uErr := eng.Tasks().Resume(ctx, id); uErr != nil && !isExpectedBPCtrlRaceErr(uErr) {
+			return fmt.Errorf("Resume(0): %w", uErr)
 		}
 	}
 	return nil
@@ -391,39 +391,46 @@ func runSchedPauseWorker(ctx context.Context, eng *engine.Engine, clk *sim.Synct
 func runSchedGlobalOptWorker(t *testing.T, ctx context.Context, eng *engine.Engine, clk *sim.SynctestClock, nextMax int) error {
 	t.Helper()
 	_ = clk.Sleep(ctx, 8*time.Millisecond)
-	if gOptErr := eng.Options().ChangeGlobalOption(ctx, option.GlobalOptionLayer{
-		MaxConcurrentDownloads:  algebraic.Some(nextMax),
-		MaxOverallDownloadLimit: algebraic.Some(dstMustRate(t, 1<<20)),
-	}); gOptErr != nil {
-		return fmt.Errorf("ChangeGlobalOption: %w", gOptErr)
+	snap, sErr := eng.RuntimeConfig().GlobalOptions(ctx)
+	if sErr != nil {
+		return fmt.Errorf("GlobalOptions: %w", sErr)
+	}
+	snap.Options.MaxConcurrentDownloads = nextMax
+	snap.Options.MaxOverallDownloadLimit = dstMustRate(t, 1<<20)
+	if gOptErr := eng.RuntimeConfig().ApplyGlobalOptions(ctx, snap); gOptErr != nil {
+		return fmt.Errorf("ApplyGlobalOptions: %w", gOptErr)
 	}
 	_ = clk.Sleep(ctx, 10*time.Millisecond)
-	return eng.Options().ChangeGlobalOption(ctx, option.GlobalOptionLayer{
-		MaxOverallDownloadLimit: algebraic.Some(dstMustRate(t, 0)),
-	})
+	snap.Options.MaxOverallDownloadLimit = dstMustRate(t, 0)
+	return eng.RuntimeConfig().ApplyGlobalOptions(ctx, snap)
 }
 
-func runSchedRemoveWorker(ctx context.Context, eng *engine.Engine, clk *sim.SynctestClock, gid task.GID, force bool) error {
+func runSchedRemoveWorker(ctx context.Context, eng *engine.Engine, clk *sim.SynctestClock, id task.TaskID, force bool) error {
 	_ = clk.Sleep(ctx, 6*time.Millisecond)
-	var rErr error
-	if force {
-		rErr = eng.Tasks().ForceRemove(ctx, gid)
-	} else {
-		rErr = eng.Tasks().Remove(ctx, gid)
-	}
+	_, rErr := eng.Tasks().Remove(ctx, id, engine.RemoveOptions{Force: force})
 	if rErr != nil && !isExpectedBPCtrlRaceErr(rErr) {
 		return fmt.Errorf("Remove(last): %w", rErr)
 	}
 	return nil
 }
 
+func schedActiveStates() []task.TaskStateKind {
+	return []task.TaskStateKind{
+		task.StateResolving,
+		task.StateActive,
+		task.StateVerifying,
+		task.StateFinalizing,
+		task.StateSeeding,
+	}
+}
+
 func runSchedSlotPollerWorker(ctx context.Context, eng *engine.Engine, clk *sim.SynctestClock, maxCap int) error {
 	for range 6 {
-		active, aErr := eng.Queue().TellActive(ctx)
+		activeRes, aErr := eng.Tasks().Search(ctx, engine.TaskFilter{States: schedActiveStates(), Limit: 100})
 		if aErr != nil {
 			return aErr
 		}
-		if slots := countActiveDownloadSlots(active); slots > maxCap {
+		if slots := countActiveDownloadSlots(activeRes.Items); slots > maxCap {
 			return fmt.Errorf("active download slots %d exceeded max cap %d", slots, maxCap)
 		}
 		if _, sErr := eng.Stats().GlobalStat(ctx); sErr != nil {
@@ -442,7 +449,7 @@ func verifySchedCompletionAndStoppedPagination(
 	clk *sim.SynctestClock,
 	sfs *sim.SimScopedFS,
 	targetDir pathalg.LocalDir,
-	gids []task.GID,
+	ids []task.TaskID,
 	outs []string,
 	removedIdx int,
 	spec schedSeedSpec,
@@ -450,13 +457,13 @@ func verifySchedCompletionAndStoppedPagination(
 	tr *dstTranscript,
 ) {
 	t.Helper()
-	completedCount := verifySchedPrimaryTasks(t, seed, ctx, eng, clk, sfs, targetDir, gids, outs, removedIdx, spec, maxCap, tr)
+	completedCount := verifySchedPrimaryTasks(t, seed, ctx, eng, clk, sfs, targetDir, ids, outs, removedIdx, spec, maxCap, tr)
 	if spec.dupPolicy == engine.DuplicateAllow {
 		verifySchedDupAllowTask(t, seed, ctx, eng, clk, sfs, targetDir, spec, tr)
 	}
-	verifySchedStoppedNegPagination(t, seed, ctx, eng)
+	verifySchedStoppedPagination(t, seed, ctx, eng)
 	tr.recordInt64("completedCount", int64(completedCount))
-	tr.recordBool("stoppedNegPageOK", true)
+	tr.recordBool("stoppedPageOK", true)
 }
 
 func verifySchedPrimaryTasks(
@@ -467,7 +474,7 @@ func verifySchedPrimaryTasks(
 	clk *sim.SynctestClock,
 	sfs *sim.SimScopedFS,
 	targetDir pathalg.LocalDir,
-	gids []task.GID,
+	ids []task.TaskID,
 	outs []string,
 	removedIdx int,
 	spec schedSeedSpec,
@@ -476,8 +483,8 @@ func verifySchedPrimaryTasks(
 ) int {
 	t.Helper()
 	completedCount := 0
-	for i, gid := range gids {
-		finalTask := dstWaitTerminal(t, dstSuiteScheduler, seed, ctx, eng, clk, gid)
+	for i, id := range ids {
+		finalTask := dstWaitTerminal(t, dstSuiteScheduler, seed, ctx, eng, clk, id)
 		assertSchedActiveSlotsBounded(t, seed, ctx, eng, maxCap)
 		if i == removedIdx {
 			if finalTask.State != task.StateRemoved && finalTask.State != task.StateCompleted {
@@ -515,10 +522,13 @@ func verifySchedDupAllowTask(
 ) {
 	t.Helper()
 	dupDest := mustDest(t, fmt.Sprintf("q-%d-dup-allow.bin", seed), spec.flavor)
+	nonTerminal := []task.TaskStateKind{
+		task.StatePending, task.StateResolving, task.StateActive,
+		task.StatePaused, task.StateVerifying, task.StateFinalizing, task.StateSeeding,
+	}
 	for range 2000 {
-		active, aErr := eng.Queue().TellActive(ctx)
-		waiting, wErr := eng.Queue().TellWaiting(ctx, 0, 10)
-		if aErr == nil && wErr == nil && len(active) == 0 && len(waiting) == 0 {
+		res, err := eng.Tasks().Search(ctx, engine.TaskFilter{States: nonTerminal, Limit: 10})
+		if err == nil && res.Total == 0 {
 			break
 		}
 		_ = clk.Sleep(ctx, 25*time.Millisecond)
@@ -531,40 +541,46 @@ func verifySchedDupAllowTask(
 	tr.recordBytes("dupAllow.sha", gotHash[:])
 }
 
-func verifySchedStoppedNegPagination(t *testing.T, seed uint64, ctx context.Context, eng *engine.Engine) {
+func verifySchedStoppedPagination(t *testing.T, seed uint64, ctx context.Context, eng *engine.Engine) {
 	t.Helper()
-	stopped, err := eng.Queue().TellStopped(ctx, 0, 100)
+	stoppedStates := []task.TaskStateKind{task.StateCompleted, task.StateError, task.StateRemoved}
+	stoppedRes, err := eng.Tasks().Search(ctx, engine.TaskFilter{States: stoppedStates, Limit: 100})
 	if err != nil {
 		_ = eng.Close(ctx)
-		dstFailf(t, dstSuiteScheduler, seed, "TellStopped(full): %v", err)
+		dstFailf(t, dstSuiteScheduler, seed, "Search(stopped full): %v", err)
 	}
+	stopped := stoppedRes.Items
 	if len(stopped) < 3 {
 		return
 	}
-	neg, nErr := eng.Queue().TellStopped(ctx, -1, 3)
-	if nErr != nil {
+	pageRes, pErr := eng.Tasks().Search(ctx, engine.TaskFilter{
+		States: stoppedStates,
+		Offset: len(stopped) - 3,
+		Limit:  3,
+	})
+	if pErr != nil {
 		_ = eng.Close(ctx)
-		dstFailf(t, dstSuiteScheduler, seed, "TellStopped(-1, 3): %v", nErr)
+		dstFailf(t, dstSuiteScheduler, seed, "Search(stopped tail page): %v", pErr)
 	}
-	expected := []task.GID{
-		stopped[len(stopped)-1].GID,
-		stopped[len(stopped)-2].GID,
-		stopped[len(stopped)-3].GID,
+	expected := []task.TaskID{
+		stopped[len(stopped)-3].ID,
+		stopped[len(stopped)-2].ID,
+		stopped[len(stopped)-1].ID,
 	}
-	got := []task.GID{neg[0].GID, neg[1].GID, neg[2].GID}
+	got := []task.TaskID{pageRes.Items[0].ID, pageRes.Items[1].ID, pageRes.Items[2].ID}
 	if !slices.Equal(got, expected) {
 		_ = eng.Close(ctx)
-		dstFailf(t, dstSuiteScheduler, seed, "TellStopped(-1, 3) = %v, want %v", got, expected)
+		dstFailf(t, dstSuiteScheduler, seed, "Search(stopped tail page) = %v, want %v", got, expected)
 	}
 }
 
 func assertSchedActiveSlotsBounded(t *testing.T, seed uint64, ctx context.Context, eng *engine.Engine, maxCap int) {
 	t.Helper()
-	active, err := eng.Queue().TellActive(ctx)
+	activeRes, err := eng.Tasks().Search(ctx, engine.TaskFilter{States: schedActiveStates(), Limit: 100})
 	if err != nil {
-		dstFailf(t, dstSuiteScheduler, seed, "TellActive: %v", err)
+		dstFailf(t, dstSuiteScheduler, seed, "Search(active): %v", err)
 	}
-	if slots := countActiveDownloadSlots(active); slots > maxCap {
+	if slots := countActiveDownloadSlots(activeRes.Items); slots > maxCap {
 		dstFailf(t, dstSuiteScheduler, seed, "active download slots %d > max-concurrent-downloads %d", slots, maxCap)
 	}
 }
@@ -590,7 +606,7 @@ func isDownloadSlotState(st task.TaskStateKind) bool {
 
 func verifySchedEventStreamClosed(t *testing.T, seed uint64, ctx context.Context, sub *events.SystemSubscription, maxCap int) {
 	t.Helper()
-	stateByGID := make(map[task.GID]task.TaskStateKind)
+	stateByID := make(map[task.TaskID]task.TaskStateKind)
 	activeSlots := 0
 	for ev, iterErr := range sub.All(ctx) {
 		if iterErr != nil {
@@ -600,7 +616,7 @@ func verifySchedEventStreamClosed(t *testing.T, seed uint64, ctx context.Context
 		if !ok {
 			continue
 		}
-		prev := stateByGID[sc.GID()]
+		prev := stateByID[sc.TaskID()]
 		wasSlot := isDownloadSlotState(prev)
 		nowSlot := isDownloadSlotState(sc.To())
 		if !wasSlot && nowSlot {
@@ -608,7 +624,7 @@ func verifySchedEventStreamClosed(t *testing.T, seed uint64, ctx context.Context
 		} else if wasSlot && !nowSlot && activeSlots > 0 {
 			activeSlots--
 		}
-		stateByGID[sc.GID()] = sc.To()
+		stateByID[sc.TaskID()] = sc.To()
 		if activeSlots > maxCap {
 			dstFailf(t, dstSuiteScheduler, seed, "event stream observed %d concurrent download slots > cap %d", activeSlots, maxCap)
 		}
