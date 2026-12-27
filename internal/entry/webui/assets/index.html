@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Kakera</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/css/tasks.css">
+  <link rel="stylesheet" href="/css/detail.css">
+  <link rel="stylesheet" href="/css/settings-status.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-leading">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg class="brand-logo-svg" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M12 4.5v10.5m0 0l-4.25-4.25M12 15l4.25-4.25" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M6.5 19.25h11" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" opacity="0.78"/>
+            </svg>
+          </span>
+          <div class="brand-text">
+            <h1 id="brand-title">Kakera</h1>
+            <div class="brand-status-pills">
+              <span id="version-badge" class="badge badge-muted">Connecting...</span>
+              <span id="transport-pill" class="badge badge-muted transport-pill" title="Live transport">Poll</span>
+            </div>
+          </div>
+        </div>
+
+        <nav class="nav-tabs" data-i18n-aria-label="nav.ariaLabel" aria-label="Primary navigation">
+          <button id="nav-tasks" class="nav-tab active" type="button" data-view="tasks" aria-current="page">
+            <svg class="nav-tab-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path d="M10 3.5v8.5m0 0l-3.25-3.25M10 12l3.25-3.25M4.5 15.5h11" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span data-i18n="nav.downloads">Downloads</span>
+          </button>
+          <button id="nav-settings" class="nav-tab" type="button" data-view="settings">
+            <svg class="nav-tab-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path d="M4.5 6.5h11M4.5 13.5h11" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+              <circle cx="8" cy="6.5" r="2" fill="var(--surface)" stroke="currentColor" stroke-width="1.7"/>
+              <circle cx="12.5" cy="13.5" r="2" fill="var(--surface)" stroke="currentColor" stroke-width="1.7"/>
+            </svg>
+            <span data-i18n="nav.settings">Settings</span>
+          </button>
+          <button id="nav-status" class="nav-tab" type="button" data-view="status">
+            <svg class="nav-tab-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path d="M3.5 10.5h3l2-5 3 9 2-4h3" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span data-i18n="nav.status">Status</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="topbar-controls">
+        <div class="secret-group">
+          <label class="sr-only" for="rpc-secret" data-i18n="topbar.rpcSecretLabel">RPC Secret</label>
+          <svg class="secret-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <circle cx="7.25" cy="10" r="3.25" stroke="currentColor" stroke-width="1.6"/>
+            <path d="M10.5 10h6m-2 0v2.25m2-2.25v1.75" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <input id="rpc-secret" type="password" autocomplete="off" spellcheck="false" data-i18n-placeholder="topbar.rpcSecretPlaceholder" placeholder="RPC Secret (session)">
+          <button id="btn-save-secret" class="btn btn-secondary secret-apply-btn" type="button" data-i18n="topbar.apply">Apply</button>
+        </div>
+
+        <button id="btn-add-open" class="btn btn-primary btn-add-cta" type="button">
+          <svg class="btn-svg-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <path d="M10 4v8.25m0 0l-3-3m3 3l3-3M4.5 15.25h11" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span data-i18n="topbar.addDownload">+ Add Download</span>
+        </button>
+
+        <div class="topbar-utility-group">
+          <button id="btn-refresh" class="btn btn-secondary topbar-util-btn" type="button" data-i18n-title="topbar.refreshTitle" title="Refresh now">
+            <svg class="btn-svg-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path d="M15.75 10a5.75 5.75 0 1 1-1.42-3.78M15.75 4.25v2.75H13" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span data-i18n="topbar.refresh">Refresh</span>
+          </button>
+          <button id="btn-poll" class="btn btn-secondary topbar-util-btn topbar-poll-btn" type="button" aria-pressed="true" data-i18n-title="topbar.liveTitle" title="Toggle live auto-refresh">Live: ON</button>
+          <button id="btn-theme" class="btn btn-secondary topbar-util-btn topbar-theme-btn" type="button" data-i18n-title="topbar.themeTitle" title="Toggle theme">Theme</button>
+          <div class="lang-group">
+            <label class="sr-only" for="locale-select" data-i18n="topbar.languageLabel">Language</label>
+            <select id="locale-select" class="select-control" data-i18n-title="topbar.languageTitle" data-i18n-aria-label="topbar.languageLabel" title="Select language" aria-label="Language">
+              <option value="en">English</option>
+            </select>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div id="alert-banner" class="alert hidden" role="alert"></div>
+
+    <section id="view-tasks" class="view-section" data-view-panel="tasks">
+      <section class="stats-grid" data-i18n-aria-label="stats.ariaLabel" aria-label="Global statistics">
+        <article class="stat-card stat-card--dl">
+          <div class="stat-head">
+            <span class="stat-label" data-i18n="stats.downloadSpeed">Download Speed</span>
+            <span class="stat-icon stat-icon--dl" aria-hidden="true">
+              <svg viewBox="0 0 20 20" fill="none">
+                <path d="M10 4v11m0 0l-4-4m4 4l4-4" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </span>
+          </div>
+          <strong id="stat-dl-speed" class="stat-value">0 B/s</strong>
+        </article>
+        <article class="stat-card stat-card--ul">
+          <div class="stat-head">
+            <span class="stat-label" data-i18n="stats.uploadSpeed">Upload Speed</span>
+            <span class="stat-icon stat-icon--ul" aria-hidden="true">
+              <svg viewBox="0 0 20 20" fill="none">
+                <path d="M10 16V5m0 0l-4 4m4-4l4 4" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </span>
+          </div>
+          <strong id="stat-ul-speed" class="stat-value">0 B/s</strong>
+        </article>
+        <article class="stat-card stat-card--active">
+          <div class="stat-head">
+            <span class="stat-label" data-i18n="stats.active">Active</span>
+            <span class="stat-dot stat-dot--active" aria-hidden="true"></span>
+          </div>
+          <strong id="stat-active" class="stat-value">0</strong>
+        </article>
+        <article class="stat-card stat-card--waiting">
+          <div class="stat-head">
+            <span class="stat-label" data-i18n="stats.waiting">Waiting</span>
+            <span class="stat-dot stat-dot--waiting" aria-hidden="true"></span>
+          </div>
+          <strong id="stat-waiting" class="stat-value">0</strong>
+        </article>
+        <article class="stat-card stat-card--stopped">
+          <div class="stat-head">
+            <span class="stat-label" data-i18n="stats.stopped">Stopped</span>
+            <span class="stat-dot stat-dot--stopped" aria-hidden="true"></span>
+          </div>
+          <strong id="stat-stopped" class="stat-value">0</strong>
+        </article>
+        <article class="stat-card stat-card--conns">
+          <div class="stat-head">
+            <span class="stat-label" data-i18n="stats.connections">Connections</span>
+            <span class="stat-dot stat-dot--conns" aria-hidden="true"></span>
+          </div>
+          <strong id="stat-connections" class="stat-value">0</strong>
+        </article>
+      </section>
+
+      <section id="add-panel" class="panel hidden" data-i18n-aria-label="addPanel.ariaLabel" aria-label="Add new download"></section>
+      <div id="tasks-mount"></div>
+    </section>
+
+    <section id="view-settings" class="view-section hidden" data-view-panel="settings"></section>
+    <section id="view-status" class="view-section hidden" data-view-panel="status"></section>
+  </main>
+
+  <div id="detail-drawer-mount"></div>
+  <div id="confirm-dialog-mount"></div>
+  <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="false"></div>
+
+  <footer class="footer">
+    <div class="footer-inner">
+      <span id="rpc-endpoint-label" class="footer-endpoint">RPC: /jsonrpc</span>
+      <span id="features-label" class="footer-features"></span>
+      <span id="last-updated" class="footer-updated">Never updated</span>
+    </div>
+  </footer>
+
+  <script src="/i18n.js" defer></script>
+  <script src="/js/options-schema.js" defer></script>
+  <script src="/app.js" defer></script>
+  <script src="/js/taxonomy.js" defer></script>
+  <script src="/js/add.js" defer></script>
+  <script src="/js/tasks.js" defer></script>
+  <script src="/js/detail.js" defer></script>
+  <script src="/js/runtime-config.js" defer></script>
+  <script src="/js/automation.js" defer></script>
+  <script src="/js/cookies.js" defer></script>
+  <script src="/js/settings.js" defer></script>
+  <script src="/js/status.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,150 @@
+# Kakera 功能详细介绍
+
+> 导航：[用户文档首页](README.md) · **功能介绍** · [配置参考手册](configuration.md) · [使用指南](usage.md)
+
+Kakera 是一款使用纯 Go（`CGO_ENABLED=0`）编写的高并发、断电安全多协议下载引擎，兼具 **Aria2 生态兼容**、**现代 REST/SSE API v2**、**内嵌 WebUI / 交互式 TUI / 全功能 CLI** 以及面向 NAS / HomeLab / PT 的自动化与 `*arr` 生态能力。
+
+---
+
+## 目录
+
+1. [核心架构与可靠性保障](#1-核心架构与可靠性保障)
+2. [多协议下载矩阵](#2-多协议下载矩阵)
+   - [HTTP / HTTPS 与 HTTP/3（QUIC）](#21-http--https-与-http3quic)
+   - [HTTP 认证（Cookie / `.netrc`）与 Metalink](#22-http-认证cookie-netrc与-metalink)
+   - [BitTorrent / Magnet、BEP-27 私有种子隔离与反吸血](#23-bittorrent--magnetbep-27-私有种子隔离与反吸血)
+   - [流媒体下载（HLS 与静态 VOD MPEG-DASH）](#24-流媒体下载hls-与静态-vod-mpeg-dash)
+   - [扩展协议（FTP/FTPS、SFTP v3、S3、WebDAV/WebDAVS）](#25-扩展协议ftpftpssftp-v3s3webdavwebdavs)
+3. [多接入层与交互体验](#3-多接入层与交互体验)
+4. [任务管理、自动化与 `*arr` 生态](#4-任务管理自动化与-arr-生态)
+5. [网络控制、通知钩子与运维守护](#5-网络控制通知钩子与运维守护)
+6. [可观测性与工程验证体系](#6-可观测性与工程验证体系)
+
+---
+
+## 1. 核心架构与可靠性保障
+
+### 单静态二进制、零 CGO 与三模块隔离
+- **零外部运行时依赖**：全链路使用 `CGO_ENABLED=0` 编译，Linux/macOS/Windows/FreeBSD 共 9 平台产物均为单文件静态二进制，内置纯 Go SQLite（`modernc.org/sqlite`）与 `go:embed` WebUI 资产，无需安装系统动态库或额外 Web 服务器。
+- **独立可嵌入纯内核（`core/`）**：调度器、状态机、分片窃取算法、沙箱文件系统封装在独立的 Go 子模块 `github.com/wentf9/kakera/core` 中，与宿主网络/存储驱动及入口层解耦。
+
+### `RangeSteal` 动态分片窃取与多镜像容错
+- **突破 16 连接上限**：单任务支持最高 `256` 并发连接（`split` / `max-connection-per-server` 合法范围 `1–256`，默认 `16`），适用于高延迟或单连接限速的广域网与对象存储链路。
+- **动态尾延迟消解**：当部分连接完成分配区间后，自动从剩余未完成区间及慢速连接（Straggler）动态切分窃取工作，避免单条慢连接拖垮整体耗时。
+- **多镜像健康度调度与热替换**：同一任务支持传入多个镜像 URL；当镜像超时、返回永久错误或出现限流退避时自动切换健康镜像。网盘直链过期（403/410 等）时，可通过 `hotswap` 在保留已下载进度与 `.part` 数据的前提下无损替换新 URL 与请求头。
+
+### 断电安全与零脏文件暴露
+- **目录沙箱（`core/osfs`）**：基于 Go `os.Root` 严格限制文件读写范围，杜绝路径穿越（`..` / 符号链接逃逸）；自动净化跨平台非法文件名与 Windows 保留名（如 `CON`、`NUL`），并计算 `.part` 后缀长度预算，避免长文件名冲突。
+- **两阶段原子落盘**：
+  1. 下载期间所有写入均隔离在带 `.part` 后缀的暂存文件（或独立的 `storage.temp_dir`）中，**绝不提前生成最终目标文件名**，避免 Plex / Jellyfin / Sonarr 等下游扫描器误读半成品或损坏文件。
+  2. 下载完成后，执行数据 `fsync` → 目标冲突重命名保护 → 原子 `rename`（跨卷时先复制到目标卷临时文件并 `fsync` 再原子提交）→ 父目录 `SyncDir` → SQLite 状态提交。
+- **开箱即用的 `SIGKILL` 崩溃恢复**：任务元数据与已完成区间持久化于 SQLite WAL 数据库；遭遇突发掉电或 `kill -9` 后，重启守护进程即默认自动恢复原 GID 并续传未完成区间（参见 [aria2c 端到端对比报告](../benchmarks/aria2c-comparison.md)）。
+
+### 全局有界写回内存（`GlobalBufferBudget`）
+- 通过异步 `DiskPipeline` 将网络收包与随机磁盘写解耦，由全局共享的 `storage.disk_buffer_budget`（默认 `64M`，可按需下调至 `16M` 等）与 `storage.disk_block_size`（默认 `512K`）统一控流。
+- 无论同时运行多少任务或连接，总写缓冲内存严格受限于预算并在高负载时优雅背压，支持运行期在线扩缩容。
+
+---
+
+## 2. 多协议下载矩阵
+
+### 2.1 HTTP / HTTPS 与 HTTP/3（QUIC）
+- 原生支持 **HTTP/1.1**、**HTTP/2** 与 **HTTP/3（QUIC）**（默认开启 HTTP/3，连接失败自动回退）。
+- 支持 `Content-Disposition`（含 RFC 5987 UTF-8 中文文件名解析）、`ETag` / `If-Range` 一致性校验、长度漂移防线与可配置哈希校验（`md5`、`sha-1`、`sha-224`、`sha-256`、`sha-384`、`sha-512`）。
+- 支持自定义请求头（`-H`）、`User-Agent`、`Referer` 及 TLS 证书校验开关（`check_certificate`）。
+
+### 2.2 HTTP 认证（Cookie / `.netrc`）与 Metalink
+- **双层 RFC 6265 Cookie 存储**：
+  - **文件层**：通过 `network.cookies_file` 加载 Netscape 格式或 JSON 格式 Cookie 文件，支持 `SIGHUP` 热重载。
+  - **内存导入层**：通过 CLI `kakera cookies import`、API `POST /api/v2/http/cookies/import` 或 WebUI 在线导入（支持 `merge` 合并与 `replace` 替换），重载文件层时自动保留内存层。
+  - **安全防泄露**：跨源重定向不转发原域 Cookie；HTTPS 降级至 HTTP 时严格阻断 `Secure` Cookie；所有对外状态接口均只返回按域名脱敏的统计摘要，永不回显 Cookie 明文。
+- **`.netrc` 凭证解析**：默认关闭（fail-closed）；启用 `network.netrc_enabled: true` 后可自动按主机匹配凭证，支持 HTTP、WebDAV 与 FTP 回退认证。
+- **Metalink v4 / v3（`.meta4` / `.metalink`）**：纯 Go 防 XXE（禁用外部实体）解析，自动拆单入队，继承优先序多镜像窃取与内置哈希校验；支持 `aria2.addMetalink`、`POST /api/v2/tasks/metalink`、CLI `add-metalink` 及 WebUI 上传。
+
+### 2.3 BitTorrent / Magnet、BEP-27 私有种子隔离与反吸血
+- **完整 BT 能力**：支持 `.torrent` 文件（含 HTTP WebSeed）与 `magnet:` 磁力链；默认监听端口 `26881`（TCP + UDP），BEP-20 Peer ID 前缀 `-KK0100-`；支持 DHT、PEX、LPD（默认关）、UPnP/NAT-PMP 端口转发（默认开）、按文件选择（`select-file`）、**文件级优先级调度**（`low` / `norm` / `high` / `max`）与**顺序下载**（`bt_sequential`，边下边播友好）。
+- **BEP-27 私有种子物理隔离（PT 友好）**：
+  - 内部维护与公开 BT 客户端物理隔离的独立 `privateClient`，对 `private=1` 的种子强制关闭 DHT、PEX、LPD、UPnP 端口转发、公开 Tracker 订阅注入及反吸血封禁，并清除握手中的 DHT 扩展位。
+  - 即便通过 `magnet:` 磁力链解析出私有种子元数据，也会在禁止数据传输状态下完成元数据解析后，向原客户端发送 `event=stopped` 避免幽灵 Peer，并无缝迁移至 `privateClient` 下载。
+- **外部公开 Tracker 订阅**：通过 `bt.tracker_subscribe_urls` 定时拉取最新公开 Tracker 列表并自动注入公开种子（严格跳过私有种子）。
+- **4 阶段反吸血防护（仅作用于公开种子）**：
+  1. **IP / CIDR 封禁拦截**：合并静态 `blocked_cidrs`、外部规则订阅 CIDR 与动态/手动封禁（IPv4 按 `/32`，IPv6 按 `/64`），支持 SQLite 持久化与 TTL 过期清理。
+  2. **PeerID 与客户端名指纹识别**：内置迅雷/QQ 旋风/百度网盘/快车等常见吸血客户端规则（`use_builtin_rules`），支持用户自定义前缀/子串/RE2 正则（`re:`）与外部规则集订阅（支持 JSON、文本及 PeerGuardian 地址段格式）。
+  3. **跨重连进度作弊检测**：跨重连追踪 `(IP前缀, InfoHash)`，识别进度倒退（`progress_rewind`）、持续上传但不汇报进度（`progress_stall`）与超额异常上传（`excessive_upload`）。
+  4. **上传保护**：默认启用严格一报还一报（`strict_tit_for_tat`）与停滞上传自动暂停（下载长时间无有效进展但持续大量上传时自动暂停该公开种子上传，恢复下载后自动解除）。
+  - 支持 `ban`（实际封禁）与 `log_only`（仅观测记录指标与日志）两种模式，并支持 `allowed_cidrs` / `allowed_peer_ids` / `allowed_client_names` 白名单及内网 IP 豁免（注意：RFC 6598 CGNAT `100.64.0.0/10` 不会被误当内网放行）。
+
+### 2.4 流媒体下载（HLS 与静态 VOD MPEG-DASH）
+- **HLS（`.m3u8` / `hls+http://` / `hls+https://`）**：
+  - 支持主播放列表自动选轨与 `#EXT-X-MEDIA` 独立音轨/字幕轨道下载（通过 `streaming.track_selection`：`default` / `all` / `video_only` 及 BCP-47 语言偏好过滤，亦支持 `select-file`）。
+  - 支持 `AES-128-CBC` 分片加密解密（对不支持的 `SAMPLE-AES` 或非标准 `KEYFORMAT` fail-closed 报错）。
+  - 纯 Go 流式 WebVTT 字幕合并清洗（自动去重头部）。
+  - **直播 / Event 滑动窗口并发录制**：默认从尾部 3 个分片窗口开始（可设 `hls_live_from_start: true` 从最旧分片开始），支持按最大时长（`hls_live_max_duration`）、最大字节数（`hls_live_max_bytes`）与停更超时（`hls_live_stall_timeout`）自动收口，支持暂停续录、链接热替换，以及通过 `POST /api/v2/tasks/{gid}/finish`、CLI `kakera finish <gid>`、WebUI「结束录制并保存」或直下模式首次 `Ctrl+C` **优雅交付已录制内容**。
+- **MPEG-DASH（`.mpd` / `dash+http://` / `dash+https://`）**：
+  - 静态 VOD 引擎，支持多 `<Period>`、`<SegmentTemplate>`（`$Number$` / `$Time$` / `<SegmentTimeline>`）、`<SegmentList>` 与 `<SegmentBase>`/`BaseURL`，复用统一多轨语言筛选与 `select-file`。
+  - **严格安全边界（Fail-Closed）**：检测到 `<ContentProtection>`（DRM 加密）或 `type="dynamic"`（动态直播流）时立即明确拒收；XML 解析严格禁止 `DOCTYPE`/`ENTITY` 以防 XXE 与实体炸弹。
+
+### 2.5 扩展协议（FTP/FTPS、SFTP v3、S3、WebDAV/WebDAVS）
+- **统一并发与递归底座**：全部 4 类协议共享多连接动态 Range 窃取、单任务多文件递归目录拉取（最大递归深度 `16`、单任务最多 `4096` 文件）、虚拟连续字节空间非连续断点续传、引用计数 FD 池（严格控制文件句柄数）及递归任务 `select-file` 选文件能力（多文件任务主动拦截单文件 `checksum`）。
+- **支持协议与特性**：
+  - **FTP / FTPS**：`ftp://`（默认 21 端口）与 `ftps://`（990 端口隐式 TLS 或显式 AUTH TLS）；支持 `MLSD`/`LIST` 自动回退、连接复用、`421` 并发数自适应降级；凭证优先级 `URL > 配置 > .netrc > anonymous`。
+  - **SFTP v3**：`sftp://`（默认 22 端口）；支持多 SSH 连接分片与异步 `SSH_FXP_READ` 流水线（默认 32 KiB 块、16 深度）；**强制主机公钥校验（Fail-Closed）**，必须通过 `extproto.sftp.known_hosts_file` 校验 OpenSSH `known_hosts`（支持哈希主机名 `|1|` 与 `@revoked`，拒绝不安全的通配符 `*`），支持密码及私钥+口令认证。
+  - **S3（SigV4）**：`s3://<bucket>/<key>`，AWS `AWS4-HMAC-SHA256` 签名；兼容 AWS S3、MinIO、Cloudflare R2 等自定义 Endpoint 与 Path-Style；路径以 `/` 结尾或指向前缀时自动 `ListObjectsV2` 分页递归下载。
+  - **WebDAV / WebDAVS**：使用 **`webdav://`**（映射到 HTTP）与 **`webdavs://`**（映射到 HTTPS）（注意：不解析 `dav://`/`davs://`）；通过 `HEAD` + `PROPFIND Depth: 0/1` 实现同源防环 BFS 递归下载（拦截跨源 `PROPFIND` 重定向）；凭证优先级 `URL > 配置 > .netrc > 无认证`。
+
+---
+
+## 3. 多接入层与交互体验
+
+| 入口 | 路径 / 启动方式 | 核心能力 |
+| :--- | :--- | :--- |
+| **内嵌 WebUI** | `http://<host>:6800/` | `go:embed` 零依赖内嵌；支持亮/暗主题与 **4 种语言**（`en`、`zh-CN`、`zh-TW`、`ja`）；含「下载」「设置」「状态」三大视图，覆盖任务管理、Metalink/种子上传、直播结束保存、分类标签、在线配置、Cookie 管理、BT 反吸血封禁、Watch/RSS 自动化面板；亦可配置 `webui.dir` 挂载 AriaNg 等外部前端 |
+| **Aria2 JSON-RPC 2.0** | `POST /jsonrpc` & `WS /jsonrpc` | 兼容标准 Aria2 RPC 方法、事件推送与 `system.multicall`；已通过未修改官方 **AriaNg 1.3.15** 的纯 Go 契约 + 真浏览器 Chrome CDP 双层测试 |
+| **原生 REST & SSE API v2** | `/api/v2/*` & `/api/v2/events` | 现代 RESTful JSON 接口 + 实时 Server-Sent Events 推送，支持 Bearer Token 或 `X-Kakera-Token` 鉴权，覆盖全部 Kakera 独有特性（分类、标签、配置热重载、Watch/RSS、Cookie、BT 反吸血、直播 `finish` 等） |
+| **CLI 与直下模式** | `kakera <cmd>` / `kakera <url>` | 20+ 管理子命令，支持 JSON 输出与彩色终端；类 `aria2c` 的一次性前台直下模式（`kakera <url>` / `kakera get`）自带实时进度条，无需先启守护进程 |
+| **交互式 TUI** | `kakera tui` | 基于 Bubble Tea v2 的终端仪表盘：4 个状态分组 Tab、4 个任务详情子 Tab（总览/文件与优先级/Peers/分块热力图）、SSE 实时刷新、搜索/分类/标签过滤与批量操作 |
+
+---
+
+## 4. 任务管理、自动化与 `*arr` 生态
+
+### 任务控制与分类/标签
+- **完整生命周期操作**：暂停（普通/强制）、恢复、错误重试（单个或 `--all` 批量）、**手动重新校验（`recheck`）**、删除任务并可选同步清理磁盘文件（`delete_files`）与历史记录彻底清除（`purge`）。
+- **分类（Categories）与标签（Tags）**：分类可绑定专属下载目录、临时目录、单任务限速、做种比例/时长、顺序下载及其他下载选项（参与 6 层选项解析）；标签支持多对多打标与组合检索。
+
+### Watch Directory（目录监听自动入队）
+- 在 `osfs` 沙箱内防抖扫描配置目录（默认 `settle_delay: 2s` 防止读取写入中的半截文件，默认每 `10s` 轮询）。
+- 支持 `.torrent`、`.magnet`、`.urls`、`.txt`（支持注释 `#`、多行 URI、最大 500 条/文件）；支持最多 4 层子目录递归，开启 `map_subdirs_to_category` 可按一级子目录名自动映射任务分类。
+- 基于 `(watch_id, rel_path, sha256)` 持久化去重；成功/失败后置处理支持 `rename`（加 `.added`/`.failed`）、`move`（移入 `.processed`/`.failed` 子目录）、`delete`（仅成功时）或 `keep`。
+
+### RSS / Torznab 订阅引擎
+- 支持 **RSS 2.0**、**Atom 1.0**、**RSS 1.0 / RDF** 及 **Torznab / Newznab** 扩展属性（`magneturl`、`infohash`、`size`、`category` 等），支持 `ETag`/`Last-Modified` 条件请求与同源 Cookie 转发。
+- **灵活规则引擎**：支持按优先级排序的多条规则、Go RE2 包含/排除正则（可选大小写敏感、指定匹配字段 `title`/`description`/`category`/`link`）、文件体积上下限、剧集过滤表达式（季集 `S01E01-24`、绝对集数 `1-12;15;20-`、日期 `YYYY-MM-DD`）与单次轮询配额（`max_downloads_per_poll`）。
+- **Smart Episode 智能剧集去重**：自动从标题解析季集（`S01E02`）、日期或中文/日文/英文集数（`第05话`、`EP05`、`[05]` 等，自动过滤分辨率/编码/CRC32 干扰），按 `(rule_id, episode_key)` 持久化去重，避免重复下载不同字幕组或重压版本；支持随时重置去重记录及 **零副作用 Dry-Run 试跑**（`POST /api/v2/rss/rules/test` / `kakera rss rule test`）。
+
+### `*arr` 生态薄兼容适配层
+- 在主监听端口按需挂载 **qBittorrent WebUI API v2**（回报版本 `v4.6.7` / WebAPI `2.9.3`）与 **Transmission RPC**（协议版本 `17` / `4.0.6 (Kakera)`），支持独立 `path_prefix`（如 `/qb`、`/tr`）与热重载，无需额外部署胶水桥接器即可直接对接 **Sonarr、Radarr、Prowlarr、Lidarr**。
+- **落盘原子性保护**：当任务处于 `finalizing` 落盘/跨卷移动阶段时，兼容层主动上报进行中状态（qB `moving` / `<= 99.99%`，Transmission `downloading` / `leftUntilDone >= 1`），防止 `*arr` 抢在原子提交前导入未就绪文件。
+- 内置认证暴力破解防护：同一来源 IP 连续 5 次认证失败自动封禁 5 分钟。
+
+---
+
+## 5. 网络控制、通知钩子与运维守护
+
+- **自定义 DNS 与代理路由**：支持自定义上游 DNS 服务器、DNS-over-HTTPS（DoH）、IP 协议栈偏好（`auto` / `ipv4_first` / `ipv6_first` / `ipv4_only` / `ipv6_only`）、全局代理（HTTP/HTTPS/SOCKS5/SOCKS5h）+ `no_proxy` 及按顺序匹配的规则代理（`domain_suffix` / `keyword` / `cidr` / `default`），规则可在 API/WebUI 热更新。
+- **分时段限速计划（`schedule`）**：按星期与 `HH:MM` 时间窗口自动切换全局下载限速（如白天限速、夜间全速）。
+- **事件钩子（Shell Hook & Webhook）**：覆盖 6 个任务生命周期事件（`on-download-start`、`on-download-pause`、`on-download-stop`、`on-download-complete`、`on-download-error`、`on-bt-download-complete`）。Shell Hook 仅传递白名单环境变量与 10 个 `KAKERA_*` 变量，防凭证泄露；Webhook 支持自定义头、`X-Kakera-Signature-256`（HMAC-SHA256）签名校验与指数退避自动重试。
+- **自动维护与磁盘空间守护**：
+  - 按条数（`history_max_items`）或保留天数（`history_max_age_days`）定期清理已停止任务历史（不删磁盘文件）。
+  - 定期巡检下载/临时目录剩余空间，低于 `disk_space_min_free` 时自动暂停活跃下载防止撑爆磁盘。
+- **8 阶段分层配置热重载**：支持通过 `SIGHUP`、`POST /api/v2/config/reload`、CLI `kakera config` 或 WebUI 在线修改配置并原子生效（无需重启中断下载）。
+
+---
+
+## 6. 可观测性与工程验证体系
+
+- **健康检查与指标**：
+  - `GET /healthz`（免鉴权存活探针）与 `GET /api/v2/health`（免鉴权 API 健康检查）。
+  - `GET /metrics` 导出 **38 项 `kakera_*` Prometheus 指标**，涵盖传输速率、各状态任务数、磁盘写回缓冲与延迟直方图、BT 反吸血统计、历史清理与低磁盘保护、Watch/RSS 自动化及 Go 运行时指标。
+  - 按需启用 `GET /debug/pprof/*` 用于线上 CPU/内存性能剖析。
+- **L0–L5 六层验证体系**：Kakera 在工程上建立了涵盖 Lean 4 无界代数证明（L0）、7 份 TLA+ 协议/并发规约（L1，`defects=0`、`open boundary_gaps=0`）、9 项 `kakeravet` 静态分析器（L2）、全量竞态/虚拟时钟/TCK/Fuzz（L3）、万级种子确定性仿真 DST（L4）以及进程/Chrome CDP E2E 与 9 平台发布校验（L5）的质量护栏，详情见 [六层验证体系文档](../development/formal-abstraction-layering.md)。

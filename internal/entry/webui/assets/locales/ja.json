@@ -1,0 +1,2439 @@
+{
+  "common": {
+    "unknown": "不明",
+    "close": "閉じる"
+  },
+  "topbar": {
+    "rpcSecretLabel": "RPC シークレット",
+    "rpcSecretPlaceholder": "RPC シークレット (セッション)",
+    "apply": "適用",
+    "addDownload": "+ ダウンロードを追加",
+    "refresh": "更新",
+    "refreshTitle": "今すぐ更新",
+    "liveOn": "自動更新: ON",
+    "liveOff": "自動更新: OFF",
+    "liveTitle": "自動更新を切り替え",
+    "theme": "テーマ: {mode}",
+    "themeTitle": "テーマを切り替え",
+    "languageLabel": "言語",
+    "languageTitle": "表示言語を選択"
+  },
+  "nav": {
+    "ariaLabel": "メインナビゲーション",
+    "downloads": "ダウンロード",
+    "settings": "設定",
+    "status": "ステータス"
+  },
+  "theme": {
+    "auto": "自動",
+    "dark": "ダーク",
+    "light": "ライト"
+  },
+  "status": {
+    "connecting": "接続中...",
+    "disconnected": "未接続",
+    "version": "v{version}",
+    "active": "実行中",
+    "waiting": "待機中",
+    "paused": "一時停止",
+    "complete": "完了",
+    "error": "エラー",
+    "removed": "削除済み",
+    "unknown": "不明",
+    "pending": "キュー待機",
+    "resolving": "解決中",
+    "verifying": "検証中",
+    "finalizing": "終了処理中",
+    "seeding": "シード中",
+    "completed": "完了"
+  },
+  "transport": {
+    "sse": "SSE",
+    "ws": "WS",
+    "poll": "ポーリング",
+    "paused": "停止中",
+    "title": "ライブ通信方式: {mode}"
+  },
+  "stats": {
+    "ariaLabel": "全体統計",
+    "downloadSpeed": "ダウンロード速度",
+    "uploadSpeed": "アップロード速度",
+    "active": "実行中",
+    "waiting": "待機中",
+    "stopped": "停止",
+    "connections": "接続数"
+  },
+  "addPanel": {
+    "ariaLabel": "新規ダウンロードを追加",
+    "title": "ダウンロードを追加",
+    "close": "閉じる",
+    "closeAriaLabel": "パネルを閉じる",
+    "tabsAriaLabel": "ダウンロードソース種別",
+    "tabUri": "URI / マルチプロトコル",
+    "tabTorrent": ".torrent ファイル",
+    "tabMetalink": "Metalink (.meta4)",
+    "supportedProtocols": "対応プロトコル: HTTP/HTTPS, Magnet, HLS (hls+http/m3u8), DASH (.mpd), FTP/FTPS, SFTP, WebDAV, S3",
+    "urisLabel": "ダウンロード URL またはマグネットリンク (1行に1件)",
+    "urisPlaceholder": "https://example.com/archive.tar.gz",
+    "torrentLabel": "BitTorrent メタデータファイル (.torrent)",
+    "torrentDropPrompt": ".torrent ファイルをここにドロップ、またはクリックして選択",
+    "torrentSizeHint": "最大ファイルサイズ: {maxSize} (Base64 エンコード後に 4 MiB の JSON-RPC ボディ上限に収まるサイズ)",
+    "torrentClear": "選択を解除",
+    "torrentSelected": "{name} ({size})",
+    "torrentMissing": "アップロードする .torrent ファイルを選択してください。",
+    "torrentEmpty": "選択された .torrent ファイルは空です。",
+    "torrentTooLarge": ".torrent ファイルが最大サイズ {maxSize} を超えています ({size})。",
+    "torrentReadError": ".torrent ファイルの読み込みに失敗しました: {message}",
+    "webSeedsLabel": "HTTP/HTTPS WebSeed (任意・1行に1件)",
+    "webSeedsPlaceholder": "https://mirror.example.com/files/",
+    "metalinkLabel": "Metalink メタデータファイル（.meta4 / .metalink）",
+    "metalinkDropPrompt": ".meta4 または .metalink ファイルをここにドロップするかクリックして選択",
+    "metalinkSizeHint": "Metalink v4 (RFC 5854) および v3 に対応。最大サイズ: {maxSize}",
+    "metalinkClear": "ファイルを削除",
+    "metalinkSelected": "{name}（{size}）",
+    "metalinkMissing": "アップロードする Metalink ファイルを選択してください。",
+    "metalinkEmpty": "選択された Metalink ファイルは空です。",
+    "metalinkTooLarge": "Metalink ファイルが最大サイズ {maxSize} を超えています（{size}）。",
+    "metalinkReadError": "Metalink ファイルの読み込みに失敗しました: {message}",
+    "metalinkSelectFileLabel": "ファイル選択（任意、1 始まりの番号）",
+    "metalinkSelectFilePlaceholder": "例: 1-3,5",
+    "outLabel": "出力ファイル名 (任意)",
+    "outPlaceholder": "custom-name.bin",
+    "dirLabel": "保存先ディレクトリ (任意)",
+    "dirPlaceholder": "/downloads",
+    "splitLabel": "分割接続数 (任意)",
+    "limitLabel": "速度制限 (任意)",
+    "limitPlaceholder": "例: 10M または 500K",
+    "positionLabel": "キュー位置 (任意)",
+    "positionPlaceholder": "0 = キューの先頭",
+    "invalidPosition": "キュー位置は 0 以上の整数で指定してください。",
+    "mirrorsLabel": "複数行を同一タスクのミラーとして扱う",
+    "downloadLater": "後でダウンロード (一時停止状態で追加)",
+    "advancedToggle": "詳細タスクオプション",
+    "advancedToggleCount": "詳細タスクオプション ({count} 件設定済み)",
+    "resetAdvanced": "上書きをリセット",
+    "invalidOption": "{key} の値が無効です: {message}",
+    "cancel": "キャンセル",
+    "submit": "ダウンロード開始",
+    "submitPaused": "一時停止で追加",
+    "submitting": "追加中...",
+    "addedSuccess": {
+      "other": "{count} 件のダウンロードを追加しました。"
+    },
+    "addedPausedSuccess": {
+      "other": "{count} 件のダウンロードを一時停止状態で追加しました。"
+    },
+    "partialAddFailed": "{added} 件追加しましたが、残り {remaining} 件が失敗しました: {message}",
+    "categoryLabel": "カテゴリ (任意)",
+    "tagsLabel": "タグ (任意)",
+    "tagsPlaceholder": "タグを入力して Enter、またはカンマ区切り...",
+    "tagsAddBtn": "タグ追加",
+    "tagsQuickPick": "クイック選択:"
+  },
+  "toolbar": {
+    "ariaLabel": "タスクフィルター",
+    "tabAll": "すべて",
+    "tabActive": "実行中",
+    "tabWaiting": "待機中",
+    "tabStopped": "停止",
+    "searchLabel": "タスクを検索",
+    "searchPlaceholder": "名前・GID・ステータスで絞り込み...",
+    "protocolFilterLabel": "プロトコルで絞り込み",
+    "stateFilterLabel": "エンジン状態で絞り込み",
+    "stateAll": "すべての状態",
+    "sortLabel": "タスクを並び替え",
+    "sortQueue": "並び順: キュー順",
+    "sortName": "並び順: 名前",
+    "sortProgress": "並び順: 進捗",
+    "sortSpeed": "並び順: 速度",
+    "sortSize": "並び順: サイズ",
+    "purgeStopped": "停止済みを消去",
+    "loadedOfTotal": "{total} 件中 {loaded} 件を表示中"
+  },
+  "bulk": {
+    "ariaLabel": "タスク一括操作",
+    "selectAll": "すべて選択",
+    "selectedCount": "{count} 件選択中",
+    "deselect": "選択解除",
+    "pauseSelected": "一時停止",
+    "resumeSelected": "再開",
+    "removeSelected": "削除",
+    "clearSelected": "消去",
+    "pauseAll": "すべて一時停止",
+    "forcePauseAll": "すべて強制一時停止",
+    "resumeAll": "すべて再開",
+    "pauseAllSuccess": "実行中および待機中のダウンロードをすべて一時停止しました。",
+    "forcePauseAllSuccess": "すべてのダウンロードを強制一時停止しました。",
+    "resumeAllSuccess": "一時停止中のダウンロードをすべて再開しました。",
+    "purgeSuccess": "停止済みダウンロードの履歴を消去しました。",
+    "confirmForcePauseAllTitle": "すべてのダウンロードを強制一時停止しますか？",
+    "confirmForcePauseAllMessage": "トラッカーやサーバーとの切断処理を待たずに、実行中・待機中の全ダウンロードを即座に一時停止しますか？",
+    "confirmRemoveSelectedTitle": "選択したダウンロードを削除しますか？",
+    "confirmRemoveSelectedMessage": {
+      "other": "選択した {count} 件のダウンロードをキューから削除しますか？"
+    },
+    "confirmClearSelectedTitle": "選択した履歴を消去しますか？",
+    "confirmClearSelectedMessage": {
+      "other": "選択した {count} 件の停止済みダウンロード履歴を完全に消去しますか？"
+    },
+    "confirmPurgeStoppedTitle": "停止済みの履歴をすべて消去しますか？",
+    "confirmPurgeStoppedMessage": "完了済み・エラー・削除済みのダウンロード履歴をストレージからすべて完全に消去しますか？",
+    "batchNoEligible": "選択したタスクにこの操作を適用できるものはありません。",
+    "batchSuccess": {
+      "other": "{count} 件のタスクに操作を適用しました。"
+    },
+    "batchPartial": "{succeeded} 件完了、{failed} 件失敗: {message}",
+    "batchFailed": {
+      "other": "{count} 件のタスクで一括操作に失敗しました: {message}"
+    },
+    "setCategory": "カテゴリ設定",
+    "editTags": "タグ編集",
+    "setCategoryTitle": "選択したタスクのカテゴリを設定",
+    "setCategoryDesc": {
+      "other": "選択した {count} 件のタスクにカテゴリを適用します。"
+    },
+    "categorySelectLabel": "カテゴリ",
+    "clearCategoryOption": "カテゴリを解除 (未分類)",
+    "applyCategory": "カテゴリを適用",
+    "editTagsTitle": "選択したタスクのタグを編集",
+    "editTagsDesc": {
+      "other": "選択した {count} 件のタスクのタグを変更します。"
+    },
+    "tagsModeLabel": "操作",
+    "tagsModeAdd": "タグを追加",
+    "tagsModeRemove": "タグを削除",
+    "tagsModeReplace": "すべてのタグを置換",
+    "tagsInputLabel": "タグ (カンマ区切り)",
+    "tagsInputPlaceholder": "例: 4k, pt, hdr",
+    "tagsReplaceHint": "置換モードで空のまま適用すると、すべてのタグを消去します。",
+    "tagsRequiredErr": "タグを 1 つ以上入力または選択してください。",
+    "applyTags": "タグを適用",
+    "taxonomySuccess": {
+      "other": "{count} 件のタスクを更新しました。"
+    }
+  },
+  "taxonomy": {
+    "tags": "タグ",
+    "uncategorized": "未分類",
+    "allCategories": "すべてのカテゴリ",
+    "allTags": "すべてのタグ",
+    "untagged": "タグなし",
+    "noneOption": "カテゴリなし (グローバル設定を使用)",
+    "unlimited": "無制限",
+    "on": "オン",
+    "off": "オフ",
+    "inheritsDefaults": "グローバルデフォルトを継承",
+    "previewSaveDir": "保存先: {dir}",
+    "previewTempDir": "一時ディレクトリ: {dir}",
+    "previewDlLimit": "DL 上限: {rate}",
+    "previewUlLimit": "UL 上限: {rate}",
+    "previewSeedRatio": "シード比率: {ratio}",
+    "previewSeedTime": "シード時間: {time}",
+    "previewBtSeq": "BT 順次ダウンロード: {state}",
+    "filterByCategoryAria": "カテゴリで絞り込み",
+    "filterByTagsAria": "タグで絞り込み",
+    "clickFilterCategory": "カテゴリ「{name}」で絞り込み",
+    "clickFilterTag": "タグ「{name}」で絞り込み",
+    "removeTagAria": "タグ {name} を削除",
+    "errCategoryEmpty": "カテゴリ名は空にできません。",
+    "errCategoryTooLong": "カテゴリ名は {max} バイト以内にしてください。",
+    "errCategoryWhitespace": "カテゴリ名の前後に空白を含めることはできません。",
+    "errCategoryInvalidChars": "カテゴリ名に無効な文字 (制御文字またはバックスラッシュ) が含まれています。",
+    "errCategorySlash": "カテゴリ名の先頭・末尾の「/」、および「//」「.」「..」は使用できません。",
+    "errTagEmpty": "タグ名は空にできません。",
+    "errTagTooLong": "タグ名は {max} バイト以内にしてください。",
+    "errTagWhitespace": "タグ名の前後に空白を含めることはできません。",
+    "errTagInvalidChars": "タグ名にカンマや制御文字を含めることはできません。",
+    "errTooManyTags": "1 タスクあたりのタグ上限 ({max} 件) を超えています。"
+  },
+  "taxonomySettings": {
+    "title": "カテゴリとタグ (ライブ API v2)",
+    "subtitle": "ダウンロードカテゴリ (保存先パス、速度上限、シード設定) とグローバルタグを管理します。",
+    "refresh": "更新",
+    "loading": "カテゴリとタグを読み込み中...",
+    "apiV2Disabled": "カテゴリとタグの管理には Native API v2 (/api/v2/categories, /api/v2/tags) が必要ですが、現在このデーモンでは無効または利用不可です。",
+    "authRequired": "カテゴリとタグを管理するには認証が必要です。上部バーに RPC シークレットを入力して更新を押してください。",
+    "loadError": "カテゴリとタグの読み込みに失敗しました: {message}",
+    "categoriesTitle": "カテゴリ",
+    "newCategory": "+ 新規カテゴリ",
+    "categoriesEmpty": "カテゴリはまだ設定されていません。「+ 新規カテゴリ」から作成できます。",
+    "colName": "名前",
+    "colSaveDir": "保存先",
+    "colLimits": "DL / UL 上限",
+    "colSeeding": "シード比率 / 時間",
+    "colTasks": "タスク数",
+    "colActions": "操作",
+    "inherit": "継承",
+    "extraOptsCount": "+{count} 件",
+    "edit": "編集",
+    "delete": "削除",
+    "createTitle": "カテゴリを作成",
+    "editTitle": "カテゴリを編集: {name}",
+    "fieldName": "カテゴリ名",
+    "fieldNamePlaceholder": "例: movies または movies/4k",
+    "fieldNameHint": "movies/4k のような階層名に対応しています (最大 128 UTF-8 バイト)。",
+    "fieldSaveDir": "保存先ディレクトリ",
+    "fieldSaveDirPlaceholder": "例: /data/movies または movies/4k",
+    "fieldSaveDirHint": "絶対パスまたは既定の保存先配下の相対パス。空欄で継承します。",
+    "fieldTempDir": "一時ディレクトリ",
+    "fieldTempDirPlaceholder": "例: /tmp/movies または tmp/movies",
+    "fieldDlLimit": "最大ダウンロード速度",
+    "fieldUlLimit": "最大アップロード速度",
+    "fieldLimitPlaceholder": "空欄 = 継承、0 = 無制限 (例: 5M)",
+    "presetInherit": "継承",
+    "fieldSeedRatio": "シード共有率",
+    "fieldSeedRatioPlaceholder": "空欄 = 継承、0 = 無制限 (例: 2.0)",
+    "fieldSeedTime": "シード時間",
+    "fieldSeedTimePlaceholder": "空欄 = 継承、分単位または期間 (例: 0, 60, 2h)",
+    "fieldBtSeq": "BT 順次ダウンロード",
+    "clearField": "クリア",
+    "undoClear": "維持",
+    "willClearHint": "保存時にクリアされます (グローバル既定値の継承に戻ります)。",
+    "redactedReplacePlaceholder": "保存済みの機密値を置き換えるには新しい値を入力...",
+    "advancedToggle": "詳細カテゴリオプション",
+    "advancedToggleCount": "詳細カテゴリオプション ({count} 件設定済み)",
+    "cancel": "キャンセル",
+    "createSubmit": "カテゴリを作成",
+    "saveSubmit": "カテゴリを保存",
+    "saving": "保存中...",
+    "noChanges": "保存する変更はありません。",
+    "categoryCreated": "カテゴリ「{name}」を作成しました。",
+    "categoryUpdated": "カテゴリ「{name}」を更新しました。",
+    "categorySaveFailed": "カテゴリの保存に失敗しました: {message}",
+    "confirmDeleteCatTitle": "カテゴリを削除しますか？",
+    "confirmDeleteCatMsg": {
+      "other": "カテゴリ「{name}」を削除しますか？現在割り当てられている {count} 件のタスクは未分類になります。"
+    },
+    "categoryDeleted": {
+      "other": "カテゴリ「{name}」を削除しました ({count} 件のタスクに影響)。"
+    },
+    "categoryDeleteFailed": "カテゴリの削除に失敗しました: {message}",
+    "errInvalidPath": "パスに「..」セグメントや制御文字を含めることはできません。",
+    "errInvalidSeedRatio": "シード共有率は 0 以上の数値にしてください (空欄で継承)。",
+    "errInvalidSeedTime": "シード時間は 0 以上の分数または Go 期間形式 (例: 0, 60, 30m, 2h) にしてください。",
+    "errInvalidOption": "「{key}」の値が無効です: {message}",
+    "tagsTitle": "タグ",
+    "tagsEmpty": "タグはまだありません。下から作成するか、任意のタスクに追加してください。",
+    "tagInputLabel": "新規タグ",
+    "tagInputPlaceholder": "タグ名を入力 (カンマ区切り可、例: 4k, pt)",
+    "createTagBtn": "タグを作成",
+    "creatingTag": "作成中...",
+    "tagRequired": "タグ名を 1 つ以上入力してください。",
+    "tagsCreated": {
+      "other": "{count} 件のタグを作成しました。"
+    },
+    "tagCreateFailed": "タグの作成に失敗しました: {message}",
+    "deleteTagAria": "タグ {name} を削除",
+    "confirmDeleteTagTitle": "タグを削除しますか？",
+    "confirmDeleteTagMsg": {
+      "other": "タグ「{name}」をグローバル削除しますか？{count} 件のタスクから削除されます。"
+    },
+    "tagDeleted": {
+      "other": "タグ「{name}」を削除しました ({count} 件のタスクに影響)。"
+    },
+    "tagDeleteFailed": "タグの削除に失敗しました: {message}"
+  },
+  "protocol": {
+    "all": "すべてのプロトコル",
+    "http": "HTTP",
+    "bt": "BT",
+    "hls": "HLS",
+    "dash": "DASH",
+    "ftp": "FTP",
+    "sftp": "SFTP",
+    "webdav": "WebDAV",
+    "s3": "S3",
+    "unknown": "その他"
+  },
+  "task": {
+    "fallbackName": "タスク {gid}",
+    "gid": "GID: {gid}",
+    "empty": "このビューにダウンロードはありません。",
+    "emptyFiltered": "条件に一致するダウンロードはありません。",
+    "truncatedWaiting": "待機中タスク {total} 件のうち先頭 {loaded} 件を表示しています。",
+    "truncatedStopped": "停止済みタスク {total} 件のうち最新 {loaded} 件を表示しています。",
+    "truncatedAll": "全 {total} 件中 {loaded} 件のタスクを表示しています (待機中・停止済みはそれぞれ最大 100 件まで読み込みます)。",
+    "error": "エラー: {message}",
+    "errorWithCode": "エラー ({code}): {message}",
+    "selectTask": "{name} を選択",
+    "openDetails": "{name} の詳細を表示",
+    "action": {
+      "pause": "一時停止",
+      "forcePause": "強制一時停止",
+      "resume": "再開",
+      "remove": "削除",
+      "retry": "再試行",
+      "clear": "消去",
+      "details": "詳細",
+      "recheck": "再検証",
+      "finishRecording": "録画を終了して保存"
+    },
+    "queue": {
+      "groupLabel": "キュー位置操作",
+      "top": "先頭へ移動",
+      "up": "上へ移動",
+      "down": "下へ移動",
+      "bottom": "末尾へ移動",
+      "moved": "タスクをキュー位置 {position} に移動しました。"
+    },
+    "meta": {
+      "download": "DL {speed}",
+      "upload": "UL {speed}",
+      "connections": "接続 {count}",
+      "eta": "残り {eta}",
+      "seeders": "シーダー {count}",
+      "ratio": "共有率 {ratio}",
+      "verified": "検証済み {verified} ({pct}%)"
+    }
+  },
+  "detail": {
+    "dialogAriaLabel": "タスク詳細",
+    "tabsAriaLabel": "タスク詳細セクション",
+    "close": "閉じる",
+    "closeAriaLabel": "タスク詳細を閉じる",
+    "refresh": "更新",
+    "refreshTitle": "タスク詳細を更新",
+    "copyGid": "GID をコピー",
+    "copyInfoHash": "コピー",
+    "copyUri": "コピー",
+    "loading": "タスク詳細を読み込み中...",
+    "notFound": "このタスクは既に存在しません。",
+    "loadFailed": "タスク詳細の読み込みに失敗しました: {message}",
+    "actionSuccess": "操作が完了しました。",
+    "unsavedChanges": "未保存の変更あり",
+    "action": {
+      "pause": "一時停止",
+      "forcePause": "強制一時停止",
+      "resume": "再開",
+      "retry": "再試行",
+      "remove": "削除",
+      "forceRemove": "強制削除",
+      "removeResult": "履歴を削除",
+      "purge": "完全消去",
+      "recheck": "再検証",
+      "finishRecording": "録画を終了して保存"
+    },
+    "confirm": {
+      "removeTitle": "ダウンロードを削除しますか？",
+      "removeMessage": "「{name}」をダウンロードキューから削除しますか？",
+      "forceRemoveTitle": "ダウンロードを強制削除しますか？",
+      "forceRemoveMessage": "正常終了を待たずに「{name}」を即座に強制削除しますか？",
+      "removeResultTitle": "ダウンロード履歴を削除しますか？",
+      "removeResultMessage": "「{name}」の保存済み履歴を完全に削除しますか？",
+      "purgeTitle": "タスクを削除して完全消去しますか？",
+      "purgeMessage": "「{name}」を削除し、ストレージ上のレコードも完全に消去しますか？"
+    },
+    "tab": {
+      "overview": "概要",
+      "files": "ファイル",
+      "uris": "URI・ホットスワップ",
+      "servers": "サーバー",
+      "peers": "ピア",
+      "pieces": "ピース",
+      "options": "オプション"
+    },
+    "overview": {
+      "errorTitle": "タスクエラー",
+      "errorTitleWithCode": "タスクエラー (コード {code})",
+      "progress": "転送進捗",
+      "verifying": "整合性を検証中",
+      "details": "タスク情報",
+      "completedTotal": "ダウンロード済み / 合計",
+      "uploaded": "アップロード済み",
+      "downloadSpeed": "ダウンロード速度",
+      "uploadSpeed": "アップロード速度",
+      "connections": "接続数",
+      "eta": "推定残り時間",
+      "protocol": "プロトコル",
+      "exactState": "エンジン状態",
+      "pieces": "ピース",
+      "piecesValue": "{count} × {size}",
+      "dir": "保存先ディレクトリ",
+      "timestamps": "タイムスタンプ",
+      "createdAt": "作成日時",
+      "updatedAt": "最終更新",
+      "completedAt": "完了日時",
+      "btTitle": "BitTorrent メタデータ",
+      "infoHash": "InfoHash",
+      "btMode": "モード",
+      "btModeSingle": "単一ファイル",
+      "btModeMulti": "複数ファイル",
+      "seeder": "シード中",
+      "seeders": "シーダー",
+      "shareRatio": "共有率",
+      "creationDate": "作成日",
+      "comment": "コメント",
+      "trackers": "トラッカー ({count})",
+      "noTrackers": "トラッカーは登録されていません。",
+      "tierPrefix": "T{tier}",
+      "yes": "はい",
+      "no": "いいえ"
+    },
+    "files": {
+      "empty": "このタスクのファイルメタデータはまだ利用できません。",
+      "disabledReason": "タスクが「{state}」状態のときはファイル選択を変更できません。",
+      "summary": "{selected} / {total} ファイル選択中 ({selectedSize} / {totalSize})",
+      "exprPreview": "select-file: {expr}",
+      "selectAll": "すべて選択",
+      "selectNone": "すべて解除",
+      "invert": "選択を反転",
+      "reset": "リセット",
+      "apply": "ファイル選択を適用",
+      "noneSelectedError": "適用する前に1つ以上のファイルを選択してください。",
+      "saved": "ファイル選択を更新しました ({expr})。",
+      "saveFailed": "ファイル選択の更新に失敗しました: {message}",
+      "colSelect": "選択",
+      "colIndex": "#",
+      "colPath": "パス",
+      "colProgress": "進捗",
+      "colSize": "サイズ",
+      "colPriority": "優先度",
+      "priorityLow": "低",
+      "priorityNormal": "標準",
+      "priorityHigh": "高",
+      "priorityHighest": "最高",
+      "priorityAria": "{path} の優先度",
+      "prioritySaved": "ファイル優先度を更新しました。",
+      "prioritySaveFailed": "ファイル優先度の更新に失敗しました: {message}"
+    },
+    "uris": {
+      "currentTitle": "ソース URI",
+      "empty": "このタスクに記録されたソース URI はありません。",
+      "markRemoveAria": "削除対象としてマーク",
+      "statusUsed": "使用中",
+      "statusWaiting": "待機中",
+      "changeTitle": "URI を変更 (aria2.changeUri)",
+      "disabledReason": "タスクが「{state}」状態のときは URI を変更できません。",
+      "fileIndexLabel": "ファイル番号 (1始まり)",
+      "positionLabel": "挿入位置 (任意)",
+      "positionPlaceholder": "末尾に追加",
+      "addLabel": "追加する URI (1行に1件)",
+      "addPlaceholder": "https://mirror.example.com/file.iso",
+      "markedCount": {
+        "other": "{count} 件の URI を削除対象としてマーク中"
+      },
+      "applyChange": "URI 変更を適用",
+      "nothingToChange": "削除する URI を1件以上選択するか、追加する URI を入力してください。",
+      "lastUriGuard": "BitTorrent 以外のタスクでは URI を最低1件残す必要があります。",
+      "invalidPosition": "挿入位置は 0 以上の整数で指定してください。",
+      "changeSuccess": "URI を更新しました (削除 {deleted} 件、追加 {added} 件)。",
+      "changeFailed": "URI の更新に失敗しました: {message}",
+      "redactedTag": "マスク済み",
+      "redactedRemoveDisabled": "マスクされた URI は aria2.changeUri で削除できません",
+      "redactedRemoveHint": "マスクされた URI は aria2.changeUri で照合・削除できません。認証情報やトークンを含む URL を置き換える場合は、下のアトミック ホットスワップを使用してください。"
+    },
+    "hotswap": {
+      "title": "アトミック ホットスワップ (API v2)",
+      "badge": "API v2",
+      "desc": "ダウンロードを再起動することなく、期限切れの署名付き URL や HTTP ヘッダーをアトミックに差し替えます。",
+      "unavailable": "アトミック ホットスワップにはネイティブ API v2 (api.enabled: true) が必要です。現在は JSON-RPC のみで接続しています。",
+      "disabledReason": "タスクが「{state}」状態のときはホットスワップを実行できません。",
+      "urisLabel": "差し替え URL (任意・1行に1件)",
+      "urisPlaceholder": "https://cdn.example.com/file.bin?sig=fresh",
+      "headersLabel": "差し替えヘッダー (Header: Value・任意・1行に1件)",
+      "headersPlaceholder": "Authorization: Bearer ...",
+      "submit": "ホットスワップを適用",
+      "emptyInput": "差し替える URL またはヘッダーを1件以上指定してください。",
+      "invalidHeader": "{line} 行目のヘッダー形式が無効です。「Name: Value」形式で指定してください。",
+      "success": "タスクの URI / ヘッダーをホットスワップしました。",
+      "failed": "ホットスワップに失敗しました: {message}"
+    },
+    "servers": {
+      "empty": "このタスクにアクティブなサーバー接続はありません。",
+      "colFile": "ファイル #",
+      "colUri": "元の URI",
+      "colCurrentUri": "現在の URI",
+      "colSpeed": "ダウンロード速度",
+      "redirected": "リダイレクト済み"
+    },
+    "peers": {
+      "empty": "接続中の BitTorrent ピアはありません。",
+      "totalCount": "ピア: {count}",
+      "seederCount": "シーダー: {count}",
+      "colAddress": "アドレス",
+      "colClient": "クライアント / Peer ID",
+      "colProgress": "進捗",
+      "colRole": "役割",
+      "colFlags": "チョーク状態",
+      "colDl": "DL 速度",
+      "colUl": "UL 速度",
+      "roleSeeder": "シーダー",
+      "rolePeer": "ピア",
+      "amChoking": "自分: チョーク中",
+      "amUnchoked": "自分: 開放",
+      "peerChoking": "相手: チョーク中",
+      "peerUnchoked": "相手: 開放"
+    },
+    "pieces": {
+      "empty": "ダウンロードサイズが判明するまでピースマップは表示できません。",
+      "completedStats": "{completed} / {total} ピース完了 ({pct}%)",
+      "pieceSize": "ピースサイズ: {size}",
+      "legendDone": "完了",
+      "legendTodo": "未完了",
+      "cellTitleDone": "ピース #{index} — 完了",
+      "cellTitleTodo": "ピース #{index} — 未完了",
+      "canvasHint": "ヒートマップにカーソルを合わせるとピース番号を確認できます (計 {total} ピース)。",
+      "canvasSingle": "ピース #{index}: {status}",
+      "canvasRange": "ピース #{start}–#{end}: {done} / {count} 完了"
+    },
+    "options": {
+      "lockedBanner": "タスクが「{state}」状態のとき、タスクオプションは読み取り専用です。",
+      "redactedNote": "機密フィールド (referer, header, all-proxy) は読み取り時にマスクされており、変更した場合のみ送信されます。",
+      "emptySchema": "タスクオプションのスキーマを利用できません。",
+      "categoryFallback": "タスクオプション",
+      "disabledTerminal": "タスクは読み取り専用状態です。",
+      "disabledActivePath": "タスクの実行中は変更できません。",
+      "disabledOutPartial": "タスク実行中または部分データが存在する場合は変更できません。",
+      "disabledSelectFileState": "検証中またはシード中は変更できません。",
+      "dirtyCount": {
+        "other": "未保存のオプション変更: {count} 件"
+      },
+      "discard": "破棄",
+      "save": "オプションを保存",
+      "saved": "タスクオプションを更新しました。",
+      "saveFailed": "タスクオプションの保存に失敗しました: {message}",
+      "validationFailed": "オプション「{key}」: {message}",
+      "customTitle": "カスタム パススルーオプション",
+      "customDesc": "このタスクに保存される安全な小文字 [a-z0-9-] パススルーキー。認証情報や rpc-* キーは拒否されます。",
+      "customEmpty": "このタスクにカスタム パススルーオプションは設定されていません。",
+      "customKeyPlaceholder": "custom-option-key",
+      "customValuePlaceholder": "値",
+      "customAdd": "追加",
+      "customRemove": "削除",
+      "customForbiddenKey": "キー「{key}」は禁止されています (認証情報または rpc-* キーはブロックされます)。",
+      "customKnownKey": "「{key}」は組み込みオプションです。上の該当カテゴリから編集してください。",
+      "customReadonlyKey": "「{key}」は読み取り専用のランタイムキーのため、タスクに設定できません。",
+      "customInvalidKey": "キーは小文字 [a-z0-9-] のみで '-' から始まらず、64 文字以内である必要があります。",
+      "customValueAria": "カスタムオプション {key} の値",
+      "customKeyAria": "カスタムオプションのキー",
+      "customNewValueAria": "カスタムオプションの値"
+    },
+    "taxonomy": {
+      "title": "カテゴリとタグ",
+      "categoryLabel": "カテゴリ",
+      "tagsLabel": "タグ",
+      "noTags": "タグは設定されていません。",
+      "addTagPlaceholder": "タグを追加 (Enter で確定)...",
+      "addTagBtn": "追加",
+      "suggestionsLabel": "候補:",
+      "lockedFinalizing": "ファイナライズ中のタスクではカテゴリやタグを変更できません。",
+      "categoryUpdated": "タスクのカテゴリを「{name}」に更新しました。",
+      "categoryCleared": "タスクのカテゴリを解除しました。",
+      "categoryFailed": "カテゴリの更新に失敗しました: {message}",
+      "tagsAdded": "タグを更新しました。",
+      "tagRemoved": "タグ「{name}」を削除しました。",
+      "tagsFailed": "タグの更新に失敗しました: {message}"
+    }
+  },
+  "opt": {
+    "category": {
+      "files": "ディレクトリとファイル",
+      "filesDesc": "出力パス、ファイル重複時の処理、およびレジューム動作。",
+      "connections": "同時接続と分割",
+      "connectionsDesc": "同時ダウンロード数、サーバーあたりの接続数、セグメント分割設定。",
+      "speed": "速度と帯域幅",
+      "speedDesc": "全体およびタスク単位の転送速度上限と最低速度しきい値。",
+      "network": "HTTP・プロキシ・TLS",
+      "networkDesc": "User-Agent、Referer、カスタムヘッダー、プロキシ上書き、TLS 証明書検証。",
+      "retries": "リトライとタイムアウト",
+      "retriesDesc": "再試行回数、待機間隔、各種ネットワークタイムアウト。",
+      "bt": "BitTorrent と整合性",
+      "btDesc": "順次ダウンロードモード、シード目標、ファイル選択、チェックサム検証。"
+    },
+    "dir": {
+      "label": "保存先ディレクトリ",
+      "desc": "ダウンロードファイルを保存する正規絶対ディレクトリパス。タスク実行中は変更できません。"
+    },
+    "tempDir": {
+      "label": "一時ディレクトリ",
+      "desc": "ダウンロード途中のファイル用絶対ディレクトリ (任意)。タスク実行中は変更できません。"
+    },
+    "out": {
+      "label": "出力ファイル名",
+      "desc": "保存先ディレクトリ内の相対ファイルパス。実行中または部分データ存在時は変更できません。"
+    },
+    "autoFileRenaming": {
+      "label": "ファイル自動リネーム",
+      "desc": "同名ファイルが既に存在する場合、自動的に連番サフィックスを付与します。"
+    },
+    "allowOverwrite": {
+      "label": "上書きを許可",
+      "desc": "制御ファイルが存在しない場合、既存ファイルを最初から上書きしてダウンロードします。"
+    },
+    "continue": {
+      "label": "部分ダウンロードをレジューム",
+      "desc": "サーバーが対応している場合、途中のファイルから再開します。"
+    },
+    "maxConcurrentDownloads": {
+      "label": "最大同時ダウンロード数",
+      "desc": "並列実行するダウンロードの最大数 (1〜1000)。増やすと待機タスクが即座に開始されます。"
+    },
+    "maxConnectionPerServer": {
+      "label": "サーバーあたり最大接続数",
+      "desc": "1タスクにつき同一サーバーへの同時接続数上限 (1〜256)。"
+    },
+    "split": {
+      "label": "分割セグメント数",
+      "desc": "1ダウンロードあたりの並列レンジ分割数 (1〜256)。"
+    },
+    "minSplitSize": {
+      "label": "最小分割サイズ",
+      "desc": "分割を実行する最小セグメントサイズ (1M〜1G、例: 2M, 4M)。"
+    },
+    "maxOverallDownloadLimit": {
+      "label": "全体ダウンロード速度上限",
+      "desc": "全タスク合計のダウンロード帯域上限 (0 = 無制限、例: 10M, 500K)。"
+    },
+    "maxOverallUploadLimit": {
+      "label": "全体アップロード速度上限",
+      "desc": "パブリック/プライベートを含む全トレントの BitTorrent アップロード帯域上限 (0 = 無制限)。"
+    },
+    "maxDownloadLimit": {
+      "label": "タスク別ダウンロード速度上限",
+      "desc": "単一タスクのダウンロード速度上限 (0 = 無制限、例: 5M, 500K)。"
+    },
+    "maxUploadLimit": {
+      "label": "タスク別アップロード速度上限",
+      "desc": "単一タスクの BitTorrent アップロード速度上限 (0 = 無制限)。"
+    },
+    "lowestSpeedLimit": {
+      "label": "最低速度しきい値",
+      "desc": "この速度を下回った低速接続を中断して再試行します (0 = 無効)。"
+    },
+    "userAgent": {
+      "label": "User-Agent",
+      "desc": "ダウンロードリクエスト時に送信する HTTP User-Agent 文字列。"
+    },
+    "referer": {
+      "label": "Referer",
+      "desc": "HTTP Referer ヘッダー値。機密クエリパラメーターは読み取り時にマスクされます。"
+    },
+    "header": {
+      "label": "カスタム HTTP ヘッダー",
+      "desc": "1行に1件「Name: value」形式で指定。Authorization/Cookie の値は読み取り時にマスクされます。"
+    },
+    "allProxy": {
+      "label": "プロキシ URL 上書き",
+      "desc": "HTTP/HTTPS/SOCKS5 プロキシ URL の上書き (空で解除)。認証情報は読み取り時にマスクされます。"
+    },
+    "checkCertificate": {
+      "label": "TLS 証明書を検証",
+      "desc": "HTTPS/FTPS/WebDAVS 接続でリモート TLS 証明書を検証します。"
+    },
+    "maxTries": {
+      "label": "最大リトライ回数",
+      "desc": "一時的なエラー発生時の最大再試行回数 (0 = 無制限、上限 1000000)。"
+    },
+    "retryWait": {
+      "label": "リトライ待機時間 (秒)",
+      "desc": "再試行までの待機秒数 (0〜600)。"
+    },
+    "timeout": {
+      "label": "読み取り/転送タイムアウト (秒)",
+      "desc": "ネットワーク転送停止時のタイムアウト秒数 (1〜600)。"
+    },
+    "connectTimeout": {
+      "label": "接続タイムアウト (秒)",
+      "desc": "TCP/TLS 接続確立のタイムアウト秒数 (1〜600)。"
+    },
+    "btSequential": {
+      "label": "BitTorrent 順次ダウンロード",
+      "desc": "ストリーミングやプレビュー用にピースを先頭から順番にダウンロードします。"
+    },
+    "seedRatio": {
+      "label": "シード共有率",
+      "desc": "シードを停止する目標共有率 (0 = 共有率にかかわらず seed-time までシード)。"
+    },
+    "seedTime": {
+      "label": "シード時間 (分)",
+      "desc": "完了後にシードを継続する時間 (分単位。0 で完了後即座に停止)。"
+    },
+    "selectFile": {
+      "label": "ファイル選択",
+      "desc": "1始まりのカンマ区切り/範囲指定ファイル番号 (例: 1-5,8,9)。検証中・シード中は変更不可。"
+    },
+    "checksum": {
+      "label": "整合性チェックサム",
+      "desc": "TYPE=HEX 形式の期待ハッシュ値 (md5, sha-1, sha-224, sha-256, sha-384, sha-512)。"
+    },
+    "readonlyGroup": {
+      "bt": "BitTorrent",
+      "proxy": "プロキシ",
+      "logging": "ロギング"
+    },
+    "readonly": {
+      "listenPort": {
+        "label": "BitTorrent 待受ポート",
+        "desc": "BitTorrent ピアからの着信用 TCP/UDP ポート（0-65535）。"
+      },
+      "enableDht": {
+        "label": "DHT を有効化",
+        "desc": "BitTorrent 分散ハッシュテーブル (DHT) によるピア探索が有効かどうか。"
+      },
+      "enablePeerExchange": {
+        "label": "ピア交換 (PEX) を有効化",
+        "desc": "パブリックトレントで BEP-11 ピア交換が有効かどうか。"
+      },
+      "btEnableLpd": {
+        "label": "ローカルピア探索 (LPD) を有効化",
+        "desc": "ローカルネットワークのマルチキャストによるピア探索が有効かどうか。"
+      },
+      "peerIdPrefix": {
+        "label": "Peer ID プレフィックス",
+        "desc": "BitTorrent トラッカーおよびピアに通知されるクライアント Peer ID プレフィックス。"
+      },
+      "peerAgent": {
+        "label": "Peer Agent",
+        "desc": "BitTorrent ハンドシェイクで通知されるクライアント User-Agent 文字列。"
+      },
+      "noProxy": {
+        "label": "プロキシ除外リスト (no-proxy)",
+        "desc": "静的グローバルプロキシをバイパスするホスト名・CIDR のカンマ区切りリスト。"
+      },
+      "logLevel": {
+        "label": "ログレベル",
+        "desc": "現在のデーモンログ出力レベル (debug, info, warn, error)。"
+      }
+    },
+    "startup": {
+      "storage": {
+        "title": "ストレージと状態 (storage.*)",
+        "desc": "読み取り専用の SQLite 状態ファイルパスと起動時の自動再開設定。編集可能なストレージおよびディスクパイプライン設定は「デーモン設定」にあります。"
+      },
+      "valPlatformDefault": "プラットフォーム既定"
+    },
+    "unit": {
+      "bytes": "B/K/M/G",
+      "bytesPerSec": "B/K/M/G / 秒",
+      "seconds": "秒",
+      "minutes": "分"
+    },
+    "redactedHint": "読み取り時マスク済み",
+    "boolInherit": "デフォルト (継承)",
+    "boolTrue": "有効 (true)",
+    "boolFalse": "無効 (false)",
+    "err": {
+      "required": "入力が必須です。",
+      "tooLong": "最大長 ({max} バイト) を超えています。",
+      "controlChars": "NUL、CR、LF 制御文字を含めることはできません。",
+      "invalidAbsPath": "'..' セグメントを含まない絶対パスで指定してください。",
+      "invalidRelPath": "'..' セグメントを含まない相対パスで指定してください。",
+      "invalidInt": "{min} から {max} までの整数で指定してください。",
+      "invalidFloat": "{min} 以上の数値で指定してください。",
+      "invalidBool": "true または false を指定してください。",
+      "invalidByteSize": "{min} から {max} の範囲で有効なサイズ (例: 2M, 16M) を指定してください。",
+      "invalidByteRate": "0 以上のレート (例: 0, 500K, 10M) を指定してください。",
+      "invalidDurationSec": "{min} から {max} までの整数秒数で指定してください。",
+      "invalidDurationMin": "0 以上の分数で指定してください。",
+      "invalidHeader": "各行は有効な HTTP ヘッダー名を含む「Name: value」形式で指定してください。",
+      "invalidSelectFile": "1始まりのファイル番号または範囲 (例: 1-5,8,9) で指定してください。",
+      "invalidChecksum": "正確な 16 進長を持つ「TYPE=HEX」形式 (md5, sha-1, sha-224, sha-256, sha-384, sha-512) で指定してください。",
+      "redactedNotAllowed": "保存する前にマスクされたプレースホルダーを実際の値に置き換えてください。"
+    }
+  },
+  "settings": {
+    "title": "グローバル設定",
+    "subtitle": "グローバルダウンロードの既定値やデーモンのランタイム設定を編集し、プロキシルーティングルールを管理して、読み取り専用の起動設定を確認します。",
+    "refresh": "設定を更新",
+    "loading": "グローバルオプションを読み込み中...",
+    "loadFailed": "グローバルオプションの読み込みに失敗しました: {message}",
+    "loadErrorInline": "グローバルオプションを読み込めません: {message}",
+    "unknownError": "不明なエラー",
+    "navAria": "設定カテゴリ",
+    "navGroupOptions": "ランタイムオプション",
+    "navGroupDaemon": "デーモン設定",
+    "navGroupAdvanced": "ルーティングと確認",
+    "navAutomation": "自動化 (監視 & RSS)",
+    "automationUnavailable": "自動化モジュールが利用できません。",
+    "navTaxonomy": "カテゴリとタグ",
+    "navProxyRules": "プロキシルーティングルール",
+    "navHttpCookies": "HTTP Cookie（メモリ）",
+    "cookiesUnavailable": "HTTP Cookie モジュールが利用できません。",
+    "navBtBans": "BT リーチ対策バン",
+    "navReadonly": "読み取り専用ランタイムキー",
+    "navCustom": "カスタム パススルー",
+    "navStartup": "起動時設定リファレンス",
+    "catFiles": "ファイルとディレクトリ",
+    "catFilesDesc": "デフォルトの保存先、一時ディレクトリ、自動リネーム、上書き、レジューム動作。",
+    "catConnections": "接続と分割",
+    "catConnectionsDesc": "全体同時実行数、サーバー別接続上限、マルチセグメント分割しきい値。",
+    "catSpeed": "速度と帯域幅",
+    "catSpeedDesc": "全体およびタスク別のライブ帯域制限 (0 = 無制限)。変更は実行中の転送に即座に反映されます。",
+    "catNetwork": "ネットワーク・プロキシ・TLS",
+    "catNetworkDesc": "デフォルトの User-Agent、Referer、カスタム HTTP ヘッダー、プロキシ上書き、TLS 証明書検証。",
+    "catRetries": "リトライとタイムアウト",
+    "catRetriesDesc": "再試行回数、待機間隔、ネットワークリクエストのタイムアウト (秒)。",
+    "catBt": "BitTorrent とシード",
+    "catBtDesc": "順次ピースモードとシード停止条件 (共有率および分単位のシード時間)。",
+    "noOptionsInCategory": "このカテゴリに登録されたグローバルオプションはありません。",
+    "networkRedactionNotice": "referer、header、all-proxy の機密値は読み取り時にデーモンによってマスクされます。未変更のフィールドは保存時に再送信されず、明示的に編集した項目のみがパッチに含まれます。",
+    "speedPresetsLabel": "クイックプリセット:",
+    "presetUnlimited": "無制限 (0)",
+    "seedTimeUnitHint": "単位: 分 (0 で完了後ただちにシードを停止。空欄で未設定を維持)。",
+    "toggleEnabled": "有効",
+    "headerPlaceholder": "Header-Name: value (1行に1件)",
+    "unitMinutes": "分",
+    "unitSeconds": "秒",
+    "scopeGlobalOnly": "グローバル専用",
+    "scopeGlobalDefault": "グローバルデフォルト",
+    "redactedTag": "読み取り時マスク済み",
+    "modifiedBadge": "変更済み",
+    "resetField": "リセット",
+    "invalidOptionValue": "無効なオプション値",
+    "errSeedTime": "シード時間は 0 以上の分数で指定してください。",
+    "errControlChars": "値に制御文字や改行を含めることはできません。",
+    "validationFailed": "保存する前に検証エラーを修正してください。",
+    "dirtyBarAria": "未保存のオプション変更",
+    "dirtyCount": {
+      "other": "未保存のオプション変更: {count} 件"
+    },
+    "discard": "破棄",
+    "save": "変更を保存",
+    "saving": "保存中...",
+    "saveSuccess": {
+      "other": "{count} 件のグローバルオプションを保存しました。"
+    },
+    "saveFailed": "グローバルオプションの保存に失敗しました: {message}",
+    "remoteChangedTitle": "グローバルオプションが別のクライアントまたはスケジュールによりリモート更新されました。",
+    "remoteChangedKeys": "変更されたキー: {keys}",
+    "remoteReload": "設定を再読み込み",
+    "remoteDismiss": "閉じる",
+    "readonlyTitle": "読み取り専用ランタイムキー",
+    "readonlySubtitle": "これらの値は aria2.getGlobalOption で参照専用として公開されており、RPC オプションパッチには送信されません。Native API v2 のランタイム設定が有効な場合は「デーモン設定」で編集してください。",
+    "readonlyBadge": "読み取り専用 (RPC)",
+    "readonlyNotEmitted": "未設定 / 無効",
+    "customTitle": "カスタム パススルーオプション",
+    "customSubtitle": "安全なカスタム パススルーキー (小文字 [a-z0-9-]、最大 64 文字) を参照・設定します。機密認証情報や rpc-* キーは拒否されます。",
+    "customKeyLabel": "オプションキー",
+    "customKeyPlaceholder": "例: my-custom-flag",
+    "customValLabel": "値",
+    "customValPlaceholder": "値",
+    "customAddBtn": "変更に追加",
+    "customEmpty": "現在設定されているカスタム パススルーオプションはありません。",
+    "customNewBadge": "新規",
+    "customRemoveStaged": "削除",
+    "customErrEmptyKey": "カスタムオプションのキーを入力してください。",
+    "customErrReadonly": "このキーは RPC では読み取り専用です。ランタイム設定が有効な場合は「デーモン設定」で編集してください。",
+    "customErrPlane1": "これは組み込みオプションです。標準カテゴリから編集してください。",
+    "customErrForbidden": "このセキュリティ / RPC キーはサーバーによって禁止されています。",
+    "customErrInvalidKey": "キーは 1〜64 文字の小文字 ASCII 英数字またはハイフンで、'-' から始まらない必要があります。",
+    "customErrInvalidValue": "値は 4096 バイト以内で、改行や制御文字を含まない必要があります。",
+    "startupTitle": "起動時設定リファレンス",
+    "startupSubtitle": "これらの設定は YAML 設定ファイル、KAKERA_* 環境変数、または CLI フラグで指定し、反映にはデーモンの再起動が必要です。",
+    "startupSearchPlaceholder": "起動設定キーを絞り込み（例: state_dir, db_name, auto_resume）...",
+    "startupSearchAria": "起動時設定キーを絞り込み",
+    "startupExpandAll": "すべて展開",
+    "startupCollapseAll": "すべて折りたたむ",
+    "startupRestartBadge": "再起動が必要",
+    "startupNoMatch": "条件に一致する起動時設定キーはありません。",
+    "customErrRouted": "このオプションは「デーモン設定」で管理されているため、カスタムパススルーでは設定できません。",
+    "startupOnlyBadge": "起動時のみ",
+    "startupDefaultBadge": "既定値",
+    "startupDefaultValue": "既定値: {value}",
+    "readonlyGuideTitle": "読み取り専用ランタイムキーは移行されました",
+    "readonlyGuideDesc": "これら 8 件の設定は「デーモン設定」でリアルタイムに編集できるようになりました。従来の読み取り専用一覧は Native API v2 のランタイム設定が利用できない場合のみ表示されます。",
+    "readonlyGuideOpen": "デーモン設定で開く"
+  },
+  "proxy": {
+    "title": "プロキシルーティングルール (ライブ API v2)",
+    "subtitle": "優先度順のドメイン・キーワード・CIDR・デフォルトのプロキシルーティングルールを、再起動なしでライブ設定します。",
+    "reload": "ルールを再読み込み",
+    "loading": "プロキシルーティングルールを読み込み中...",
+    "loadError": "プロキシルールエラー: {message}",
+    "apiV2Disabled": "ライブプロキシルーティングルールにはネイティブ API v2 (/api/v2/proxy/rules) が必要ですが、現在このデーモンでは無効です。",
+    "notConfigured": "このデーモンでは動的プロキシルーティングルールストアが有効になっていません（501 Not Implemented）。静的な proxy.all_proxy / proxy.no_proxy は「デーモン設定」（利用可能な場合）または YAML で設定できます。",
+    "orderAndRedactHint": "ルールは上から順に評価されます (最初に一致したルールを適用)。並べ替えや他のルール編集時も保存済みプロキシ認証情報は自動で保持されます。認証情報を変更する場合は該当ルールの「URL を変更」をクリックしてください。",
+    "empty": "プロキシルーティングルールが設定されていません。「+ ルールを追加」をクリックして作成してください。",
+    "colKind": "一致種別",
+    "colPattern": "パターン",
+    "colAction": "アクション",
+    "colProxyUrl": "プロキシ URL",
+    "kindDomainSuffix": "ドメイン接尾辞",
+    "kindKeyword": "キーワード",
+    "kindCidr": "CIDR",
+    "kindDefault": "デフォルト (すべて一致)",
+    "actionDirect": "直接接続",
+    "actionProxy": "プロキシ",
+    "placeholderDomain": "例: example.com",
+    "placeholderKeyword": "例: cdn",
+    "placeholderCidr": "例: 10.0.0.0/8",
+    "placeholderDefault": "(残りの全ホストに一致)",
+    "placeholderDirect": "(直接接続)",
+    "placeholderProxyUrl": "http://127.0.0.1:8080",
+    "placeholderReplaceUrl": "新しいプロキシ URL を入力 (例: http://user:pass@host:8080)",
+    "redactedUrlHint": "このプロキシ URL の認証情報はサーバーの読み取り時にマスクされています。",
+    "credentialsSavedBadge": "認証情報保存済み",
+    "replaceUrlBtn": "URL を変更",
+    "keepExistingBtn": "既存を維持",
+    "replaceUrlHint": "このルールの保存済み認証情報を置き換えます。元の認証情報を保持するには「既存を維持」をクリックしてください。",
+    "moveUp": "上へ",
+    "moveUpTitle": "ルールを上へ移動 (優先度を上げる)",
+    "moveDown": "下へ",
+    "moveDownTitle": "ルールを下へ移動 (優先度を下げる)",
+    "deleteRule": "削除",
+    "addRule": "+ ルールを追加",
+    "discard": "破棄",
+    "save": "ルールを保存",
+    "saving": "保存中...",
+    "saveSuccess": "プロキシルーティングルールを更新しました。",
+    "saveFailed": "プロキシルールの保存に失敗しました: {message}",
+    "validationFailed": "保存する前に無効なプロキシルールを修正してください。",
+    "errControlChars": "ルール項目に制御文字や改行を含めることはできません。",
+    "errInvalidKind": "有効なルール一致種別を選択してください。",
+    "errDefaultPattern": "デフォルトルールではパターンを空にする必要があります。",
+    "errPatternRequired": "この一致種別ではパターンの入力が必須です。",
+    "errInvalidAction": "アクションは direct または proxy である必要があります。",
+    "errDirectUrl": "アクションが直接接続のとき、プロキシ URL は空にする必要があります。",
+    "errProxyUrlRequired": "アクションがプロキシのとき、プロキシ URL の入力が必須です。",
+    "errInvalidCidr": "有効な CIDR プレフィックスを入力してください (例: 10.0.0.0/8 または 2001:db8::/32)。",
+    "errInvalidDomainSuffix": "有効なドメイン接尾辞を入力してください (例: example.com)。",
+    "errInvalidProxyScheme": "プロキシ URL は http://、https://、socks5://、または socks5h:// で始まる必要があります。",
+    "errInvalidProxyUrl": "スキームとホストを含む有効なプロキシ URL を入力してください (http://、https://、socks5://、または socks5h://)。",
+    "errProxyUrlNoPath": "プロキシ URL にパス、クエリ文字列、またはフラグメントを含めることはできません。",
+    "errRedactedUrlNotAllowed": "マスクされたプレースホルダー認証情報 ([REDACTED] や ***) は保存できません。実際のプロキシ URL と認証情報を入力してください。"
+  },
+  "btBans": {
+    "title": "BT リーチ対策バン（ライブ API v2）",
+    "subtitle": "有効な動的・手動ピアバンの確認、一時的な手動バンの追加、再起動なしでのバン解除を行います。",
+    "refresh": "更新",
+    "retry": "再試行",
+    "loading": "BT リーチ対策バンを読み込み中...",
+    "apiV2Disabled": "BT リーチ対策バンの管理にはネイティブ API v2（/api/v2/bt/bans）が必要ですが、現在無効または利用できません。",
+    "authRequired": "BT リーチ対策バンへのアクセスには認証が必要です。上部バーに RPC シークレットを入力して更新を押してください。",
+    "notConfigured": "このデーモンでは BT リーチ対策バンストアが構成されていません（501 Not Implemented）。",
+    "loadError": "BT リーチ対策バンの読み込みに失敗しました: {message}",
+    "banError": "手動バンに失敗しました: {message}",
+    "unbanError": "バン解除に失敗しました: {message}",
+    "clearError": "全バン消去に失敗しました: {message}",
+    "refreshRulesError": "外部ルールの更新に失敗しました: {message}",
+    "refreshRules": "ルールを更新",
+    "refreshingRules": "更新中...",
+    "stateEnabled": "有効",
+    "stateDisabled": "無効",
+    "modeBan": "バン",
+    "modeLogOnly": "ログのみ",
+    "openConfig": "リーチ対策を設定",
+    "logOnlyNote": "現在 log_only モードです: 自動検出と停滞時のアップロード一時停止は記録のみで、静的 blocked_cidrs と手動バンは引き続き適用されます。",
+    "summary": {
+      "btEngine": "BT エンジン",
+      "antiLeech": "リーチ対策",
+      "mode": "モード",
+      "activeBans": "有効なバン",
+      "staticBlocked": "静的ブロック CIDR",
+      "subscribedCidrs": "購読 CIDR",
+      "subscribedPatterns": "購読パターン",
+      "stallPaused": "停滞停止トレント"
+    },
+    "subs": {
+      "title": "外部ルール購読",
+      "empty": "外部ルール購読 URL は設定されていません。",
+      "colUrl": "購読 URL",
+      "colCidrs": "CIDR",
+      "colPeerIds": "Peer ID",
+      "colClients": "クライアント",
+      "colLastSync": "最終同期",
+      "colStatus": "状態",
+      "statusOk": "正常",
+      "statusNotModified": "変更なし",
+      "statusPending": "待機中",
+      "statusError": "エラー"
+    },
+    "formTitle": "手動バンを追加",
+    "disabledBtHint": "BitTorrent エンジンが無効なため、手動バンは使用できません。",
+    "disabledAntiLeechHint": "BT リーチ対策が無効なため、手動バンは使用できません。先に設定で有効にしてください。",
+    "fieldPrefix": "IP / プレフィックス",
+    "fieldPrefixPlaceholder": "例: 203.0.113.10 または 2001:db8::/64",
+    "fieldTtl": "TTL（任意）",
+    "fieldTtlPlaceholder": "例: 30m, 24h (1s-720h)",
+    "fieldReason": "理由（任意）",
+    "fieldReasonPlaceholder": "最大 128 UTF-8 バイト",
+    "banBtn": "バンを追加",
+    "banning": "追加中...",
+    "formHint": "手動バンは単一 IP、IPv4 /32、IPv6 /64-/128 のみ対応しています。より広い CIDR 範囲は静的ブロック IP / CIDR で設定してください。",
+    "errPrefixRequired": "バンする IP アドレスまたは CIDR プレフィックスを入力してください。",
+    "errPrefixPadding": "プレフィックスの前後に空白や制御文字を含めないでください。",
+    "errPrefixZone": "IPv6 ゾーン識別子（%）は指定できません。",
+    "errPrefixInvalid": "有効な IPv4/IPv6 アドレス、IPv4 /32、または IPv6 /64-/128 を入力してください。",
+    "errPrefixRange": "手動バンは単一 IP、IPv4 /32、IPv6 /64-/128 のみ対応しています。より広い範囲は静的ブロック CIDR を使用してください。",
+    "errControlChars": "入力値に制御文字を含めないでください。",
+    "errTtlRange": "TTL は 1s〜720h の Go duration（例: 30m, 24h）にするか、デフォルトを使う場合は空欄にしてください。",
+    "errReasonTooLong": "理由は {max} UTF-8 バイト以内で入力してください。",
+    "filterPlaceholder": "プレフィックス・理由・ルール・クライアント・Peer ID・InfoHash で絞り込み...",
+    "filteredCount": "{shown} / {total} 件を表示",
+    "totalCount": {
+      "other": "{count} 件のバン"
+    },
+    "clearAll": "すべて消去",
+    "empty": "有効な動的・手動バンはありません。",
+    "emptyFiltered": "現在の絞り込み条件に一致するバンはありません。",
+    "expired": "期限切れ",
+    "unban": "解除",
+    "unbanning": "解除中...",
+    "toastBanned": "{prefix} をバンしました",
+    "toastUnbanned": "{prefix} のバンを解除しました",
+    "toastAlreadyRemoved": "{prefix} はすでに削除されています。",
+    "toastCleared": {
+      "other": "{count} 件のバンを消去しました。"
+    },
+    "toastRulesRefreshed": "外部ルールを更新しました（CIDR {cidrs} 件、パターン {patterns} 件）。",
+    "toastRulesRefreshedWarn": "外部ルールを更新しました（CIDR {cidrs} 件、パターン {patterns} 件、エラー {errors} 件）。",
+    "confirmClearTitle": "すべての動的バンを消去しますか？",
+    "confirmClearMessage": "有効な動的・手動バン {count} 件をすべて削除しますか？静的 blocked_cidrs は引き続き有効です。",
+    "confirmClearBtn": "すべて消去",
+    "source": {
+      "auto": "自動",
+      "manual": "手動"
+    },
+    "reason": {
+      "peerId": "Peer ID",
+      "clientName": "クライアント名",
+      "progressRewind": "進捗巻き戻り",
+      "progressStall": "進捗停滞",
+      "excessiveUpload": "過剰アップロード",
+      "manual": "手動"
+    },
+    "col": {
+      "prefix": "プレフィックス",
+      "source": "種別",
+      "reason": "理由",
+      "rule": "ルール",
+      "client": "クライアント",
+      "infoHash": "InfoHash",
+      "uploaded": "アップロード量",
+      "bannedAt": "バン時刻",
+      "expires": "有効期限",
+      "actions": "操作"
+    }
+  },
+  "rt": {
+    "section": {
+      "storage": {
+        "title": "ストレージとディスクパイプライン",
+        "desc": "デフォルトのダウンロード・一時ディレクトリ、ディスク書き込みバッファ予算、ブロックサイズ、重複ポリシー。"
+      },
+      "log": {
+        "title": "ログとローテーション",
+        "desc": "デーモンのログレベル、出力形式、ログファイルパス、ローテーション上限。"
+      },
+      "server": {
+        "title": "サーバーと RPC リスナー",
+        "desc": "バインドアドレス、ポート、RPC シークレット、CORS オリジンポリシー、TLS 証明書/秘密鍵のパス。"
+      },
+      "webuiApi": {
+        "title": "WebUI と API v2",
+        "desc": "組み込みまたは外部 WebUI 配信、ネイティブ API v2 の切り替え、Prometheus メトリクス、pprof。"
+      },
+      "proxy": {
+        "title": "静的グローバルプロキシ",
+        "desc": "静的なフォールバックプロキシ URL とバイパスリスト。ホストごとの動的ルーティングは「プロキシルーティングルール」で管理します。"
+      },
+      "network": {
+        "title": "ネットワーク・DNS・HTTP/3",
+        "desc": "カスタム DNS リゾルバー、DNS-over-HTTPS、IP ファミリー優先設定、HTTP/3 トランスポート。"
+      },
+      "bt": {
+        "title": "BitTorrent エンジンとトラッカー",
+        "desc": "BitTorrent エンジンの有効化、ピア待受・探索設定、クライアント識別子、トラッカー購読。"
+      },
+      "btAntiLeech": {
+        "title": "BitTorrent アンチリーチ",
+        "desc": "パブリックトレント向けのアンチリーチ検出、動的BAN、ダウンロード時のギブ＆テイク、進捗詐称しきい値。プライベートトレントは常に除外されます。"
+      },
+      "extproto": {
+        "title": "外部プロトコル (S3 / SFTP)",
+        "desc": "デフォルトの S3 互換オブジェクトストレージおよび SFTP 認証設定。"
+      },
+      "compat": {
+        "title": "クライアント互換 (*arr)",
+        "desc": "Sonarr、Radarr、Prowlarr およびサードパーティ製クライアント向けの qBittorrent WebUI API v2 と Transmission RPC 互換エンドポイント。"
+      },
+      "automation": {
+        "title": "自動化 (監視ディレクトリ / RSS)",
+        "desc": "ホスト監視ディレクトリおよび RSS フィード購読による自動タスク登録。"
+      },
+      "schedule": {
+        "title": "帯域スケジュール",
+        "desc": "毎週繰り返す全体ダウンロード速度制限とデフォルトのフォールバック速度。"
+      },
+      "hooks": {
+        "title": "ライフサイクルフックと Webhook",
+        "desc": "ダウンロードイベントで実行するシェルスクリプト、タイムアウト、非同期 HTTP Webhook。"
+      },
+      "streaming": {
+        "title": "ストリーミング (HLS / DASH)",
+        "desc": "MPEG-DASH エンジンの有効化、マルチトラック音声・字幕の選択、および HLS ライブ録画の上限設定。"
+      }
+    },
+    "storage": {
+      "dir": {
+        "label": "デフォルトダウンロードディレクトリ",
+        "desc": "デーモンのフォールバック保存先ディレクトリ。グローバルの 'dir' ダウンロードオプションは上書きしません。"
+      },
+      "tempDir": {
+        "label": "デフォルト一時ディレクトリ",
+        "desc": "ダウンロード途中の部分ファイル用フォールバックディレクトリ。グローバルの 'temp-dir' オプションは上書きしません。"
+      },
+      "diskBufferBudget": {
+        "label": "ディスクバッファ予算",
+        "desc": "バッファリングされたディスク書き込みの総メモリ予算（例: 64M）。ディスクブロックサイズ以上である必要があります。"
+      },
+      "diskBlockSize": {
+        "label": "ディスクブロックサイズ",
+        "desc": "各バッファ書き込みブロックのサイズ（例: 512K）。"
+      },
+      "duplicatePolicy": {
+        "label": "重複ダウンロードポリシー",
+        "desc": "既存タスクと重複する新規ダウンロードの扱い: reject（拒否）、skip（スキップ）、allow（許可）。"
+      },
+      "historyMaxItems": {
+        "label": "履歴の最大保持件数",
+        "desc": "保持する停止済みタスク記録の上限件数（0 で件数による自動削除を無効化）。"
+      },
+      "historyMaxAgeDays": {
+        "label": "履歴の最大保持日数",
+        "desc": "停止済みタスク記録を保持する上限日数（0 で日数による自動削除を無効化）。"
+      },
+      "historyCleanupScope": {
+        "label": "履歴クリーンアップ対象",
+        "desc": "自動削除の対象となる終了状態の範囲: completed または all_stopped。"
+      },
+      "historyCleanupInterval": {
+        "label": "履歴クリーンアップ間隔",
+        "desc": "自動履歴クリーンアップの実行間隔（1s 以上の期間、例: 1h）。"
+      },
+      "diskSpaceMinFree": {
+        "label": "ディスク最小空き容量",
+        "desc": "空き容量がこの閾値を下回ると待機・実行中タスクを一時停止（0 で無効）。"
+      },
+      "diskSpaceCheckInterval": {
+        "label": "ディスク容量チェック間隔",
+        "desc": "ディスク空き容量を確認する間隔（1s 以上の期間、例: 30s）。"
+      }
+    },
+    "log": {
+      "level": {
+        "label": "ログレベル",
+        "desc": "デーモンログの詳細度: debug、info、warn、error。"
+      },
+      "format": {
+        "label": "ログ形式",
+        "desc": "ログ出力形式: text または json。"
+      },
+      "file": {
+        "label": "ログファイル",
+        "desc": "ログファイルのパス。空にすると stderr にのみ出力します。"
+      },
+      "maxSize": {
+        "label": "最大ログファイルサイズ",
+        "desc": "ログファイルがこのサイズに達するとローテーションします（例: 50M）。"
+      },
+      "maxBackups": {
+        "label": "最大バックアップ保持数",
+        "desc": "保持するローテーション済みログファイル数。"
+      }
+    },
+    "source": {
+      "default": "デフォルト",
+      "yaml": "YAML",
+      "db": "保存済み (DB)",
+      "env": "環境変数",
+      "cli": "CLI",
+      "runtime": "ランタイム"
+    },
+    "ui": {
+      "configFile": "設定ファイル: {path}",
+      "noConfigFile": "設定ファイルは未使用です",
+      "refresh": "更新",
+      "loading": "デーモン設定を読み込んでいます...",
+      "apiV2Disabled": "デーモン設定にはネイティブ API v2 (/api/v2/config) が必要ですが、現在このデーモンでは無効です。",
+      "authRequired": "デーモン設定を読み込むには上部バーに RPC シークレットを入力してください。",
+      "notConfigured": "このデーモンではランタイム設定 API (/api/v2/config) が公開されていません。",
+      "pending": "アイドル状態まで適用待ち: {keys}",
+      "lockPrivileged": "保護フィールド: YAML 設定で server.rpc_secret を設定して「設定ファイルから再読み込み」を実行するか、環境変数/CLI で設定して再起動してください。",
+      "lockEnvCli": "環境変数または CLI フラグでロックされています。上の「一時上書き」を有効にすると今回の実行中のみ編集できます。",
+      "valueEmpty": "(空)",
+      "reload": "設定ファイルから再読み込み",
+      "temporaryOverride": "一時上書き",
+      "modifiedBadge": "変更あり",
+      "undoField": "元に戻す",
+      "resetField": "リセット",
+      "resetSection": "セクションをリセット",
+      "retry409": "一時上書きで再試行",
+      "saveBarAria": "未保存のデーモン設定変更",
+      "dirtyCount": {
+        "other": "未保存の変更 {count} 件"
+      },
+      "saveBarTempNote": "一時上書きが有効です — 以下の Tier 2 設定は再起動までのみ適用されます: {keys}",
+      "conflictCount": {
+        "other": "保存する前に {count} 件の競合を解決してください。"
+      },
+      "conflictField": "編集開始後にデーモン側の値が {value} に変更されました。",
+      "conflictKeepMine": "自分の変更を保持",
+      "conflictUseServer": "サーバー値を使用",
+      "discard": "破棄",
+      "save": "変更を保存",
+      "saveTemporary": "一時保存",
+      "saving": "保存中...",
+      "validationFailed": "保存前に入力エラーを修正してください。",
+      "summaryApplied": "適用 {count} 件 ({keys})",
+      "summaryDeferred": "アイドル待ち {count} 件 ({keys})",
+      "summaryRestart": "再起動必要 {count} 件 ({keys})",
+      "toastSavedSummary": "設定を保存しました: {summary}",
+      "toastResetSummary": "設定をリセットしました: {summary}",
+      "toastNoChanges": "適用された設定変更はありませんでした。",
+      "toastReloadSummary": "設定ファイルを再読み込みしました: {summary}",
+      "toastReloadUnchanged": "設定ファイルを再読み込みしました: 変更なし。",
+      "forceReload": "一時上書きを強制クリア",
+      "tier1Banner": "Tier 1（メモリ上のみ）: ここでの変更はランタイム層に書き込まれ、再起動後は YAML/環境変数/CLI に戻ります。",
+      "boundAddrLabel": "現在のバインドアドレス:",
+      "listenerMovedUrl": "リスナーが更新されました。新しいアドレス: {url}",
+      "listenerMovedReload": "設定ファイルに従ってリスナーが変更されました。設定したアドレスで再接続してください。",
+      "webuiDisabledNotice": "WebUI は無効化されました。このページを再読み込みすると利用できなくなります。",
+      "webuiDirImplicitEnable": "注意: 空でない WebUI ディレクトリを設定すると、明示的に無効化しない限り webui.enabled が暗黙的に有効になります。",
+      "toastSecretCleared": "RPC シークレットをクリアしました。再設定するまで 17 個の保護フィールドはロックされます。",
+      "toastSecretReverted": "デーモンの RPC シークレットが変更されました。上部バーに設定済みの RPC シークレットを入力してください。",
+      "secretSavedBadge": "保存済み（非表示）",
+      "secretClearingBadge": "保存時にクリアされます",
+      "secretReplace": "置換",
+      "secretClear": "クリア",
+      "secretKeep": "既存を保持",
+      "secretReplacePlaceholder": "新しい値を入力（削除する場合はクリア）",
+      "secretEmptyPlaceholder": "値を入力",
+      "pendingBadge": "アイドル待ち",
+      "proxyCredsSaved": "認証情報を保存済み",
+      "proxyReplace": "URL を置換",
+      "proxyReplacePlaceholder": "新しいプロキシ URL を入力（例: http://user:pass@host:7890）",
+      "proxyRulesHint": "ホスト・ドメイン・CIDR 単位のルーティングが必要ですか？「プロキシルーティングルール」で動的ルールを管理できます。",
+      "openProxyRules": "プロキシルーティングルールを開く",
+      "btBansHint": "「BT リーチ対策バン」で有効な動的バンを確認し、一時的な手動バンの追加や解除を行えます。",
+      "openBtBans": "BT リーチ対策バンを開く",
+      "windowCount": {
+        "other": "{count} 件の時間枠"
+      },
+      "webhookCount": {
+        "other": "{count} 件の Webhook"
+      },
+      "windowsEmpty": "スケジュール時間枠は設定されていません。",
+      "windowRowTitle": "時間枠 #{index}",
+      "windowDays": "曜日（すべて未選択で毎日）",
+      "windowStart": "開始 (HH:MM)",
+      "windowEnd": "終了 (HH:MM)",
+      "windowLimit": "速度制限",
+      "addWindow": "時間枠を追加",
+      "webhooksEmpty": "Webhook は設定されていません。",
+      "webhookRowTitle": "Webhook #{index}",
+      "webhookUrl": "エンドポイント URL",
+      "webhookSecret": "HMAC シークレット",
+      "webhookReenterBadge": "再入力が必要",
+      "webhookEvents": "イベント（すべて未選択で全件）",
+      "webhookHeaders": "HTTP ヘッダー",
+      "addHeader": "ヘッダーを追加",
+      "headerNamePlaceholder": "ヘッダー名（例: Authorization）",
+      "headerValuePlaceholder": "ヘッダー値",
+      "webhookTimeout": "タイムアウト",
+      "webhookMaxRetries": "最大リトライ回数 (0-100)",
+      "webhookMaxRetriesPlaceholder": "デフォルト (3)",
+      "webhookRetryBaseWait": "リトライ基本待機",
+      "addWebhook": "Webhook を追加",
+      "watchDirCount": "{count} 件の監視ディレクトリ",
+      "watchDirsEmpty": "監視ディレクトリは設定されていません。",
+      "watchDirRowTitle": "監視ディレクトリ #{index}",
+      "watchDirId": "ID",
+      "watchDirPath": "ディレクトリパス",
+      "watchDirSaveDir": "保存先ディレクトリ（任意）",
+      "watchDirCategory": "カテゴリ（任意）",
+      "watchDirTags": "タグ（カンマ区切り）",
+      "watchDirPatterns": "ファイル拡張子",
+      "watchDirOnSuccess": "成功時の処理",
+      "watchDirOnError": "失敗時の処理",
+      "watchDirEnabled": "有効",
+      "watchDirRecursive": "再帰スキャン",
+      "watchDirMapSubdirs": "サブディレクトリをカテゴリに割当",
+      "watchDirAutoCreateCat": "カテゴリを自動作成",
+      "watchDirPaused": "一時停止状態で追加",
+      "addWatchDir": "監視ディレクトリを追加",
+      "moveUp": "上へ",
+      "moveDown": "下へ",
+      "remove": "削除"
+    },
+    "err": {
+      "network": "ネットワークエラー",
+      "badRequest": "デーモンがリクエストを拒否しました",
+      "unauthorized": "認証が必要です",
+      "forbidden": "保護フィールドの変更が拒否されました（RPC シークレット未設定）",
+      "apiDisabled": "ネイティブ API v2 は無効です",
+      "configLocked": "このフィールドは環境変数または CLI フラグでロックされています",
+      "notConfigured": "ランタイム設定 API は利用できません",
+      "unavailable": "デーモンは一時的に利用できません",
+      "timeout": "リクエストがタイムアウトしました",
+      "internal": "デーモン内部エラー",
+      "invalidResponse": "デーモンから無効な応答を受信しました",
+      "tooLong": "最大長 {max} バイトを超えています。",
+      "controlChars": "NUL、CR、LF 制御文字は含められません。",
+      "invalidByteSize": "正のバイトサイズを入力してください（数字と任意の K/M/G 接尾辞、例: 512K, 64M）。",
+      "invalidInt": "{min} から {max} までの整数を入力してください。",
+      "invalidEnum": "有効な選択肢を選んでください。",
+      "bufferBelowBlock": "ディスクバッファ予算はディスクブロックサイズ以上である必要があります。",
+      "invalidBool": "有効または無効を選択してください。",
+      "redactedNotAllowed": "変更後の値に [REDACTED] は含められません。実際の値を入力するかクリアしてください。",
+      "required": "この項目は必須です。",
+      "whitespaceOnly": "空白のみの値は指定できません。",
+      "corsConflict": "CORS 許可オリジンと「すべてのオリジンを許可」が競合しています（有効時は '*' にするか、片方のみ編集してください）。",
+      "tlsPairRequired": "TLS 証明書と TLS 秘密鍵は同時に設定するか、同時に空にしてください。",
+      "invalidPathPrefix": "空欄にするか、'/' で始まり '/' で終わらない有効な URL パスプレフィックス（例: /qb）を入力してください。予約ルートとの衝突は不可です。",
+      "compatUsernameRequired": "この互換レイヤーが有効な場合、ユーザー名は空にできません。",
+      "compatUsernameColon": "ユーザー名に ':' は使用できません。",
+      "compatPrefixCollision": "両方を有効にした場合、qBittorrent と Transmission のマウントパスが衝突します。",
+      "rotationTimeout": "リクエストがタイムアウトし、結果が不明です。再試行前にページを再読み込みして確認してください。",
+      "invalidProxyUrl": "有効なプロキシ URL（http://、https://、socks5://、socks5h://）を入力してください。",
+      "invalidHttpUrl": "有効な http:// または https:// URL を入力してください。",
+      "invalidDuration": "正の Go 期間を入力してください（例: 500ms, 30s, 6h, 24h）。",
+      "invalidByteRate": "0（無制限）または任意の K / M / G 接尾辞付きレートを入力してください（例: 512K, 2M, 1G）。",
+      "windowInvalidStart": "時間枠 {row}: 開始時刻は HH:MM（00:00-23:59）で入力してください。",
+      "windowInvalidEnd": "時間枠 {row}: 終了時刻は HH:MM（00:00-24:00）で入力してください。",
+      "windowSameTime": "時間枠 {row}: 開始時刻と終了時刻は異なる値にしてください。",
+      "windowInvalidLimit": "時間枠 {row}: 制限は 0 または有効なレート（例: 512K, 2M, 1G）で入力してください。",
+      "webhookInvalidUrl": "Webhook {row}: 有効な http:// または https:// URL を入力してください。",
+      "webhookReenterCredentials": "Webhook {row}: URL が変更または重複しているため、保存済み認証情報を再入力またはクリアしてください。",
+      "webhookInvalidHeaderName": "Webhook {row}: ヘッダー名は空にできず、':' や制御文字を含められません。",
+      "webhookDuplicateHeader": "Webhook {row}: ヘッダー名が重複しています（大文字・小文字を区別しません）。",
+      "webhookHeaderReenter": "Webhook {row}: ヘッダー名または URL の変更後は、マスクされたヘッダー値を再入力またはクリアしてください。",
+      "webhookInvalidTimeout": "Webhook {row}: タイムアウトは正の Go 期間（例: 10s）で入力してください。",
+      "webhookInvalidRetryWait": "Webhook {row}: リトライ基本待機は正の Go 期間（例: 500ms）で入力してください。",
+      "webhookInvalidRetries": "Webhook {row}: 最大リトライ回数は 0〜100 の整数、またはデフォルトのまま空欄にしてください。",
+      "invalidFloat": "有限の10進数値を入力してください。",
+      "invalidFloatRange": "{op}{min}, {max}] の範囲内の有限数値を入力してください。",
+      "durationOutOfRange": "{min}〜{max} の範囲で Go duration を入力してください。",
+      "byteSizeOutOfRange": "{min}〜{max} のバイトサイズを入力してください（数字または K/M/G 接尾辞）。",
+      "tooManyItems": "最大 {max} 件まで指定できます。",
+      "itemTooLong": "各項目は {max} バイト以下にしてください。",
+      "invalidIpOrCidr": "zone 識別子を含まない有効な IPv4/IPv6 アドレスまたは CIDR プレフィックスを入力してください。",
+      "emptyRegex": "'re:' の後の正規表現は空にできません。",
+      "invalidNonNegDuration": "0s または正の Go 期間を入力してください（例: 0s, 2s, 10s）。",
+      "durationBelowMin": "{min} 以上の Go duration を入力してください。",
+      "rssIntervalOrder": "デフォルト RSS ポーリング間隔は最小 RSS ポーリング間隔以上である必要があります。",
+      "watchDirTooMany": "監視ディレクトリは最大 {max} 件まで設定できます。",
+      "watchDirInvalidId": "監視ディレクトリ {row}: ID は空にできず、英数字・'.'・'_'・'-' のみ使用できます。",
+      "watchDirDuplicateId": "監視ディレクトリ {row}: ID が重複しています。",
+      "watchDirEmptyPath": "監視ディレクトリ {row}: ディレクトリパスは空にできず、制御文字を含められません。",
+      "watchDirDuplicatePath": "監視ディレクトリ {row}: ディレクトリパスが重複しています。",
+      "watchDirInvalidSaveDir": "監視ディレクトリ {row}: 保存先ディレクトリに空白のみまたは制御文字は指定できません。",
+      "watchDirInvalidCategory": "監視ディレクトリ {row}: カテゴリ名が無効です。",
+      "watchDirInvalidTag": "監視ディレクトリ {row}: タグ名が無効です（空不可、64 バイト以下、カンマや制御文字不可）。",
+      "watchDirTooManyTags": "監視ディレクトリ {row}: タグは最大 {max} 件まで指定できます。",
+      "watchDirInvalidOnSuccess": "監視ディレクトリ {row}: on_success は rename・move・delete・keep のいずれかにしてください。",
+      "watchDirInvalidOnError": "監視ディレクトリ {row}: on_error は rename・move・keep のいずれかにしてください。",
+      "watchDirInvalidPattern": "監視ディレクトリ {row}: 各パターンは '.' で始まる有効な拡張子にしてください（例: .torrent）。",
+      "watchDirTooManyPatterns": "監視ディレクトリ {row}: パターンは最大 {max} 件まで指定できます。"
+    },
+    "confirm": {
+      "retry409Title": "一時上書きとして保存しますか？",
+      "retry409Message": "一時上書きは今回の保存バッチ全体に適用されます。以下の Tier 2 設定は再起動までメモリ上でのみ有効になります:\n{keys}",
+      "retry409Confirm": "一時保存",
+      "disableTempTitle": "ロック済み項目の変更を破棄しますか？",
+      "disableTempMessage": "一時上書きをオフにすると、環境変数/CLI でロックされた以下の項目の未保存変更が破棄されます:\n{keys}",
+      "disableTempConfirm": "破棄してオフにする",
+      "saveCriticalTitle": "重要なサーバー設定の変更を確認しますか？",
+      "saveCriticalMessage": "以下の変更は認証、リッスンアドレス、またはエンドポイントの可用性に影響し、再接続が必要になる場合があります:\n{keys}",
+      "saveClearSecretTitle": "RPC シークレットをクリアして保存しますか？",
+      "saveClearSecretMessage": "server.rpc_secret をクリアすると、YAML 再読み込みまたは環境変数/CLI での再起動により再設定するまで 17 個の保護フィールドがロックされます。対象設定:\n{keys}",
+      "saveCriticalConfirm": "保存して適用",
+      "resetCriticalTitle": "重要な設定のリセットを確認しますか？",
+      "resetCriticalMessage": "これらの上書きをリセットすると YAML/環境変数/CLI の値に戻り、RPC シークレットやリッスンアドレスの変更、API/WebUI の無効化が発生する場合があります:\n{keys}",
+      "resetCriticalConfirm": "リセット",
+      "reloadForceTitle": "強制再読み込みしてランタイム上書きをクリアしますか？",
+      "reloadForceMessage": "強制再読み込みを行うと、以下の重要設定に対する一時的なランタイム上書きがクリアされ、YAML/環境変数/CLI の値に戻ります:\n{keys}",
+      "reloadForceConfirm": "強制再読み込み"
+    },
+    "server": {
+      "listenAddr": {
+        "label": "リッスンアドレス",
+        "desc": "HTTP、JSON-RPC、WebSocket、API v2 でバインドする IP アドレスまたはホスト名。"
+      },
+      "listenPort": {
+        "label": "リッスンポート",
+        "desc": "リッスンする TCP ポート（0 でエフェメラルポートを自動割り当て、1-65535）。"
+      },
+      "rpcSecret": {
+        "label": "RPC シークレット",
+        "desc": "JSON-RPC と API v2 を保護する共有シークレット。メモリ上のみ保持されます（SQLite には保存されません）。"
+      },
+      "corsAllowOrigin": {
+        "label": "CORS 許可オリジン",
+        "desc": "Access-Control-Allow-Origin ヘッダー値（例: * または https://example.com）。単独編集時は「すべてのオリジンを許可」を自動調整します。"
+      },
+      "allowOriginAll": {
+        "label": "すべてのオリジンを許可",
+        "desc": "有効時は Access-Control-Allow-Origin: * を返します。単独編集時は「CORS 許可オリジン」を自動調整します。"
+      },
+      "tlsCert": {
+        "label": "TLS 証明書ファイル",
+        "desc": "PEM 形式の TLS 証明書パス。TLS 秘密鍵ファイルと同時に設定または同時に空にする必要があります。"
+      },
+      "tlsKey": {
+        "label": "TLS 秘密鍵ファイル",
+        "desc": "PEM 形式の TLS 秘密鍵パス。TLS 証明書ファイルと同時に設定または同時に空にする必要があります。"
+      }
+    },
+    "webuiApi": {
+      "webuiEnabled": {
+        "label": "WebUI を有効化",
+        "desc": "HTTP 経由で WebUI を配信します。無効にすると次回のページ再読み込み後に利用できなくなります。"
+      },
+      "webuiDir": {
+        "label": "外部 WebUI ディレクトリ",
+        "desc": "カスタム静的 WebUI（AriaNg など）のディレクトリ（任意）。空にすると組み込み WebUI を配信します。"
+      },
+      "apiEnabled": {
+        "label": "ネイティブ API v2 を有効化",
+        "desc": "/api/v2/* エンドポイントと SSE イベントを公開します。無効にすると YAML/CLI で再有効化するまでデーモン設定は利用できません。"
+      },
+      "enableMetrics": {
+        "label": "Prometheus メトリクスを有効化",
+        "desc": "/metrics Prometheus スクレイプエンドポイントを公開します。"
+      },
+      "enablePprof": {
+        "label": "pprof プロファイリングを有効化",
+        "desc": "/debug/pprof ランタイムプロファイリングエンドポイントを公開します。RPC シークレット未設定時は保護されます。"
+      }
+    },
+    "proxy": {
+      "allProxy": {
+        "label": "グローバルプロキシ URL",
+        "desc": "一致するルーティングルールがない場合に使用する HTTP / HTTPS / SOCKS5 / SOCKS5H プロキシ URL。認証情報は読み取り時にマスクされます。空にすると直接接続します。"
+      },
+      "noProxy": {
+        "label": "バイパスリスト (no_proxy)",
+        "desc": "静的グローバルプロキシをバイパスするホスト、ドメインサフィックス、または CIDR（1 行に 1 件）。"
+      }
+    },
+    "network": {
+      "dnsServers": {
+        "label": "DNS サーバー",
+        "desc": "カスタム DNS リゾルバーアドレス（1 行に 1 件、例: 1.1.1.1 または 8.8.8.8:53）。空の場合はシステム DNS を使用します。"
+      },
+      "dohUrl": {
+        "label": "DNS-over-HTTPS (DoH) URL",
+        "desc": "DNS-over-HTTPS クエリ用の任意 HTTPS エンドポイント。"
+      },
+      "ipPreference": {
+        "label": "IP 優先設定",
+        "desc": "優先する IP アドレスファミリー。アクティブなトレントがある場合、ipv4_only への切替または解除はアイドル時まで BitTorrent クライアントの再構築を延期します。"
+      },
+      "enableHttp3": {
+        "label": "HTTP/3 (QUIC) を有効化",
+        "desc": "対応する HTTPS ダウンロードで QUIC 上の HTTP/3 を許可します。"
+      },
+      "cookiesFile": {
+        "label": "Cookie ファイルパス",
+        "desc": "起動時および SIGHUP リロード時に読み込むホスト上の Netscape cookies.txt または JSON Cookie ファイルパス。特権保護対象。"
+      },
+      "netrcEnabled": {
+        "label": ".netrc 認証を有効化",
+        "desc": "HTTP・HLS・DASH・WebDAV・FTP リクエストで .netrc からホスト認証情報を読み込むことを許可します（既定は無効）。"
+      },
+      "netrcPath": {
+        "label": ".netrc ファイルパス",
+        "desc": "任意のホスト上 .netrc ファイルパス（有効かつ空の場合は既定で ~/.netrc を探索）。特権保護対象。"
+      }
+    },
+    "bt": {
+      "enabled": {
+        "label": "BitTorrent を有効化",
+        "desc": "BitTorrent エンジンを有効または無効にします。アクティブなトレントがある間に無効化すると、既存セッションがアイドルになるまで排出します。"
+      },
+      "listenPort": {
+        "label": "BitTorrent 待受ポート",
+        "desc": "BitTorrent ピアからの着信用 TCP/UDP ポート（0-65535）。アクティブな BT セッションがある場合はアイドル時まで適用を延期します。"
+      },
+      "enableDht": {
+        "label": "DHT を有効化",
+        "desc": "分散ハッシュテーブルによるピア探索を有効にします。アクティブな BT セッションがある場合はアイドル時まで延期します。"
+      },
+      "enablePex": {
+        "label": "ピア交換 (PEX) を有効化",
+        "desc": "公開トレント向けの BEP-11 ピア交換を有効にします。アクティブな BT セッションがある場合はアイドル時まで延期します。"
+      },
+      "enableLpd": {
+        "label": "ローカルピア探索 (LPD) を有効化",
+        "desc": "ローカルネットワーク上のマルチキャストピア探索を有効にします。アクティブな BT セッションがある場合はアイドル時まで延期します。"
+      },
+      "enablePortForwarding": {
+        "label": "UPnP/NAT-PMP ポートフォワーディングを有効化",
+        "desc": "公開トレントの待受ポートを UPnP/NAT-PMP で自動マッピングします（プライベートトレントでは常に無効）。アクティブな BT セッションがある場合はアイドル時まで延期します。"
+      },
+      "peerIdPrefix": {
+        "label": "Peer ID プレフィックス",
+        "desc": "クライアントの Peer ID プレフィックス（1-20 バイト、前後の空白はトリムせず保持）。アクティブな BT セッションがある場合はアイドル時まで延期します。"
+      },
+      "userAgent": {
+        "label": "BitTorrent User-Agent",
+        "desc": "BitTorrent ハンドシェイクで通知するクライアント User-Agent（0-256 バイト、空欄可）。アクティブな BT セッションがある場合はアイドル時まで延期します。"
+      },
+      "trackerSubscribeUrls": {
+        "label": "トラッカー購読 URL",
+        "desc": "トラッカーリストを定期取得する HTTP/HTTPS URL（1 行に 1 件）。"
+      },
+      "trackerRefreshInterval": {
+        "label": "トラッカー更新間隔",
+        "desc": "購読中のトラッカーリストを更新する間隔（Go 期間形式、例: 6h, 24h, 30m）。"
+      }
+    },
+    "btAntiLeech": {
+      "groupCore": "基本スイッチとモード",
+      "groupDownload": "ダウンロード時の保護",
+      "groupLists": "IP・クライアント許可/ブロックリスト",
+      "groupProgress": "進捗詐称検出",
+      "enabled": {
+        "label": "アンチリーチを有効化",
+        "desc": "即座に反映され、パブリックトレントのみに適用されます。無効化すると動的BAN・進捗追跡・停滞一時停止が即座に消去されます。厳格なギブ＆テイクが有効な状態でアクティブなBTセッションがある場合、そのクライアント設定の切替はアイドル待機となります。"
+      },
+      "mode": {
+        "label": "適用モード",
+        "desc": "即座に反映されます。log_only では自動検出（フィンガープリント、進捗詐称、停滞時アップロード停止）が観測のみとなり、静的 blocked_cidrs と手動BANは引き続き有効です。"
+      },
+      "banTtl": {
+        "label": "動的BANの有効期間（TTL）",
+        "desc": "即座に反映されます。自動BANおよびTTL未指定の手動BANの継続時間（Go duration、1s〜720h、例: 24h）。"
+      },
+      "persistBans": {
+        "label": "再起動後も動的BANを保持",
+        "desc": "即座に反映されます。有効な動的BAN（自動・手動）を SQLite に保存し、起動時に期限内の項目を復元します。無効化してもメモリ上のBANは維持され、保留中の書き込みがフラッシュされます。"
+      },
+      "useBuiltinRules": {
+        "label": "組み込みフィンガープリントルールを使用",
+        "desc": "即座に反映されます。既知のリーチクライアント向けの保守的な組み込み Peer ID / クライアント名ルールを有効にします（空・不明クライアントは遮断しません）。"
+      },
+      "ignorePrivateIps": {
+        "label": "プライベート / ローカル IP を除外",
+        "desc": "即座に反映されます。ループバック、プライベート（RFC1918/fc00::/7）、リンクローカル、未指定アドレスを全BANから除外します（ISP CGNAT 100.64.0.0/10 は含みません）。"
+      },
+      "strictTitForTat": {
+        "label": "ダウンロード時の厳格ギブ＆テイク",
+        "desc": "パブリックトレントのダウンロード中は積極アップロードを無効化し、必要なピースを持たないピアへの送信を0バイトに抑えます。アクティブなBTセッション中はアイドル待機後に反映されます。"
+      },
+      "stallUploadPauseEnabled": {
+        "label": "ダウンロード停滞時にアップロードを一時停止",
+        "desc": "即座に反映されます。ダウンロード中に有効な進捗がないままタイムアウトしアップロード量がしきい値を超えると、そのトレントのアップロードを一時停止します（log_only では観測のみ）。"
+      },
+      "stallUploadTimeout": {
+        "label": "停滞アップロード停止タイムアウト",
+        "desc": "即座に反映されます。アップロードを一時停止するまでの無進捗ダウンロード継続時間（Go duration、1s〜24h、例: 10m）。"
+      },
+      "stallUploadMinBytes": {
+        "label": "停滞停止の最小アップロード量",
+        "desc": "即座に反映されます。停滞中にアップロードを一時停止する最小送信量（16K〜1024G、整数バイトまたは K/M/G 接尾辞のみ）。"
+      },
+      "allowedCidrs": {
+        "label": "許可 IP / CIDR",
+        "desc": "即座に反映されます。静的ブロック・自動BAN・手動BANを上書きする最優先の許可リスト（1行に1件、最大4096件、任意の有効プレフィックス長、IPv6 zone 不可）。"
+      },
+      "blockedCidrs": {
+        "label": "静的ブロック IP / CIDR",
+        "desc": "即座に反映されます。アンチリーチ有効中 TTL なしで恒久ブロックされ、log_only でも適用されます（1行に1件、最大4096件、IPv6 zone 不可）。"
+      },
+      "allowedPeerIds": {
+        "label": "許可 Peer ID",
+        "desc": "即座に反映されます。フィンガープリントルールのみ除外し、進捗詐称検出は除外しません（1行1件、最大512件、<=256B、大文字小文字区別の前方一致または re: Go RE2 正規表現）。"
+      },
+      "blockedPeerIds": {
+        "label": "ブロック Peer ID",
+        "desc": "即座に反映されます。追加でBANする Peer ID パターン（1行1件、最大512件、<=256B、大文字小文字区別の前方一致または re: Go RE2 正規表現）。"
+      },
+      "allowedClientNames": {
+        "label": "許可クライアント名",
+        "desc": "即座に反映されます。クライアント許可リストはフィンガープリントルールのみ除外し、進捗詐称検出は除外しません（1行1件、最大512件、<=256B、大小文字非区別の部分一致または re: Go RE2 正規表現）。"
+      },
+      "blockedClientNames": {
+        "label": "ブロッククライアント名",
+        "desc": "即座に反映されます。追加でBANする BEP-10 クライアント名パターン（1行1件、最大512件、<=256B、大小文字非区別の部分一致または re: Go RE2 正規表現）。"
+      },
+      "ruleSubscribeUrls": {
+        "label": "ルール購読 URL",
+        "desc": "即座に反映されます。定期的に取得する外部 HTTP/HTTPS アンチリーチルールセット URL（1行1件、最大16件）。"
+      },
+      "ruleRefreshInterval": {
+        "label": "ルール更新間隔",
+        "desc": "即座に反映されます。購読中のアンチリーチルールセットを更新する間隔（Go duration、1m〜720h、例: 6h）。"
+      },
+      "progressCheatEnabled": {
+        "label": "進捗詐称検出を有効化",
+        "desc": "即座に反映されます。再接続をまたいで進捗の巻き戻り・未報告アップロード停滞・過剰アップロード比率を検出します。"
+      },
+      "minTorrentSize": {
+        "label": "最小トレントサイズ",
+        "desc": "即座に反映されます。これより小さいトレントは進捗詐称検出をスキップします（16K〜1024G、整数バイトまたは K/M/G 接尾辞のみ）。"
+      },
+      "minUploadBytes": {
+        "label": "最小検出アップロード量",
+        "desc": "即座に反映されます。ピアへの累計送信量がこのしきい値に達してから進捗詐称を判定します（16K〜1024G、整数バイトまたは K/M/G 接尾辞のみ）。"
+      },
+      "maxUnreportedBytes": {
+        "label": "最大未報告アップロード量",
+        "desc": "即座に反映されます。大容量トレントにおける未報告アップロードの絶対上限（16K〜1024G、整数バイトまたは K/M/G 接尾辞のみ）。"
+      },
+      "maxProgressDiff": {
+        "label": "最大進捗差比率",
+        "desc": "即座に反映されます。トレントサイズに対する未報告アップロードの許容比率、範囲 (0, 1]（既定 0.10）。"
+      },
+      "maxRewindDiff": {
+        "label": "最大進捗巻き戻り比率",
+        "desc": "即座に反映されます。送信後に許容するピア進捗の低下幅、範囲 (0, 1]（既定 0.05）。"
+      },
+      "maxUploadRatio": {
+        "label": "最大アップロード比率",
+        "desc": "即座に反映されます。ピア・トレントごとの累計送信比率上限、範囲 [1.0, 100.0]（既定 1.10）。"
+      }
+    },
+    "extproto": {
+      "groupS3": "S3 オブジェクトストレージ",
+      "groupSftp": "SFTP",
+      "s3Endpoint": {
+        "label": "S3 エンドポイント URL",
+        "desc": "カスタム S3 互換サービス（MinIO、R2 など）用の任意 HTTP/HTTPS エンドポイント URL。"
+      },
+      "s3Region": {
+        "label": "S3 リージョン",
+        "desc": "AWS/S3 署名リージョン（例: us-east-1）。"
+      },
+      "s3AccessKeyId": {
+        "label": "S3 Access Key ID",
+        "desc": "S3 リクエスト署名に使用するアクセスキー ID。"
+      },
+      "s3SecretAccessKey": {
+        "label": "S3 Secret Access Key",
+        "desc": "S3 リクエスト署名に使用するシークレットアクセスキー。読み取り時にマスクされます。"
+      },
+      "s3UsePathStyle": {
+        "label": "パススタイルアドレスを使用",
+        "desc": "仮想ホスト型サブドメインではなく https://endpoint/bucket/key を使用します。"
+      },
+      "s3SkipVerifyTls": {
+        "label": "TLS 検証をスキップ",
+        "desc": "S3 エンドポイントの TLS 証明書検証をスキップします。信頼できる環境でのみ使用してください。"
+      },
+      "sftpKnownHostsFile": {
+        "label": "Known Hosts ファイル",
+        "desc": "SFTP サーバーホスト鍵検証用の OpenSSH known_hosts ファイルパス。"
+      },
+      "sftpUsername": {
+        "label": "SFTP ユーザー名",
+        "desc": "URL に指定されていない場合のデフォルト SSH/SFTP ユーザー名。"
+      },
+      "sftpPassword": {
+        "label": "SFTP パスワード",
+        "desc": "デフォルトの SSH/SFTP パスワード。読み取り時にマスクされます。"
+      },
+      "sftpPrivateKeyFile": {
+        "label": "SFTP 秘密鍵ファイル",
+        "desc": "公開鍵認証に使用する SSH 秘密鍵ファイルのパス。"
+      },
+      "sftpPassphrase": {
+        "label": "秘密鍵パスフレーズ",
+        "desc": "暗号化された SFTP 秘密鍵ファイルのパスフレーズ。読み取り時にマスクされます。"
+      }
+    },
+    "compat": {
+      "groupQbittorrent": "qBittorrent WebUI API v2",
+      "groupTransmission": "Transmission RPC",
+      "qbEnabled": {
+        "label": "qBittorrent API v2 を有効化",
+        "desc": "メインの HTTP/TLS リスナーで qBittorrent WebUI API v2 エンドポイントを公開します。"
+      },
+      "qbPathPrefix": {
+        "label": "qBittorrent URL パスプレフィックス",
+        "desc": "/api/v2/* の前にマウントする任意の URL ベースパス（例: /qb）。空欄時は /api/v2/* で公開します。"
+      },
+      "qbUsername": {
+        "label": "qBittorrent ユーザー名",
+        "desc": "/api/v2/auth/login のログインユーザー名（既定 admin）。有効時は必須です。"
+      },
+      "qbPassword": {
+        "label": "qBittorrent パスワード",
+        "desc": "専用のログインパスワード。空欄時は server.rpc_secret にフォールバックします。読み取り時にマスクされます。"
+      },
+      "trEnabled": {
+        "label": "Transmission RPC を有効化",
+        "desc": "メインの HTTP/TLS リスナーで Transmission RPC（/transmission/rpc）を公開します。"
+      },
+      "trPathPrefix": {
+        "label": "Transmission URL パスプレフィックス",
+        "desc": "/transmission/rpc の前にマウントする任意の URL ベースパス（例: /tr）。空欄時は /transmission/rpc で公開します。"
+      },
+      "trUsername": {
+        "label": "Transmission ユーザー名",
+        "desc": "/transmission/rpc の HTTP Basic 認証ユーザー名（既定 admin）。有効時は必須です。"
+      },
+      "trPassword": {
+        "label": "Transmission パスワード",
+        "desc": "専用の HTTP Basic 認証パスワード。空欄時は server.rpc_secret にフォールバックします。読み取り時にマスクされます。"
+      }
+    },
+    "automation": {
+      "groupGeneral": "全般",
+      "groupWatch": "監視ディレクトリ",
+      "groupRss": "RSS 購読",
+      "enabled": {
+        "label": "自動化を有効化",
+        "desc": "監視ディレクトリのスキャンと RSS フィードのポーリングを制御するマスタースイッチ。"
+      },
+      "watchEnabled": {
+        "label": "監視ディレクトリを有効化",
+        "desc": "設定されたホスト監視ディレクトリを定期スキャンし、.torrent・.magnet・URL リストを自動登録します。"
+      },
+      "watchPollInterval": {
+        "label": "監視ポーリング間隔",
+        "desc": "監視ディレクトリをスキャンする間隔（1s 以上、既定 10s）。"
+      },
+      "watchSettleDelay": {
+        "label": "ファイル安定待機時間",
+        "desc": "書き込み途中の誤読を防ぐため、サイズと更新時刻が安定するまで待機する時間（0s 以上、既定 2s）。"
+      },
+      "watchMaxFileSize": {
+        "label": "監視ファイル最大サイズ",
+        "desc": "1 つの監視ファイルから読み込む最大サイズ（1B〜32M、既定 10M）。"
+      },
+      "watchDirs": {
+        "label": "監視ディレクトリ一覧",
+        "desc": "自動タスク登録のために監視するホストディレクトリ。Tier 1 特権フィールド（メモリ上のみ保持、リモート編集には server.rpc_secret が必要）。"
+      },
+      "rssEnabled": {
+        "label": "RSS 購読を有効化",
+        "desc": "設定された RSS/Atom フィードを定期取得し、ルールに一致する項目を自動登録します。"
+      },
+      "rssDefaultInterval": {
+        "label": "デフォルト RSS ポーリング間隔",
+        "desc": "個別間隔が未設定のフィードに適用する取得間隔（1m 以上かつ最小間隔以上、既定 15m）。"
+      },
+      "rssMinInterval": {
+        "label": "最小 RSS ポーリング間隔",
+        "desc": "すべての RSS フィードで許可される取得間隔の下限（30s 以上、既定 1m）。"
+      },
+      "rssFetchTimeout": {
+        "label": "RSS 取得タイムアウト",
+        "desc": "RSS フィードやトレントメタデータ取得の HTTP タイムアウト（1s 以上、既定 30s）。"
+      },
+      "rssMaxFeedBytes": {
+        "label": "RSS フィード最大サイズ",
+        "desc": "RSS/Atom フィード取得時に許容する最大レスポンスサイズ（1B〜16M、既定 4M）。"
+      },
+      "rssMaxConcurrentFetches": {
+        "label": "RSS 最大同時取得数",
+        "desc": "並列に取得する RSS フィードの最大数（1〜16、既定 3）。"
+      },
+      "rssMaxItemsPerFeed": {
+        "label": "フィード当たり最大項目数",
+        "desc": "1 回の RSS/Atom レスポンスから解析する最大エントリ数（1〜2000、既定 200）。"
+      },
+      "rssSeenRetentionDays": {
+        "label": "履歴保持日数",
+        "desc": "RSS 既読項目と監視ディレクトリ履歴を自動削除するまでの保持日数（1〜3650、既定 90）。"
+      }
+    },
+    "schedule": {
+      "enabled": {
+        "label": "帯域スケジュールを有効化",
+        "desc": "下記の時間枠に従って全体ダウンロード速度制限を自動で切り替えます。"
+      },
+      "defaultLimit": {
+        "label": "デフォルト速度制限",
+        "desc": "いずれの有効な時間枠にも該当しない場合の全体ダウンロード速度制限。0 で無制限、2 進接尾辞（K / M / G）を使用できます。"
+      },
+      "windows": {
+        "label": "スケジュール時間枠",
+        "desc": "HH:MM 形式の週間時間枠。開始は 00:00-23:59、終了は 00:00-24:00 で、日をまたぐ指定（開始 > 終了）も可能です。"
+      }
+    },
+    "hooks": {
+      "onDownloadStart": {
+        "label": "ダウンロード開始時 (on_download_start)",
+        "desc": "ダウンロード開始時に実行するスクリプト。空にすると無効です。"
+      },
+      "onDownloadPause": {
+        "label": "ダウンロード一時停止時 (on_download_pause)",
+        "desc": "ダウンロード一時停止時に実行するスクリプト。空にすると無効です。"
+      },
+      "onDownloadStop": {
+        "label": "ダウンロード停止時 (on_download_stop)",
+        "desc": "ダウンロード停止・削除時に実行するスクリプト。空にすると無効です。"
+      },
+      "onDownloadComplete": {
+        "label": "ダウンロード完了時 (on_download_complete)",
+        "desc": "ダウンロード完了時に実行するスクリプト。空にすると無効です。"
+      },
+      "onDownloadError": {
+        "label": "ダウンロードエラー時 (on_download_error)",
+        "desc": "ダウンロード失敗時に実行するスクリプト。空にすると無効です。"
+      },
+      "onBtDownloadComplete": {
+        "label": "BT ダウンロード完了時 (on_bt_download_complete)",
+        "desc": "BitTorrent ダウンロード完了時に実行するスクリプト。空にすると無効です。"
+      },
+      "shellTimeout": {
+        "label": "シェルフックタイムアウト",
+        "desc": "各シェルフックスクリプトの最大実行時間（正の Go 期間、例: 30s）。"
+      },
+      "webhooks": {
+        "label": "Webhooks",
+        "desc": "非同期 HTTP Webhook エンドポイント。保存済みのシークレットと機密ヘッダーは置換またはクリアするまで読み取り時にマスクされます。"
+      }
+    },
+    "weekday": {
+      "sunday": "日曜",
+      "monday": "月曜",
+      "tuesday": "火曜",
+      "wednesday": "水曜",
+      "thursday": "木曜",
+      "friday": "金曜",
+      "saturday": "土曜"
+    },
+    "event": {
+      "onDownloadStart": "ダウンロード開始",
+      "onDownloadPause": "一時停止",
+      "onDownloadStop": "停止",
+      "onDownloadComplete": "完了",
+      "onDownloadError": "エラー",
+      "onBtDownloadComplete": "BT ダウンロード完了"
+    },
+    "streaming": {
+      "dashEnabled": {
+        "label": "MPEG-DASH (.mpd) を有効化",
+        "desc": "dash+http(s):// および .mpd URL 向けの静的 VOD MPEG-DASH プロトコルエンジンを有効にします。"
+      },
+      "trackSelection": {
+        "label": "トラック選択モード",
+        "desc": "HLS および DASH ストリームのマルチトラック選択ポリシー: default、all、または video_only。"
+      },
+      "audioLanguages": {
+        "label": "優先音声言語",
+        "desc": "外部音声トラックで優先する BCP-47 言語タグ（1 行に 1 件、例: en、ja、zh-CN、またはすべて対象は *）。"
+      },
+      "subtitleLanguages": {
+        "label": "優先字幕言語",
+        "desc": "字幕トラックで選択する BCP-47 言語タグ（1 行に 1 件、例: ja、en、またはすべて対象は *）。"
+      },
+      "hlsLiveMaxDuration": {
+        "label": "HLS ライブ最大録画時間",
+        "desc": "この録画時間に達したら HLS ライブ録画を正常終了して保存します（0s で無制限、例: 2h）。"
+      },
+      "hlsLiveMaxBytes": {
+        "label": "HLS ライブ最大録画サイズ",
+        "desc": "このバイト数に達したら HLS ライブ録画を正常終了して保存します（0 で無制限、例: 4G）。"
+      },
+      "hlsLiveStallTimeout": {
+        "label": "HLS ライブ停止タイムアウト",
+        "desc": "この時間内に新しいメディアセグメントが届かない場合、録画済み内容を正常終了して保存します（>= 5s、既定 60s）。"
+      },
+      "hlsLiveFromStart": {
+        "label": "HLS ライブをウィンドウ先頭から録画",
+        "desc": "有効にすると、ライブ末尾ではなく現在のプレイリストウィンドウ内の最古セグメントから録画を開始します。"
+      }
+    }
+  },
+  "automation": {
+    "title": "自動化 (監視ディレクトリ & RSS)",
+    "subtitle": "監視ディレクトリの状態確認、RSS フィードとフィルタールールの管理、ルールのドライラン試走、取り込み履歴の確認を行います。",
+    "subtabsAria": "自動化セクション",
+    "tab": {
+      "watch": "監視ディレクトリ",
+      "feeds": "RSS フィード",
+      "rules": "RSS ルール",
+      "activity": "RSS アクティビティ"
+    },
+    "watchStatus": {
+      "enqueued": "登録済み",
+      "duplicate": "重複",
+      "partial": "一部成功",
+      "error": "エラー"
+    },
+    "rssStatus": {
+      "enqueued": "登録済み",
+      "duplicate": "重複",
+      "episode_dup": "話数重複",
+      "filtered": "除外",
+      "seeded": "シード済み",
+      "error": "エラー"
+    },
+    "matchField": {
+      "title": "タイトル",
+      "description": "説明",
+      "category": "カテゴリ",
+      "link": "リンク"
+    },
+    "unknownError": "不明なエラー",
+    "apiV2Disabled": "自動化管理にはネイティブ API v2 (/api/v2/watch/*, /api/v2/rss/*) が必要ですが、現在このデーモンでは無効または利用不可です。",
+    "authRequired": "監視ディレクトリと RSS 自動化を管理するには認証が必要です。上部バーに RPC シークレットを入力して「適用」をクリックしてください。",
+    "notConfigured": "このデーモンでは自動化ストアが構成されていません。デーモン設定で自動化を有効にするか起動設定を確認してください。",
+    "openConfigBtn": "自動化設定を開く",
+    "retry": "再試行",
+    "refresh": "更新",
+    "refreshing": "更新中...",
+    "cancel": "キャンセル",
+    "edit": "編集",
+    "delete": "削除",
+    "saving": "保存中...",
+    "scanning": "スキャン中...",
+    "enabled": "有効",
+    "disabled": "無効",
+    "defaultLabel": "デフォルト",
+    "addPaused": "一時停止で追加",
+    "inspectTaskTitle": "タスク {gid} の詳細を表示",
+    "showingRange": "{total} 件中 {start}-{end} 件を表示",
+    "prevPage": "前へ",
+    "nextPage": "次へ",
+    "allStatuses": "すべてのステータス",
+    "allWatchDirs": "すべてのディレクトリ",
+    "allFeeds": "すべてのフィード",
+    "allRules": "すべてのルール",
+    "filterWatchDirAria": "監視ディレクトリで絞り込み",
+    "filterFeedAria": "RSS フィードで絞り込み",
+    "filterRuleAria": "RSS ルールで絞り込み",
+    "filterStatusAria": "ステータスで絞り込み",
+    "searchBtn": "検索",
+    "watchLoading": "監視ディレクトリの状態を読み込み中...",
+    "watchLoadFailed": "監視状態の読み込みに失敗しました: {message}",
+    "watchHistLoadFailed": "監視履歴の読み込みに失敗しました: {message}",
+    "globalDisabled": "自動化無効",
+    "watchGlobalEnabled": "監視有効",
+    "watchGlobalDisabled": "監視無効",
+    "watchPollBadge": "間隔: {interval}",
+    "watchSettleBadge": "安定待機: {delay}",
+    "watchScanAll": "すべて今すぐスキャン",
+    "watchScanNow": "今すぐスキャン",
+    "watchScanDone": "スキャン完了: {seen} 件検出、{enqueued} タスク登録、{errors} 件エラー。",
+    "watchScanFailed": "スキャンに失敗しました: {message}",
+    "configureDirs": "監視ディレクトリ設定",
+    "statActiveDirs": "有効ディレクトリ",
+    "statScans": "総スキャン数",
+    "statEnqueued": "登録済み",
+    "statDuplicate": "重複",
+    "statErrors": "エラー",
+    "statLastScan": "最終スキャン",
+    "watchDirsEmpty": "監視ディレクトリがまだ設定されていません。「デーモン設定 -> 自動化」から追加してください。",
+    "watchRecursive": "再帰",
+    "watchSaveDir": "保存先: {dir}",
+    "watchMapSubdirs": "サブディレクトリ -> カテゴリ",
+    "watchOnSuccess": "成功時: {action}",
+    "watchOnError": "失敗時: {action}",
+    "watchDirStatScanned": "処理済み: {count}",
+    "watchDirStatPending": "待機中: {count}",
+    "watchDirStatEnqueued": "登録: {count}",
+    "watchDirStatDup": "重複: {count}",
+    "watchDirStatErr": "エラー: {count}",
+    "watchDirLastScan": "最終スキャン: {time}",
+    "watchHistoryTitle": "監視取り込み履歴",
+    "loadingHistory": "監視履歴を読み込み中...",
+    "watchHistoryEmpty": "監視取り込み履歴が見つかりません。",
+    "colTime": "時刻",
+    "colDir": "ディレクトリ",
+    "colFile": "ファイル",
+    "colStatus": "ステータス",
+    "colCounts": "登録 / 重複 / エラー",
+    "colCategory": "カテゴリ",
+    "colTasks": "タスク",
+    "colFeed": "フィード",
+    "colInterval": "間隔",
+    "colPollState": "ポーリング状態",
+    "colItems": "項目数",
+    "colActions": "操作",
+    "colPriority": "優先度",
+    "colRule": "ルール",
+    "colMatching": "一致条件",
+    "colTarget": "登録先",
+    "colMatched": "一致数",
+    "colVerdict": "判定",
+    "colTitle": "タイトル",
+    "colReason": "理由",
+    "colEpisodes": "話数キー",
+    "colDedup": "重複状態",
+    "colItem": "項目",
+    "colFeedRule": "フィード / ルール",
+    "colEpisode": "話数",
+    "colTask": "タスク",
+    "feedsTitle": "RSS フィード",
+    "feedsLoading": "RSS フィードを読み込み中...",
+    "feedsLoadFailed": "RSS フィードの読み込みに失敗しました: {message}",
+    "feedsEmpty": "RSS フィードがまだ登録されていません。「+ 新規フィード」から追加してください。",
+    "rssRefreshAll": "すべて更新",
+    "newFeedBtn": "+ 新規フィード",
+    "newFeedTitle": "新規 RSS フィード",
+    "editFeedTitle": "RSS フィードを編集: {name}",
+    "feedNameLabel": "名前 *",
+    "feedNamePlaceholder": "例: アニメ PT フィード",
+    "feedUrlLabel": "フィード URL *",
+    "feedUrlRedactedHint": "変更しない場合、保存済みの URL と passkey を維持します。",
+    "feedIntervalLabel": "ポーリング間隔 (任意)",
+    "feedIntervalPlaceholder": "例: 15m, 1h (空欄でデフォルト)",
+    "feedUaLabel": "User-Agent (任意)",
+    "feedCategoryLabel": "デフォルトカテゴリ",
+    "categoryNone": "なし",
+    "feedTagsLabel": "デフォルトタグ (カンマ区切り)",
+    "feedCookieLabel": "Cookie (任意)",
+    "cookieSavedBadge": "Cookie 保存済み",
+    "feedCookieReplacePlaceholder": "新しい Cookie を入力して上書き...",
+    "clearSavedCookie": "保存済み Cookie をクリア",
+    "feedHeadersLabel": "カスタムヘッダー (任意)",
+    "savedHeadersCount": "{count} 件保存済み",
+    "feedHeadersReplacePlaceholder": "Header-Name: value (空欄で保存済みヘッダーを維持)",
+    "clearSavedHeaders": "保存済みヘッダーをクリア",
+    "feedBackfillLabel": "初回取得時に既存項目も登録する (Backfill)",
+    "createFeed": "フィードを作成",
+    "saveFeed": "フィードを保存",
+    "feedCreated": "RSS フィード「{name}」を作成しました。",
+    "feedUpdated": "RSS フィード「{name}」を更新しました。",
+    "feedCreateFailed": "RSS フィードの作成に失敗しました: {message}",
+    "feedSaveFailed": "RSS フィードの更新に失敗しました: {message}",
+    "deleteFeedTitle": "RSS フィードを削除しますか？",
+    "deleteFeedMessage": "RSS フィード「{name}」と既読履歴を削除しますか？この操作は元に戻せません。",
+    "feedDeleted": "RSS フィード「{name}」を削除しました。",
+    "feedDeleteFailed": "RSS フィードの削除に失敗しました: {message}",
+    "hasCookieBadge": "Cookie",
+    "backfillBadge": "Backfill",
+    "feedLastSuccess": "成功: {time}",
+    "feedLastAttempt": "試行: {time}",
+    "feedNextPoll": "次回: {time}",
+    "failuresBadge": "{count} 回失敗",
+    "feedRefreshErrSummary": "「{name}」の更新エラー: {error}",
+    "feedRefreshNotMod": "フィード「{name}」: 更新なし (304)。",
+    "feedRefreshSeeded": "フィード「{name}」を初期登録しました ({seeded} 件記録)。",
+    "feedRefreshDone": "フィード「{name}」: {fetched} 件取得、{enqueued} 件登録。",
+    "feedRefreshFailed": "フィードの更新に失敗しました: {message}",
+    "feedsRefreshAllDone": "全フィード更新完了: {ok} 成功、{notModified} 変更なし、{errors} エラー、{enqueued} 件登録。",
+    "rulesTitle": "RSS ルール",
+    "rulesLoading": "RSS ルールを読み込み中...",
+    "rulesLoadFailed": "RSS ルールの読み込みに失敗しました: {message}",
+    "rulesEmpty": "RSS ルールがまだありません。「+ 新規ルール」からフィルタールールを作成してください。",
+    "testRuleBtn": "ルールをテスト",
+    "testBtn": "テスト",
+    "testDraftBtn": "下書きをテスト",
+    "newRuleBtn": "+ 新規ルール",
+    "newRuleTitle": "新規 RSS ルール",
+    "editRuleTitle": "RSS ルールを編集: {name}",
+    "ruleNameLabel": "ルール名 *",
+    "ruleNamePlaceholder": "例: アニメ 1080p",
+    "rulePriorityLabel": "優先度 (小さい値ほど先に評価)",
+    "ruleIncludeLabel": "一致正規表現 (RE2)",
+    "ruleExcludeLabel": "除外正規表現 (RE2)",
+    "ruleMinSizeLabel": "最小サイズ (任意)",
+    "ruleMaxSizeLabel": "最大サイズ (任意)",
+    "ruleEpisodeFilterLabel": "話数フィルター",
+    "ruleMaxPerPollLabel": "1 回の最大登録数 (0 = 無制限)",
+    "ruleCategoryLabel": "対象カテゴリ",
+    "categoryInheritFeed": "フィードの既定値 / なし",
+    "ruleTagsLabel": "対象タグ (カンマ区切り)",
+    "ruleSaveDirLabel": "保存ディレクトリ上書き (任意)",
+    "ruleMatchFieldsLabel": "一致対象フィールド",
+    "ruleFeedsScopeLabel": "対象フィード (未選択時は全フィード対象)",
+    "smartEpisodeLabel": "スマート話数重複排除 (Smart Episode)",
+    "smartEpisodeBadge": "スマート話数",
+    "caseSensitiveLabel": "大文字小文字を区別",
+    "autoCreateCatLabel": "未作成カテゴリを自動作成",
+    "stopOnMatchLabel": "一致時に後続ルールを停止",
+    "stopOnMatchBadge": "一致で停止",
+    "createRule": "ルールを作成",
+    "saveRule": "ルールを保存",
+    "ruleCreated": "RSS ルール「{name}」を作成しました。",
+    "ruleUpdated": "RSS ルール「{name}」を更新しました。",
+    "ruleCreateFailed": "RSS ルールの作成に失敗しました: {message}",
+    "ruleSaveFailed": "RSS ルールの更新に失敗しました: {message}",
+    "deleteRuleTitle": "RSS ルールを削除しますか？",
+    "deleteRuleMessage": "RSS ルール「{name}」と話数重複排除履歴を削除しますか？",
+    "ruleDeleted": "RSS ルール「{name}」を削除しました。",
+    "ruleDeleteFailed": "RSS ルールの削除に失敗しました: {message}",
+    "resetEpisodesBtn": "話数リセット",
+    "resetEpisodesTitle": "スマート話数履歴をリセットしますか？",
+    "resetEpisodesMessage": "ルール「{name}」の記録済み話数履歴を消去しますか？以前にダウンロードした話数が再度一致する可能性があります。",
+    "resetEpisodesConfirm": "話数をリセット",
+    "resetEpisodesDone": "ルール「{name}」の話数履歴を {count} 件消去しました。",
+    "resetEpisodesFailed": "話数履歴のリセットに失敗しました: {message}",
+    "ruleScopeFeeds": "対象フィード: {feeds}",
+    "ruleScopeAll": "全フィード",
+    "matchAllItems": "すべて一致",
+    "maxPerPollBadge": "上限 {max}/回",
+    "dryRunTitle": "ルールテスト (ドライラン試走)",
+    "dryRunReadOnlyBadge": "ダウンロードは追加されません",
+    "dryRunRuleSourceLabel": "評価するルール",
+    "dryRunSavedRule": "保存済みルール",
+    "dryRunOpenDraft": "編集中の未保存下書き",
+    "dryRunQuickDraft": "一時下書きルール",
+    "dryRunInputSourceLabel": "テスト対象",
+    "dryRunSamples": "サンプルタイトル (下記に貼り付け)",
+    "dryRunLiveFeed": "ライブ RSS フィード",
+    "dryRunSelectRuleLabel": "保存済みルール",
+    "selectRulePlaceholder": "-- ルールを選択 --",
+    "dryRunUsingFormHint": "上部のルールエディターで編集中の未保存下書きをテストします。",
+    "dryRunFeedLabel": "RSS フィード",
+    "selectFeedPlaceholder": "-- フィードを選択 --",
+    "dryRunSamplesLabel": "サンプル項目 (1 行に 1 タイトル、任意で ' | サイズ' を併記)",
+    "dryRunRunBtn": "ドライラン実行",
+    "dryRunRunning": "テスト中...",
+    "dryRunSelectRule": "テストする保存済みルールを選択してください。",
+    "dryRunSelectFeed": "テスト対象の RSS フィードを選択してください。",
+    "dryRunFailed": "ドライランテストに失敗しました: {message}",
+    "dryRunSummary": "{total} 件中 {matched} 件が一致",
+    "dryRunNoItems": "評価対象の項目が返されませんでした。",
+    "verdictMatched": "一致",
+    "verdictExcluded": "除外",
+    "activitySearchPlaceholder": "タイトルや話数で検索...",
+    "activitySearchAria": "RSS アクティビティを検索",
+    "activityLoading": "RSS アクティビティを読み込み中...",
+    "activityLoadFailed": "RSS アクティビティの読み込みに失敗しました: {message}",
+    "activityEmpty": "条件に一致する RSS アクティビティはありません。",
+    "errInvalidDuration": "0 以上の Go 期間形式 (例: 5m, 30m, 1h) を入力してください。",
+    "errInvalidSize": "0 以上のサイズ (例: 500M, 2G またはバイト数) を入力してください。",
+    "errInvalidHeaderLine": "{line} 行目: 'Header-Name: value' 形式で入力してください。",
+    "errInvalidHeaderName": "{line} 行目: 無効な HTTP ヘッダー名です。",
+    "errControlChars": "制御文字を含めることはできません。",
+    "errTooManyHeaders": "カスタムヘッダーは最大 {max} 件までです。",
+    "errInvalidCategory": "カテゴリ名が無効です。",
+    "errInvalidTag": "タグ名が無効です。",
+    "errTooManyTags": "タグは最大 {max} 個までです。",
+    "errFeedUrlRequired": "有効な http:// または https:// の RSS フィード URL を入力してください。",
+    "errRedactedUrlNotAllowed": "保存する前にマスクされた URL プレースホルダーを完全なフィード URL に置き換えてください。",
+    "errNameRequired": "名前は必須で、制御文字を含めることはできません。",
+    "errCookieClearConflict": "新しい Cookie の設定と保存済み Cookie のクリアは同時に指定できません。",
+    "errHeadersClearConflict": "新しいヘッダーの設定と保存済みヘッダーのクリアは同時に指定できません。",
+    "errNoChanges": "保存する変更がありません。",
+    "errInvalidPriority": "優先度は整数で入力してください。",
+    "errRegexTooLong": "正規表現に NUL バイトは使用できず、長さは {max} バイト以下である必要があります。",
+    "errSizeBounds": "最小サイズは最大サイズ以下である必要があります。",
+    "errInvalidMaxPerPoll": "1 回の最大登録数は 0 以上の整数で入力してください (0 = 無制限)。",
+    "errTooManySamples": "サンプル項目は最大 {max} 件までです。",
+    "errSamplesRequired": "サンプルタイトルを 1 件以上 (1 行に 1 件) 入力してください。"
+  },
+  "diag": {
+    "title": "サーバーステータスと診断",
+    "subtitle": "デーモン機能、ライブ通信方式、10 状態エンジン集計、Prometheus メトリクス、RPC メソッドを確認します。",
+    "refresh": "診断を更新",
+    "unknownError": "不明なエラー",
+    "identityTitle": "サーバー識別情報と機能",
+    "healthOk": "/healthz 正常",
+    "healthOkLatency": "/healthz 正常 ({ms} ms)",
+    "healthChecking": "/healthz を確認中...",
+    "healthFailed": "/healthz 到達不可",
+    "healthUnknown": "/healthz --",
+    "rpcVersion": "JSON-RPC バージョン",
+    "apiV2Version": "API v2 ビルド",
+    "apiV2Status": "ネイティブ API v2",
+    "apiV2Enabled": "有効",
+    "apiV2Disabled": "無効 (RPC のみ)",
+    "healthCheckedAt": "ヘルスチェック時刻",
+    "enabledFeatures": "有効な機能 (aria2.getVersion)",
+    "v2Protocols": "対応プロトコル (/api/v2/version)",
+    "v2Features": "API v2 機能",
+    "noneReported": "報告なし",
+    "transportTitle": "ライブ通信診断",
+    "activeTransport": "使用中の通信方式",
+    "transportSse": "SSE (ネイティブ API v2)",
+    "transportWs": "WebSocket (/jsonrpc)",
+    "transportPoll": "HTTP ポーリング",
+    "transportPaused": "一時停止",
+    "sseStream": "SSE ストリーム (/api/v2/events)",
+    "wsStream": "WebSocket (/jsonrpc)",
+    "linkAuthed": "接続済み (認証済み)",
+    "linkConnected": "接続済み",
+    "linkConnecting": "接続中",
+    "linkReconnecting": "再接続中",
+    "linkDisconnected": "切断済み",
+    "linkUnavailable": "利用不可",
+    "linkUnauthorized": "認証エラー",
+    "linkIdle": "待機",
+    "liveUpdates": "自動更新",
+    "enabled": "有効",
+    "paused": "一時停止",
+    "authMode": "セッショントークン",
+    "authConfigured": "設定済み (セッション)",
+    "authNone": "なし",
+    "lastSync": "最終状態同期",
+    "persistenceTitle": "自動状態永続化",
+    "persistenceBadge": "SQLite WAL 自動永続化",
+    "persistenceDesc": "Kakera はすべてのタスク状態遷移、進捗チェックポイント、グローバルオプション変更を組み込み SQLite WAL データベースへ継続的に保存します。手動のセッション保存は不要です。",
+    "persistenceEngine": "ストレージエンジン",
+    "persistenceSqlite": "SQLite (WAL モード)",
+    "persistenceManualSave": "手動セッション保存",
+    "persistenceNotRequired": "不要 (自動保存)",
+    "stateBreakdownTitle": "10 状態エンジン内訳",
+    "stateSourceV2": "API v2 /api/v2/stats",
+    "stateSourceRpc": "JSON-RPC フォールバック",
+    "summaryDlSpeed": "ダウンロード速度",
+    "summaryUlSpeed": "アップロード速度",
+    "summaryConnections": "アクティブ接続数",
+    "summaryTotalTasks": "総タスク数",
+    "bucketActive": "実行中",
+    "bucketWaiting": "待機 / 一時停止",
+    "bucketStopped": "停止",
+    "stateFallbackNotice": "ネイティブ API v2 が無効または利用不可のため、aria2.getGlobalStat の 3 区分サマリーを表示しています。",
+    "stateBarAria": "エンジン状態別のタスク構成比",
+    "metricsTitle": "Prometheus /metrics 診断",
+    "metricsUpdatedAt": "取得時刻 {time}",
+    "metricsRefresh": "メトリクスを更新",
+    "metricsUnavailable": "Prometheus /metrics エンドポイントは利用できません。ディスクパイプラインや Go ランタイム統計を表示するには、デーモン設定で api.enabled と api.enable_metrics を有効にしてください。",
+    "metricsError": "/metrics の取得に失敗しました: {message}",
+    "metricsLoading": "/metrics テレメトリを読み込み中...",
+    "metricsEmpty": "メトリクスはまだ読み込まれていません。",
+    "metricsTransfer": "転送",
+    "metricDlSpeed": "ダウンロード速度",
+    "metricUlSpeed": "アップロード速度",
+    "metricActiveConns": "アクティブ接続数",
+    "metricsDisk": "ディスク書き込みパイプライン",
+    "metricBufferUsage": "書き込みバッファ使用中 / 上限",
+    "metricBufferSub": "使用率: {pct} | ピーク: {peak}",
+    "metricBufferWaiters": "バッファ背圧待機数",
+    "metricAvgWriteLatency": "平均書き込みレイテンシ",
+    "metricLatencySamples": {
+      "other": "{countText} サンプル"
+    },
+    "metricWritesTotal": "総ディスク書き込み回数",
+    "metricBytesWritten": "累計書き込みバイト数",
+    "metricWriteErrors": "ディスク書き込みエラー数",
+    "metricsAutomation": "自動化 (監視ディレクトリ & RSS)",
+    "metricAutoWatchDirs": "有効な監視ディレクトリ",
+    "metricAutoWatchScans": "監視スキャン回数",
+    "metricAutoWatchFiles": "監視処理ファイル総数",
+    "metricAutoWatchFilesSub": "登録: {enqueued} | 重複: {duplicate} | エラー: {error}",
+    "metricAutoRssFeeds": "有効な RSS フィード",
+    "metricAutoRssRules": "有効な RSS ルール",
+    "metricAutoRssPolls": "RSS ポーリング総数",
+    "metricAutoRssPollsSub": "成功: {ok} | 変更なし: {notModified} | エラー: {error}",
+    "metricAutoRssItems": "RSS 処理項目総数",
+    "metricAutoRssItemsSub": "登録: {enqueued} | 重複: {duplicate} | 話数重複: {episodeDup} | 除外: {filtered} | シード: {seeded} | エラー: {error}",
+    "metricsRuntime": "Go ランタイム",
+    "metricGoroutines": "アクティブ Goroutine",
+    "metricMemAlloc": "ヒープ割り当てメモリ",
+    "metricMemSys": "OS メモリ (Sys)",
+    "rawMetricsSummary": "生の Prometheus 出力 (/metrics)",
+    "rawMetricsLines": {
+      "other": "{countText} 行"
+    },
+    "copyRawMetrics": "生メトリクスをコピー",
+    "copySuccess": "生の /metrics をクリップボードにコピーしました。",
+    "copyFailed": "クリップボードへのコピーに失敗しました。",
+    "rpcTitle": "JSON-RPC イントロスペクション",
+    "rpcLoad": "RPC メソッドを読み込む",
+    "rpcReload": "メソッドを再読み込み",
+    "rpcLoading": "読み込み中...",
+    "rpcLoadFailed": "RPC メソッドの読み込みに失敗しました: {message}",
+    "rpcError": "RPC イントロスペクションに失敗しました: {message}",
+    "rpcPrompt": "「RPC メソッドを読み込む」をクリックすると、オンデマンドで system.listMethods と system.listNotifications を取得します。",
+    "rpcFilterPlaceholder": "RPC メソッドまたは通知を絞り込み...",
+    "rpcFilterAria": "RPC メソッドと通知を絞り込み",
+    "rpcMethodsHeading": "RPC メソッド ({count} / {total})",
+    "rpcNotifsHeading": "WebSocket プッシュ通知 ({count} / {total})",
+    "rpcNoMatch": "一致する項目はありません。",
+    "dangerTitle": "デーモン制御 (危険操作)",
+    "dangerDesc": "Kakera デーモンを停止すると実行中の転送が中断され、この WebUI は切断されます。正常終了は進行中のディスク書き込みをフラッシュしてから停止し、強制終了は即座に終了します。",
+    "shutdownBtn": "正常終了",
+    "shutdownTitle": "デーモンを正常終了しますか？",
+    "shutdownMessage": "進行中のディスク書き込みをフラッシュしてから Kakera デーモンを正常終了しますか？この WebUI は切断されます。",
+    "shutdownConfirm": "終了する",
+    "shutdownSent": "正常終了を要求しました。デーモンを停止しています。",
+    "forceShutdownBtn": "強制終了",
+    "forceShutdownTitle": "デーモンを強制終了しますか？",
+    "forceShutdownMessage": "強制終了はアクティブな接続のクローズを待たずに Kakera を即座に終了します。続行しますか？",
+    "forceShutdownConfirm": "強制終了",
+    "forceShutdownSent": "強制終了を要求しました。デーモンを停止しています。",
+    "shutdownFailed": "{method} に失敗しました: {message}"
+  },
+  "confirm": {
+    "defaultTitle": "操作の確認",
+    "defaultMessage": "この操作を続行してもよろしいですか？",
+    "confirm": "確認",
+    "cancel": "キャンセル",
+    "deleteFilesLabel": "ディスク上のファイルも削除する"
+  },
+  "toast": {
+    "secretSaved": "このセッションの RPC シークレットを更新しました。",
+    "secretCleared": "RPC シークレットをクリアしました。",
+    "copied": "クリップボードにコピーしました。",
+    "copyFailed": "コピーに失敗しました。",
+    "actionSuccess": "{method} が完了しました。",
+    "deleteFilesWarnings": "警告付きで削除しました: {warnings}",
+    "recheckStarted": "整合性の再検証を開始しました。",
+    "recheckFailed": "再検証を開始できませんでした: {message}",
+    "finishRecordingStarted": "ライブ録画を終了してファイルを保存しています...",
+    "finishRecordingNotLive": "このタスクは実行中のライブ録画ではありません。",
+    "finishRecordingFailed": "録画の終了に失敗しました: {message}"
+  },
+  "cookies": {
+    "title": "HTTP Cookie（メモリ管理）",
+    "subtitle": "ファイル層・メモリ層のドメイン別メタデータ概要を確認し、Netscape または JSON 形式の Cookie をメモリへインポート／削除します。平文の Cookie 値は一切返却されません。",
+    "openNetworkConfig": "cookies_file を設定",
+    "refresh": "更新",
+    "memoryOnlyNotice": "ここでインポートした Cookie はメモリ上のみに保持され、Kakera の再起動時に消去されます。永続化するには network.cookies_file を設定してください。",
+    "apiUnavailable": "Native API v2 が利用できません。HTTP Cookie 管理には Native API v2 が必要です。",
+    "unauthorized": "認証が必要です。上部バーで有効な RPC シークレットを適用してください。",
+    "notConfigured": "このデーモンでは HTTP Cookie ストアが設定されていません。",
+    "loading": "HTTP Cookie の概要を読み込んでいます...",
+    "loadError": "HTTP Cookie の概要の読み込みに失敗しました: {message}",
+    "retry": "再試行",
+    "statFileCount": "ファイル層",
+    "statRuntimeCount": "メモリ層",
+    "statTotalCount": "Cookie 合計",
+    "statDomains": "ドメイン数",
+    "importTitle": "メモリへ Cookie をインポート",
+    "chooseFile": "ファイルから読み込む...",
+    "importPlaceholder": "Netscape cookies.txt（#HttpOnly_ を含む）またはブラウザ出力の JSON 配列を貼り付け...",
+    "modeLabel": "インポート方式:",
+    "modeMerge": "マージ（一致項目を更新し既存を保持）",
+    "modeReplace": "置換（メモリ層を上書き）",
+    "importBtn": "メモリにインポート",
+    "importing": "インポート中...",
+    "errEmptyContent": "Netscape cookies.txt または JSON の Cookie 内容を貼り付けるか、ファイルを選択してください。",
+    "errFileEmpty": "選択された Cookie ファイルは空です。",
+    "errFileRead": "Cookie ファイルの読み込みに失敗しました: {message}",
+    "errTooLarge": "Cookie ペイロード（{size}）が上限 {max} を超えています。",
+    "importSuccess": "{count} 件の Cookie をメモリにインポートしました。",
+    "importFailed": "Cookie のインポートに失敗しました: {message}",
+    "filterPlaceholder": "ドメインまたは Cookie 名で絞り込み...",
+    "domainCount": "{total} 件中 {shown} ドメインを表示",
+    "clearAllBtn": "メモリ Cookie をすべて削除",
+    "colDomain": "ドメイン",
+    "colSources": "ソース",
+    "colCount": "件数",
+    "colAttributes": "属性内訳",
+    "colNames": "Cookie 名",
+    "colActions": "操作",
+    "emptyDomains": "ファイル層・メモリ層のいずれにも HTTP Cookie は読み込まれていません。",
+    "emptyFiltered": "条件に一致するドメインがありません。",
+    "sourceFile": "ファイル",
+    "sourceRuntime": "メモリ",
+    "flagsSummary": "Secure: {secure} · HttpOnly: {httpOnly} · セッション: {session} · 期限切れ: {expired}",
+    "clearDomainBtn": "メモリを削除",
+    "fileLayerOnly": "ファイル層のみ",
+    "confirmClearDomainTitle": "ドメインのメモリ Cookie を削除しますか？",
+    "confirmClearDomainMessage": "ドメイン「{domain}」のメモリ上の Cookie をすべて削除しますか？ファイル層から読み込まれた Cookie は維持されます。",
+    "clearDomainAction": "ドメインを削除",
+    "confirmClearAllTitle": "すべてのメモリ Cookie を削除しますか？",
+    "confirmClearAllMessage": "WebUI/API からメモリにインポートされたすべての Cookie を削除しますか？network.cookies_file の項目は維持されます。",
+    "clearAllAction": "メモリを全削除",
+    "clearDomainSuccess": "{domain} のメモリ Cookie {count} 件を削除しました。",
+    "clearAllSuccess": "メモリから {count} 件の Cookie を削除しました。",
+    "clearFailed": "Cookie の削除に失敗しました: {message}"
+  },
+  "time": {
+    "etaUnknown": "--",
+    "seconds": "{s}秒",
+    "minutesSeconds": "{m}分 {s}秒",
+    "hoursMinutes": "{h}時間 {m}分"
+  },
+  "footer": {
+    "rpcEndpoint": "RPC: {endpoint}",
+    "features": "有効な機能: {features}",
+    "neverUpdated": "未更新",
+    "updatedAt": "更新時刻 {time}"
+  },
+  "error": {
+    "rpcHttp": "RPC HTTP エラー {status}",
+    "invalidJsonRpc": "無効な JSON-RPC レスポンス",
+    "rpcGeneric": "RPC エラー",
+    "rpcGenericWithCode": "RPC エラー [{code}]",
+    "rpcConnection": "RPC 接続エラー: {message}",
+    "actionFailed": "{method} に失敗しました: {message}",
+    "emptyUri": "ダウンロード URI を1件以上入力してください。",
+    "addDownloadFailed": "ダウンロードの追加に失敗しました: {message}",
+    "purgeFailed": "停止済みタスクの消去に失敗しました: {message}",
+    "apiHttp": "API HTTP エラー {status}",
+    "invalidJson": "無効な JSON レスポンス",
+    "rpcBodyTooLarge": "リクエストサイズ ({size}) が上限 ({max}) を超えています。"
+  }
+}

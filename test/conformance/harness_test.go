@@ -1,0 +1,815 @@
+package conformance
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/wentf9/kakera/core/domain/algebraic"
+	"github.com/wentf9/kakera/core/domain/option"
+	"github.com/wentf9/kakera/core/domain/pathalg"
+	"github.com/wentf9/kakera/core/domain/secret"
+	"github.com/wentf9/kakera/core/engine"
+	"github.com/wentf9/kakera/core/osfs"
+	"github.com/wentf9/kakera/core/ports"
+	"github.com/wentf9/kakera/internal/entry/aria2rpc"
+	"github.com/wentf9/kakera/internal/host/disk"
+	"github.com/wentf9/kakera/internal/host/engine/bt"
+	hosthttp "github.com/wentf9/kakera/internal/host/engine/http"
+	"github.com/wentf9/kakera/internal/host/storage/sqlite"
+	"github.com/wentf9/kakera/internal/host/sys"
+)
+
+const (
+	testRPCSecret    = "conformance-secret-token"
+	testBuildVersion = "1.37.0-Kakera"
+	testPollTimeout  = 15 * time.Second
+	testPollInterval = 15 * time.Millisecond
+)
+
+type envOptions struct {
+	secret                 string
+	corsAllowOrigin        string
+	maxConcurrentDownloads int
+	progressFlushInterval  time.Duration
+	onShutdown             func(force bool)
+	useTempDir             bool
+	disableBT              bool
+	extraEngines           []ports.ProtocolEngine
+	disableIPv6            bool
+	readOnlyGlobalOptions  map[string]string
+	runtimeOptionsStore    aria2rpc.RuntimeOptionsStore
+	customFS               ports.ScopedRootFS
+	reuseStateDir          pathalg.LocalDir
+	reuseDownloadDir       pathalg.LocalDir
+}
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+type rpcErrObj struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+type rpcEnvelope struct {
+	JSONRPC string         `json:"jsonrpc"`
+	ID      jsontext.Value `json:"id"`
+	Result  jsontext.Value `json:"result"`
+	Error   *rpcErrObj     `json:"error"`
+}
+
+type recordedHTTPReq struct {
+	Method  string
+	Path    string
+	Headers http.Header
+}
+
+type staticRoute struct {
+	payload            []byte
+	etag               string
+	contentDisposition string
+}
+
+type gatedRoute struct {
+	payload         []byte
+	etag            string
+	prefixBytes     int64
+	releaseCh       chan struct{}
+	prefixDelivered chan struct{}
+	prefixOnce      sync.Once
+	releaseOnce     sync.Once
+}
+
+func (g *gatedRoute) release() {
+	g.releaseOnce.Do(func() { close(g.releaseCh) })
+}
+
+func (g *gatedRoute) markPrefixDelivered() {
+	g.prefixOnce.Do(func() { close(g.prefixDelivered) })
+}
+
+func (g *gatedRoute) isReleased() bool {
+	select {
+	case <-g.releaseCh:
+		return true
+	default:
+		return false
+	}
+}
+
+func (g *gatedRoute) waitPrefix(t *testing.T, timeout time.Duration) {
+	t.Helper()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-g.prefixDelivered:
+	case <-timer.C:
+		t.Fatal("timed out waiting for gated route prefix delivery")
+	}
+}
+
+type fileServerFixture struct {
+	srv      *httptest.Server
+	mu       sync.RWMutex
+	statics  map[string]*staticRoute
+	gated    map[string]*gatedRoute
+	recorded []recordedHTTPReq
+}
+
+func newFileServerFixture() *fileServerFixture {
+	f := &fileServerFixture{
+		statics: make(map[string]*staticRoute),
+		gated:   make(map[string]*gatedRoute),
+	}
+	f.srv = httptest.NewServer(http.HandlerFunc(f.serveHTTP))
+	return f
+}
+
+func (f *fileServerFixture) url(path string) string {
+	return f.srv.URL + path
+}
+
+func (f *fileServerFixture) addStatic(path string, payload []byte, contentDisposition string) string {
+	f.mu.Lock()
+	f.statics[path] = &staticRoute{
+		payload:            payload,
+		etag:               `"` + sha256Hex(payload)[:16] + `"`,
+		contentDisposition: contentDisposition,
+	}
+	f.mu.Unlock()
+	return f.url(path)
+}
+
+func (f *fileServerFixture) addGated(path string, payload []byte, prefixBytes int64) (string, *gatedRoute) {
+	g := &gatedRoute{
+		payload:         payload,
+		etag:            `"` + sha256Hex(payload)[:16] + `"`,
+		prefixBytes:     prefixBytes,
+		releaseCh:       make(chan struct{}),
+		prefixDelivered: make(chan struct{}),
+	}
+	f.mu.Lock()
+	f.gated[path] = g
+	f.mu.Unlock()
+	return f.url(path), g
+}
+
+func (f *fileServerFixture) recordedFor(path string) []recordedHTTPReq {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	var out []recordedHTTPReq
+	for _, rec := range f.recorded {
+		if rec.Path == path {
+			out = append(out, rec)
+		}
+	}
+	return out
+}
+
+func (f *fileServerFixture) releaseAll() {
+	f.mu.RLock()
+	routes := make([]*gatedRoute, 0, len(f.gated))
+	for _, g := range f.gated {
+		routes = append(routes, g)
+	}
+	f.mu.RUnlock()
+	for _, g := range routes {
+		g.release()
+	}
+}
+
+func (f *fileServerFixture) close() {
+	f.releaseAll()
+	f.srv.Close()
+}
+
+func (f *fileServerFixture) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	f.recorded = append(f.recorded, recordedHTTPReq{
+		Method:  r.Method,
+		Path:    r.URL.Path,
+		Headers: r.Header.Clone(),
+	})
+	st := f.statics[r.URL.Path]
+	gt := f.gated[r.URL.Path]
+	f.mu.Unlock()
+
+	if st != nil {
+		serveStaticRoute(w, r, st)
+		return
+	}
+	if gt != nil {
+		serveGatedRoute(w, r, gt)
+		return
+	}
+	http.NotFound(w, r)
+}
+
+func serveStaticRoute(w http.ResponseWriter, r *http.Request, st *staticRoute) {
+	w.Header().Set("ETag", st.etag)
+	w.Header().Set("Accept-Ranges", "bytes")
+	w.Header().Set("Content-Type", "application/octet-stream")
+	if st.contentDisposition != "" {
+		w.Header().Set("Content-Disposition", st.contentDisposition)
+	}
+	http.ServeContent(w, r, filepath.Base(r.URL.Path), time.Unix(1700000000, 0), bytes.NewReader(st.payload))
+}
+
+func serveGatedRoute(w http.ResponseWriter, r *http.Request, g *gatedRoute) {
+	total := int64(len(g.payload))
+	w.Header().Set("ETag", g.etag)
+	w.Header().Set("Accept-Ranges", "bytes")
+	w.Header().Set("Content-Type", "application/octet-stream")
+	if r.Method == http.MethodHead {
+		w.Header().Set("Content-Length", strconv.FormatInt(total, 10))
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	start, end, isPartial, err := parseSingleByteRange(r.Header.Get("Range"), total)
+	if err != nil {
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", total))
+		w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+		return
+	}
+	span := end - start
+	w.Header().Set("Content-Length", strconv.FormatInt(span, 10))
+	if isPartial {
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end-1, total))
+		w.WriteHeader(http.StatusPartialContent)
+	} else {
+		w.WriteHeader(http.StatusOK)
+	}
+	flusher, _ := w.(http.Flusher)
+	if flusher != nil {
+		flusher.Flush()
+	}
+	streamGatedSpan(w, r, flusher, g, start, end)
+}
+
+func streamGatedSpan(
+	w http.ResponseWriter,
+	r *http.Request,
+	flusher http.Flusher,
+	g *gatedRoute,
+	start, end int64,
+) {
+	if g.isReleased() {
+		_, _ = w.Write(g.payload[start:end])
+		return
+	}
+	pos := start
+	if start == 0 && g.prefixBytes > 0 {
+		prefixEnd := min(end, g.prefixBytes)
+		if err := writeChunked(w, flusher, g.payload[pos:prefixEnd]); err != nil {
+			return
+		}
+		pos = prefixEnd
+		g.markPrefixDelivered()
+	}
+	if pos >= end {
+		return
+	}
+	select {
+	case <-g.releaseCh:
+	case <-r.Context().Done():
+		return
+	}
+	if pos < end {
+		_ = writeChunked(w, flusher, g.payload[pos:end])
+	}
+}
+
+func writeChunked(w io.Writer, flusher http.Flusher, data []byte) error {
+	const chunk = 32 << 10
+	for len(data) > 0 {
+		n := min(len(data), chunk)
+		if _, err := w.Write(data[:n]); err != nil {
+			return err
+		}
+		if flusher != nil {
+			flusher.Flush()
+		}
+		data = data[n:]
+	}
+	return nil
+}
+
+func parseSingleByteRange(hdr string, total int64) (start, end int64, partial bool, err error) {
+	trimmed := strings.TrimSpace(hdr)
+	if trimmed == "" {
+		return 0, total, false, nil
+	}
+	spec, hasPrefix := strings.CutPrefix(trimmed, "bytes=")
+	if !hasPrefix || strings.Contains(spec, ",") {
+		return 0, 0, false, fmt.Errorf("unsupported Range header %q", hdr)
+	}
+	startStr, endStr, hasDash := strings.Cut(strings.TrimSpace(spec), "-")
+	if !hasDash || startStr == "" {
+		return 0, 0, false, fmt.Errorf("malformed Range header %q", hdr)
+	}
+	s, err := strconv.ParseInt(strings.TrimSpace(startStr), 10, 64)
+	if err != nil || s < 0 || s >= total {
+		return 0, 0, false, fmt.Errorf("invalid range start %q: %w", startStr, err)
+	}
+	if strings.TrimSpace(endStr) == "" {
+		return s, total, true, nil
+	}
+	eIncl, err := strconv.ParseInt(strings.TrimSpace(endStr), 10, 64)
+	if err != nil || eIncl < s {
+		return 0, 0, false, fmt.Errorf("invalid range end %q: %w", endStr, err)
+	}
+	return s, min(eIncl+1, total), true, nil
+}
+
+type conformanceEnv struct {
+	t           *testing.T
+	sfs         *osfs.ScopedFS
+	stateDir    pathalg.LocalDir
+	downloadDir pathalg.LocalDir
+	tempDir     algebraic.Option[pathalg.LocalDir]
+	store       *sqlite.Store
+	fetcher     *hosthttp.Fetcher
+	btEng       *bt.Engine
+	eng         *engine.Engine
+	rpcSrv      *aria2rpc.Server
+	httpSrv     *httptest.Server
+	fileSrv     *fileServerFixture
+	transport   *http.Transport
+	httpClient  *http.Client
+	logBuf      *lockedBuffer
+	secret      string
+	closed      bool
+}
+
+func newConformanceEnv(t *testing.T, opts envOptions) *conformanceEnv {
+	t.Helper()
+	ctx := context.Background()
+	sfs := osfs.NewScopedFS()
+	stateDir, downloadDir, tempDir := prepareEnvDirsWithOpts(t, sfs, opts)
+	store := openEnvStore(t, ctx, sfs, stateDir)
+	eng, fetcher, btEng := startEnvEngine(t, ctx, sfs, store, downloadDir, tempDir, opts)
+	rpcSrv, logBuf := startEnvRPCServer(t, eng, opts)
+
+	httpSrv := httptest.NewServer(rpcSrv.Handler())
+	fileSrv := newFileServerFixture()
+	tr := &http.Transport{}
+	return &conformanceEnv{
+		t:           t,
+		sfs:         sfs,
+		stateDir:    stateDir,
+		downloadDir: downloadDir,
+		tempDir:     tempDir,
+		store:       store,
+		fetcher:     fetcher,
+		btEng:       btEng,
+		eng:         eng,
+		rpcSrv:      rpcSrv,
+		httpSrv:     httpSrv,
+		fileSrv:     fileSrv,
+		transport:   tr,
+		httpClient:  &http.Client{Transport: tr, Timeout: 10 * time.Second},
+		logBuf:      logBuf,
+		secret:      opts.secret,
+	}
+}
+
+func prepareEnvDirs(t *testing.T, sfs *osfs.ScopedFS) (stateDir, downloadDir pathalg.LocalDir) {
+	t.Helper()
+	stateDir, downloadDir, _ = prepareEnvDirsWithOpts(t, sfs, envOptions{})
+	return stateDir, downloadDir
+}
+
+func prepareEnvDirsWithOpts(
+	t *testing.T,
+	sfs *osfs.ScopedFS,
+	opts envOptions,
+) (stateDir, downloadDir pathalg.LocalDir, tempDir algebraic.Option[pathalg.LocalDir]) {
+	t.Helper()
+	base := t.TempDir()
+	stateDir = opts.reuseStateDir
+	if !stateDir.IsValid() {
+		var err error
+		stateDir, err = osfs.ResolveLocalDir(filepath.Join(base, "state"))
+		if err != nil {
+			t.Fatalf("ResolveLocalDir(state): %v", err)
+		}
+	}
+	downloadDir = opts.reuseDownloadDir
+	if !downloadDir.IsValid() {
+		var err error
+		downloadDir, err = osfs.ResolveLocalDir(filepath.Join(base, "downloads"))
+		if err != nil {
+			t.Fatalf("ResolveLocalDir(downloads): %v", err)
+		}
+	}
+	if err := sfs.EnsureRoot(downloadDir, 0o755); err != nil {
+		t.Fatalf("EnsureRoot(downloads): %v", err)
+	}
+	if opts.useTempDir {
+		td, err := osfs.ResolveLocalDir(filepath.Join(base, "temp"))
+		if err != nil {
+			t.Fatalf("ResolveLocalDir(temp): %v", err)
+		}
+		if err := sfs.EnsureRoot(td, 0o755); err != nil {
+			t.Fatalf("EnsureRoot(temp): %v", err)
+		}
+		tempDir = algebraic.Some(td)
+	}
+	return stateDir, downloadDir, tempDir
+}
+
+func openEnvStore(t *testing.T, ctx context.Context, sfs *osfs.ScopedFS, stateDir pathalg.LocalDir) *sqlite.Store {
+	t.Helper()
+	store, err := sqlite.Open(ctx, sqlite.Config{FS: sfs, Dir: stateDir})
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	return store
+}
+
+func startEnvEngine(
+	t *testing.T,
+	ctx context.Context,
+	sfs *osfs.ScopedFS,
+	store *sqlite.Store,
+	downloadDir pathalg.LocalDir,
+	tempDir algebraic.Option[pathalg.LocalDir],
+	opts envOptions,
+) (*engine.Engine, *hosthttp.Fetcher, *bt.Engine) {
+	t.Helper()
+	clk := sys.NewRealClock()
+	ent := sys.NewCryptoEntropy()
+	engineFS := ports.ScopedRootFS(sfs)
+	if opts.customFS != nil {
+		engineFS = opts.customFS
+	}
+	sinkFactory, err := disk.NewSinkFactory(disk.FactoryConfig{
+		FS:           sfs,
+		Clock:        clk,
+		FlushTimeout: 25 * time.Millisecond,
+	})
+	if err != nil {
+		_ = store.Close()
+		t.Fatalf("disk.NewSinkFactory: %v", err)
+	}
+	fetcher, err := hosthttp.NewFetcher(hosthttp.Config{})
+	if err != nil {
+		_ = store.Close()
+		t.Fatalf("hosthttp.NewFetcher: %v", err)
+	}
+	btEng, extraEngines := buildEnvExtraEngines(t, sfs, clk, store, fetcher, opts)
+	var yamlLayer option.GlobalOptionLayer
+	if opts.maxConcurrentDownloads > 0 {
+		yamlLayer.MaxConcurrentDownloads = algebraic.Some(opts.maxConcurrentDownloads)
+	}
+	flushInterval := opts.progressFlushInterval
+	if flushInterval == 0 {
+		flushInterval = 50 * time.Millisecond
+	}
+	eng, err := engine.New(engine.Config{
+		Repo:                  store,
+		FS:                    engineFS,
+		Clock:                 clk,
+		Entropy:               ent,
+		DefaultTargetDir:      downloadDir,
+		DefaultTempDir:        tempDir,
+		RangeFetcher:          fetcher,
+		DiskSinkFactory:       sinkFactory,
+		ExtraEngines:          extraEngines,
+		StaticLayers:          engine.StaticLayers{YAML: yamlLayer},
+		ProgressFlushInterval: flushInterval,
+		RangeStealConfig: engine.RangeStealConfig{
+			ProgressInterval: 25 * time.Millisecond,
+		},
+	})
+	if err != nil {
+		if btEng != nil {
+			_ = btEng.CloseContext(ctx)
+		}
+		_ = fetcher.Close()
+		_ = store.Close()
+		t.Fatalf("engine.New: %v", err)
+	}
+	if err := eng.Bootstrap(ctx); err != nil {
+		_ = eng.Close(ctx)
+		if btEng != nil {
+			_ = btEng.CloseContext(ctx)
+		}
+		_ = fetcher.Close()
+		_ = store.Close()
+		t.Fatalf("engine.Bootstrap: %v", err)
+	}
+	return eng, fetcher, btEng
+}
+
+func buildEnvExtraEngines(
+	t *testing.T,
+	sfs *osfs.ScopedFS,
+	clk ports.Clock,
+	store *sqlite.Store,
+	fetcher *hosthttp.Fetcher,
+	opts envOptions,
+) (*bt.Engine, []ports.ProtocolEngine) {
+	t.Helper()
+	extra := make([]ports.ProtocolEngine, 0, 1+len(opts.extraEngines))
+	var btEng *bt.Engine
+	if !opts.disableBT {
+		var err error
+		btEng, err = bt.NewEngine(bt.Config{
+			FS:                      sfs,
+			Clock:                   clk,
+			ListenHost:              "127.0.0.1",
+			ListenPort:              0,
+			EnableDHT:               false,
+			EnablePEX:               false,
+			EnableLPD:               false,
+			NoDefaultPortForwarding: true,
+			DisableIPv6:             true,
+			DisableUTP:              true,
+		})
+		if err != nil {
+			_ = fetcher.Close()
+			_ = store.Close()
+			t.Fatalf("bt.NewEngine: %v", err)
+		}
+		extra = append(extra, btEng)
+	}
+	extra = append(extra, opts.extraEngines...)
+	return btEng, extra
+}
+
+func startEnvRPCServer(t *testing.T, eng *engine.Engine, opts envOptions) (*aria2rpc.Server, *lockedBuffer) {
+	t.Helper()
+	logBuf := &lockedBuffer{}
+	logger := slog.New(slog.NewTextHandler(logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	var sec secret.Box
+	if opts.secret != "" {
+		sec = secret.New(opts.secret)
+	}
+	corsOrigin := opts.corsAllowOrigin
+	if corsOrigin == "" {
+		corsOrigin = aria2rpc.DefaultCORSAllowOrigin
+	}
+	srv, err := aria2rpc.NewServer(aria2rpc.Config{
+		Engine:                eng,
+		Secret:                sec,
+		CORSAllowOrigin:       corsOrigin,
+		BuildVersion:          testBuildVersion,
+		Logger:                logger,
+		OnShutdown:            opts.onShutdown,
+		DisableIPv6:           opts.disableIPv6,
+		ReadOnlyGlobalOptions: opts.readOnlyGlobalOptions,
+		RuntimeOptionsStore:   opts.runtimeOptionsStore,
+	})
+	if err != nil {
+		t.Fatalf("aria2rpc.NewServer: %v", err)
+	}
+	return srv, logBuf
+}
+
+func (e *conformanceEnv) close() {
+	if e == nil || e.closed {
+		return
+	}
+	e.closed = true
+	e.fileSrv.releaseAll()
+	e.transport.CloseIdleConnections()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := e.rpcSrv.Shutdown(ctx); err != nil {
+		e.t.Errorf("aria2rpc.Shutdown: %v", err)
+	}
+	e.httpSrv.Close()
+	if err := e.eng.Close(ctx); err != nil {
+		e.t.Errorf("engine.Close: %v", err)
+	}
+	if e.btEng != nil {
+		if err := e.btEng.CloseContext(ctx); err != nil {
+			e.t.Errorf("btEng.CloseContext: %v", err)
+		}
+	}
+	if err := e.fetcher.Close(); err != nil {
+		e.t.Errorf("fetcher.Close: %v", err)
+	}
+	if err := e.store.Close(); err != nil {
+		e.t.Errorf("sqlite.Close: %v", err)
+	}
+	e.fileSrv.close()
+}
+
+func (e *conformanceEnv) rpcURL() string {
+	return e.httpSrv.URL + "/jsonrpc"
+}
+
+func (e *conformanceEnv) wsURL() string {
+	return "ws" + strings.TrimPrefix(e.httpSrv.URL, "http") + "/jsonrpc"
+}
+
+func (e *conformanceEnv) healthzURL() string {
+	return e.httpSrv.URL + "/healthz"
+}
+
+func (e *conformanceEnv) tokenParam() string {
+	return "token:" + e.secret
+}
+
+func (e *conformanceEnv) postRaw(body string) (int, http.Header, []byte) {
+	e.t.Helper()
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, e.rpcURL(), strings.NewReader(body))
+	if err != nil {
+		e.t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := e.httpClient.Do(req)
+	if err != nil {
+		e.t.Fatalf("POST /jsonrpc: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		e.t.Fatalf("ReadAll response: %v", err)
+	}
+	return resp.StatusCode, resp.Header.Clone(), raw
+}
+
+func (e *conformanceEnv) postJSON(payload any) (int, http.Header, []byte) {
+	e.t.Helper()
+	raw, err := jsonv2.Marshal(payload)
+	if err != nil {
+		e.t.Fatalf("marshal RPC payload: %v", err)
+	}
+	return e.postRaw(string(raw))
+}
+
+func callRPC[T any](e *conformanceEnv, id any, method string, params ...any) T {
+	e.t.Helper()
+	allParams := make([]any, 0, len(params)+1)
+	if e.secret != "" && strings.HasPrefix(method, "aria2.") {
+		allParams = append(allParams, e.tokenParam())
+	}
+	allParams = append(allParams, params...)
+	req := map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"method":  method,
+		"params":  allParams,
+	}
+	code, _, body := e.postJSON(req)
+	if code != http.StatusOK {
+		e.t.Fatalf("%s HTTP status = %d, body=%s", method, code, string(body))
+	}
+	var env rpcEnvelope
+	if err := jsonv2.Unmarshal(body, &env); err != nil {
+		e.t.Fatalf("%s unmarshal envelope: %v (body=%s)", method, err, string(body))
+	}
+	if env.Error != nil {
+		e.t.Fatalf("%s unexpected RPC error: %+v", method, env.Error)
+	}
+	var out T
+	if err := jsonv2.Unmarshal(env.Result, &out); err != nil {
+		e.t.Fatalf("%s unmarshal result %s: %v", method, string(env.Result), err)
+	}
+	return out
+}
+
+func callRPCExpectError(e *conformanceEnv, id any, method string, params ...any) rpcErrObj {
+	e.t.Helper()
+	allParams := make([]any, 0, len(params)+1)
+	if e.secret != "" && strings.HasPrefix(method, "aria2.") {
+		allParams = append(allParams, e.tokenParam())
+	}
+	allParams = append(allParams, params...)
+	req := map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"method":  method,
+		"params":  allParams,
+	}
+	code, _, body := e.postJSON(req)
+	if code != http.StatusBadRequest {
+		e.t.Fatalf("%s HTTP status = %d, want 400, body=%s", method, code, string(body))
+	}
+	var env rpcEnvelope
+	if err := jsonv2.Unmarshal(body, &env); err != nil {
+		e.t.Fatalf("%s unmarshal envelope: %v (body=%s)", method, err, string(body))
+	}
+	if env.Error == nil {
+		e.t.Fatalf("%s expected RPC error, got success result=%s", method, string(env.Result))
+	}
+	return *env.Error
+}
+
+func (e *conformanceEnv) waitStatus(gid, wantStatus string, timeout time.Duration) map[string]any {
+	e.t.Helper()
+	deadline := time.Now().Add(timeout)
+	ticker := time.NewTicker(testPollInterval)
+	defer ticker.Stop()
+
+	var last map[string]any
+	for {
+		last = callRPC[map[string]any](e, "poll", "aria2.tellStatus", gid)
+		if last["status"] == wantStatus {
+			return last
+		}
+		if time.Now().After(deadline) {
+			e.t.Fatalf("timed out waiting for gid %s status=%q; last=%+v", gid, wantStatus, last)
+		}
+		<-ticker.C
+	}
+}
+
+func (e *conformanceEnv) waitCompletedAtLeast(gid string, minBytes int64, timeout time.Duration) map[string]any {
+	e.t.Helper()
+	deadline := time.Now().Add(timeout)
+	ticker := time.NewTicker(testPollInterval)
+	defer ticker.Stop()
+
+	var last map[string]any
+	for {
+		last = callRPC[map[string]any](e, "poll-bytes", "aria2.tellStatus", gid)
+		if raw, ok := last["completedLength"].(string); ok {
+			if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n >= minBytes {
+				return last
+			}
+		}
+		if time.Now().After(deadline) {
+			e.t.Fatalf("timed out waiting for gid %s completedLength>=%d; last=%+v", gid, minBytes, last)
+		}
+		<-ticker.C
+	}
+}
+
+func (e *conformanceEnv) readDownloadedFile(rel string) ([]byte, string) {
+	e.t.Helper()
+	dest, err := pathalg.ParseLocalRootedDestFor(rel, osfs.HostLocalPathFlavor())
+	if err != nil {
+		e.t.Fatalf("ParseLocalRootedDestFor(%q): %v", rel, err)
+	}
+	var data []byte
+	if err := e.sfs.WithRoot(e.downloadDir, func(root ports.RootHandle) error {
+		var rErr error
+		data, rErr = root.ReadFile(dest)
+		return rErr
+	}); err != nil {
+		e.t.Fatalf("read downloaded file %q: %v", rel, err)
+	}
+	return data, sha256Hex(data)
+}
+
+func makeDeterministicPayload(seed byte, size int) []byte {
+	out := make([]byte, size)
+	for i := range size {
+		out[i] = seed*31 + byte(i) ^ byte(i>>8) ^ byte(i>>16)
+	}
+	return out
+}
+
+func sha256Hex(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func unwrapMulticallItem[T any](t *testing.T, raw jsontext.Value) T {
+	t.Helper()
+	if raw.Kind() != '[' {
+		t.Fatalf("expected multicall success item wrapped in 1-element array, got %s", string(raw))
+	}
+	var arr []T
+	if err := jsonv2.Unmarshal(raw, &arr); err != nil {
+		t.Fatalf("unmarshal multicall item %s: %v", string(raw), err)
+	}
+	if len(arr) != 1 {
+		t.Fatalf("expected 1-element multicall array, got len=%d (%s)", len(arr), string(raw))
+	}
+	return arr[0]
+}

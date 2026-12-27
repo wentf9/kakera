@@ -1,0 +1,157 @@
+package aria2rpc
+
+import (
+	"context"
+	"errors"
+	"strings"
+
+	"github.com/wentf9/kakera/core/domain/redact"
+	"github.com/wentf9/kakera/core/engine"
+)
+
+var (
+	ErrInvalidConfig        = errors.New("aria2rpc: invalid config")
+	ErrServerInvalid        = errors.New("aria2rpc: server not initialized")
+	ErrServerAlreadyStarted = errors.New("aria2rpc: server already started")
+	ErrServerNotStarted     = errors.New("aria2rpc: server not started")
+	ErrServerClosed         = errors.New("aria2rpc: server closed")
+	ErrUnauthorized         = errors.New("aria2rpc: unauthorized")
+)
+
+const (
+	CodeParseError     = -32700
+	CodeInvalidRequest = -32600
+	CodeMethodNotFound = -32601
+	CodeInvalidParams  = -32602
+	CodeInternalError  = -32603
+)
+
+const (
+	CodeAria2Unknown           = 1
+	CodeAria2Unauthorized      = 1
+	CodeAria2Timeout           = 2
+	CodeAria2NotFound          = 3
+	CodeAria2NetworkProblem    = 6
+	CodeAria2EngineClosed      = 7
+	CodeAria2SourceChanged     = 8
+	CodeAria2InsufficientSpace = 9
+	CodeAria2DuplicateTask     = 11
+	CodeAria2FileConflict      = 13
+	CodeAria2NotInterruptible  = 14
+	CodeAria2InvalidPath       = 16
+	CodeAria2RemoteFatal       = 22
+	CodeAria2LinkExpired       = 24
+	CodeAria2InvalidURI        = 27
+	CodeAria2InvalidOption     = 28
+	CodeAria2IllegalState      = 31
+	CodeAria2ChecksumMismatch  = 32
+)
+
+type rpcError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+func MapEngineError(err error) (code int, message string) {
+	if err == nil {
+		return 0, ""
+	}
+	if errors.Is(err, ErrUnauthorized) {
+		return CodeAria2Unauthorized, "Unauthorized"
+	}
+	if errors.Is(err, engine.ErrEngineClosed) {
+		return CodeAria2EngineClosed, formatRedactedErr("engine closed", err)
+	}
+	if c, msg, ok := mapSpecificEngineSentinel(err); ok {
+		return c, msg
+	}
+	if c, msg, ok := mapRemoteEngineSentinel(err); ok {
+		return c, msg
+	}
+	if c, msg, ok := mapTaskAndOptionEngineSentinel(err); ok {
+		return c, msg
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return CodeAria2Timeout, formatRedactedErr("request timed out", err)
+	}
+	if errors.Is(err, context.Canceled) {
+		return CodeAria2Unknown, formatRedactedErr("request canceled", err)
+	}
+	return CodeAria2Unknown, formatRedactedErr("unknown error", err)
+}
+
+func mapSpecificEngineSentinel(err error) (int, string, bool) {
+	switch {
+	case errors.Is(err, engine.ErrInvalidChecksum):
+		return CodeAria2InvalidOption, formatRedactedErr("invalid checksum", err), true
+	case errors.Is(err, engine.ErrInvalidGID):
+		return CodeAria2InvalidOption, formatRedactedErr("invalid gid", err), true
+	case errors.Is(err, engine.ErrNotInterruptible):
+		return CodeAria2NotInterruptible, formatRedactedErr("operation not interruptible", err), true
+	case errors.Is(err, engine.ErrInsufficientSpace):
+		return CodeAria2InsufficientSpace, formatRedactedErr("insufficient disk space", err), true
+	case errors.Is(err, engine.ErrChecksumMismatch):
+		return CodeAria2ChecksumMismatch, formatRedactedErr("checksum mismatch", err), true
+	case errors.Is(err, engine.ErrFileConflict):
+		return CodeAria2FileConflict, formatRedactedErr("destination file conflict", err), true
+	default:
+		return 0, "", false
+	}
+}
+
+func mapRemoteEngineSentinel(err error) (int, string, bool) {
+	switch {
+	case errors.Is(err, engine.ErrSourceChanged):
+		return CodeAria2SourceChanged, formatRedactedErr("remote source changed", err), true
+	case errors.Is(err, engine.ErrLinkExpired):
+		return CodeAria2LinkExpired, formatRedactedErr("remote link expired", err), true
+	case errors.Is(err, engine.ErrRemoteFatal):
+		return CodeAria2RemoteFatal, formatRedactedErr("fatal remote error", err), true
+	case errors.Is(err, engine.ErrRemoteTransient):
+		return CodeAria2NetworkProblem, formatRedactedErr("transient remote error", err), true
+	default:
+		return 0, "", false
+	}
+}
+
+func mapTaskAndOptionEngineSentinel(err error) (int, string, bool) {
+	switch {
+	case errors.Is(err, engine.ErrUnsupportedProtocol):
+		return CodeAria2InvalidURI, formatRedactedErr("unsupported protocol", err), true
+	case errors.Is(err, engine.ErrInvalidURI):
+		return CodeAria2InvalidURI, formatRedactedErr("invalid uri", err), true
+	case errors.Is(err, engine.ErrInvalidPath):
+		return CodeAria2InvalidPath, formatRedactedErr("invalid path", err), true
+	case errors.Is(err, engine.ErrDuplicateTask):
+		return CodeAria2DuplicateTask, formatRedactedErr("duplicate task", err), true
+	case errors.Is(err, engine.ErrCategoryExists):
+		return CodeAria2IllegalState, formatRedactedErr("category already exists", err), true
+	case errors.Is(err, engine.ErrNotFound):
+		return CodeAria2NotFound, formatRedactedErr("not found", err), true
+	case errors.Is(err, engine.ErrIllegalState):
+		return CodeAria2IllegalState, formatRedactedErr("illegal state", err), true
+	case errors.Is(err, engine.ErrInvalidConfig):
+		return CodeAria2InvalidOption, formatRedactedErr("invalid config", err), true
+	case errors.Is(err, engine.ErrInvalidOption):
+		return CodeAria2InvalidOption, formatRedactedErr("invalid option", err), true
+	default:
+		return 0, "", false
+	}
+}
+
+func formatRedactedErr(label string, err error) string {
+	detail := strings.TrimSpace(redact.Text(err.Error()))
+	if detail == "" {
+		return label
+	}
+	return label + ": " + detail
+}
+
+func engineRPCErr(err error) *rpcError {
+	code, msg := MapEngineError(err)
+	return &rpcError{Code: code, Message: msg}
+}
+
+func newRPCErr(code int, msg string) *rpcError {
+	return &rpcError{Code: code, Message: redact.Text(msg)}
+}

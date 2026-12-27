@@ -1,0 +1,27 @@
+{
+  "id": "ariang-connect-1",
+  "jsonrpc": "2.0",
+  "method": "system.multicall",
+  "params": [
+    [
+      {
+        "methodName": "aria2.getVersion",
+        "params": [
+          "{{TOKEN}}"
+        ]
+      },
+      {
+        "methodName": "aria2.getGlobalOption",
+        "params": [
+          "{{TOKEN}}"
+        ]
+      },
+      {
+        "methodName": "aria2.getGlobalStat",
+        "params": [
+          "{{TOKEN}}"
+        ]
+      }
+    ]
+  ]
+}

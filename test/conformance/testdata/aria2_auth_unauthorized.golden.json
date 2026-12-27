@@ -1,0 +1,8 @@
+{
+  "error": {
+    "code": 1,
+    "message": "Unauthorized"
+  },
+  "id": "ae-unauth-1",
+  "jsonrpc": "2.0"
+}

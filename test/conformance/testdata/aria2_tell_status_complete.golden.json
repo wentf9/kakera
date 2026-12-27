@@ -1,0 +1,34 @@
+{
+  "id": "golden-status-1",
+  "jsonrpc": "2.0",
+  "result": {
+    "bitfield": "e0",
+    "completedLength": "3145728",
+    "connections": "0",
+    "dir": "<DOWNLOAD_DIR>",
+    "downloadSpeed": "0",
+    "errorCode": "0",
+    "files": [
+      {
+        "completedLength": "3145728",
+        "index": "1",
+        "length": "3145728",
+        "path": "<DOWNLOAD_DIR>/golden-3m.bin",
+        "selected": "true",
+        "uris": [
+          {
+            "status": "waiting",
+            "uri": "<FILE_SERVER_URL>/golden/golden-3m.bin"
+          }
+        ]
+      }
+    ],
+    "gid": "<GID_1>",
+    "numPieces": "3",
+    "pieceLength": "1048576",
+    "status": "complete",
+    "totalLength": "3145728",
+    "uploadLength": "0",
+    "uploadSpeed": "0"
+  }
+}

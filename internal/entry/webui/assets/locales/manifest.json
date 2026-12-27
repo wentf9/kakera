@@ -1,0 +1,38 @@
+{
+  "defaultLocale": "en",
+  "fallbackLocale": "en",
+  "locales": [
+    {
+      "code": "en",
+      "name": "English",
+      "nativeName": "English",
+      "dir": "ltr",
+      "file": "/locales/en.json",
+      "aliases": ["en-US", "en-GB"]
+    },
+    {
+      "code": "zh-CN",
+      "name": "Chinese (Simplified)",
+      "nativeName": "简体中文",
+      "dir": "ltr",
+      "file": "/locales/zh-CN.json",
+      "aliases": ["zh", "zh-Hans", "zh-Hans-CN", "zh-SG"]
+    },
+    {
+      "code": "zh-TW",
+      "name": "Chinese (Traditional)",
+      "nativeName": "繁體中文",
+      "dir": "ltr",
+      "file": "/locales/zh-TW.json",
+      "aliases": ["zh-Hant", "zh-Hant-TW", "zh-HK", "zh-MO"]
+    },
+    {
+      "code": "ja",
+      "name": "Japanese",
+      "nativeName": "日本語",
+      "dir": "ltr",
+      "file": "/locales/ja.json",
+      "aliases": ["ja-JP"]
+    }
+  ]
+}

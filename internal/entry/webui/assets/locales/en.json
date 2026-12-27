@@ -1,0 +1,2465 @@
+{
+  "common": {
+    "unknown": "unknown",
+    "close": "Close"
+  },
+  "topbar": {
+    "rpcSecretLabel": "RPC Secret",
+    "rpcSecretPlaceholder": "RPC Secret (session)",
+    "apply": "Apply",
+    "addDownload": "+ Add Download",
+    "refresh": "Refresh",
+    "refreshTitle": "Refresh now",
+    "liveOn": "Live: ON",
+    "liveOff": "Live: OFF",
+    "liveTitle": "Toggle live auto-refresh",
+    "theme": "Theme: {mode}",
+    "themeTitle": "Toggle theme",
+    "languageLabel": "Language",
+    "languageTitle": "Select language"
+  },
+  "nav": {
+    "ariaLabel": "Primary navigation",
+    "downloads": "Downloads",
+    "settings": "Settings",
+    "status": "Status"
+  },
+  "theme": {
+    "auto": "auto",
+    "dark": "dark",
+    "light": "light"
+  },
+  "status": {
+    "connecting": "Connecting...",
+    "disconnected": "Disconnected",
+    "version": "v{version}",
+    "active": "Active",
+    "waiting": "Waiting",
+    "paused": "Paused",
+    "complete": "Complete",
+    "error": "Error",
+    "removed": "Removed",
+    "unknown": "Unknown",
+    "pending": "Pending",
+    "resolving": "Resolving",
+    "verifying": "Verifying",
+    "finalizing": "Finalizing",
+    "seeding": "Seeding",
+    "completed": "Completed"
+  },
+  "transport": {
+    "sse": "SSE",
+    "ws": "WS",
+    "poll": "Poll",
+    "paused": "Paused",
+    "title": "Live transport: {mode}"
+  },
+  "stats": {
+    "ariaLabel": "Global statistics",
+    "downloadSpeed": "Download Speed",
+    "uploadSpeed": "Upload Speed",
+    "active": "Active",
+    "waiting": "Waiting",
+    "stopped": "Stopped",
+    "connections": "Connections"
+  },
+  "addPanel": {
+    "ariaLabel": "Add new download",
+    "title": "Add Download",
+    "close": "Close",
+    "closeAriaLabel": "Close panel",
+    "tabsAriaLabel": "Download source type",
+    "tabUri": "URI / Multi-Protocol",
+    "tabTorrent": ".torrent File",
+    "tabMetalink": "Metalink (.meta4)",
+    "supportedProtocols": "Supported: HTTP/HTTPS, Magnet, HLS (hls+http/m3u8), DASH (.mpd), FTP/FTPS, SFTP, WebDAV, S3",
+    "urisLabel": "Download URLs or Magnet URIs (one per line)",
+    "urisPlaceholder": "https://example.com/archive.tar.gz",
+    "torrentLabel": "BitTorrent Metadata File (.torrent)",
+    "torrentDropPrompt": "Drop a .torrent file here or click to browse",
+    "torrentSizeHint": "Maximum file size: {maxSize} (fits 4 MiB JSON-RPC body after Base64 encoding)",
+    "torrentClear": "Remove file",
+    "torrentSelected": "{name} ({size})",
+    "torrentMissing": "Please select a .torrent file to upload.",
+    "torrentEmpty": "The selected .torrent file is empty.",
+    "torrentTooLarge": ".torrent file exceeds the {maxSize} maximum raw size ({size}).",
+    "torrentReadError": "Failed to read .torrent file: {message}",
+    "webSeedsLabel": "HTTP/HTTPS WebSeeds (optional, one per line)",
+    "webSeedsPlaceholder": "https://mirror.example.com/files/",
+    "metalinkLabel": "Metalink Metadata File (.meta4 / .metalink)",
+    "metalinkDropPrompt": "Drop a .meta4 or .metalink file here or click to browse",
+    "metalinkSizeHint": "Supports Metalink v4 (RFC 5854) and v3. Maximum file size: {maxSize}",
+    "metalinkClear": "Remove file",
+    "metalinkSelected": "{name} ({size})",
+    "metalinkMissing": "Please select a Metalink file to upload.",
+    "metalinkEmpty": "The selected Metalink file is empty.",
+    "metalinkTooLarge": "Metalink file exceeds the {maxSize} maximum raw size ({size}).",
+    "metalinkReadError": "Failed to read Metalink file: {message}",
+    "metalinkSelectFileLabel": "Select Files (optional, 1-based indices)",
+    "metalinkSelectFilePlaceholder": "e.g. 1-3,5",
+    "outLabel": "Output Filename (optional)",
+    "outPlaceholder": "custom-name.bin",
+    "dirLabel": "Target Directory (optional)",
+    "dirPlaceholder": "/downloads",
+    "splitLabel": "Split Connections (optional)",
+    "limitLabel": "Speed Limit (optional)",
+    "limitPlaceholder": "e.g. 10M or 500K",
+    "positionLabel": "Queue Position (optional)",
+    "positionPlaceholder": "0 = front of queue",
+    "invalidPosition": "Queue position must be a non-negative integer.",
+    "mirrorsLabel": "Treat multiple lines as mirrors for one task",
+    "downloadLater": "Download later (add paused)",
+    "advancedToggle": "Advanced Task Options",
+    "advancedToggleCount": "Advanced Task Options ({count} set)",
+    "resetAdvanced": "Reset overrides",
+    "invalidOption": "Invalid value for {key}: {message}",
+    "cancel": "Cancel",
+    "submit": "Start Download",
+    "submitPaused": "Add Paused",
+    "submitting": "Adding...",
+    "addedSuccess": {
+      "one": "Added {count} download.",
+      "other": "Added {count} downloads."
+    },
+    "addedPausedSuccess": {
+      "one": "Added {count} paused download.",
+      "other": "Added {count} paused downloads."
+    },
+    "partialAddFailed": "Added {added}; {remaining} remaining failed: {message}",
+    "categoryLabel": "Category (optional)",
+    "tagsLabel": "Tags (optional)",
+    "tagsPlaceholder": "Type tag and press Enter, or comma-separated...",
+    "tagsAddBtn": "Add Tag",
+    "tagsQuickPick": "Quick pick:"
+  },
+  "toolbar": {
+    "ariaLabel": "Task filters",
+    "tabAll": "All",
+    "tabActive": "Active",
+    "tabWaiting": "Waiting",
+    "tabStopped": "Stopped",
+    "searchLabel": "Filter tasks",
+    "searchPlaceholder": "Filter by name, GID, status...",
+    "protocolFilterLabel": "Filter by protocol",
+    "stateFilterLabel": "Filter by engine state",
+    "stateAll": "All States",
+    "sortLabel": "Sort tasks",
+    "sortQueue": "Sort: Queue Order",
+    "sortName": "Sort: Name",
+    "sortProgress": "Sort: Progress",
+    "sortSpeed": "Sort: Speed",
+    "sortSize": "Sort: Size",
+    "purgeStopped": "Purge Stopped",
+    "loadedOfTotal": "Showing {loaded} of {total}"
+  },
+  "bulk": {
+    "ariaLabel": "Bulk task actions",
+    "selectAll": "Select all",
+    "selectedCount": "{count} selected",
+    "deselect": "Deselect",
+    "pauseSelected": "Pause",
+    "resumeSelected": "Resume",
+    "removeSelected": "Remove",
+    "clearSelected": "Clear",
+    "pauseAll": "Pause All",
+    "forcePauseAll": "Force Pause All",
+    "resumeAll": "Resume All",
+    "pauseAllSuccess": "Paused all active and waiting downloads.",
+    "forcePauseAllSuccess": "Force-paused all downloads.",
+    "resumeAllSuccess": "Resumed all paused downloads.",
+    "purgeSuccess": "Purged stopped download records.",
+    "confirmForcePauseAllTitle": "Force Pause All Downloads?",
+    "confirmForcePauseAllMessage": "Immediately pause all active and waiting downloads without waiting for tracker or server cleanup?",
+    "confirmRemoveSelectedTitle": "Remove Selected Downloads?",
+    "confirmRemoveSelectedMessage": {
+      "one": "Remove {count} selected download from the queue?",
+      "other": "Remove {count} selected downloads from the queue?"
+    },
+    "confirmClearSelectedTitle": "Clear Selected Records?",
+    "confirmClearSelectedMessage": {
+      "one": "Permanently delete {count} selected stopped download record?",
+      "other": "Permanently delete {count} selected stopped download records?"
+    },
+    "confirmPurgeStoppedTitle": "Purge All Stopped Records?",
+    "confirmPurgeStoppedMessage": "Permanently delete all completed, errored, and removed download records from storage?",
+    "batchNoEligible": "None of the selected tasks support this action.",
+    "batchSuccess": {
+      "one": "Applied action to {count} task.",
+      "other": "Applied action to {count} tasks."
+    },
+    "batchPartial": "Completed {succeeded}, {failed} failed: {message}",
+    "batchFailed": {
+      "one": "Batch action failed for {count} task: {message}",
+      "other": "Batch action failed for {count} tasks: {message}"
+    },
+    "setCategory": "Set Category",
+    "editTags": "Edit Tags",
+    "setCategoryTitle": "Set Category for Selected Tasks",
+    "setCategoryDesc": {
+      "one": "Apply category to {count} selected task.",
+      "other": "Apply category to {count} selected tasks."
+    },
+    "categorySelectLabel": "Category",
+    "clearCategoryOption": "Clear category (Uncategorized)",
+    "applyCategory": "Apply Category",
+    "editTagsTitle": "Edit Tags for Selected Tasks",
+    "editTagsDesc": {
+      "one": "Modify tags on {count} selected task.",
+      "other": "Modify tags on {count} selected tasks."
+    },
+    "tagsModeLabel": "Action",
+    "tagsModeAdd": "Add tags",
+    "tagsModeRemove": "Remove tags",
+    "tagsModeReplace": "Replace all tags",
+    "tagsInputLabel": "Tags (comma-separated)",
+    "tagsInputPlaceholder": "e.g. 4k, pt, hdr",
+    "tagsReplaceHint": "Leave empty in Replace mode to clear all tags.",
+    "tagsRequiredErr": "Enter or select at least one tag.",
+    "applyTags": "Apply Tags",
+    "taxonomySuccess": {
+      "one": "Updated {count} task.",
+      "other": "Updated {count} tasks."
+    }
+  },
+  "taxonomy": {
+    "tags": "Tags",
+    "uncategorized": "Uncategorized",
+    "allCategories": "All Categories",
+    "allTags": "All Tags",
+    "untagged": "Untagged",
+    "noneOption": "No category (global defaults)",
+    "unlimited": "Unlimited",
+    "on": "On",
+    "off": "Off",
+    "inheritsDefaults": "Inherits global defaults",
+    "previewSaveDir": "Save Dir: {dir}",
+    "previewTempDir": "Temp Dir: {dir}",
+    "previewDlLimit": "DL Limit: {rate}",
+    "previewUlLimit": "UL Limit: {rate}",
+    "previewSeedRatio": "Seed Ratio: {ratio}",
+    "previewSeedTime": "Seed Time: {time}",
+    "previewBtSeq": "BT Sequential: {state}",
+    "filterByCategoryAria": "Filter by category",
+    "filterByTagsAria": "Filter by tags",
+    "clickFilterCategory": "Filter by category \"{name}\"",
+    "clickFilterTag": "Filter by tag \"{name}\"",
+    "removeTagAria": "Remove tag {name}",
+    "errCategoryEmpty": "Category name cannot be empty.",
+    "errCategoryTooLong": "Category name exceeds {max} bytes.",
+    "errCategoryWhitespace": "Category name must not have leading or trailing whitespace.",
+    "errCategoryInvalidChars": "Category name contains invalid characters (control chars or backslash).",
+    "errCategorySlash": "Category name must not start/end with '/' or contain '//', '.', or '..'.",
+    "errTagEmpty": "Tag name cannot be empty.",
+    "errTagTooLong": "Tag name exceeds {max} bytes.",
+    "errTagWhitespace": "Tag name must not have leading or trailing whitespace.",
+    "errTagInvalidChars": "Tag name must not contain commas or control characters.",
+    "errTooManyTags": "Maximum of {max} tags per task exceeded."
+  },
+  "taxonomySettings": {
+    "title": "Categories & Tags (Live API v2)",
+    "subtitle": "Manage download categories (save paths, speed limits, seeding rules) and global task tags.",
+    "refresh": "Refresh",
+    "loading": "Loading categories and tags...",
+    "apiV2Disabled": "Categories and tags management requires Native API v2 (/api/v2/categories, /api/v2/tags), which is currently disabled or unavailable on this daemon.",
+    "authRequired": "Authentication required to manage categories and tags. Enter your RPC secret in the top bar and click Refresh.",
+    "loadError": "Failed to load categories and tags: {message}",
+    "categoriesTitle": "Categories",
+    "newCategory": "+ New Category",
+    "categoriesEmpty": "No categories configured yet. Click \"+ New Category\" to create one.",
+    "colName": "Name",
+    "colSaveDir": "Save Dir",
+    "colLimits": "DL / UL Limit",
+    "colSeeding": "Seed Ratio / Time",
+    "colTasks": "Tasks",
+    "colActions": "Actions",
+    "inherit": "Inherit",
+    "extraOptsCount": "+{count} opt",
+    "edit": "Edit",
+    "delete": "Delete",
+    "createTitle": "Create Category",
+    "editTitle": "Edit Category: {name}",
+    "fieldName": "Category Name",
+    "fieldNamePlaceholder": "e.g. movies or movies/4k",
+    "fieldNameHint": "Supports hierarchical names like movies/4k (max 128 UTF-8 bytes).",
+    "fieldSaveDir": "Save Directory",
+    "fieldSaveDirPlaceholder": "e.g. /data/movies or movies/4k",
+    "fieldSaveDirHint": "Absolute path or relative subpath under default download dir. Blank = inherit.",
+    "fieldTempDir": "Temp Directory",
+    "fieldTempDirPlaceholder": "e.g. /tmp/movies or tmp/movies",
+    "fieldDlLimit": "Max Download Limit",
+    "fieldUlLimit": "Max Upload Limit",
+    "fieldLimitPlaceholder": "Blank = inherit, 0 = unlimited, e.g. 5M",
+    "presetInherit": "Inherit",
+    "fieldSeedRatio": "Seed Ratio",
+    "fieldSeedRatioPlaceholder": "Blank = inherit, 0 = unlimited, e.g. 2.0",
+    "fieldSeedTime": "Seed Time",
+    "fieldSeedTimePlaceholder": "Blank = inherit, minutes or duration (e.g. 0, 60, 2h)",
+    "fieldBtSeq": "BT Sequential Download",
+    "clearField": "Clear",
+    "undoClear": "Keep",
+    "willClearHint": "Marked for removal on save (reverts to inherited value).",
+    "redactedReplacePlaceholder": "Enter new value to replace saved secret...",
+    "advancedToggle": "Advanced Category Options",
+    "advancedToggleCount": "Advanced Category Options ({count} set)",
+    "cancel": "Cancel",
+    "createSubmit": "Create Category",
+    "saveSubmit": "Save Category",
+    "saving": "Saving...",
+    "noChanges": "No changes to save.",
+    "categoryCreated": "Created category \"{name}\".",
+    "categoryUpdated": "Updated category \"{name}\".",
+    "categorySaveFailed": "Failed to save category: {message}",
+    "confirmDeleteCatTitle": "Delete Category?",
+    "confirmDeleteCatMsg": {
+      "one": "Delete category \"{name}\"? {count} task currently assigned to it will become uncategorized.",
+      "other": "Delete category \"{name}\"? {count} tasks currently assigned to it will become uncategorized."
+    },
+    "categoryDeleted": {
+      "one": "Deleted category \"{name}\" ({count} task affected).",
+      "other": "Deleted category \"{name}\" ({count} tasks affected)."
+    },
+    "categoryDeleteFailed": "Failed to delete category: {message}",
+    "errInvalidPath": "Path must not contain '..' segments or control characters.",
+    "errInvalidSeedRatio": "Seed ratio must be a non-negative number (or blank to inherit).",
+    "errInvalidSeedTime": "Seed time must be a non-negative number of minutes or Go duration (e.g. 0, 60, 30m, 2h).",
+    "errInvalidOption": "Invalid value for \"{key}\": {message}",
+    "tagsTitle": "Tags",
+    "tagsEmpty": "No tags created yet. Add a tag below or assign tags on any task.",
+    "tagInputLabel": "New Tag(s)",
+    "tagInputPlaceholder": "Enter tag name(s), comma-separated (e.g. 4k, pt)",
+    "createTagBtn": "Create Tag",
+    "creatingTag": "Creating...",
+    "tagRequired": "Enter at least one tag name.",
+    "tagsCreated": {
+      "one": "Created {count} tag.",
+      "other": "Created {count} tags."
+    },
+    "tagCreateFailed": "Failed to create tag: {message}",
+    "deleteTagAria": "Delete tag {name}",
+    "confirmDeleteTagTitle": "Delete Tag?",
+    "confirmDeleteTagMsg": {
+      "one": "Delete tag \"{name}\" globally? It will be removed from {count} task.",
+      "other": "Delete tag \"{name}\" globally? It will be removed from {count} tasks."
+    },
+    "tagDeleted": {
+      "one": "Deleted tag \"{name}\" ({count} task affected).",
+      "other": "Deleted tag \"{name}\" ({count} tasks affected)."
+    },
+    "tagDeleteFailed": "Failed to delete tag: {message}"
+  },
+  "protocol": {
+    "all": "All Protocols",
+    "http": "HTTP",
+    "bt": "BT",
+    "hls": "HLS",
+    "dash": "DASH",
+    "ftp": "FTP",
+    "sftp": "SFTP",
+    "webdav": "WebDAV",
+    "s3": "S3",
+    "unknown": "Other"
+  },
+  "task": {
+    "fallbackName": "Task {gid}",
+    "gid": "GID: {gid}",
+    "empty": "No downloads in this view.",
+    "emptyFiltered": "No downloads match your filter.",
+    "truncatedWaiting": "Showing first {loaded} of {total} waiting tasks.",
+    "truncatedStopped": "Showing latest {loaded} of {total} stopped tasks.",
+    "truncatedAll": "Showing {loaded} of {total} tasks (waiting and stopped views load up to 100 each).",
+    "error": "Error: {message}",
+    "errorWithCode": "Error ({code}): {message}",
+    "selectTask": "Select {name}",
+    "openDetails": "View details for {name}",
+    "action": {
+      "pause": "Pause",
+      "forcePause": "Force Pause",
+      "resume": "Resume",
+      "remove": "Remove",
+      "retry": "Retry",
+      "clear": "Clear",
+      "details": "Details",
+      "recheck": "Recheck",
+      "finishRecording": "Finish Recording"
+    },
+    "queue": {
+      "groupLabel": "Queue position controls",
+      "top": "Move to top",
+      "up": "Move up",
+      "down": "Move down",
+      "bottom": "Move to bottom",
+      "moved": "Moved task to queue position {position}."
+    },
+    "meta": {
+      "download": "DL {speed}",
+      "upload": "UL {speed}",
+      "connections": "Conn {count}",
+      "eta": "ETA {eta}",
+      "seeders": "Seeders {count}",
+      "ratio": "Ratio {ratio}",
+      "verified": "Verified {verified} ({pct}%)"
+    }
+  },
+  "detail": {
+    "dialogAriaLabel": "Task details",
+    "tabsAriaLabel": "Task detail sections",
+    "close": "Close",
+    "closeAriaLabel": "Close task details",
+    "refresh": "Refresh",
+    "refreshTitle": "Refresh task details",
+    "copyGid": "Copy GID",
+    "copyInfoHash": "Copy",
+    "copyUri": "Copy",
+    "loading": "Loading task details...",
+    "notFound": "This task is no longer available.",
+    "loadFailed": "Failed to load task details: {message}",
+    "actionSuccess": "Action completed.",
+    "unsavedChanges": "Unsaved changes",
+    "action": {
+      "pause": "Pause",
+      "forcePause": "Force Pause",
+      "resume": "Resume",
+      "retry": "Retry",
+      "remove": "Remove",
+      "forceRemove": "Force Remove",
+      "removeResult": "Remove Result",
+      "purge": "Purge",
+      "recheck": "Recheck",
+      "finishRecording": "Finish Recording"
+    },
+    "confirm": {
+      "removeTitle": "Remove Download?",
+      "removeMessage": "Remove \"{name}\" from the download queue?",
+      "forceRemoveTitle": "Force Remove Download?",
+      "forceRemoveMessage": "Immediately force-remove \"{name}\" without waiting for graceful stop?",
+      "removeResultTitle": "Delete Download Record?",
+      "removeResultMessage": "Permanently delete the saved record for \"{name}\"?",
+      "purgeTitle": "Remove and Purge Task?",
+      "purgeMessage": "Remove \"{name}\" and permanently delete its record from storage?"
+    },
+    "tab": {
+      "overview": "Overview",
+      "files": "Files",
+      "uris": "URIs & Hot-Swap",
+      "servers": "Servers",
+      "peers": "Peers",
+      "pieces": "Pieces",
+      "options": "Options"
+    },
+    "overview": {
+      "errorTitle": "Task Error",
+      "errorTitleWithCode": "Task Error (Code {code})",
+      "progress": "Transfer Progress",
+      "verifying": "Verifying Integrity",
+      "details": "Task Information",
+      "completedTotal": "Downloaded / Total",
+      "uploaded": "Uploaded",
+      "downloadSpeed": "Download Speed",
+      "uploadSpeed": "Upload Speed",
+      "connections": "Connections",
+      "eta": "Estimated Time",
+      "protocol": "Protocol",
+      "exactState": "Engine State",
+      "pieces": "Pieces",
+      "piecesValue": "{count} × {size}",
+      "dir": "Target Directory",
+      "timestamps": "Timestamps",
+      "createdAt": "Created",
+      "updatedAt": "Last Updated",
+      "completedAt": "Completed",
+      "btTitle": "BitTorrent Metadata",
+      "infoHash": "InfoHash",
+      "btMode": "Mode",
+      "btModeSingle": "Single file",
+      "btModeMulti": "Multi-file",
+      "seeder": "Seeding",
+      "seeders": "Seeders",
+      "shareRatio": "Share Ratio",
+      "creationDate": "Creation Date",
+      "comment": "Comment",
+      "trackers": "Trackers ({count})",
+      "noTrackers": "No trackers listed.",
+      "tierPrefix": "T{tier}",
+      "yes": "Yes",
+      "no": "No"
+    },
+    "files": {
+      "empty": "No file metadata available for this task yet.",
+      "disabledReason": "File selection cannot be changed while the task is in \"{state}\" state.",
+      "summary": "Files selected: {selected} / {total} ({selectedSize} / {totalSize})",
+      "exprPreview": "select-file: {expr}",
+      "selectAll": "Select All",
+      "selectNone": "Select None",
+      "invert": "Invert",
+      "reset": "Reset",
+      "apply": "Apply File Selection",
+      "noneSelectedError": "Select at least one file before applying.",
+      "saved": "File selection updated ({expr}).",
+      "saveFailed": "Failed to update file selection: {message}",
+      "colSelect": "Select",
+      "colIndex": "#",
+      "colPath": "Path",
+      "colProgress": "Progress",
+      "colSize": "Size",
+      "colPriority": "Priority",
+      "priorityLow": "Low",
+      "priorityNormal": "Normal",
+      "priorityHigh": "High",
+      "priorityHighest": "Highest",
+      "priorityAria": "Priority for {path}",
+      "prioritySaved": "File priority updated.",
+      "prioritySaveFailed": "Failed to update file priority: {message}"
+    },
+    "uris": {
+      "currentTitle": "Source URIs",
+      "empty": "No source URIs recorded for this task.",
+      "markRemoveAria": "Mark URI for removal",
+      "statusUsed": "Used",
+      "statusWaiting": "Waiting",
+      "changeTitle": "Modify URIs (aria2.changeUri)",
+      "disabledReason": "URIs cannot be modified while the task is in \"{state}\" state.",
+      "fileIndexLabel": "File Index (1-based)",
+      "positionLabel": "Insert Position (optional)",
+      "positionPlaceholder": "Append",
+      "addLabel": "Add URIs (one per line)",
+      "addPlaceholder": "https://mirror.example.com/file.iso",
+      "markedCount": {
+        "one": "{count} URI marked for removal",
+        "other": "{count} URIs marked for removal"
+      },
+      "applyChange": "Apply URI Changes",
+      "nothingToChange": "Select at least one URI to remove or enter at least one URI to add.",
+      "lastUriGuard": "Non-BitTorrent tasks must keep at least one URI.",
+      "invalidPosition": "Insert position must be a non-negative integer.",
+      "changeSuccess": "URIs updated ({deleted} removed, {added} added).",
+      "changeFailed": "Failed to update URIs: {message}",
+      "redactedTag": "Redacted",
+      "redactedRemoveDisabled": "Redacted URIs cannot be removed with aria2.changeUri",
+      "redactedRemoveHint": "Redacted URIs cannot be matched by aria2.changeUri for removal. Use Atomic Hot-Swap below to replace URLs containing credentials or tokens."
+    },
+    "hotswap": {
+      "title": "Atomic Hot-Swap (API v2)",
+      "badge": "API v2",
+      "desc": "Atomically replace expired signed URLs and/or HTTP headers without restarting the download.",
+      "unavailable": "Atomic Hot-Swap requires Native API v2 (api.enabled: true). Currently connected via JSON-RPC only.",
+      "disabledReason": "Atomic Hot-Swap cannot run while the task is in \"{state}\" state.",
+      "urisLabel": "Replacement URLs (one per line, optional)",
+      "urisPlaceholder": "https://cdn.example.com/file.bin?sig=fresh",
+      "headersLabel": "Replacement Headers (Header: Value, one per line, optional)",
+      "headersPlaceholder": "Authorization: Bearer ...",
+      "submit": "Apply Hot-Swap",
+      "emptyInput": "Provide at least one replacement URL or header.",
+      "invalidHeader": "Invalid header format on line {line}. Expected \"Name: Value\".",
+      "success": "Task URIs / headers hot-swapped.",
+      "failed": "Hot-Swap failed: {message}"
+    },
+    "servers": {
+      "empty": "No active server connections for this task.",
+      "colFile": "File #",
+      "colUri": "Original URI",
+      "colCurrentUri": "Current URI",
+      "colSpeed": "Download Speed",
+      "redirected": "Redirected"
+    },
+    "peers": {
+      "empty": "No BitTorrent peers connected.",
+      "totalCount": "Peers: {count}",
+      "seederCount": "Seeders: {count}",
+      "colAddress": "Address",
+      "colClient": "Client / Peer ID",
+      "colProgress": "Progress",
+      "colRole": "Role",
+      "colFlags": "Choke State",
+      "colDl": "DL Speed",
+      "colUl": "UL Speed",
+      "roleSeeder": "Seeder",
+      "rolePeer": "Peer",
+      "amChoking": "Me: Choking",
+      "amUnchoked": "Me: Open",
+      "peerChoking": "Peer: Choking",
+      "peerUnchoked": "Peer: Open"
+    },
+    "pieces": {
+      "empty": "Piece map is not available until the download size is known.",
+      "completedStats": "Pieces: {completed} / {total} ({pct}%)",
+      "pieceSize": "Piece size: {size}",
+      "legendDone": "Completed",
+      "legendTodo": "Remaining",
+      "cellTitleDone": "Piece #{index} — Completed",
+      "cellTitleTodo": "Piece #{index} — Remaining",
+      "canvasHint": "Hover over the heatmap to inspect piece indices ({total} pieces).",
+      "canvasSingle": "Piece #{index}: {status}",
+      "canvasRange": "Pieces #{start}–#{end}: {done} / {count} completed"
+    },
+    "options": {
+      "lockedBanner": "Task options are read-only while the task is in \"{state}\" state.",
+      "redactedNote": "Sensitive fields (referer, header, all-proxy) are redacted on read and are only sent if you edit them.",
+      "emptySchema": "Task option schema is unavailable.",
+      "categoryFallback": "Task Options",
+      "disabledTerminal": "Task is in a read-only state.",
+      "disabledActivePath": "Cannot be changed while the task is active.",
+      "disabledOutPartial": "Cannot be changed while active or after partial data exists.",
+      "disabledSelectFileState": "Cannot be changed while verifying or seeding.",
+      "dirtyCount": {
+        "one": "{count} unsaved option change",
+        "other": "{count} unsaved option changes"
+      },
+      "discard": "Discard",
+      "save": "Save Options",
+      "saved": "Task options updated.",
+      "saveFailed": "Failed to save task options: {message}",
+      "validationFailed": "Option \"{key}\": {message}",
+      "customTitle": "Custom Passthrough Options",
+      "customDesc": "Safe lowercase [a-z0-9-] passthrough keys stored with this task. Credential and rpc-* keys are rejected.",
+      "customEmpty": "No custom passthrough options set on this task.",
+      "customKeyPlaceholder": "custom-option-key",
+      "customValuePlaceholder": "Value",
+      "customAdd": "Add",
+      "customRemove": "Remove",
+      "customForbiddenKey": "Key \"{key}\" is forbidden (credential or rpc-* keys are blocked).",
+      "customKnownKey": "\"{key}\" is a built-in option — edit it in its category above.",
+      "customReadonlyKey": "\"{key}\" is a read-only runtime key and cannot be set on a task.",
+      "customInvalidKey": "Key must use lowercase [a-z0-9-], not start with '-', and be <= 64 chars.",
+      "customValueAria": "Value for custom option {key}",
+      "customKeyAria": "Custom option key",
+      "customNewValueAria": "Custom option value"
+    },
+    "taxonomy": {
+      "title": "Category & Tags",
+      "categoryLabel": "Category",
+      "tagsLabel": "Tags",
+      "noTags": "No tags assigned.",
+      "addTagPlaceholder": "Add tag (press Enter)...",
+      "addTagBtn": "Add",
+      "suggestionsLabel": "Suggestions:",
+      "lockedFinalizing": "Category and tags cannot be modified while finalizing.",
+      "categoryUpdated": "Task category updated to \"{name}\".",
+      "categoryCleared": "Task category cleared.",
+      "categoryFailed": "Failed to update category: {message}",
+      "tagsAdded": "Tags updated.",
+      "tagRemoved": "Removed tag \"{name}\".",
+      "tagsFailed": "Failed to update tags: {message}"
+    }
+  },
+  "opt": {
+    "category": {
+      "files": "Directories & Files",
+      "filesDesc": "Output paths, file conflict handling, and resume behavior.",
+      "connections": "Concurrency & Segmentation",
+      "connectionsDesc": "Concurrent download queue slots, per-server connections, and segment splitting.",
+      "speed": "Speed & Bandwidth",
+      "speedDesc": "Global and per-task transfer rate limits and minimum speed thresholds.",
+      "network": "HTTP, Proxy & TLS",
+      "networkDesc": "User-Agent, referer, custom headers, proxy override, and TLS verification.",
+      "retries": "Retries & Timeouts",
+      "retriesDesc": "Retry policy, backoff delay, and network timeouts.",
+      "bt": "BitTorrent & Integrity",
+      "btDesc": "Sequential download mode, seeding goals, file selection, and checksum verification."
+    },
+    "dir": {
+      "label": "Download Directory",
+      "desc": "Canonical absolute directory path where downloaded files are stored. Cannot change while task is active."
+    },
+    "tempDir": {
+      "label": "Temporary Directory",
+      "desc": "Optional absolute directory for in-progress partial files. Cannot change while task is active."
+    },
+    "out": {
+      "label": "Output Filename",
+      "desc": "Relative file path inside the target directory. Cannot change while active or after partial data exists."
+    },
+    "autoFileRenaming": {
+      "label": "Auto File Renaming",
+      "desc": "Automatically append a numeric suffix when a destination file already exists."
+    },
+    "allowOverwrite": {
+      "label": "Allow Overwrite",
+      "desc": "Restart and overwrite existing files if a control file is not present."
+    },
+    "continue": {
+      "label": "Continue Partial Downloads",
+      "desc": "Resume partially downloaded files when supported by the server."
+    },
+    "maxConcurrentDownloads": {
+      "label": "Max Concurrent Downloads",
+      "desc": "Maximum number of parallel downloads (1 to 1000). Increasing wakes queued tasks immediately."
+    },
+    "maxConnectionPerServer": {
+      "label": "Max Connections Per Server",
+      "desc": "Maximum simultaneous connections to one server per download (1 to 256)."
+    },
+    "split": {
+      "label": "Split Segments",
+      "desc": "Number of concurrent range segments per download (1 to 256)."
+    },
+    "minSplitSize": {
+      "label": "Minimum Split Size",
+      "desc": "Minimum segment size before splitting (1M to 1G, e.g. 2M, 4M)."
+    },
+    "maxOverallDownloadLimit": {
+      "label": "Max Overall Download Limit",
+      "desc": "Global download bandwidth cap across all tasks (0 = unlimited, e.g. 10M, 500K)."
+    },
+    "maxOverallUploadLimit": {
+      "label": "Max Overall Upload Limit",
+      "desc": "Global BitTorrent upload bandwidth cap across public and private torrents (0 = unlimited)."
+    },
+    "maxDownloadLimit": {
+      "label": "Per-Task Download Limit",
+      "desc": "Download speed cap for a single task (0 = unlimited, e.g. 5M, 500K)."
+    },
+    "maxUploadLimit": {
+      "label": "Per-Task Upload Limit",
+      "desc": "BitTorrent upload speed cap for a single task (0 = unlimited)."
+    },
+    "lowestSpeedLimit": {
+      "label": "Lowest Speed Limit",
+      "desc": "Abort/retry slow connections falling below this speed (0 = disabled)."
+    },
+    "userAgent": {
+      "label": "User-Agent",
+      "desc": "HTTP User-Agent string sent with download requests."
+    },
+    "referer": {
+      "label": "Referer",
+      "desc": "HTTP Referer header value. Sensitive query parameters are redacted on read."
+    },
+    "header": {
+      "label": "Custom HTTP Headers",
+      "desc": "One 'Name: value' header per line. Authorization/Cookie values are redacted on read."
+    },
+    "allProxy": {
+      "label": "Proxy URL Override",
+      "desc": "HTTP/HTTPS/SOCKS5 proxy URL override (empty clears override). Credentials are redacted on read."
+    },
+    "checkCertificate": {
+      "label": "Verify TLS Certificates",
+      "desc": "Verify remote TLS certificates on HTTPS/FTPS/WebDAVS connections."
+    },
+    "maxTries": {
+      "label": "Max Retries",
+      "desc": "Maximum retry attempts on transient errors (0 = unlimited, max 1000000)."
+    },
+    "retryWait": {
+      "label": "Retry Wait (seconds)",
+      "desc": "Seconds to wait between retry attempts (0 to 600)."
+    },
+    "timeout": {
+      "label": "Read/Transfer Timeout (seconds)",
+      "desc": "Network transfer stall timeout in seconds (1 to 600)."
+    },
+    "connectTimeout": {
+      "label": "Connect Timeout (seconds)",
+      "desc": "TCP/TLS connection establishment timeout in seconds (1 to 600)."
+    },
+    "btSequential": {
+      "label": "Sequential BitTorrent Download",
+      "desc": "Download torrent pieces sequentially from first to last for streaming/preview."
+    },
+    "seedRatio": {
+      "label": "Seed Ratio",
+      "desc": "Target share ratio before stopping seeding (0 = seed regardless of ratio until seed-time)."
+    },
+    "seedTime": {
+      "label": "Seed Time (minutes)",
+      "desc": "Seeding duration in minutes after completion (0 disables seeding immediately)."
+    },
+    "selectFile": {
+      "label": "Select Files",
+      "desc": "1-based comma/range file indices (e.g. 1-5,8,9). Disallowed during verifying or seeding."
+    },
+    "checksum": {
+      "label": "Integrity Checksum",
+      "desc": "Expected digest in TYPE=HEX format (md5, sha-1, sha-224, sha-256, sha-384, sha-512)."
+    },
+    "readonlyGroup": {
+      "bt": "BitTorrent",
+      "proxy": "Proxy",
+      "logging": "Logging"
+    },
+    "readonly": {
+      "listenPort": {
+        "label": "BitTorrent Listen Port",
+        "desc": "TCP/UDP port bound for incoming BitTorrent peers (0-65535)."
+      },
+      "enableDht": {
+        "label": "Enable DHT",
+        "desc": "Whether BitTorrent Distributed Hash Table peer discovery is enabled."
+      },
+      "enablePeerExchange": {
+        "label": "Enable Peer Exchange (PEX)",
+        "desc": "Whether BEP-11 Peer Exchange is enabled for public torrents."
+      },
+      "btEnableLpd": {
+        "label": "Enable Local Peer Discovery (LPD)",
+        "desc": "Whether local network multicast peer discovery is enabled."
+      },
+      "peerIdPrefix": {
+        "label": "Peer ID Prefix",
+        "desc": "Client peer ID prefix announced to BitTorrent trackers and peers."
+      },
+      "peerAgent": {
+        "label": "Peer Agent",
+        "desc": "Client User-Agent string announced in BitTorrent handshakes."
+      },
+      "noProxy": {
+        "label": "Proxy Bypass List (no-proxy)",
+        "desc": "Comma-separated hosts and CIDR ranges bypassing the static global proxy."
+      },
+      "logLevel": {
+        "label": "Log Level",
+        "desc": "Active daemon log verbosity (debug, info, warn, error)."
+      }
+    },
+    "startup": {
+      "storage": {
+        "title": "Storage & State (storage.*)",
+        "desc": "Read-only SQLite state file paths and startup auto-resume behavior. Editable storage and disk pipeline settings are in Daemon Configuration."
+      },
+      "valPlatformDefault": "platform default"
+    },
+    "unit": {
+      "bytes": "B/K/M/G",
+      "bytesPerSec": "B/K/M/G per sec",
+      "seconds": "sec",
+      "minutes": "min"
+    },
+    "redactedHint": "Redacted on read",
+    "boolInherit": "Default (inherit)",
+    "boolTrue": "Enabled (true)",
+    "boolFalse": "Disabled (false)",
+    "err": {
+      "required": "Value is required.",
+      "tooLong": "Exceeds maximum length of {max} bytes.",
+      "controlChars": "Must not contain NUL, CR, or LF characters.",
+      "invalidAbsPath": "Must be an absolute path without '..' segments.",
+      "invalidRelPath": "Must be a relative path without '..' segments.",
+      "invalidInt": "Must be an integer between {min} and {max}.",
+      "invalidFloat": "Must be a number >= {min}.",
+      "invalidBool": "Must be true or false.",
+      "invalidByteSize": "Must be a valid byte size (e.g. 2M, 16M) between {min} and {max}.",
+      "invalidByteRate": "Must be a non-negative rate (e.g. 0, 500K, 10M).",
+      "invalidDurationSec": "Must be an integer duration in seconds between {min} and {max}.",
+      "invalidDurationMin": "Must be a non-negative duration in minutes.",
+      "invalidHeader": "Each header line must be 'Name: value' with a valid HTTP header name.",
+      "invalidSelectFile": "Use 1-based file indices or ranges (e.g. 1-5,8,9).",
+      "invalidChecksum": "Use 'TYPE=HEX' (md5, sha-1, sha-224, sha-256, sha-384, sha-512) with exact hex length.",
+      "redactedNotAllowed": "Replace redacted placeholder with a real value before saving."
+    }
+  },
+  "settings": {
+    "title": "Global Settings",
+    "subtitle": "Edit live global download defaults, configure daemon runtime settings, manage proxy routing rules, and inspect read-only startup config.",
+    "refresh": "Refresh Settings",
+    "loading": "Loading global options...",
+    "loadFailed": "Failed to load global options: {message}",
+    "loadErrorInline": "Unable to load global options: {message}",
+    "unknownError": "Unknown error",
+    "navAria": "Settings categories",
+    "navGroupOptions": "Runtime Options",
+    "navGroupDaemon": "Daemon Configuration",
+    "navGroupAdvanced": "Routing & Inspection",
+    "navAutomation": "Automation (Watch & RSS)",
+    "automationUnavailable": "Automation module is unavailable.",
+    "navTaxonomy": "Categories & Tags",
+    "navProxyRules": "Proxy Routing Rules",
+    "navHttpCookies": "HTTP Cookies (Memory)",
+    "cookiesUnavailable": "HTTP Cookies module is unavailable.",
+    "navBtBans": "BT Anti-Leech Bans",
+    "navReadonly": "Read-Only Runtime Keys",
+    "navCustom": "Custom Passthrough",
+    "navStartup": "Startup Config Reference",
+    "catFiles": "Files & Directories",
+    "catFilesDesc": "Default download paths, temporary directory, renaming, overwrite, and resume behavior.",
+    "catConnections": "Connections & Splitting",
+    "catConnectionsDesc": "Global concurrency, per-server connection caps, and multi-segment split thresholds.",
+    "catSpeed": "Speed & Bandwidth",
+    "catSpeedDesc": "Live global and per-task bandwidth caps (0 = unlimited). Changes apply immediately to active transfers.",
+    "catNetwork": "Network, Proxy & TLS",
+    "catNetworkDesc": "Default User-Agent, Referer, custom HTTP headers, global proxy override, and TLS certificate verification.",
+    "catRetries": "Retries & Timeouts",
+    "catRetriesDesc": "Retry attempts, backoff delay, and network request timeouts (in seconds).",
+    "catBt": "BitTorrent & Seeding",
+    "catBtDesc": "Sequential piece mode and seeding stop conditions (seed ratio and seed time in minutes).",
+    "noOptionsInCategory": "No global options registered in this category.",
+    "networkRedactionNotice": "Sensitive values in referer, header, and all-proxy are redacted by the daemon when read. Unmodified fields are never re-submitted when saving—only options you explicitly change are included in the patch.",
+    "speedPresetsLabel": "Quick presets:",
+    "presetUnlimited": "Unlimited (0)",
+    "seedTimeUnitHint": "Unit: minutes (0 disables seeding immediately upon completion; leave blank to keep unset).",
+    "toggleEnabled": "Enabled",
+    "headerPlaceholder": "Header-Name: value (one per line)",
+    "unitMinutes": "minutes",
+    "unitSeconds": "seconds",
+    "scopeGlobalOnly": "Global Only",
+    "scopeGlobalDefault": "Global Default",
+    "redactedTag": "Redacted on read",
+    "modifiedBadge": "Modified",
+    "resetField": "Reset",
+    "invalidOptionValue": "Invalid option value",
+    "errSeedTime": "Seed time must be a non-negative number of minutes.",
+    "errControlChars": "Value must not contain control characters or line breaks.",
+    "validationFailed": "Please fix validation errors before saving.",
+    "dirtyBarAria": "Unsaved option changes",
+    "dirtyCount": {
+      "one": "{count} unsaved option change",
+      "other": "{count} unsaved option changes"
+    },
+    "discard": "Discard",
+    "save": "Save Changes",
+    "saving": "Saving...",
+    "saveSuccess": {
+      "one": "Saved {count} global option.",
+      "other": "Saved {count} global options."
+    },
+    "saveFailed": "Failed to save global options: {message}",
+    "remoteChangedTitle": "Global options were updated remotely by another client or schedule.",
+    "remoteChangedKeys": "Changed keys: {keys}",
+    "remoteReload": "Reload Settings",
+    "remoteDismiss": "Dismiss",
+    "readonlyTitle": "Read-Only Runtime Keys",
+    "readonlySubtitle": "These values are exposed by aria2.getGlobalOption for inspection only and are never submitted in RPC option patches. When Native API v2 runtime configuration is enabled, edit them under Daemon Configuration.",
+    "readonlyBadge": "Read-Only (RPC)",
+    "readonlyNotEmitted": "Not configured / inactive",
+    "customTitle": "Custom Passthrough Options",
+    "customSubtitle": "Inspect and set safe custom passthrough keys (lowercase [a-z0-9-], max 64 chars). Sensitive credential and rpc-* keys are rejected.",
+    "customKeyLabel": "Option Key",
+    "customKeyPlaceholder": "e.g. my-custom-flag",
+    "customValLabel": "Value",
+    "customValPlaceholder": "Value",
+    "customAddBtn": "Stage Option",
+    "customEmpty": "No custom passthrough options currently set.",
+    "customNewBadge": "New",
+    "customRemoveStaged": "Remove",
+    "customErrEmptyKey": "Please enter a custom option key.",
+    "customErrReadonly": "This key is read-only over RPC. Edit it under Daemon Configuration when runtime configuration is enabled.",
+    "customErrPlane1": "This is a built-in option. Please edit it in its standard category instead.",
+    "customErrForbidden": "Forbidden security/RPC key is blocked by the server.",
+    "customErrInvalidKey": "Key must be 1–64 lowercase ASCII letters, digits, or hyphens, and cannot start with '-'.",
+    "customErrInvalidValue": "Value must be <= 4096 bytes and contain no line breaks or control characters.",
+    "startupTitle": "Startup Configuration Reference",
+    "startupSubtitle": "These settings are configured via YAML config file, KAKERA_* environment variables, or CLI flags and require restarting the daemon.",
+    "startupSearchPlaceholder": "Filter startup keys (e.g. state_dir, db_name, auto_resume)...",
+    "startupSearchAria": "Filter startup configuration keys",
+    "startupExpandAll": "Expand All",
+    "startupCollapseAll": "Collapse All",
+    "startupRestartBadge": "Restart Required",
+    "startupNoMatch": "No startup configuration keys match your filter.",
+    "customErrRouted": "This option is managed under Daemon Configuration instead of Custom Passthrough.",
+    "startupOnlyBadge": "Startup Only",
+    "startupDefaultBadge": "Default",
+    "startupDefaultValue": "Default: {value}",
+    "readonlyGuideTitle": "Read-Only Runtime Keys Moved",
+    "readonlyGuideDesc": "These 8 settings are now editable live under Daemon Configuration. The legacy read-only list is shown only when Native API v2 runtime configuration is unavailable.",
+    "readonlyGuideOpen": "Open in Daemon Configuration"
+  },
+  "proxy": {
+    "title": "Proxy Routing Rules (Live API v2)",
+    "subtitle": "Configure priority-ordered domain, keyword, CIDR, and default proxy routing rules applied live without restarting.",
+    "reload": "Reload Rules",
+    "loading": "Loading proxy routing rules...",
+    "loadError": "Proxy rules error: {message}",
+    "apiV2Disabled": "Live proxy routing rules require Native API v2 (/api/v2/proxy/rules), which is currently disabled on this daemon.",
+    "notConfigured": "Dynamic proxy routing rule store is not enabled on this daemon (501 Not Implemented). Static proxy.all_proxy / proxy.no_proxy settings can be configured in Daemon Configuration (when available) or in YAML.",
+    "orderAndRedactHint": "Rules are evaluated from top to bottom (first match wins). Saved proxy credentials are preserved automatically when reordering or editing other rules; click \"Replace URL\" on a rule to change its credentials.",
+    "empty": "No proxy routing rules configured. Click \"+ Add Rule\" to create one.",
+    "colKind": "Match Kind",
+    "colPattern": "Pattern",
+    "colAction": "Action",
+    "colProxyUrl": "Proxy URL",
+    "kindDomainSuffix": "Domain Suffix",
+    "kindKeyword": "Keyword",
+    "kindCidr": "CIDR",
+    "kindDefault": "Default (Catch-All)",
+    "actionDirect": "Direct",
+    "actionProxy": "Proxy",
+    "placeholderDomain": "e.g. example.com",
+    "placeholderKeyword": "e.g. cdn",
+    "placeholderCidr": "e.g. 10.0.0.0/8",
+    "placeholderDefault": "(matches all remaining hosts)",
+    "placeholderDirect": "(direct connection)",
+    "placeholderProxyUrl": "http://127.0.0.1:8080",
+    "placeholderReplaceUrl": "Enter new proxy URL (e.g. http://user:pass@host:8080)",
+    "redactedUrlHint": "Credentials in this Proxy URL are redacted by the server on read.",
+    "credentialsSavedBadge": "Credentials saved",
+    "replaceUrlBtn": "Replace URL",
+    "keepExistingBtn": "Keep existing",
+    "replaceUrlHint": "Replacing saved credentials for this rule. Click \"Keep existing\" to retain the stored credentials.",
+    "moveUp": "Up",
+    "moveUpTitle": "Move rule up (higher priority)",
+    "moveDown": "Down",
+    "moveDownTitle": "Move rule down (lower priority)",
+    "deleteRule": "Delete",
+    "addRule": "+ Add Rule",
+    "discard": "Discard",
+    "save": "Save Rules",
+    "saving": "Saving...",
+    "saveSuccess": "Proxy routing rules updated.",
+    "saveFailed": "Failed to save proxy rules: {message}",
+    "validationFailed": "Please fix invalid proxy rules before saving.",
+    "errControlChars": "Rule fields must not contain control characters or line breaks.",
+    "errInvalidKind": "Select a valid rule match type.",
+    "errDefaultPattern": "Pattern must be empty for a default rule.",
+    "errPatternRequired": "Pattern is required for this match type.",
+    "errInvalidAction": "Action must be direct or proxy.",
+    "errDirectUrl": "Proxy URL must be empty when action is Direct.",
+    "errProxyUrlRequired": "Proxy URL is required when action is Proxy.",
+    "errInvalidCidr": "Enter a valid CIDR prefix (e.g. 10.0.0.0/8 or 2001:db8::/32).",
+    "errInvalidDomainSuffix": "Enter a valid domain suffix (e.g. example.com).",
+    "errInvalidProxyScheme": "Proxy URL must start with http://, https://, socks5://, or socks5h://.",
+    "errInvalidProxyUrl": "Enter a valid proxy URL with scheme and host (http://, https://, socks5://, or socks5h://).",
+    "errProxyUrlNoPath": "Proxy URL must not contain a path, query string, or fragment.",
+    "errRedactedUrlNotAllowed": "Placeholder credentials ([REDACTED] or ***) cannot be saved. Enter the actual proxy URL and credentials."
+  },
+  "btBans": {
+    "title": "BT Anti-Leech Bans (Live API v2)",
+    "subtitle": "Inspect active dynamic and manual peer bans, add temporary manual bans, or clear bans without restarting.",
+    "refresh": "Refresh",
+    "retry": "Retry",
+    "loading": "Loading BT anti-leech bans...",
+    "apiV2Disabled": "BT anti-leech ban management requires Native API v2 (/api/v2/bt/bans), which is currently disabled or unavailable on this daemon.",
+    "authRequired": "Authentication required to access BT anti-leech bans. Enter your RPC secret in the top bar and click Refresh.",
+    "notConfigured": "BT anti-leech ban store is not configured on this daemon (501 Not Implemented).",
+    "loadError": "Failed to load BT anti-leech bans: {message}",
+    "banError": "Manual ban failed: {message}",
+    "unbanError": "Unban failed: {message}",
+    "clearError": "Clear all bans failed: {message}",
+    "refreshRulesError": "Refresh external rules failed: {message}",
+    "refreshRules": "Refresh Rules",
+    "refreshingRules": "Refreshing...",
+    "stateEnabled": "Enabled",
+    "stateDisabled": "Disabled",
+    "modeBan": "Ban",
+    "modeLogOnly": "Log Only",
+    "openConfig": "Configure Anti-Leech",
+    "logOnlyNote": "Anti-leech is in log_only mode: automatic detections and stall upload pause are observed only, while static blocked_cidrs and manual bans remain enforced.",
+    "summary": {
+      "btEngine": "BT Engine",
+      "antiLeech": "Anti-Leech",
+      "mode": "Mode",
+      "activeBans": "Active Bans",
+      "staticBlocked": "Static Blocked CIDRs",
+      "subscribedCidrs": "Subscribed CIDRs",
+      "subscribedPatterns": "Subscribed Patterns",
+      "stallPaused": "Stall-Paused Torrents"
+    },
+    "subs": {
+      "title": "External Rule Subscriptions",
+      "empty": "No external rule subscription URLs configured.",
+      "colUrl": "Subscription URL",
+      "colCidrs": "CIDRs",
+      "colPeerIds": "Peer IDs",
+      "colClients": "Clients",
+      "colLastSync": "Last Sync",
+      "colStatus": "Status",
+      "statusOk": "OK",
+      "statusNotModified": "Not Modified",
+      "statusPending": "Pending",
+      "statusError": "Error"
+    },
+    "formTitle": "Add Manual Ban",
+    "disabledBtHint": "Manual bans are unavailable while the BitTorrent engine is disabled.",
+    "disabledAntiLeechHint": "Manual bans are unavailable while BT anti-leech is disabled. Enable it in BitTorrent Anti-Leech settings.",
+    "fieldPrefix": "IP / Prefix",
+    "fieldPrefixPlaceholder": "e.g. 203.0.113.10 or 2001:db8::/64",
+    "fieldTtl": "TTL (optional)",
+    "fieldTtlPlaceholder": "e.g. 30m, 24h (1s-720h)",
+    "fieldReason": "Reason (optional)",
+    "fieldReasonPlaceholder": "Max 128 UTF-8 bytes",
+    "banBtn": "Ban Prefix",
+    "banning": "Banning...",
+    "formHint": "Manual bans accept a single IP, IPv4 /32, or IPv6 /64-/128. For broader CIDR ranges, configure Static Blocked IPs / CIDRs.",
+    "errPrefixRequired": "Enter an IP address or CIDR prefix to ban.",
+    "errPrefixPadding": "Prefix must not have leading/trailing whitespace or control characters.",
+    "errPrefixZone": "IPv6 zone identifiers are not allowed.",
+    "errPrefixInvalid": "Enter a valid IPv4/IPv6 address, IPv4 /32, or IPv6 /64-/128 prefix.",
+    "errPrefixRange": "Manual bans only support a single IP, IPv4 /32, or IPv6 /64-/128. Use Static Blocked CIDRs for broader ranges.",
+    "errControlChars": "Fields must not contain control characters.",
+    "errTtlRange": "TTL must be a Go duration between 1s and 720h (e.g. 30m, 24h), or blank for default.",
+    "errReasonTooLong": "Reason must be at most {max} UTF-8 bytes.",
+    "filterPlaceholder": "Filter by prefix, reason, rule, client, peer ID, or info hash...",
+    "filteredCount": "Showing {shown} of {total}",
+    "totalCount": {
+      "one": "{count} ban",
+      "other": "{count} bans"
+    },
+    "clearAll": "Clear All",
+    "empty": "No active dynamic or manual bans.",
+    "emptyFiltered": "No bans match the current filter.",
+    "expired": "Expired",
+    "unban": "Unban",
+    "unbanning": "Unbanning...",
+    "toastBanned": "Banned {prefix}",
+    "toastUnbanned": "Unbanned {prefix}",
+    "toastAlreadyRemoved": "{prefix} was already removed.",
+    "toastCleared": {
+      "one": "Cleared {count} ban.",
+      "other": "Cleared {count} bans."
+    },
+    "toastRulesRefreshed": "Refreshed rules ({cidrs} CIDRs, {patterns} patterns).",
+    "toastRulesRefreshedWarn": "Refreshed rules ({cidrs} CIDRs, {patterns} patterns; {errors} feed error(s)).",
+    "confirmClearTitle": "Clear All Dynamic Bans?",
+    "confirmClearMessage": "Remove all {count} active dynamic and manual bans? Static blocked_cidrs remain in effect.",
+    "confirmClearBtn": "Clear All",
+    "source": {
+      "auto": "Auto",
+      "manual": "Manual"
+    },
+    "reason": {
+      "peerId": "Peer ID",
+      "clientName": "Client Name",
+      "progressRewind": "Progress Rewind",
+      "progressStall": "Progress Stall",
+      "excessiveUpload": "Excessive Upload",
+      "manual": "Manual"
+    },
+    "col": {
+      "prefix": "Prefix",
+      "source": "Source",
+      "reason": "Reason",
+      "rule": "Rule",
+      "client": "Client",
+      "infoHash": "InfoHash",
+      "uploaded": "Uploaded",
+      "bannedAt": "Banned At",
+      "expires": "Expires",
+      "actions": "Actions"
+    }
+  },
+  "rt": {
+    "section": {
+      "storage": {
+        "title": "Storage & Disk Pipeline",
+        "desc": "Default download and temporary directories, disk write buffer budget, block size, and duplicate policy."
+      },
+      "log": {
+        "title": "Logging & Rotation",
+        "desc": "Daemon log level, output format, log file path, and rotation limits."
+      },
+      "server": {
+        "title": "Server & RPC Listener",
+        "desc": "Bind address, port, RPC secret, CORS origin policy, and TLS certificate and key paths."
+      },
+      "webuiApi": {
+        "title": "WebUI & API v2",
+        "desc": "Built-in or external WebUI serving, Native API v2 toggle, Prometheus metrics, and pprof."
+      },
+      "proxy": {
+        "title": "Static Global Proxy",
+        "desc": "Static fallback proxy URL and bypass list. Dynamic per-host routing rules are managed in Proxy Routing Rules."
+      },
+      "network": {
+        "title": "Network, DNS & HTTP/3",
+        "desc": "Custom DNS resolvers, DNS-over-HTTPS, IP family preference, and HTTP/3 transport."
+      },
+      "bt": {
+        "title": "BitTorrent Engine & Trackers",
+        "desc": "BitTorrent engine toggle, peer listener and discovery settings, client identity, and tracker subscriptions."
+      },
+      "btAntiLeech": {
+        "title": "BitTorrent Anti-Leech",
+        "desc": "Public-torrent anti-leech detection, dynamic bans, download tit-for-tat, and progress cheat thresholds. Private torrents are always exempt."
+      },
+      "extproto": {
+        "title": "External Protocols (S3 / SFTP)",
+        "desc": "Default S3-compatible object storage and SFTP authentication settings."
+      },
+      "compat": {
+        "title": "Client Compatibility (*arr)",
+        "desc": "qBittorrent WebUI API v2 and Transmission RPC compatibility endpoints for Sonarr, Radarr, Prowlarr, and third-party clients."
+      },
+      "automation": {
+        "title": "Automation (Watch & RSS)",
+        "desc": "Automated task ingestion via host watch directories and RSS feed subscriptions."
+      },
+      "schedule": {
+        "title": "Bandwidth Schedule",
+        "desc": "Recurring weekly overall download speed limits and fallback rate."
+      },
+      "hooks": {
+        "title": "Lifecycle Hooks & Webhooks",
+        "desc": "Shell hook scripts triggered on download events, shell timeout, and asynchronous HTTP webhooks."
+      },
+      "streaming": {
+        "title": "Streaming (HLS / DASH)",
+        "desc": "MPEG-DASH engine toggle, multi-track audio/subtitle selection, and HLS live recording limits."
+      }
+    },
+    "storage": {
+      "dir": {
+        "label": "Default Download Directory",
+        "desc": "Daemon fallback download directory. Does not overwrite the global 'dir' download option."
+      },
+      "tempDir": {
+        "label": "Default Temporary Directory",
+        "desc": "Daemon fallback directory for in-progress partial files. Does not overwrite the global 'temp-dir' download option."
+      },
+      "diskBufferBudget": {
+        "label": "Disk Buffer Budget",
+        "desc": "Total memory budget for buffered disk writes (e.g. 64M). Must be at least the disk block size."
+      },
+      "diskBlockSize": {
+        "label": "Disk Block Size",
+        "desc": "Size of each buffered disk write block (e.g. 512K)."
+      },
+      "duplicatePolicy": {
+        "label": "Duplicate Download Policy",
+        "desc": "How to handle a new download that duplicates an existing task: reject, skip, or allow."
+      },
+      "historyMaxItems": {
+        "label": "History Max Items",
+        "desc": "Maximum number of stopped task records to retain (0 disables count-based cleanup)."
+      },
+      "historyMaxAgeDays": {
+        "label": "History Max Age (Days)",
+        "desc": "Maximum age in days to retain stopped task records (0 disables age-based cleanup)."
+      },
+      "historyCleanupScope": {
+        "label": "History Cleanup Scope",
+        "desc": "Which terminal task records are eligible for auto-cleanup: completed or all_stopped."
+      },
+      "historyCleanupInterval": {
+        "label": "History Cleanup Interval",
+        "desc": "How often automatic history cleanup runs (duration >= 1s, e.g. 1h)."
+      },
+      "diskSpaceMinFree": {
+        "label": "Disk Space Min Free",
+        "desc": "Pause queued and active downloads when available space falls below this threshold (0 disables)."
+      },
+      "diskSpaceCheckInterval": {
+        "label": "Disk Space Check Interval",
+        "desc": "How often disk free space is probed (duration >= 1s, e.g. 30s)."
+      }
+    },
+    "log": {
+      "level": {
+        "label": "Log Level",
+        "desc": "Daemon log verbosity: debug, info, warn, or error."
+      },
+      "format": {
+        "label": "Log Format",
+        "desc": "Log output format: text or json."
+      },
+      "file": {
+        "label": "Log File",
+        "desc": "Path to the log file. Leave empty to write logs to stderr only."
+      },
+      "maxSize": {
+        "label": "Max Log File Size",
+        "desc": "Rotate the log file when it reaches this size (e.g. 50M)."
+      },
+      "maxBackups": {
+        "label": "Max Log Backups",
+        "desc": "Number of rotated log files to keep."
+      }
+    },
+    "source": {
+      "default": "Default",
+      "yaml": "YAML",
+      "db": "Saved (DB)",
+      "env": "Env",
+      "cli": "CLI",
+      "runtime": "Runtime"
+    },
+    "ui": {
+      "configFile": "Config file: {path}",
+      "noConfigFile": "No config file in use",
+      "refresh": "Refresh",
+      "loading": "Loading daemon configuration...",
+      "apiV2Disabled": "Daemon configuration requires Native API v2 (/api/v2/config), which is disabled on this daemon.",
+      "authRequired": "Enter the RPC secret in the top bar to load daemon configuration.",
+      "notConfigured": "This daemon does not expose the runtime configuration API (/api/v2/config).",
+      "pending": "Pending idle before applying: {keys}",
+      "lockPrivileged": "Protected field: set server.rpc_secret in your YAML config and click Reload from Config File, or set it via env/CLI and restart.",
+      "lockEnvCli": "Locked by an environment variable or CLI flag. Enable Temporary override above to edit it for this run only.",
+      "valueEmpty": "(empty)",
+      "reload": "Reload from Config File",
+      "temporaryOverride": "Temporary override",
+      "modifiedBadge": "Modified",
+      "undoField": "Undo",
+      "resetField": "Reset",
+      "resetSection": "Reset Section",
+      "retry409": "Retry as temporary override",
+      "saveBarAria": "Unsaved daemon configuration changes",
+      "dirtyCount": {
+        "one": "{count} unsaved change",
+        "other": "{count} unsaved changes"
+      },
+      "saveBarTempNote": "Temporary override enabled — these Tier 2 settings will only apply until restart: {keys}",
+      "conflictCount": {
+        "one": "{count} conflict must be resolved before saving.",
+        "other": "{count} conflicts must be resolved before saving."
+      },
+      "conflictField": "Changed on the daemon to {value} since you started editing.",
+      "conflictKeepMine": "Keep mine",
+      "conflictUseServer": "Use server",
+      "discard": "Discard",
+      "save": "Save Changes",
+      "saveTemporary": "Save Temporarily",
+      "saving": "Saving...",
+      "validationFailed": "Please fix validation errors before saving.",
+      "summaryApplied": "{count} applied ({keys})",
+      "summaryDeferred": "{count} pending idle ({keys})",
+      "summaryRestart": "{count} require restart ({keys})",
+      "toastSavedSummary": "Configuration saved: {summary}",
+      "toastResetSummary": "Configuration reset: {summary}",
+      "toastNoChanges": "No configuration changes were applied.",
+      "toastReloadSummary": "Config file reloaded: {summary}",
+      "toastReloadUnchanged": "Config file reloaded: no changes.",
+      "forceReload": "Force clear temporary overrides",
+      "tier1Banner": "Tier 1 (in-memory only): changes here are written to the runtime layer and revert to YAML/env/CLI on restart.",
+      "boundAddrLabel": "Currently bound address:",
+      "listenerMovedUrl": "Listener updated. New address: {url}",
+      "listenerMovedReload": "Listener changed per config file. Reconnect using the configured address.",
+      "webuiDisabledNotice": "WebUI has been disabled and will be unavailable after refreshing this page.",
+      "webuiDirImplicitEnable": "Note: setting a non-empty WebUI directory implicitly enables webui.enabled unless you explicitly disable it.",
+      "toastSecretCleared": "RPC secret cleared. All 17 protected settings are now locked until a secret is reconfigured.",
+      "toastSecretReverted": "RPC secret changed on the daemon. Enter the configured RPC secret in the top bar.",
+      "secretSavedBadge": "Saved (hidden)",
+      "secretClearingBadge": "Will be cleared on save",
+      "secretReplace": "Replace",
+      "secretClear": "Clear",
+      "secretKeep": "Keep existing",
+      "secretReplacePlaceholder": "Enter new value (or click Clear to remove)",
+      "secretEmptyPlaceholder": "Enter value",
+      "pendingBadge": "Pending Idle",
+      "proxyCredsSaved": "Credentials saved",
+      "proxyReplace": "Replace URL",
+      "proxyReplacePlaceholder": "Enter new proxy URL (e.g. http://user:pass@host:7890)",
+      "proxyRulesHint": "Need per-host, domain, or CIDR routing? Manage dynamic rules in Proxy Routing Rules.",
+      "openProxyRules": "Open Proxy Routing Rules",
+      "btBansHint": "Inspect active dynamic bans, add temporary manual bans, or unban peers in BT Anti-Leech Bans.",
+      "openBtBans": "Open BT Anti-Leech Bans",
+      "windowCount": {
+        "one": "{count} window",
+        "other": "{count} windows"
+      },
+      "webhookCount": {
+        "one": "{count} webhook",
+        "other": "{count} webhooks"
+      },
+      "windowsEmpty": "No schedule windows configured.",
+      "windowRowTitle": "Window #{index}",
+      "windowDays": "Days (leave empty for every day)",
+      "windowStart": "Start (HH:MM)",
+      "windowEnd": "End (HH:MM)",
+      "windowLimit": "Speed Limit",
+      "addWindow": "Add Window",
+      "webhooksEmpty": "No webhooks configured.",
+      "webhookRowTitle": "Webhook #{index}",
+      "webhookUrl": "Endpoint URL",
+      "webhookSecret": "HMAC Secret",
+      "webhookReenterBadge": "Re-entry required",
+      "webhookEvents": "Events (leave empty for all)",
+      "webhookHeaders": "HTTP Headers",
+      "addHeader": "Add Header",
+      "headerNamePlaceholder": "Header name (e.g. Authorization)",
+      "headerValuePlaceholder": "Header value",
+      "webhookTimeout": "Timeout",
+      "webhookMaxRetries": "Max Retries (0-100)",
+      "webhookMaxRetriesPlaceholder": "Default (3)",
+      "webhookRetryBaseWait": "Retry Base Wait",
+      "addWebhook": "Add Webhook",
+      "watchDirCount": "{count} watch directory(ies)",
+      "watchDirsEmpty": "No watch directories configured.",
+      "watchDirRowTitle": "Watch Directory #{index}",
+      "watchDirId": "ID",
+      "watchDirPath": "Directory Path",
+      "watchDirSaveDir": "Save Directory (optional)",
+      "watchDirCategory": "Category (optional)",
+      "watchDirTags": "Tags (comma-separated)",
+      "watchDirPatterns": "File Extensions",
+      "watchDirOnSuccess": "On Success",
+      "watchDirOnError": "On Error",
+      "watchDirEnabled": "Enabled",
+      "watchDirRecursive": "Recursive",
+      "watchDirMapSubdirs": "Map Subdirs to Category",
+      "watchDirAutoCreateCat": "Auto-Create Category",
+      "watchDirPaused": "Add Paused",
+      "addWatchDir": "Add Watch Directory",
+      "moveUp": "Up",
+      "moveDown": "Down",
+      "remove": "Remove"
+    },
+    "err": {
+      "network": "Network error",
+      "badRequest": "The daemon rejected the request",
+      "unauthorized": "Authentication required",
+      "forbidden": "Protected field change rejected (no RPC secret configured)",
+      "apiDisabled": "Native API v2 is disabled",
+      "configLocked": "Field is locked by an environment variable or CLI flag",
+      "notConfigured": "Runtime configuration API is not available",
+      "unavailable": "Daemon is temporarily unavailable",
+      "timeout": "Request timed out",
+      "internal": "Daemon internal error",
+      "invalidResponse": "Invalid response from daemon",
+      "tooLong": "Exceeds maximum length of {max} bytes.",
+      "controlChars": "Must not contain NUL, CR, or LF characters.",
+      "invalidByteSize": "Enter a positive byte size (digits with optional K, M, or G suffix, e.g. 512K, 64M).",
+      "invalidInt": "Enter an integer between {min} and {max}.",
+      "invalidEnum": "Select a valid option.",
+      "bufferBelowBlock": "Disk buffer budget must be greater than or equal to disk block size.",
+      "invalidBool": "Select enabled or disabled.",
+      "redactedNotAllowed": "Modified values must not contain [REDACTED]. Enter a real value or clear the field.",
+      "required": "This field is required.",
+      "whitespaceOnly": "Value must not be whitespace-only.",
+      "corsConflict": "CORS Allow Origin and Allow All Origins conflict (use '*' when Allow All is enabled, or edit only one field).",
+      "tlsPairRequired": "TLS certificate and TLS private key must both be set or both be empty.",
+      "invalidPathPrefix": "Enter an empty value or a URL path prefix like /qb (starting with '/', no trailing '/', valid segments, and not colliding with reserved routes).",
+      "compatUsernameRequired": "Username must not be empty when this compatibility layer is enabled.",
+      "compatUsernameColon": "Username must not contain ':'.",
+      "compatPrefixCollision": "qBittorrent and Transmission mount paths collide when both are enabled.",
+      "rotationTimeout": "Request timed out — the result is unknown. Refresh the page to confirm before retrying.",
+      "invalidProxyUrl": "Enter a valid proxy URL (http://, https://, socks5://, or socks5h://).",
+      "invalidHttpUrl": "Enter a valid http:// or https:// URL.",
+      "invalidDuration": "Enter a positive Go duration (e.g. 500ms, 30s, 6h, 24h).",
+      "invalidByteRate": "Enter 0 (unlimited) or a byte rate with optional K, M, or G suffix (e.g. 512K, 2M, 1G).",
+      "windowInvalidStart": "Window {row}: start time must be HH:MM (00:00-23:59).",
+      "windowInvalidEnd": "Window {row}: end time must be HH:MM (00:00-24:00).",
+      "windowSameTime": "Window {row}: start and end times must differ.",
+      "windowInvalidLimit": "Window {row}: limit must be 0 or a byte rate (e.g. 512K, 2M, 1G).",
+      "webhookInvalidUrl": "Webhook {row}: enter a valid http:// or https:// URL.",
+      "webhookReenterCredentials": "Webhook {row}: URL changed or is duplicated; re-enter or clear saved credentials.",
+      "webhookInvalidHeaderName": "Webhook {row}: header name must be non-empty and must not contain ':' or control characters.",
+      "webhookDuplicateHeader": "Webhook {row}: duplicate header name (case-insensitive).",
+      "webhookHeaderReenter": "Webhook {row}: re-enter or clear the redacted header value after renaming it or changing the URL.",
+      "webhookInvalidTimeout": "Webhook {row}: timeout must be a positive Go duration (e.g. 10s).",
+      "webhookInvalidRetryWait": "Webhook {row}: retry base wait must be a positive Go duration (e.g. 500ms).",
+      "webhookInvalidRetries": "Webhook {row}: max retries must be an integer between 0 and 100, or blank for default.",
+      "invalidFloat": "Enter a finite decimal number.",
+      "invalidFloatRange": "Enter a finite number in {op}{min}, {max}].",
+      "durationOutOfRange": "Enter a Go duration between {min} and {max}.",
+      "byteSizeOutOfRange": "Enter a byte size between {min} and {max} (digits with optional K, M, or G suffix).",
+      "tooManyItems": "At most {max} entries are allowed.",
+      "itemTooLong": "Each entry must be at most {max} bytes.",
+      "invalidIpOrCidr": "Enter a valid IPv4/IPv6 address or CIDR prefix without zone identifier.",
+      "emptyRegex": "Regex pattern after 're:' must not be empty.",
+      "invalidNonNegDuration": "Enter 0s or a positive Go duration (e.g. 0s, 2s, 10s).",
+      "durationBelowMin": "Enter a Go duration of at least {min}.",
+      "rssIntervalOrder": "Default RSS poll interval must be greater than or equal to minimum RSS poll interval.",
+      "watchDirTooMany": "At most {max} watch directories are allowed.",
+      "watchDirInvalidId": "Watch Directory {row}: ID must be non-empty and contain only letters, digits, '.', '_', or '-'.",
+      "watchDirDuplicateId": "Watch Directory {row}: duplicate ID.",
+      "watchDirEmptyPath": "Watch Directory {row}: directory path must be non-empty without control characters.",
+      "watchDirDuplicatePath": "Watch Directory {row}: duplicate directory path.",
+      "watchDirInvalidSaveDir": "Watch Directory {row}: save directory must not be whitespace-only or contain control characters.",
+      "watchDirInvalidCategory": "Watch Directory {row}: invalid category name.",
+      "watchDirInvalidTag": "Watch Directory {row}: invalid tag name (must be non-empty, <= 64 bytes, no commas or control characters).",
+      "watchDirTooManyTags": "Watch Directory {row}: at most {max} tags are allowed.",
+      "watchDirInvalidOnSuccess": "Watch Directory {row}: on_success must be rename, move, delete, or keep.",
+      "watchDirInvalidOnError": "Watch Directory {row}: on_error must be rename, move, or keep.",
+      "watchDirInvalidPattern": "Watch Directory {row}: each pattern must be a valid file extension starting with '.' (e.g. .torrent).",
+      "watchDirTooManyPatterns": "Watch Directory {row}: at most {max} patterns are allowed."
+    },
+    "confirm": {
+      "retry409Title": "Save as Temporary Override?",
+      "retry409Message": "Temporary override applies to the entire save batch. These Tier 2 settings will only stay active in memory until restart:\n{keys}",
+      "retry409Confirm": "Save Temporarily",
+      "disableTempTitle": "Discard Locked Draft Changes?",
+      "disableTempMessage": "Turning off temporary override will discard unsaved edits to environment/CLI-locked settings:\n{keys}",
+      "disableTempConfirm": "Discard & Disable",
+      "saveCriticalTitle": "Confirm Critical Server Changes?",
+      "saveCriticalMessage": "These changes affect authentication, listener binding, or endpoint availability and may require reconnecting:\n{keys}",
+      "saveClearSecretTitle": "Clear RPC Secret & Save Changes?",
+      "saveClearSecretMessage": "Clearing server.rpc_secret will lock all 17 protected fields until a secret is reconfigured via YAML reload or env/CLI restart. Affected settings:\n{keys}",
+      "saveCriticalConfirm": "Save & Apply",
+      "resetCriticalTitle": "Confirm Critical Setting Reset?",
+      "resetCriticalMessage": "Resetting these overrides reverts them to YAML/env/CLI values and may change the RPC secret, listener address, or disable API/WebUI:\n{keys}",
+      "resetCriticalConfirm": "Reset",
+      "reloadForceTitle": "Force Reload & Clear Runtime Overrides?",
+      "reloadForceMessage": "Forcing a reload clears temporary runtime overrides on these critical settings and reverts them to YAML/env/CLI:\n{keys}",
+      "reloadForceConfirm": "Force Reload"
+    },
+    "server": {
+      "listenAddr": {
+        "label": "Listen Address",
+        "desc": "IP address or hostname to bind for HTTP, JSON-RPC, WebSocket, and API v2."
+      },
+      "listenPort": {
+        "label": "Listen Port",
+        "desc": "TCP port to listen on (0 assigns an ephemeral port, 1-65535)."
+      },
+      "rpcSecret": {
+        "label": "RPC Secret",
+        "desc": "Shared secret protecting JSON-RPC and API v2. Kept in memory only (never stored in SQLite)."
+      },
+      "corsAllowOrigin": {
+        "label": "CORS Allow Origin",
+        "desc": "Allowed Access-Control-Allow-Origin value (e.g. * or https://example.com). Editing this alone updates Allow All Origins automatically."
+      },
+      "allowOriginAll": {
+        "label": "Allow All Origins",
+        "desc": "When enabled, responds with Access-Control-Allow-Origin: *. Editing this alone reconciles CORS Allow Origin automatically."
+      },
+      "tlsCert": {
+        "label": "TLS Certificate File",
+        "desc": "Path to the PEM-encoded TLS certificate. Must be set together with TLS Private Key File."
+      },
+      "tlsKey": {
+        "label": "TLS Private Key File",
+        "desc": "Path to the PEM-encoded TLS private key. Must be set together with TLS Certificate File."
+      }
+    },
+    "webuiApi": {
+      "webuiEnabled": {
+        "label": "Enable WebUI",
+        "desc": "Serve the WebUI over HTTP. Disabling takes effect for new loads after the next page refresh."
+      },
+      "webuiDir": {
+        "label": "External WebUI Directory",
+        "desc": "Optional directory with a custom static WebUI (e.g. AriaNg). Leave empty to serve the built-in WebUI."
+      },
+      "apiEnabled": {
+        "label": "Enable Native API v2",
+        "desc": "Expose /api/v2/* endpoints and SSE events. Disabling makes Daemon Configuration unavailable until re-enabled via YAML or CLI."
+      },
+      "enableMetrics": {
+        "label": "Enable Prometheus Metrics",
+        "desc": "Expose the /metrics Prometheus scrape endpoint."
+      },
+      "enablePprof": {
+        "label": "Enable pprof Profiling",
+        "desc": "Expose /debug/pprof runtime profiling endpoints. Protected when no RPC secret is configured."
+      }
+    },
+    "proxy": {
+      "allProxy": {
+        "label": "Global Proxy URL",
+        "desc": "HTTP, HTTPS, SOCKS5, or SOCKS5H proxy URL used when no routing rule matches. Credentials are redacted on read; clear to connect directly."
+      },
+      "noProxy": {
+        "label": "Bypass List (no_proxy)",
+        "desc": "Hosts, domain suffixes, or CIDR ranges that bypass the static global proxy (one per line)."
+      }
+    },
+    "network": {
+      "dnsServers": {
+        "label": "DNS Servers",
+        "desc": "Custom DNS resolver addresses (one per line, e.g. 1.1.1.1 or 8.8.8.8:53). Leave empty to use system DNS."
+      },
+      "dohUrl": {
+        "label": "DNS-over-HTTPS (DoH) URL",
+        "desc": "Optional HTTPS endpoint for DNS-over-HTTPS queries."
+      },
+      "ipPreference": {
+        "label": "IP Preference",
+        "desc": "Preferred IP address family. Switching to or from ipv4_only defers BitTorrent client rebuild until idle if torrents are active."
+      },
+      "enableHttp3": {
+        "label": "Enable HTTP/3 (QUIC)",
+        "desc": "Allow HTTP/3 over QUIC for compatible HTTPS downloads."
+      },
+      "cookiesFile": {
+        "label": "Cookies File Path",
+        "desc": "Host path to a Netscape cookies.txt or JSON cookie file loaded on startup and SIGHUP reload. Protected privileged path."
+      },
+      "netrcEnabled": {
+        "label": "Enable .netrc Authentication",
+        "desc": "Allow loading host credentials from .netrc for HTTP, HLS, DASH, WebDAV, and FTP requests (disabled by default)."
+      },
+      "netrcPath": {
+        "label": ".netrc File Path",
+        "desc": "Optional host path to a .netrc file (defaults to ~/.netrc when empty and enabled). Protected privileged path."
+      }
+    },
+    "bt": {
+      "enabled": {
+        "label": "Enable BitTorrent",
+        "desc": "Enable or disable the BitTorrent engine. Disabling while torrents are active drains existing sessions until idle."
+      },
+      "listenPort": {
+        "label": "BitTorrent Listen Port",
+        "desc": "TCP/UDP port for incoming BitTorrent peers (0-65535). Deferred until idle when BT sessions are active."
+      },
+      "enableDht": {
+        "label": "Enable DHT",
+        "desc": "Enable Distributed Hash Table peer discovery. Deferred until idle when BT sessions are active."
+      },
+      "enablePex": {
+        "label": "Enable Peer Exchange (PEX)",
+        "desc": "Enable BEP-11 Peer Exchange for public torrents. Deferred until idle when BT sessions are active."
+      },
+      "enableLpd": {
+        "label": "Enable Local Peer Discovery (LPD)",
+        "desc": "Enable multicast peer discovery on the local network. Deferred until idle when BT sessions are active."
+      },
+      "enablePortForwarding": {
+        "label": "Enable UPnP/NAT-PMP Port Forwarding",
+        "desc": "Automatically map the public BitTorrent listen port via UPnP/NAT-PMP (always disabled for private torrents). Deferred until idle when BT sessions are active."
+      },
+      "peerIdPrefix": {
+        "label": "Peer ID Prefix",
+        "desc": "Client peer ID prefix (1-20 bytes, preserved untrimmed). Deferred until idle when BT sessions are active."
+      },
+      "userAgent": {
+        "label": "BitTorrent User-Agent",
+        "desc": "Client User-Agent announced in BitTorrent handshakes (0-256 bytes, empty allowed). Deferred until idle when BT sessions are active."
+      },
+      "trackerSubscribeUrls": {
+        "label": "Tracker Subscription URLs",
+        "desc": "HTTP/HTTPS URLs serving tracker lists to fetch periodically (one per line)."
+      },
+      "trackerRefreshInterval": {
+        "label": "Tracker Refresh Interval",
+        "desc": "How often to refresh subscribed tracker lists (Go duration, e.g. 6h, 24h, 30m)."
+      }
+    },
+    "btAntiLeech": {
+      "groupCore": "Core Switch & Mode",
+      "groupDownload": "Download-Phase Protection",
+      "groupLists": "IP & Client Allow/Block Lists",
+      "groupProgress": "Progress Cheat Detection",
+      "enabled": {
+        "label": "Enable Anti-Leech",
+        "desc": "Applies immediately to public torrents only. Disabling clears dynamic bans, progress tracking, and stall pauses right away. When strict tit-for-tat is enabled during active BT sessions, that client toggle waits until idle."
+      },
+      "mode": {
+        "label": "Enforcement Mode",
+        "desc": "Applies immediately. log_only puts automatic detections (fingerprint, progress cheat, and stall upload pause) into observation mode; static blocked_cidrs and manual bans remain enforced."
+      },
+      "banTtl": {
+        "label": "Dynamic Ban TTL",
+        "desc": "Applies immediately. Duration for automatic and default manual bans (Go duration in 1s to 720h, e.g. 24h)."
+      },
+      "persistBans": {
+        "label": "Persist Dynamic Bans Across Restarts",
+        "desc": "Applies immediately. Saves active dynamic bans (auto and manual) to SQLite and restores unexpired entries on startup. Disabling keeps in-memory bans and flushes pending writes."
+      },
+      "useBuiltinRules": {
+        "label": "Use Built-in Fingerprint Rules",
+        "desc": "Applies immediately. Enables conservative built-in peer ID and client-name rules for known leeching clients without blocking empty or unknown clients."
+      },
+      "ignorePrivateIps": {
+        "label": "Ignore Private & Local IPs",
+        "desc": "Applies immediately. Exempts loopback, private (RFC1918/fc00::/7), link-local, and unspecified addresses from all bans (excludes ISP CGNAT 100.64.0.0/10)."
+      },
+      "strictTitForTat": {
+        "label": "Strict Download Tit-for-Tat",
+        "desc": "Disables aggressive upload on public torrents while downloading so peers without wanted pieces receive 0 bytes. Deferred until active BT sessions become idle."
+      },
+      "stallUploadPauseEnabled": {
+        "label": "Pause Upload on Download Stall",
+        "desc": "Applies immediately. Pauses uploading a public torrent during downloading when no useful progress occurs before the timeout and upload reaches the byte threshold (observed only in log_only mode)."
+      },
+      "stallUploadTimeout": {
+        "label": "Stall Upload Timeout",
+        "desc": "Applies immediately. Consecutive downloading time without useful progress before pausing upload (Go duration in 1s to 24h, e.g. 10m)."
+      },
+      "stallUploadMinBytes": {
+        "label": "Stall Upload Minimum Bytes",
+        "desc": "Applies immediately. Minimum uploaded bytes during a stall before pausing upload (16K to 1024G; integer bytes or K, M, G suffix only)."
+      },
+      "allowedCidrs": {
+        "label": "Allowed IPs / CIDRs",
+        "desc": "Applies immediately. Highest-priority allowlist overriding static blocks, auto bans, and manual bans (one IP or CIDR per line, max 4096; any valid prefix length, no IPv6 zone)."
+      },
+      "blockedCidrs": {
+        "label": "Static Blocked IPs / CIDRs",
+        "desc": "Applies immediately. Permanent blocklist without TTL while anti-leech is enabled, still enforced in log_only mode (one IP or CIDR per line, max 4096; no IPv6 zone)."
+      },
+      "allowedPeerIds": {
+        "label": "Allowed Peer IDs",
+        "desc": "Applies immediately. Exempts fingerprint rules only, never progress cheat (one per line, max 512, <= 256B; case-sensitive prefix or re: Go RE2 regex)."
+      },
+      "blockedPeerIds": {
+        "label": "Blocked Peer IDs",
+        "desc": "Applies immediately. Extra peer ID patterns to ban (one per line, max 512, <= 256B; case-sensitive prefix or re: Go RE2 regex)."
+      },
+      "allowedClientNames": {
+        "label": "Allowed Client Names",
+        "desc": "Applies immediately. Client allowlist only exempts fingerprint rules, never progress cheat (one per line, max 512, <= 256B; case-insensitive substring or re: Go RE2 regex)."
+      },
+      "blockedClientNames": {
+        "label": "Blocked Client Names",
+        "desc": "Applies immediately. Extra BEP-10 client-name patterns to ban (one per line, max 512, <= 256B; case-insensitive substring or re: Go RE2 regex)."
+      },
+      "ruleSubscribeUrls": {
+        "label": "Rule Subscription URLs",
+        "desc": "Applies immediately. External HTTP/HTTPS anti-leech ruleset URLs fetched periodically (one per line, max 16)."
+      },
+      "ruleRefreshInterval": {
+        "label": "Rule Refresh Interval",
+        "desc": "Applies immediately. How often subscribed anti-leech rulesets are refreshed (Go duration in 1m to 720h, e.g. 6h)."
+      },
+      "progressCheatEnabled": {
+        "label": "Enable Progress Cheat Detection",
+        "desc": "Applies immediately. Detects progress rewind, unreported upload stalls, and excessive upload ratio across reconnects."
+      },
+      "minTorrentSize": {
+        "label": "Minimum Torrent Size",
+        "desc": "Applies immediately. Torrents smaller than this skip progress cheat detection (16K to 1024G; integer bytes or K, M, G suffix only)."
+      },
+      "minUploadBytes": {
+        "label": "Minimum Upload Bytes",
+        "desc": "Applies immediately. Minimum bytes uploaded to a peer before evaluating progress cheat (16K to 1024G; integer bytes or K, M, G suffix only)."
+      },
+      "maxUnreportedBytes": {
+        "label": "Max Unreported Bytes",
+        "desc": "Applies immediately. Absolute cap on unreported upload for large torrents (16K to 1024G; integer bytes or K, M, G suffix only)."
+      },
+      "maxProgressDiff": {
+        "label": "Max Progress Diff Ratio",
+        "desc": "Applies immediately. Allowed fraction of unreported upload relative to torrent size in (0, 1] (default 0.10)."
+      },
+      "maxRewindDiff": {
+        "label": "Max Progress Rewind Ratio",
+        "desc": "Applies immediately. Maximum allowed drop in reported peer progress after receiving uploads, in (0, 1] (default 0.05)."
+      },
+      "maxUploadRatio": {
+        "label": "Max Upload Ratio",
+        "desc": "Applies immediately. Maximum cumulative upload ratio per peer per torrent before banning, in [1.0, 100.0] (default 1.10)."
+      }
+    },
+    "extproto": {
+      "groupS3": "S3 Object Storage",
+      "groupSftp": "SFTP",
+      "s3Endpoint": {
+        "label": "S3 Endpoint URL",
+        "desc": "Optional HTTP/HTTPS endpoint URL for custom S3-compatible services (e.g. MinIO, R2)."
+      },
+      "s3Region": {
+        "label": "S3 Region",
+        "desc": "AWS/S3 signing region (e.g. us-east-1)."
+      },
+      "s3AccessKeyId": {
+        "label": "S3 Access Key ID",
+        "desc": "Access key ID used for S3 request signing."
+      },
+      "s3SecretAccessKey": {
+        "label": "S3 Secret Access Key",
+        "desc": "Secret access key used for S3 request signing. Redacted on read."
+      },
+      "s3UsePathStyle": {
+        "label": "Use Path-Style Addressing",
+        "desc": "Use https://endpoint/bucket/key instead of virtual-hosted bucket subdomains."
+      },
+      "s3SkipVerifyTls": {
+        "label": "Skip TLS Verification",
+        "desc": "Skip verifying the S3 endpoint TLS certificate. Use only in trusted environments."
+      },
+      "sftpKnownHostsFile": {
+        "label": "Known Hosts File",
+        "desc": "Path to an OpenSSH known_hosts file for SFTP server host key verification."
+      },
+      "sftpUsername": {
+        "label": "SFTP Username",
+        "desc": "Default SSH/SFTP username when not specified in the URL."
+      },
+      "sftpPassword": {
+        "label": "SFTP Password",
+        "desc": "Default SSH/SFTP password. Redacted on read."
+      },
+      "sftpPrivateKeyFile": {
+        "label": "SFTP Private Key File",
+        "desc": "Path to an SSH private key file for public-key authentication."
+      },
+      "sftpPassphrase": {
+        "label": "Private Key Passphrase",
+        "desc": "Passphrase for an encrypted SFTP private key file. Redacted on read."
+      }
+    },
+    "compat": {
+      "groupQbittorrent": "qBittorrent WebUI API v2",
+      "groupTransmission": "Transmission RPC",
+      "qbEnabled": {
+        "label": "Enable qBittorrent API v2",
+        "desc": "Expose qBittorrent WebUI API v2 endpoints on the main HTTP/TLS listener."
+      },
+      "qbPathPrefix": {
+        "label": "qBittorrent URL Path Prefix",
+        "desc": "Optional URL base path (e.g. /qb) mounted before /api/v2/*. Leave empty to serve at /api/v2/*."
+      },
+      "qbUsername": {
+        "label": "qBittorrent Username",
+        "desc": "Login username for /api/v2/auth/login (default admin). Required when enabled."
+      },
+      "qbPassword": {
+        "label": "qBittorrent Password",
+        "desc": "Dedicated login password. Leave empty to fall back to server.rpc_secret. Redacted on read."
+      },
+      "trEnabled": {
+        "label": "Enable Transmission RPC",
+        "desc": "Expose Transmission RPC (/transmission/rpc) on the main HTTP/TLS listener."
+      },
+      "trPathPrefix": {
+        "label": "Transmission URL Path Prefix",
+        "desc": "Optional URL base path (e.g. /tr) mounted before /transmission/rpc. Leave empty to serve at /transmission/rpc."
+      },
+      "trUsername": {
+        "label": "Transmission Username",
+        "desc": "HTTP Basic Auth username for /transmission/rpc (default admin). Required when enabled."
+      },
+      "trPassword": {
+        "label": "Transmission Password",
+        "desc": "Dedicated HTTP Basic Auth password. Leave empty to fall back to server.rpc_secret. Redacted on read."
+      }
+    },
+    "automation": {
+      "groupGeneral": "General",
+      "groupWatch": "Watch Directories",
+      "groupRss": "RSS Subscriptions",
+      "enabled": {
+        "label": "Enable Automation",
+        "desc": "Master switch enabling automated watch directory scanning and RSS feed polling."
+      },
+      "watchEnabled": {
+        "label": "Enable Watch Directories",
+        "desc": "Periodically scan configured host watch directories for .torrent, .magnet, and URL list files."
+      },
+      "watchPollInterval": {
+        "label": "Watch Poll Interval",
+        "desc": "How often watch directories are scanned (duration >= 1s, default 10s)."
+      },
+      "watchSettleDelay": {
+        "label": "File Settle Delay",
+        "desc": "Debounce window requiring file size and mtime to remain stable before ingestion (duration >= 0s, default 2s)."
+      },
+      "watchMaxFileSize": {
+        "label": "Max Watched File Size",
+        "desc": "Maximum size of a single watched file to read (1B to 32M, default 10M)."
+      },
+      "watchDirs": {
+        "label": "Watch Directories",
+        "desc": "Host directories monitored for automatic task ingestion. Tier 1 privileged field (in-memory only; requires server.rpc_secret to edit remotely)."
+      },
+      "rssEnabled": {
+        "label": "Enable RSS Subscriptions",
+        "desc": "Periodically poll configured RSS/Atom feeds and enqueue items matching active rules."
+      },
+      "rssDefaultInterval": {
+        "label": "Default RSS Poll Interval",
+        "desc": "Default poll interval for feeds without a custom interval (duration >= 1m and >= Min Interval, default 15m)."
+      },
+      "rssMinInterval": {
+        "label": "Minimum RSS Poll Interval",
+        "desc": "Lower bound for any RSS feed polling interval (duration >= 30s, default 1m)."
+      },
+      "rssFetchTimeout": {
+        "label": "RSS Fetch Timeout",
+        "desc": "HTTP timeout for fetching an RSS feed or torrent metadata (duration >= 1s, default 30s)."
+      },
+      "rssMaxFeedBytes": {
+        "label": "Max RSS Feed Size",
+        "desc": "Maximum response body size allowed when fetching an RSS/Atom feed (1B to 16M, default 4M)."
+      },
+      "rssMaxConcurrentFetches": {
+        "label": "Max Concurrent RSS Fetches",
+        "desc": "Maximum number of RSS feeds fetched in parallel (1 to 16, default 3)."
+      },
+      "rssMaxItemsPerFeed": {
+        "label": "Max Items Per Feed",
+        "desc": "Maximum number of entries parsed from a single RSS/Atom response (1 to 2000, default 200)."
+      },
+      "rssSeenRetentionDays": {
+        "label": "History Retention (Days)",
+        "desc": "Days to retain RSS seen items and watch ingestion history before pruning (1 to 3650, default 90)."
+      }
+    },
+    "schedule": {
+      "enabled": {
+        "label": "Enable Bandwidth Schedule",
+        "desc": "Enable automatic time-of-day download rate switching using the windows below."
+      },
+      "defaultLimit": {
+        "label": "Default Speed Limit",
+        "desc": "Overall download speed limit applied outside all active windows. Use 0 for unlimited, or a binary suffix (K, M, G)."
+      },
+      "windows": {
+        "label": "Schedule Windows",
+        "desc": "Weekly time windows in HH:MM format. Start is 00:00-23:59, end is 00:00-24:00, and overnight windows (start > end) are allowed."
+      }
+    },
+    "hooks": {
+      "onDownloadStart": {
+        "label": "On Download Start",
+        "desc": "Script executed when a download starts. Leave empty to disable."
+      },
+      "onDownloadPause": {
+        "label": "On Download Pause",
+        "desc": "Script executed when a download is paused. Leave empty to disable."
+      },
+      "onDownloadStop": {
+        "label": "On Download Stop",
+        "desc": "Script executed when a download is stopped or removed. Leave empty to disable."
+      },
+      "onDownloadComplete": {
+        "label": "On Download Complete",
+        "desc": "Script executed when a download completes. Leave empty to disable."
+      },
+      "onDownloadError": {
+        "label": "On Download Error",
+        "desc": "Script executed when a download fails with an error. Leave empty to disable."
+      },
+      "onBtDownloadComplete": {
+        "label": "On BT Download Complete",
+        "desc": "Script executed when a BitTorrent download finishes downloading. Leave empty to disable."
+      },
+      "shellTimeout": {
+        "label": "Shell Hook Timeout",
+        "desc": "Maximum execution time for each shell hook script (positive Go duration, e.g. 30s)."
+      },
+      "webhooks": {
+        "label": "Webhooks",
+        "desc": "Asynchronous HTTP webhook endpoints. Saved secrets and sensitive headers stay redacted on read unless replaced or cleared."
+      }
+    },
+    "weekday": {
+      "sunday": "Sunday",
+      "monday": "Monday",
+      "tuesday": "Tuesday",
+      "wednesday": "Wednesday",
+      "thursday": "Thursday",
+      "friday": "Friday",
+      "saturday": "Saturday"
+    },
+    "event": {
+      "onDownloadStart": "Download Start",
+      "onDownloadPause": "Download Pause",
+      "onDownloadStop": "Download Stop",
+      "onDownloadComplete": "Download Complete",
+      "onDownloadError": "Download Error",
+      "onBtDownloadComplete": "BT Download Complete"
+    },
+    "streaming": {
+      "dashEnabled": {
+        "label": "Enable MPEG-DASH (.mpd)",
+        "desc": "Enable the static VOD MPEG-DASH protocol engine for dash+http(s):// and .mpd URLs."
+      },
+      "trackSelection": {
+        "label": "Track Selection Mode",
+        "desc": "Multi-track selection policy for HLS and DASH streams: default, all, or video_only."
+      },
+      "audioLanguages": {
+        "label": "Preferred Audio Languages",
+        "desc": "BCP-47 language tags to prefer for external audio tracks (one per line, e.g. en, ja, zh-CN, or * for all)."
+      },
+      "subtitleLanguages": {
+        "label": "Preferred Subtitle Languages",
+        "desc": "BCP-47 language tags to select for subtitle tracks (one per line, e.g. zh-CN, en, or * for all)."
+      },
+      "hlsLiveMaxDuration": {
+        "label": "HLS Live Max Duration",
+        "desc": "Stop and finalize HLS live recording after this duration (0s disables limit, e.g. 2h)."
+      },
+      "hlsLiveMaxBytes": {
+        "label": "HLS Live Max Size",
+        "desc": "Stop and finalize HLS live recording after writing this many bytes (0 disables limit, e.g. 4G)."
+      },
+      "hlsLiveStallTimeout": {
+        "label": "HLS Live Stall Timeout",
+        "desc": "Finalize an HLS live recording if no new media segments arrive within this duration (>= 5s, default 60s)."
+      },
+      "hlsLiveFromStart": {
+        "label": "Record HLS Live From Window Start",
+        "desc": "When enabled, start recording from the oldest segment in the current live playlist window instead of the live edge."
+      }
+    }
+  },
+  "automation": {
+    "title": "Automation (Watch & RSS)",
+    "subtitle": "Monitor watch directories, manage RSS feed subscriptions and filter rules, dry-run test rules, and inspect ingestion history.",
+    "subtabsAria": "Automation sections",
+    "tab": {
+      "watch": "Watch Directories",
+      "feeds": "RSS Feeds",
+      "rules": "RSS Rules",
+      "activity": "RSS Activity"
+    },
+    "watchStatus": {
+      "enqueued": "Enqueued",
+      "duplicate": "Duplicate",
+      "partial": "Partial",
+      "error": "Error"
+    },
+    "rssStatus": {
+      "enqueued": "Enqueued",
+      "duplicate": "Duplicate",
+      "episode_dup": "Episode Dup",
+      "filtered": "Filtered",
+      "seeded": "Seeded",
+      "error": "Error"
+    },
+    "matchField": {
+      "title": "Title",
+      "description": "Description",
+      "category": "Category",
+      "link": "Link"
+    },
+    "unknownError": "Unknown error",
+    "apiV2Disabled": "Automation management requires Native API v2 (/api/v2/watch/*, /api/v2/rss/*), which is currently disabled or unavailable on this daemon.",
+    "authRequired": "Authentication required to manage Watch directories and RSS automation. Enter your RPC secret in the top bar and click Apply.",
+    "notConfigured": "Automation service is not configured on this daemon. Enable automation in Daemon Configuration or check your startup config.",
+    "openConfigBtn": "Configure Automation",
+    "retry": "Retry",
+    "refresh": "Refresh",
+    "refreshing": "Refreshing...",
+    "cancel": "Cancel",
+    "edit": "Edit",
+    "delete": "Delete",
+    "saving": "Saving...",
+    "scanning": "Scanning...",
+    "enabled": "Enabled",
+    "disabled": "Disabled",
+    "defaultLabel": "Default",
+    "addPaused": "Add Paused",
+    "inspectTaskTitle": "Inspect task {gid}",
+    "showingRange": "Showing {start}-{end} of {total}",
+    "prevPage": "Previous",
+    "nextPage": "Next",
+    "allStatuses": "All Statuses",
+    "allWatchDirs": "All Directories",
+    "allFeeds": "All Feeds",
+    "allRules": "All Rules",
+    "filterWatchDirAria": "Filter by watch directory",
+    "filterFeedAria": "Filter by RSS feed",
+    "filterRuleAria": "Filter by RSS rule",
+    "filterStatusAria": "Filter by status",
+    "searchBtn": "Search",
+    "watchLoading": "Loading watch directory status...",
+    "watchLoadFailed": "Failed to load watch status: {message}",
+    "watchHistLoadFailed": "Failed to load watch history: {message}",
+    "globalDisabled": "Automation Disabled",
+    "watchGlobalEnabled": "Watch Enabled",
+    "watchGlobalDisabled": "Watch Disabled",
+    "watchPollBadge": "Poll: {interval}",
+    "watchSettleBadge": "Settle: {delay}",
+    "watchScanAll": "Scan All",
+    "watchScanNow": "Scan Now",
+    "watchScanDone": "Scan complete: {seen} seen, {enqueued} tasks enqueued, {errors} errors.",
+    "watchScanFailed": "Watch scan failed: {message}",
+    "configureDirs": "Configure Directories",
+    "statActiveDirs": "Active Dirs",
+    "statScans": "Total Scans",
+    "statEnqueued": "Enqueued",
+    "statDuplicate": "Duplicate",
+    "statErrors": "Errors",
+    "statLastScan": "Last Scan",
+    "watchDirsEmpty": "No watch directories configured yet. Add directories under Daemon Configuration -> Automation.",
+    "watchRecursive": "Recursive",
+    "watchSaveDir": "Dir: {dir}",
+    "watchMapSubdirs": "Subdir -> Category",
+    "watchOnSuccess": "Success: {action}",
+    "watchOnError": "Error: {action}",
+    "watchDirStatScanned": "Processed: {count}",
+    "watchDirStatPending": "Pending: {count}",
+    "watchDirStatEnqueued": "Enqueued: {count}",
+    "watchDirStatDup": "Dup: {count}",
+    "watchDirStatErr": "Err: {count}",
+    "watchDirLastScan": "Last scan: {time}",
+    "watchHistoryTitle": "Watch History",
+    "loadingHistory": "Loading watch history...",
+    "watchHistoryEmpty": "No watch ingestion history records found.",
+    "colTime": "Time",
+    "colDir": "Dir",
+    "colFile": "File",
+    "colStatus": "Status",
+    "colCounts": "Enq / Dup / Err",
+    "colCategory": "Category",
+    "colTasks": "Tasks",
+    "colFeed": "Feed",
+    "colInterval": "Interval",
+    "colPollState": "Poll State",
+    "colItems": "Items",
+    "colActions": "Actions",
+    "colPriority": "Prio",
+    "colRule": "Rule",
+    "colMatching": "Matching",
+    "colTarget": "Target",
+    "colMatched": "Matched",
+    "colVerdict": "Verdict",
+    "colTitle": "Title",
+    "colReason": "Reason",
+    "colEpisodes": "Episodes",
+    "colDedup": "Dedup",
+    "colItem": "Item",
+    "colFeedRule": "Feed / Rule",
+    "colEpisode": "Episode",
+    "colTask": "Task",
+    "feedsTitle": "RSS Feeds",
+    "feedsLoading": "Loading RSS feeds...",
+    "feedsLoadFailed": "Failed to load RSS feeds: {message}",
+    "feedsEmpty": "No RSS feeds configured yet. Click \"+ New Feed\" to add one.",
+    "rssRefreshAll": "Refresh All",
+    "newFeedBtn": "+ New Feed",
+    "newFeedTitle": "New RSS Feed",
+    "editFeedTitle": "Edit RSS Feed: {name}",
+    "feedNameLabel": "Name *",
+    "feedNamePlaceholder": "e.g. Anime PT Feed",
+    "feedUrlLabel": "Feed URL *",
+    "feedUrlRedactedHint": "Leave unchanged to keep the saved URL & passkey.",
+    "feedIntervalLabel": "Poll Interval (optional)",
+    "feedIntervalPlaceholder": "e.g. 15m, 1h (blank = default)",
+    "feedUaLabel": "User-Agent (optional)",
+    "feedCategoryLabel": "Default Category",
+    "categoryNone": "None",
+    "feedTagsLabel": "Default Tags (comma-separated)",
+    "feedCookieLabel": "Cookie (optional)",
+    "cookieSavedBadge": "Cookie saved",
+    "feedCookieReplacePlaceholder": "Enter new cookie to replace saved cookie...",
+    "clearSavedCookie": "Clear saved cookie",
+    "feedHeadersLabel": "Custom Headers (optional)",
+    "savedHeadersCount": "{count} saved",
+    "feedHeadersReplacePlaceholder": "Header-Name: value (leave blank to keep saved headers)",
+    "clearSavedHeaders": "Clear saved headers",
+    "feedBackfillLabel": "Backfill existing items on first poll",
+    "createFeed": "Create Feed",
+    "saveFeed": "Save Feed",
+    "feedCreated": "RSS feed '{name}' created.",
+    "feedUpdated": "RSS feed '{name}' updated.",
+    "feedCreateFailed": "Failed to create RSS feed: {message}",
+    "feedSaveFailed": "Failed to update RSS feed: {message}",
+    "deleteFeedTitle": "Delete RSS Feed?",
+    "deleteFeedMessage": "Delete RSS feed '{name}' and its seen item history? This cannot be undone.",
+    "feedDeleted": "Deleted RSS feed '{name}'.",
+    "feedDeleteFailed": "Failed to delete RSS feed: {message}",
+    "hasCookieBadge": "Cookie",
+    "backfillBadge": "Backfill",
+    "feedLastSuccess": "OK: {time}",
+    "feedLastAttempt": "Try: {time}",
+    "feedNextPoll": "Next: {time}",
+    "failuresBadge": "{count} failure(s)",
+    "feedRefreshErrSummary": "Refresh '{name}' error: {error}",
+    "feedRefreshNotMod": "Feed '{name}': not modified (304).",
+    "feedRefreshSeeded": "Feed '{name}' seeded ({seeded} items recorded).",
+    "feedRefreshDone": "Feed '{name}': {fetched} fetched, {enqueued} enqueued.",
+    "feedRefreshFailed": "Failed to refresh feed: {message}",
+    "feedsRefreshAllDone": "Refreshed feeds: {ok} ok, {notModified} unchanged, {errors} error, {enqueued} enqueued.",
+    "rulesTitle": "RSS Rules",
+    "rulesLoading": "Loading RSS rules...",
+    "rulesLoadFailed": "Failed to load RSS rules: {message}",
+    "rulesEmpty": "No RSS rules configured yet. Click \"+ New Rule\" to create a filter rule.",
+    "testRuleBtn": "Test Rule",
+    "testBtn": "Test",
+    "testDraftBtn": "Test Draft",
+    "newRuleBtn": "+ New Rule",
+    "newRuleTitle": "New RSS Rule",
+    "editRuleTitle": "Edit RSS Rule: {name}",
+    "ruleNameLabel": "Rule Name *",
+    "ruleNamePlaceholder": "e.g. Anime 1080p",
+    "rulePriorityLabel": "Priority (lower runs first)",
+    "ruleIncludeLabel": "Include Regex (RE2)",
+    "ruleExcludeLabel": "Exclude Regex (RE2)",
+    "ruleMinSizeLabel": "Min Size (optional)",
+    "ruleMaxSizeLabel": "Max Size (optional)",
+    "ruleEpisodeFilterLabel": "Episode Filter",
+    "ruleMaxPerPollLabel": "Max Downloads / Poll (0 = unlimited)",
+    "ruleCategoryLabel": "Target Category",
+    "categoryInheritFeed": "Inherit feed default / None",
+    "ruleTagsLabel": "Target Tags (comma-separated)",
+    "ruleSaveDirLabel": "Save Directory Override (optional)",
+    "ruleMatchFieldsLabel": "Match Fields",
+    "ruleFeedsScopeLabel": "Apply to Feeds (leave all unchecked for all feeds)",
+    "smartEpisodeLabel": "Smart Episode Dedup",
+    "smartEpisodeBadge": "Smart Ep",
+    "caseSensitiveLabel": "Case-Sensitive Regex",
+    "autoCreateCatLabel": "Auto-Create Missing Category",
+    "stopOnMatchLabel": "Stop on Match",
+    "stopOnMatchBadge": "Stop",
+    "createRule": "Create Rule",
+    "saveRule": "Save Rule",
+    "ruleCreated": "RSS rule '{name}' created.",
+    "ruleUpdated": "RSS rule '{name}' updated.",
+    "ruleCreateFailed": "Failed to create RSS rule: {message}",
+    "ruleSaveFailed": "Failed to update RSS rule: {message}",
+    "deleteRuleTitle": "Delete RSS Rule?",
+    "deleteRuleMessage": "Delete RSS rule '{name}' and its smart episode history?",
+    "ruleDeleted": "Deleted RSS rule '{name}'.",
+    "ruleDeleteFailed": "Failed to delete RSS rule: {message}",
+    "resetEpisodesBtn": "Reset Ep",
+    "resetEpisodesTitle": "Reset Smart Episodes?",
+    "resetEpisodesMessage": "Clear recorded episode deduplication history for rule '{name}'? Previously downloaded episodes may match again.",
+    "resetEpisodesConfirm": "Reset Episodes",
+    "resetEpisodesDone": "Cleared {count} recorded episode(s) for '{name}'.",
+    "resetEpisodesFailed": "Failed to reset episodes: {message}",
+    "ruleScopeFeeds": "Feeds: {feeds}",
+    "ruleScopeAll": "All Feeds",
+    "matchAllItems": "Match all",
+    "maxPerPollBadge": "Max {max}/poll",
+    "dryRunTitle": "Test Rule (Dry-Run Preview)",
+    "dryRunReadOnlyBadge": "No downloads added",
+    "dryRunRuleSourceLabel": "Rule to Evaluate",
+    "dryRunSavedRule": "Saved Rule",
+    "dryRunOpenDraft": "Current Unsaved Form Draft",
+    "dryRunQuickDraft": "Ad-hoc Draft Rule",
+    "dryRunInputSourceLabel": "Test Against",
+    "dryRunSamples": "Sample Titles (Paste Below)",
+    "dryRunLiveFeed": "Live RSS Feed",
+    "dryRunSelectRuleLabel": "Saved Rule",
+    "selectRulePlaceholder": "-- Select a rule --",
+    "dryRunUsingFormHint": "Testing the unsaved draft currently open in the rule editor above.",
+    "dryRunFeedLabel": "RSS Feed",
+    "selectFeedPlaceholder": "-- Select a feed --",
+    "dryRunSamplesLabel": "Sample Items (one title per line; optional '| size' suffix)",
+    "dryRunRunBtn": "Run Dry-Run",
+    "dryRunRunning": "Testing...",
+    "dryRunSelectRule": "Select a saved rule to test.",
+    "dryRunSelectFeed": "Select an RSS feed to test against.",
+    "dryRunFailed": "Dry-run test failed: {message}",
+    "dryRunSummary": "Matched {matched} of {total} item(s)",
+    "dryRunNoItems": "No items returned for evaluation.",
+    "verdictMatched": "Matched",
+    "verdictExcluded": "Excluded",
+    "activitySearchPlaceholder": "Search title or episode...",
+    "activitySearchAria": "Search RSS activity",
+    "activityLoading": "Loading RSS activity...",
+    "activityLoadFailed": "Failed to load RSS activity: {message}",
+    "activityEmpty": "No RSS activity records match your filters.",
+    "errInvalidDuration": "Enter a non-negative Go duration (e.g. 5m, 30m, 1h).",
+    "errInvalidSize": "Enter a non-negative size (e.g. 500M, 2G, or bytes).",
+    "errInvalidHeaderLine": "Line {line}: use 'Header-Name: value' format.",
+    "errInvalidHeaderName": "Line {line}: invalid HTTP header name.",
+    "errControlChars": "Value must not contain control characters.",
+    "errTooManyHeaders": "Maximum of {max} custom headers exceeded.",
+    "errInvalidCategory": "Invalid category name.",
+    "errInvalidTag": "Invalid tag name.",
+    "errTooManyTags": "Maximum of {max} tags exceeded.",
+    "errFeedUrlRequired": "Enter a valid http:// or https:// RSS feed URL.",
+    "errRedactedUrlNotAllowed": "Replace the redacted URL placeholder with the full feed URL before saving.",
+    "errNameRequired": "Name is required and must not contain control characters.",
+    "errCookieClearConflict": "Cannot set a new cookie and clear the saved cookie at the same time.",
+    "errHeadersClearConflict": "Cannot set new custom headers and clear saved headers at the same time.",
+    "errNoChanges": "No changes to save.",
+    "errInvalidPriority": "Priority must be an integer.",
+    "errRegexTooLong": "Regex must not contain NUL bytes and must be <= {max} bytes.",
+    "errSizeBounds": "Minimum size must not exceed maximum size.",
+    "errInvalidMaxPerPoll": "Max downloads per poll must be a non-negative integer (0 = unlimited).",
+    "errTooManySamples": "Maximum of {max} sample items exceeded.",
+    "errSamplesRequired": "Enter at least one sample item title (one per line)."
+  },
+  "diag": {
+    "title": "Server Status & Diagnostics",
+    "subtitle": "Inspect daemon capabilities, live transport, 10-state engine counts, Prometheus metrics, and RPC methods.",
+    "refresh": "Refresh Diagnostics",
+    "unknownError": "Unknown error",
+    "identityTitle": "Server Identity & Capabilities",
+    "healthOk": "/healthz OK",
+    "healthOkLatency": "/healthz OK ({ms} ms)",
+    "healthChecking": "Checking /healthz...",
+    "healthFailed": "/healthz Unreachable",
+    "healthUnknown": "/healthz --",
+    "rpcVersion": "JSON-RPC Version",
+    "apiV2Version": "API v2 Build",
+    "apiV2Status": "Native API v2",
+    "apiV2Enabled": "Enabled",
+    "apiV2Disabled": "Disabled (RPC-only)",
+    "healthCheckedAt": "Health Check Time",
+    "enabledFeatures": "Enabled Features (aria2.getVersion)",
+    "v2Protocols": "Supported Protocols (/api/v2/version)",
+    "v2Features": "API v2 Capabilities",
+    "noneReported": "None reported",
+    "transportTitle": "Live Transport Diagnostics",
+    "activeTransport": "Active Transport",
+    "transportSse": "SSE (Native API v2)",
+    "transportWs": "WebSocket (/jsonrpc)",
+    "transportPoll": "HTTP Polling",
+    "transportPaused": "Paused",
+    "sseStream": "SSE Stream (/api/v2/events)",
+    "wsStream": "WebSocket (/jsonrpc)",
+    "linkAuthed": "Connected (Authenticated)",
+    "linkConnected": "Connected",
+    "linkConnecting": "Connecting",
+    "linkReconnecting": "Reconnecting",
+    "linkDisconnected": "Disconnected",
+    "linkUnavailable": "Unavailable",
+    "linkUnauthorized": "Unauthorized",
+    "linkIdle": "Idle",
+    "liveUpdates": "Live Auto-Refresh",
+    "enabled": "Enabled",
+    "paused": "Paused",
+    "authMode": "Session Token",
+    "authConfigured": "Configured (Session)",
+    "authNone": "None",
+    "lastSync": "Last State Sync",
+    "persistenceTitle": "Automatic State Persistence",
+    "persistenceBadge": "SQLite WAL Auto-Persist",
+    "persistenceDesc": "Kakera continuously persists every task transition, progress checkpoint, and global option change to its embedded SQLite WAL database. No manual Save Session action is needed.",
+    "persistenceEngine": "Storage Engine",
+    "persistenceSqlite": "SQLite (WAL Mode)",
+    "persistenceManualSave": "Manual Session Save",
+    "persistenceNotRequired": "Not required (automatic)",
+    "stateBreakdownTitle": "10-State Engine Breakdown",
+    "stateSourceV2": "API v2 /api/v2/stats",
+    "stateSourceRpc": "JSON-RPC Fallback",
+    "summaryDlSpeed": "Download Speed",
+    "summaryUlSpeed": "Upload Speed",
+    "summaryConnections": "Active Connections",
+    "summaryTotalTasks": "Total Tasks",
+    "bucketActive": "Active",
+    "bucketWaiting": "Waiting / Paused",
+    "bucketStopped": "Stopped",
+    "stateFallbackNotice": "Native API v2 is disabled or unavailable. Showing 3-bucket summary from aria2.getGlobalStat.",
+    "stateBarAria": "Proportional task distribution by engine state",
+    "metricsTitle": "Prometheus /metrics Diagnostics",
+    "metricsUpdatedAt": "Fetched {time}",
+    "metricsRefresh": "Refresh Metrics",
+    "metricsUnavailable": "Prometheus /metrics endpoint is unavailable. Enable api.enabled and api.enable_metrics in the daemon configuration to inspect disk pipeline and Go runtime telemetry.",
+    "metricsError": "Failed to fetch /metrics: {message}",
+    "metricsLoading": "Loading /metrics telemetry...",
+    "metricsEmpty": "No metrics loaded yet.",
+    "metricsTransfer": "Transfer",
+    "metricDlSpeed": "Download Speed",
+    "metricUlSpeed": "Upload Speed",
+    "metricActiveConns": "Active Connections",
+    "metricsDisk": "Disk Write Pipeline",
+    "metricBufferUsage": "Disk Buffer In-Flight / Limit",
+    "metricBufferSub": "Utilization: {pct} | Peak: {peak}",
+    "metricBufferWaiters": "Buffer Backpressure Waiters",
+    "metricAvgWriteLatency": "Avg Write Latency",
+    "metricLatencySamples": {
+      "one": "{countText} sample",
+      "other": "{countText} samples"
+    },
+    "metricWritesTotal": "Total Disk Writes",
+    "metricBytesWritten": "Total Bytes Written",
+    "metricWriteErrors": "Disk Write Errors",
+    "metricsAutomation": "Automation (Watch & RSS)",
+    "metricAutoWatchDirs": "Active Watch Dirs",
+    "metricAutoWatchScans": "Watch Scans",
+    "metricAutoWatchFiles": "Watch Files Processed",
+    "metricAutoWatchFilesSub": "Enqueued: {enqueued} | Duplicate: {duplicate} | Error: {error}",
+    "metricAutoRssFeeds": "Active RSS Feeds",
+    "metricAutoRssRules": "Active RSS Rules",
+    "metricAutoRssPolls": "RSS Polls",
+    "metricAutoRssPollsSub": "OK: {ok} | Not Modified: {notModified} | Error: {error}",
+    "metricAutoRssItems": "RSS Items Processed",
+    "metricAutoRssItemsSub": "Enqueued: {enqueued} | Dup: {duplicate} | Ep Dup: {episodeDup} | Filtered: {filtered} | Seeded: {seeded} | Error: {error}",
+    "metricsRuntime": "Go Runtime",
+    "metricGoroutines": "Live Goroutines",
+    "metricMemAlloc": "Heap Allocated",
+    "metricMemSys": "OS Memory (Sys)",
+    "rawMetricsSummary": "Raw Prometheus Exposition (/metrics)",
+    "rawMetricsLines": {
+      "one": "{countText} line",
+      "other": "{countText} lines"
+    },
+    "copyRawMetrics": "Copy Raw Metrics",
+    "copySuccess": "Copied raw /metrics to clipboard.",
+    "copyFailed": "Failed to copy to clipboard.",
+    "rpcTitle": "JSON-RPC Introspection",
+    "rpcLoad": "Load RPC Methods",
+    "rpcReload": "Reload Methods",
+    "rpcLoading": "Loading...",
+    "rpcLoadFailed": "Failed to load RPC methods: {message}",
+    "rpcError": "RPC introspection failed: {message}",
+    "rpcPrompt": "Click \"Load RPC Methods\" to query system.listMethods and system.listNotifications on demand.",
+    "rpcFilterPlaceholder": "Filter RPC methods or notifications...",
+    "rpcFilterAria": "Filter RPC methods and notifications",
+    "rpcMethodsHeading": "RPC Methods ({count} / {total})",
+    "rpcNotifsHeading": "WebSocket Push Notifications ({count} / {total})",
+    "rpcNoMatch": "No matching entries.",
+    "dangerTitle": "Daemon Controls (Danger Zone)",
+    "dangerDesc": "Stopping the Kakera daemon terminates active transfers and disconnects this WebUI. Graceful shutdown waits for in-flight disk writes to flush; force shutdown exits immediately.",
+    "shutdownBtn": "Graceful Shutdown",
+    "shutdownTitle": "Gracefully Shut Down Daemon?",
+    "shutdownMessage": "Gracefully stop the Kakera daemon after flushing active disk writes? This WebUI will disconnect.",
+    "shutdownConfirm": "Shut Down",
+    "shutdownSent": "Graceful shutdown requested. Daemon is stopping.",
+    "forceShutdownBtn": "Force Shutdown",
+    "forceShutdownTitle": "Force Shut Down Daemon?",
+    "forceShutdownMessage": "Force shutdown terminates Kakera immediately without waiting for active connections to close. Continue?",
+    "forceShutdownConfirm": "Force Shut Down",
+    "forceShutdownSent": "Force shutdown requested. Daemon is stopping.",
+    "shutdownFailed": "{method} failed: {message}"
+  },
+  "confirm": {
+    "defaultTitle": "Confirm Action",
+    "defaultMessage": "Are you sure you want to continue?",
+    "confirm": "Confirm",
+    "cancel": "Cancel",
+    "deleteFilesLabel": "Also delete files from disk"
+  },
+  "toast": {
+    "secretSaved": "RPC secret updated for this session.",
+    "secretCleared": "RPC secret cleared.",
+    "copied": "Copied to clipboard.",
+    "copyFailed": "Copy failed.",
+    "actionSuccess": "{method} succeeded.",
+    "deleteFilesWarnings": "Removed with warnings: {warnings}",
+    "recheckStarted": "Integrity recheck started.",
+    "recheckFailed": "Failed to start recheck: {message}",
+    "finishRecordingStarted": "Finishing live recording and saving file...",
+    "finishRecordingNotLive": "This task is not an active live recording.",
+    "finishRecordingFailed": "Failed to finish recording: {message}"
+  },
+  "cookies": {
+    "title": "HTTP Cookies (In-Memory)",
+    "subtitle": "Inspect domain metadata summaries across file and runtime layers, import Netscape or JSON cookies into memory, or clear runtime entries. Plaintext cookie values are never returned.",
+    "openNetworkConfig": "Configure cookies_file",
+    "refresh": "Refresh",
+    "memoryOnlyNotice": "Cookies imported here are stored in memory only and cleared automatically when Kakera restarts. For persistent cookies, configure network.cookies_file.",
+    "apiUnavailable": "Native API v2 is unavailable. HTTP cookie management requires Native API v2.",
+    "unauthorized": "Authentication required. Apply a valid RPC Secret in the top bar to manage HTTP cookies.",
+    "notConfigured": "HTTP cookie store is not configured on this daemon.",
+    "loading": "Loading HTTP cookie summary...",
+    "loadError": "Failed to load HTTP cookie summary: {message}",
+    "retry": "Retry",
+    "statFileCount": "File Layer",
+    "statRuntimeCount": "Memory Layer",
+    "statTotalCount": "Total Cookies",
+    "statDomains": "Domains",
+    "importTitle": "Import Cookies into Memory",
+    "chooseFile": "Load from File...",
+    "importPlaceholder": "Paste Netscape cookies.txt lines (including #HttpOnly_) or browser-exported JSON array...",
+    "modeLabel": "Import mode:",
+    "modeMerge": "Merge (update matching, keep existing)",
+    "modeReplace": "Replace (overwrite memory layer)",
+    "importBtn": "Import to Memory",
+    "importing": "Importing...",
+    "errEmptyContent": "Paste Netscape cookies.txt or JSON cookie content, or choose a local file first.",
+    "errFileEmpty": "The selected cookie file is empty.",
+    "errFileRead": "Failed to read cookie file: {message}",
+    "errTooLarge": "Cookie payload ({size}) exceeds the {max} limit.",
+    "importSuccess": "Imported {count} cookie(s) into memory.",
+    "importFailed": "Failed to import cookies: {message}",
+    "filterPlaceholder": "Filter by domain or cookie name...",
+    "domainCount": "Showing {shown} of {total} domain(s)",
+    "clearAllBtn": "Clear All Memory Cookies",
+    "colDomain": "Domain",
+    "colSources": "Sources",
+    "colCount": "Count",
+    "colAttributes": "Attributes",
+    "colNames": "Cookie Names",
+    "colActions": "Actions",
+    "emptyDomains": "No HTTP cookies are currently loaded in file or memory layers.",
+    "emptyFiltered": "No domains match your filter.",
+    "sourceFile": "File",
+    "sourceRuntime": "Runtime",
+    "flagsSummary": "Secure: {secure} · HttpOnly: {httpOnly} · Session: {session} · Expired: {expired}",
+    "clearDomainBtn": "Clear Runtime",
+    "fileLayerOnly": "File only",
+    "confirmClearDomainTitle": "Clear Runtime Cookies for Domain?",
+    "confirmClearDomainMessage": "Remove all in-memory cookies for \"{domain}\"? File-loaded cookies will remain untouched.",
+    "clearDomainAction": "Clear Domain",
+    "confirmClearAllTitle": "Clear All In-Memory Cookies?",
+    "confirmClearAllMessage": "Remove all cookies imported via WebUI/API from memory? Cookies loaded from network.cookies_file will remain intact.",
+    "clearAllAction": "Clear All Runtime",
+    "clearDomainSuccess": "Cleared {count} runtime cookie(s) for {domain}.",
+    "clearAllSuccess": "Cleared {count} runtime cookie(s) from memory.",
+    "clearFailed": "Failed to clear cookies: {message}"
+  },
+  "time": {
+    "etaUnknown": "--",
+    "seconds": "{s}s",
+    "minutesSeconds": "{m}m {s}s",
+    "hoursMinutes": "{h}h {m}m"
+  },
+  "footer": {
+    "rpcEndpoint": "RPC: {endpoint}",
+    "features": "Features: {features}",
+    "neverUpdated": "Never updated",
+    "updatedAt": "Updated {time}"
+  },
+  "error": {
+    "rpcHttp": "RPC HTTP {status}",
+    "invalidJsonRpc": "Invalid JSON-RPC response",
+    "rpcGeneric": "RPC error",
+    "rpcGenericWithCode": "RPC error [{code}]",
+    "rpcConnection": "RPC connection error: {message}",
+    "actionFailed": "{method} failed: {message}",
+    "emptyUri": "Please enter at least one download URI.",
+    "addDownloadFailed": "Add download failed: {message}",
+    "purgeFailed": "Purge failed: {message}",
+    "apiHttp": "API HTTP {status}",
+    "invalidJson": "Invalid JSON response",
+    "rpcBodyTooLarge": "Request payload ({size}) exceeds the {max} maximum limit."
+  }
+}

@@ -1,0 +1,578 @@
+{
+  "schema_version": 1,
+  "description": "AST-enforced state-field symmetry registry for core concurrency structs. Every struct field must belong to watched_fields (with full axis matrix) or baseline_fields. Adding a new field in Go without registering it fails scripts/ci/gate.go audit.",
+  "structs": [
+    {
+      "id": "scheduler.taskEntry",
+      "module": "SchedulerLifecycle",
+      "file": "core/internal/scheduler/messages.go",
+      "struct": "taskEntry",
+      "axes": ["pause", "cancel_remove", "bootstrap", "shutdown", "transient_db_err"],
+      "watched_fields": {
+        "needsBootReconcile": {
+          "pause": "handled:applyTransition",
+          "cancel_remove": "handled:applyTransition",
+          "bootstrap": "handled:handleBootstrap",
+          "shutdown": "n/a:in-memory bootstrap flag cleared on restart",
+          "transient_db_err": "handled:applyTransition"
+        },
+        "persistRetry": {
+          "pause": "handled:applyTransition",
+          "cancel_remove": "handled:applyTransition",
+          "bootstrap": "handled:hasLiveWorker",
+          "shutdown": "handled:handleBeginShutdown",
+          "transient_db_err": "handled:enqueuePersistRetry"
+        },
+        "deferredControls": {
+          "pause": "handled:handlePause",
+          "cancel_remove": "handled:handleRemove",
+          "bootstrap": "handled:reconcileFinalizing",
+          "shutdown": "handled:handleBeginShutdown",
+          "transient_db_err": "handled:commitFinalizeSucceeded"
+        },
+        "activeSessionGen": {
+          "pause": "handled:stopSessionAsync",
+          "cancel_remove": "handled:stopSessionAsync",
+          "bootstrap": "handled:hasLiveWorker",
+          "shutdown": "handled:handleBeginShutdown",
+          "transient_db_err": "handled:handleSessionStarted"
+        },
+        "activeVerifyGen": {
+          "pause": "handled:cancelVerifier",
+          "cancel_remove": "handled:cancelVerifier",
+          "bootstrap": "handled:hasLiveWorker",
+          "shutdown": "handled:cancelVerifier",
+          "transient_db_err": "handled:handleVerifyDone"
+        },
+        "recheckMode": {
+          "pause": "handled:applyTransition",
+          "cancel_remove": "handled:applyTransition",
+          "bootstrap": "n/a:in-memory manual recheck origin cleared on restart; Bootstrap reconcileEntry reconstructs finalized-recheck recovery from persisted CompletedAt and staged repair .part files",
+          "shutdown": "handled:cancelVerifier",
+          "transient_db_err": "handled:handleVerifyDoneReport"
+        },
+        "activeFinalizeGen": {
+          "pause": "handled:canDeferFinalizingControl",
+          "cancel_remove": "handled:canDeferFinalizingControl",
+          "bootstrap": "handled:hasLiveWorker",
+          "shutdown": "handled:handleFinalizeDone",
+          "transient_db_err": "handled:handleFinalizeDone"
+        },
+        "evictedGen": {
+          "pause": "handled:handleSessionStopped",
+          "cancel_remove": "handled:syncTerminalMembership",
+          "bootstrap": "n/a:fresh generation sequence after restart",
+          "shutdown": "handled:handleSessionStopped",
+          "transient_db_err": "handled:applyTransition"
+        },
+        "pendingFinalized": {
+          "pause": "handled:stopSessionAsync",
+          "cancel_remove": "handled:stopSessionAsync",
+          "bootstrap": "n/a:fresh false flag when loaded from repo",
+          "shutdown": "handled:handleBeginShutdown",
+          "transient_db_err": "handled:handleSessionStarted"
+        },
+        "dirtyProgress": {
+          "pause": "handled:execPersistState",
+          "cancel_remove": "handled:execPersistState",
+          "bootstrap": "n/a:loaded clean from repo",
+          "shutdown": "handled:flushDirtyProgress",
+          "transient_db_err": "handled:applyTransition"
+        }
+      },
+      "baseline_fields": [
+        "task",
+        "fsmState",
+        "lastSessionGen",
+        "session",
+        "sessionCancel",
+        "sessionBridge",
+        "pendingOptsUpdate",
+        "pendingURIUpdate",
+        "verifyCancel"
+      ]
+    },
+    {
+      "id": "scheduler.Scheduler",
+      "module": "SchedulerLifecycle",
+      "file": "core/internal/scheduler/scheduler.go",
+      "struct": "Scheduler",
+      "axes": ["pause_all", "bootstrap", "shutdown", "transient_db_err"],
+      "watched_fields": {
+        "bootstrapMode": {
+          "pause_all": "handled:handlePauseAll",
+          "bootstrap": "handled:handleBootstrap",
+          "shutdown": "handled:handleBootstrap",
+          "transient_db_err": "handled:handleBootstrap"
+        },
+        "suppressSchedule": {
+          "pause_all": "handled:handlePauseAll",
+          "bootstrap": "n/a:bootstrapMode gates scheduling separately",
+          "shutdown": "handled:tryScheduleNext",
+          "transient_db_err": "handled:handlePauseAll"
+        },
+        "scheduleRetryPending": {
+          "pause_all": "handled:tryScheduleNext",
+          "bootstrap": "handled:retryPendingSchedule",
+          "shutdown": "handled:retryPendingSchedule",
+          "transient_db_err": "handled:tryScheduleNext"
+        },
+        "seedingRetryPending": {
+          "pause_all": "handled:retryPendingSchedule",
+          "bootstrap": "handled:retryPendingSchedule",
+          "shutdown": "handled:retryPendingSchedule",
+          "transient_db_err": "handled:retryPendingSchedule"
+        },
+        "pendingPartCleanups": {
+          "pause_all": "n/a:post-finalize cleanup independent of pause",
+          "bootstrap": "handled:cleanupBootstrapOrphanParts",
+          "shutdown": "handled:onControl",
+          "transient_db_err": "handled:retryPendingPartCleanups"
+        },
+        "pendingFileDeletes": {
+          "pause_all": "n/a:delete-only waiter map independent of pause",
+          "bootstrap": "n/a:in-memory waiter map starts empty after restart",
+          "shutdown": "handled:handleBeginShutdown",
+          "transient_db_err": "handled:launchFileDelete"
+        },
+        "pendingFileMoves": {
+          "pause_all": "handled:handlePauseAll",
+          "bootstrap": "n/a:in-memory move waiter map starts empty after restart",
+          "shutdown": "handled:handleBeginShutdown",
+          "transient_db_err": "handled:handleFileMoveDone"
+        },
+        "shutdownHasDeadline": {
+          "pause_all": "n/a:shutdown-only flag",
+          "bootstrap": "n/a:shutdown-only flag",
+          "shutdown": "handled:handleBeginShutdown",
+          "transient_db_err": "handled:shouldAbandonShutdownPersistRetry"
+        },
+        "shutdownStartedAt": {
+          "pause_all": "n/a:shutdown-only timestamp",
+          "bootstrap": "n/a:shutdown-only timestamp",
+          "shutdown": "handled:handleBeginShutdown",
+          "transient_db_err": "handled:shouldAbandonShutdownPersistRetry"
+        },
+        "shuttingDown": {
+          "pause_all": "handled:handlePauseAll",
+          "bootstrap": "handled:handleBootstrap",
+          "shutdown": "handled:handleBeginShutdown",
+          "transient_db_err": "handled:retryFailedPersists"
+        }
+      },
+      "baseline_fields": [
+        "cfg",
+        "finalizer",
+        "idGen",
+        "globalLimiter",
+        "actor",
+        "actorNursery",
+        "workerNursery",
+        "runCtx",
+        "runCancel",
+        "timerCtx",
+        "timerCancel",
+        "streamPump",
+        "initialized",
+        "closing",
+        "shutdownOnce",
+        "shutdownDone",
+        "shutdownMu",
+        "shutdownErr",
+        "tasks",
+        "byGID",
+        "taskDrains",
+        "categories",
+        "globalDyn",
+        "effGlobal",
+        "nextQueueOrder",
+        "nextEventSeq",
+        "nextSessionGen",
+        "nextOpGen",
+        "stoppedCount",
+        "stoppedTotal",
+        "inFlightStarts",
+        "inFlightStops",
+        "inFlightFinalizers",
+        "drainWaitCh",
+        "drainClosed",
+        "retryTimerActive",
+        "retryTimerGen",
+        "retryTimerCancel"
+      ]
+    },
+    {
+      "id": "scheduler.Finalizer",
+      "module": "FinalizerRecovery",
+      "file": "core/internal/scheduler/finalizer.go",
+      "struct": "Finalizer",
+      "axes": ["bootstrap", "shared_workdir", "transient_db_err", "exit_release"],
+      "watched_fields": {
+        "claimed": {
+          "bootstrap": "handled:reserveBootstrapFinalizingSlots",
+          "shared_workdir": "handled:findAlreadyRenamedConflictDestLocked",
+          "transient_db_err": "handled:finalizeWithHook",
+          "exit_release": "handled:commitFinalizeSucceeded"
+        },
+        "claimedParts": {
+          "bootstrap": "handled:reserveBootstrapFinalizingSlots",
+          "shared_workdir": "handled:findAlreadyRenamedConflictDestLocked",
+          "transient_db_err": "handled:releaseTaskSlotKeys",
+          "exit_release": "handled:ReleaseTaskSlots"
+        },
+        "taskSlots": {
+          "bootstrap": "handled:reserveBootstrapFinalizingSlots",
+          "shared_workdir": "handled:recoverAlreadyRenamedStep0Locked",
+          "transient_db_err": "handled:releaseTaskSlotKeys",
+          "exit_release": "handled:ReleaseTaskSlots"
+        }
+      },
+      "baseline_fields": [
+        "fs",
+        "repo",
+        "clock",
+        "partSuffix",
+        "slotMu"
+      ]
+    },
+    {
+      "id": "rangesteal.Session",
+      "module": "RangeSteal",
+      "file": "core/internal/rangesteal/session.go",
+      "struct": "Session",
+      "axes": ["pause", "cancel", "error", "reprobe", "late_ack"],
+      "watched_fields": {
+        "phase": {
+          "pause": "handled:handleStop",
+          "cancel": "handled:handleStop",
+          "error": "handled:abortWithError",
+          "reprobe": "handled:handleProbeDone",
+          "late_ack": "handled:handleAckFlushed"
+        },
+        "outcome": {
+          "pause": "handled:handleStop",
+          "cancel": "handled:handleStop",
+          "error": "handled:abortWithError",
+          "reprobe": "n/a:set only on terminal transitions",
+          "late_ack": "n/a:handleAckFlushed and handleAckDurable never read or write outcome; phaseStopping gates late acks and finalizeOutcome preserves first terminal outcome"
+        },
+        "stopRequested": {
+          "pause": "handled:Pause",
+          "cancel": "handled:Cancel",
+          "error": "handled:finalizeOutcome",
+          "reprobe": "handled:UpdateOptions",
+          "late_ack": "n/a:phaseStopping gates late acks"
+        },
+        "priorProgressWiped": {
+          "pause": "handled:runSession",
+          "cancel": "handled:runSession",
+          "error": "handled:emitTerminalCallbacks",
+          "reprobe": "handled:executeProbe",
+          "late_ack": "n/a:monotonic once set so emitTerminalCallbacks can emit OnProgress on post-wipe error; late acks are gated by phaseStopping and never clear it"
+        },
+        "reprobeRequested": {
+          "pause": "handled:cancelProbeAndRetry",
+          "cancel": "handled:cancelProbeAndRetry",
+          "error": "handled:cancelProbeAndRetry",
+          "reprobe": "handled:handleProbeDone",
+          "late_ack": "n/a:unrelated to ack path"
+        }
+      },
+      "baseline_fields": [
+        "engine",
+        "task",
+        "workDir",
+        "cb",
+        "rootNursery",
+        "actor",
+        "doneCh",
+        "progressNotifyCh",
+        "initialized",
+        "metaResolved",
+        "snapMu",
+        "snapshot",
+        "snapshotDone",
+        "serverEntries",
+        "workerNursery",
+        "termCode",
+        "termErr",
+        "pauseCtx",
+        "opts",
+        "fetchOpts",
+        "taskBucket",
+        "rateChain",
+        "sessionEWMA",
+        "meta",
+        "targetDest",
+        "partDest",
+        "totalLength",
+        "rangedMode",
+        "sink",
+        "flushedSegments",
+        "durableSegments",
+        "mirrors",
+        "pendingQueue",
+        "seqPending",
+        "streamEOF",
+        "streamEOFSize",
+        "activeWorkers",
+        "liveWorkers",
+        "nextWorkerID",
+        "nextSliceID",
+        "maxWorkers",
+        "minSplitSize",
+        "probeActive",
+        "probeGen",
+        "probeCancel",
+        "mirrorProbesInFlight",
+        "mirrorProbeCtx",
+        "mirrorProbeCancel",
+        "waitingRetry",
+        "retryGen",
+        "retryCancel",
+        "flushingInFlight",
+        "terminalFlushStarted",
+        "flushGen",
+        "flushCancel",
+        "pauseFlushBridgeStop",
+        "syncInFlight",
+        "syncGen",
+        "syncCancel",
+        "lastFlushCovered",
+        "incompleteFlushRepeats"
+      ]
+    },
+    {
+      "id": "bt.Session",
+      "module": "BTSessionHandshake",
+      "file": "internal/host/engine/bt/session.go",
+      "struct": "Session",
+      "axes": ["shutdown", "setup_abort", "on_finalized", "update_options"],
+      "watched_fields": {
+        "stopped": {
+          "shutdown": "handled:shutdown",
+          "setup_abort": "handled:run",
+          "on_finalized": "handled:OnFinalized",
+          "update_options": "handled:UpdateOptions"
+        },
+        "syncOnStop": {
+          "shutdown": "handled:shutdown",
+          "setup_abort": "handled:abortSetupTorrent",
+          "on_finalized": "n/a:finalized seeding does not sync download .part",
+          "update_options": "n/a:unrelated to options"
+        },
+        "phase": {
+          "shutdown": "handled:markClosed",
+          "setup_abort": "handled:abortSetupTorrent",
+          "on_finalized": "handled:OnFinalized",
+          "update_options": "handled:UpdateOptions"
+        },
+        "stoppedSent": {
+          "shutdown": "handled:stopTorrentAndAnnounce",
+          "setup_abort": "handled:abortSetupTorrent",
+          "on_finalized": "n/a:set only on stop announce",
+          "update_options": "n/a:unrelated to options"
+        },
+        "filePriorities": {
+          "shutdown": "n/a:in-memory slice under s.mu; shutdown marks phaseClosed before draining updateMu so UpdateOptions and syncPiecePriorities exit cleanly",
+          "setup_abort": "handled:run",
+          "on_finalized": "n/a:locked by phase >= phaseFinalizing in UpdateOptions and commitOptionsUpdate; OnFinalized does not mutate filePriorities",
+          "update_options": "handled:UpdateOptions"
+        }
+      },
+      "baseline_fields": [
+        "engine",
+        "taskSnapshot",
+        "workDir",
+        "targetDir",
+        "initialSeed",
+        "cb",
+        "dlLimiter",
+        "ulLimiter",
+        "nursery",
+        "doneCh",
+        "finalizedCh",
+        "finalizedOnce",
+        "baseUploaded",
+        "valid",
+        "updateMu",
+        "stopMu",
+        "prioMu",
+        "lastPiecePrio",
+        "dlEWMA",
+        "ulEWMA",
+        "mu",
+        "opts",
+        "client",
+        "peerTracker",
+        "tor",
+        "storage",
+        "layout",
+        "selectedMask",
+        "selectedFiles",
+        "knownTrackers",
+        "injectedSubTrackers",
+        "isPrivate",
+        "progress",
+        "lastReadBytes",
+        "lastSentBytes"
+      ]
+    },
+    {
+      "id": "events.OperationStream",
+      "module": "OperationStream",
+      "file": "core/events/stream.go",
+      "struct": "OperationStream",
+      "axes": ["enqueue_state", "emit_coalesced", "pop", "close"],
+      "watched_fields": {
+        "queuedStateCounts": {
+          "enqueue_state": "handled:tryEnqueue",
+          "emit_coalesced": "n/a:gated on pop rather than drop on emit",
+          "pop": "handled:popEntryLocked",
+          "close": "n/a:consumers continue draining residual entries"
+        },
+        "latches": {
+          "enqueue_state": "handled:tryEnqueue",
+          "emit_coalesced": "handled:emitCoalesced",
+          "pop": "handled:popEntryLocked",
+          "close": "n/a:closed stream rejects new emits directly"
+        },
+        "preferCoalesced": {
+          "enqueue_state": "n/a:toggled strictly on pop",
+          "emit_coalesced": "n/a:toggled strictly on pop",
+          "pop": "handled:popLocked",
+          "close": "n/a:drain preserves alternating fairness"
+        },
+        "nextCalls": {
+          "enqueue_state": "n/a:Stats-only monotonic counter",
+          "emit_coalesced": "n/a:Stats-only monotonic counter",
+          "pop": "handled:Next",
+          "close": "n/a:Stats-only monotonic counter; HasReader uses activeReaders and delivered"
+        },
+        "activeReaders": {
+          "enqueue_state": "n/a:read-side active reader count",
+          "emit_coalesced": "n/a:read-side active reader count",
+          "pop": "handled:Next",
+          "close": "handled:HasReader"
+        }
+      },
+      "baseline_fields": [
+        "capacity",
+        "maxCoalesceKeys",
+        "mu",
+        "initialized",
+        "closed",
+        "queue",
+        "head",
+        "count",
+        "coalOrder",
+        "coalLatest",
+        "nextLatch",
+        "dataReady",
+        "spaceReady",
+        "published",
+        "delivered",
+        "coalesced",
+        "evicted",
+        "staleDropped"
+      ]
+    },
+    {
+      "id": "disk.BufferedFileSink",
+      "module": "DiskPipeline",
+      "file": "internal/host/disk/sink.go",
+      "struct": "BufferedFileSink",
+      "axes": ["submit", "flush", "write_err", "close"],
+      "watched_fields": {
+        "closed": {
+          "submit": "handled:Submit",
+          "flush": "handled:FlushAndSync",
+          "write_err": "handled:writerLoop",
+          "close": "handled:Close"
+        },
+        "hasWriteErr": {
+          "submit": "handled:Submit",
+          "flush": "handled:FlushAndSync",
+          "write_err": "handled:recordWriteError",
+          "close": "n/a:Close sets closed and drains under opMu; sticky writeErr is checked by Submit/FlushAndSync/ReadAt and preserved across Close"
+        },
+        "writeErr": {
+          "submit": "handled:Submit",
+          "flush": "handled:FlushAndSync",
+          "write_err": "handled:recordWriteError",
+          "close": "n/a:Close sets closed and drains under opMu; sticky writeErr is checked by Submit/FlushAndSync/ReadAt and preserved across Close"
+        }
+      },
+      "baseline_fields": [
+        "initialized",
+        "factory",
+        "file",
+        "budget",
+        "pool",
+        "clock",
+        "blockSize",
+        "flushTimeout",
+        "queueDepth",
+        "maxPending",
+        "onAckFlushed",
+        "nursery",
+        "flusherID",
+        "writerWakeCh",
+        "flushNowCh",
+        "pendingAddedCh",
+        "abortCh",
+        "abortOnce",
+        "closeFinishedCh",
+        "readyCount",
+        "pendingSeq",
+        "opMu",
+        "mu",
+        "pending",
+        "ready",
+        "readyChunks",
+        "queueSpaceCh",
+        "activeWriteValid",
+        "activeWriteStart",
+        "activeWriteEnd",
+        "maxSubmittedEnd"
+      ]
+    },
+    {
+      "id": "actor.DualActor",
+      "module": "DualActor",
+      "file": "core/internal/foundation/actor/dual_actor.go",
+      "struct": "DualActor",
+      "axes": ["send_acquire", "send_control", "stop", "drain"],
+      "watched_fields": {
+        "acqClosed": {
+          "send_acquire": "handled:SendAcquire",
+          "send_control": "n/a:acquire-lane admission flag",
+          "stop": "handled:beginStop",
+          "drain": "handled:drainAndStop"
+        },
+        "ctrlClosed": {
+          "send_acquire": "n/a:control-lane admission flag",
+          "send_control": "handled:SendControl",
+          "stop": "handled:beginStop",
+          "drain": "handled:closeAndDrainControls"
+        }
+      },
+      "baseline_fields": [
+        "acquireCh",
+        "controlReady",
+        "stopCh",
+        "actorDone",
+        "acqMu",
+        "acqSenders",
+        "ctrlMu",
+        "ctrlQueue",
+        "onRequest",
+        "onControl",
+        "onDrainRequest",
+        "initialized",
+        "started",
+        "stopOnce"
+      ]
+    }
+  ]
+}

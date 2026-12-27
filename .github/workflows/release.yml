@@ -1,0 +1,262 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        type: string
+        description: 'SemVer tag/version to package (defaults to v0.0.0-dryrun in dry-run mode)'
+        required: false
+        default: ''
+      dry_run:
+        type: boolean
+        description: 'Verify 9-platform archives, checksums, and container smoke without publishing release or provenance'
+        required: false
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-release:
+    name: Verify & Package 9 Platforms
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      dry_run: ${{ steps.meta.outputs.dry_run }}
+      commit: ${{ steps.meta.outputs.commit }}
+      build_date: ${{ steps.meta.outputs.build_date }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: 'go.mod'
+          cache: true
+          cache-dependency-path: '**/go.sum'
+
+      - name: Validate SemVer tag and resolve release metadata
+        id: meta
+        shell: bash
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            tag="${GITHUB_REF_NAME}"
+            dry_run="false"
+          else
+            tag="${INPUT_TAG:-v0.0.0-dryrun}"
+            dry_run="${INPUT_DRY_RUN:-true}"
+          fi
+
+          semver_re='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+          if [[ ! "${tag}" =~ ${semver_re} ]]; then
+            echo "ERROR: release tag ${tag:?} does not match strict SemVer (${semver_re})" >&2
+            exit 1
+          fi
+
+          is_prerelease="false"
+          if [[ "${tag}" == *-* ]]; then
+            is_prerelease="true"
+          fi
+
+          commit="$(git rev-parse --short HEAD)"
+          build_date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          {
+            echo "tag=${tag}"
+            echo "is_prerelease=${is_prerelease}"
+            echo "dry_run=${dry_run}"
+            echo "commit=${commit}"
+            echo "build_date=${build_date}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Release metadata: tag=${tag} commit=${commit} date=${build_date} prerelease=${is_prerelease} dry_run=${dry_run}"
+
+      - name: Run pre-release verification gates (verify.go & package.go)
+        shell: bash
+        run: |
+          set -euo pipefail
+          go version
+          # Pre-core/v1.0.0: preserve go.work for root packaging. Once core/v1.0.0 is tagged and
+          # required in root go.mod, append --profile=release (--gowork-off) verification here.
+          go run ./scripts/ci/verify.go --stage=hygiene
+          go run ./scripts/ci/verify.go --stage=gate --strict
+          go run ./scripts/release/package.go self-test
+
+      - name: Build 9-platform release archives and verify checksums
+        shell: bash
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          COMMIT: ${{ steps.meta.outputs.commit }}
+          BUILD_DATE: ${{ steps.meta.outputs.build_date }}
+        run: |
+          set -euo pipefail
+          EXPECTED_ARCHIVE_COUNT=9
+          rm -rf dist
+          go run ./scripts/release/package.go build \
+            --target=all \
+            --dist=dist \
+            --version="${TAG}" \
+            --commit="${COMMIT}" \
+            --date="${BUILD_DATE}" \
+            --checksums
+
+          archive_count="$(find dist -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' \) | wc -l | tr -d '[:space:]')"
+          if [ "${archive_count}" -ne "${EXPECTED_ARCHIVE_COUNT}" ]; then
+            echo "ERROR: expected ${EXPECTED_ARCHIVE_COUNT} release archives in dist/, got ${archive_count}" >&2
+            ls -la dist
+            exit 1
+          fi
+          if [ ! -s dist/checksums.txt ]; then
+            echo "ERROR: dist/checksums.txt missing or empty" >&2
+            exit 1
+          fi
+          (cd dist && sha256sum -c checksums.txt)
+
+      - name: Upload release archives artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-archives
+          path: dist/*
+          if-no-files-found: error
+
+  container-smoke:
+    name: Container Build & Non-Root Smoke
+    needs: build-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Build Dockerfile and verify non-root UID 65532 smoke
+        shell: bash
+        env:
+          VERSION: ${{ needs.build-release.outputs.tag }}
+          COMMIT: ${{ needs.build-release.outputs.commit }}
+          BUILD_DATE: ${{ needs.build-release.outputs.build_date }}
+        run: |
+          set -euo pipefail
+          image="kakera-release-smoke:${VERSION}"
+          docker build \
+            --build-arg "VERSION=${VERSION}" \
+            --build-arg "COMMIT=${COMMIT}" \
+            --build-arg "DATE=${BUILD_DATE}" \
+            -t "${image}" \
+            .
+
+          img_user="$(docker image inspect --format '{{.Config.User}}' "${image}")"
+          if [ "${img_user}" != "65532:65532" ]; then
+            echo "ERROR: expected Dockerfile non-root USER 65532:65532, got ${img_user}" >&2
+            exit 1
+          fi
+
+          ver_out="$(docker run --rm "${image}" version)"
+          printf '%s\n' "${ver_out}"
+          printf '%s\n' "${ver_out}" | grep -F "${VERSION}"
+
+  publish-release:
+    name: Publish GitHub Release & SLSA Provenance
+    needs: [build-release, container-smoke]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Download release archives
+        uses: actions/download-artifact@v8
+        with:
+          name: release-archives
+          path: release-assets
+
+      - name: Re-verify 9 release archives and checksums.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXPECTED_ARCHIVE_COUNT=9
+          archive_count="$(find release-assets -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' \) | wc -l | tr -d '[:space:]')"
+          if [ "${archive_count}" -ne "${EXPECTED_ARCHIVE_COUNT}" ]; then
+            echo "ERROR: expected ${EXPECTED_ARCHIVE_COUNT} archives in release-assets/, got ${archive_count}" >&2
+            ls -la release-assets
+            exit 1
+          fi
+          total_files="$(find release-assets -maxdepth 1 -type f | wc -l | tr -d '[:space:]')"
+          expected_total=$((EXPECTED_ARCHIVE_COUNT + 1))
+          if [ "${total_files}" -ne "${expected_total}" ]; then
+            echo "ERROR: expected ${expected_total} files (${EXPECTED_ARCHIVE_COUNT} archives + checksums.txt), got ${total_files}" >&2
+            ls -la release-assets
+            exit 1
+          fi
+          (cd release-assets && sha256sum -c checksums.txt)
+
+      - name: Extract annotated tag notes
+        id: extract_notes
+        shell: bash
+        env:
+          TAG: ${{ needs.build-release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          notes_subject="$(git tag -l --format='%(contents:subject)' "${TAG}")"
+          notes_body="$(git tag -l --format='%(contents:body)' "${TAG}" | sed -e :a -e '/^[[:space:]]*$/{$d;N;ba' -e '}')"
+          notes=""
+          if [ -n "${notes_subject}" ] && [ -n "${notes_body}" ]; then
+            notes="$(printf '%s\n\n%s' "${notes_subject}" "${notes_body}")"
+          elif [ -n "${notes_subject}" ]; then
+            notes="${notes_subject}"
+          elif [ -n "${notes_body}" ]; then
+            notes="${notes_body}"
+          fi
+          eof_marker="$(dd if=/dev/urandom bs=15 count=1 status=none | base64)"
+          {
+            echo "notes<<${eof_marker}"
+            if [ -n "${notes}" ]; then
+              printf '%s\n' "${notes}"
+            fi
+            echo "${eof_marker}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        if: needs.build-release.outputs.dry_run != 'true'
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.build-release.outputs.tag }}
+          files: release-assets/*
+          body: ${{ steps.extract_notes.outputs.notes }}
+          generate_release_notes: true
+          prerelease: ${{ needs.build-release.outputs.is_prerelease == 'true' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Attest SLSA Build Provenance
+        if: needs.build-release.outputs.dry_run != 'true'
+        uses: actions/attest@v4
+        with:
+          subject-path: release-assets/*
+
+      - name: Dry-run notice
+        if: needs.build-release.outputs.dry_run == 'true'
+        shell: bash
+        run: echo "::notice::Dry run enabled — verified 9 release archives, checksums.txt, and non-root container smoke without publishing."

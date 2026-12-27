@@ -1,0 +1,570 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+    branches:
+      - master
+    types: [opened, synchronize, reopened, ready_for_review]
+  schedule:
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+    inputs:
+      dst_seeds:
+        type: string
+        description: 'Optional DST seed override (default 2000 for PR/push, 10000 for Nightly)'
+        required: false
+        default: ''
+      run_nightly:
+        type: boolean
+        description: 'Run full nightly formal & benchmark suite (10k DST, TLC, mutate, Lean, bench)'
+        required: false
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  GORACE: atexit_sleep_ms=0
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  detect:
+    name: Detect Changes & Preflight Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      docs_only: ${{ steps.plan.outputs.docs_only }}
+      code: ${{ steps.plan.outputs.code }}
+      core: ${{ steps.plan.outputs.core }}
+      kakeravet: ${{ steps.plan.outputs.kakeravet }}
+      tla: ${{ steps.plan.outputs.tla }}
+      lean: ${{ steps.plan.outputs.lean }}
+      cross_platform: ${{ steps.plan.outputs.cross_platform }}
+      e2e: ${{ steps.plan.outputs.e2e }}
+      draft: ${{ steps.plan.outputs.draft }}
+      is_nightly: ${{ steps.plan.outputs.is_nightly }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: 'go.mod'
+          cache: true
+          cache-dependency-path: '**/go.sum'
+
+      - name: Run self-test, hygiene, strict gate, and diff plan
+        id: plan
+        shell: bash
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GITHUB_BEFORE_SHA: ${{ github.event.before }}
+          PR_DRAFT: ${{ github.event.pull_request.draft || false }}
+          INPUT_RUN_NIGHTLY: ${{ inputs.run_nightly }}
+        run: |
+          set -euo pipefail
+          go version
+
+          is_nightly="false"
+          if [ "${GITHUB_EVENT_NAME}" = "schedule" ]; then
+            is_nightly="true"
+          elif [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ "${INPUT_RUN_NIGHTLY:-true}" != "false" ]; then
+            is_nightly="true"
+          fi
+
+          diff_base="HEAD"
+          use_diff_gate="false"
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+            if git rev-parse --verify --quiet HEAD^2 >/dev/null; then
+              diff_base="HEAD^1"
+              use_diff_gate="true"
+            elif [ -n "${GITHUB_BASE_SHA:-}" ] && git cat-file -e "${GITHUB_BASE_SHA}^{commit}" 2>/dev/null; then
+              diff_base="${GITHUB_BASE_SHA}"
+              use_diff_gate="true"
+            fi
+          elif [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            if [ -n "${GITHUB_BEFORE_SHA:-}" ] && [ "${GITHUB_BEFORE_SHA}" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${GITHUB_BEFORE_SHA}^{commit}" 2>/dev/null; then
+              diff_base="${GITHUB_BEFORE_SHA}"
+              use_diff_gate="true"
+            fi
+          fi
+
+          go run ./scripts/ci/verify.go --self-test
+          go run ./scripts/ci/verify.go --stage=hygiene
+
+          if [ "${use_diff_gate}" = "true" ]; then
+            go run ./scripts/ci/verify.go --stage=gate --strict --diff-base="${diff_base}"
+          else
+            go run ./scripts/ci/verify.go --stage=gate --strict
+          fi
+
+          {
+            echo "### TLA+ Preflight Impact"
+            echo '```text'
+          } >> "$GITHUB_STEP_SUMMARY"
+          go run ./scripts/ci/gate.go preflight --diff-base="${diff_base}" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+          go run ./scripts/ci/verify.go --plan --diff-base="${diff_base}" --draft="${PR_DRAFT}" --json > /tmp/verify-plan.json
+          cat /tmp/verify-plan.json
+
+          {
+            echo "### Verification Plan"
+            echo '```json'
+            cat /tmp/verify-plan.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          for key in docs_only code core kakeravet tla lean cross_platform e2e draft; do
+            val="$(jq -r ".${key}" /tmp/verify-plan.json)"
+            echo "${key}=${val}" >> "$GITHUB_OUTPUT"
+          done
+          echo "is_nightly=${is_nightly}" >> "$GITHUB_OUTPUT"
+
+  linux-kakeravet-core:
+    name: Linux kakeravet & Core
+    needs: detect
+    if: needs.detect.outputs.code == 'true' && (needs.detect.outputs.kakeravet == 'true' || needs.detect.outputs.core == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: 'go.mod'
+          cache: true
+          cache-dependency-path: '**/go.sum'
+
+      - name: Verify kakeravet and core (verify.go)
+        run: |
+          set -euo pipefail
+          go version
+          go run ./scripts/ci/verify.go --stage=kakeravet --skip-lint
+          go run ./scripts/ci/verify.go --stage=core --skip-lint
+
+  linux-root:
+    name: Linux Root & WebUI Runtime
+    needs: detect
+    if: needs.detect.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: 'go.mod'
+          cache: true
+          cache-dependency-path: '**/go.sum'
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Verify root module with Node runtime checks (verify.go)
+        run: |
+          set -euo pipefail
+          go version
+          node --version
+          go run ./scripts/ci/verify.go --stage=root --skip-lint --require-node
+
+  linux-e2e:
+    name: Linux Process & Chrome E2E
+    needs: detect
+    if: needs.detect.outputs.e2e == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: 'go.mod'
+          cache: true
+          cache-dependency-path: '**/go.sum'
+
+      - name: Ensure Chrome is available
+        run: |
+          set -euo pipefail
+          if command -v google-chrome >/dev/null 2>&1; then
+            google-chrome --version
+          elif command -v google-chrome-stable >/dev/null 2>&1; then
+            google-chrome-stable --version
+          elif command -v chromium >/dev/null 2>&1; then
+            chromium --version
+          else
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends chromium-browser
+            chromium-browser --version
+          fi
+
+      - name: Verify process and browser E2E (verify.go)
+        env:
+          # Shared 2-vCPU GitHub hosted runner mitigation (Risk R8); binary <= 35 MiB and RSS limits remain strict.
+          KAKERA_E2E_MIN_THROUGHPUT_MBPS: '100'
+        run: |
+          set -euo pipefail
+          go version
+          go run ./scripts/ci/verify.go --stage=e2e --skip-lint --require-chrome
+
+  linux-lint:
+    name: Linux Lint
+    needs: detect
+    if: needs.detect.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: 'go.mod'
+          cache: true
+          cache-dependency-path: '**/go.sum'
+
+      - name: golangci-lint (tools/kakeravet)
+        uses: golangci/golangci-lint-action@v9
+        env:
+          GOWORK: off
+        with:
+          version: v2.16
+          working-directory: tools/kakeravet
+          args: --max-issues-per-linter=0 --max-same-issues=0 ./...
+
+      - name: golangci-lint (core)
+        uses: golangci/golangci-lint-action@v9
+        env:
+          GOWORK: off
+        with:
+          version: v2.16
+          working-directory: core
+          args: --max-issues-per-linter=0 --max-same-issues=0 ./...
+
+      - name: golangci-lint (root, go.work active)
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.16
+          args: --max-issues-per-linter=0 --max-same-issues=0 ./...
+
+  cross-check:
+    name: Cross-Check (${{ matrix.goos }})
+    needs: detect
+    if: needs.detect.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        goos: [windows, darwin, freebsd]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: 'go.mod'
+          cache: true
+          cache-dependency-path: '**/go.sum'
+
+      - name: Cross-build and kakeravet (${{ matrix.goos }})
+        run: |
+          set -euo pipefail
+          go version
+          go run ./scripts/ci/verify.go --stage=cross --cross-os=${{ matrix.goos }} --skip-lint
+
+      - name: golangci-lint (core, GOOS=${{ matrix.goos }})
+        uses: golangci/golangci-lint-action@v9
+        env:
+          GOWORK: off
+          GOOS: ${{ matrix.goos }}
+          GOARCH: amd64
+          CGO_ENABLED: '0'
+        with:
+          version: v2.16
+          working-directory: core
+          skip-cache: true
+          args: --max-issues-per-linter=0 --max-same-issues=0 ./...
+
+      - name: golangci-lint (root, GOOS=${{ matrix.goos }})
+        uses: golangci/golangci-lint-action@v9
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: amd64
+          CGO_ENABLED: '0'
+        with:
+          version: v2.16
+          skip-cache: true
+          args: --max-issues-per-linter=0 --max-same-issues=0 ./...
+
+  dst:
+    name: Deterministic Simulation Tests (DST)
+    needs: detect
+    if: needs.detect.outputs.core == 'true' || needs.detect.outputs.is_nightly == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: 'go.mod'
+          cache: true
+          cache-dependency-path: '**/go.sum'
+
+      - name: Run Deterministic Simulation Tests (verify.go)
+        env:
+          IS_NIGHTLY: ${{ needs.detect.outputs.is_nightly }}
+          INPUT_DST_SEEDS: ${{ inputs.dst_seeds }}
+        run: |
+          set -euo pipefail
+          go version
+          seeds="${INPUT_DST_SEEDS:-}"
+          if [ -z "${seeds}" ]; then
+            if [ "${IS_NIGHTLY}" = "true" ]; then
+              seeds="10000"
+            else
+              seeds="2000"
+            fi
+          fi
+          echo "Running DST with seeds=${seeds}"
+          go run ./scripts/ci/verify.go --stage=dst --dst-seeds="${seeds}"
+
+  fuzz-smoke:
+    name: Fuzz Smoke
+    needs: detect
+    if: needs.detect.outputs.code == 'true' && needs.detect.outputs.draft != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: 'go.mod'
+          cache: true
+          cache-dependency-path: '**/go.sum'
+
+      - name: Run fuzz smoke tests (verify.go)
+        run: |
+          set -euo pipefail
+          go version
+          go run ./scripts/ci/verify.go --stage=fuzz --fuzz-time=3s
+
+  lean-check:
+    name: L0 Lean 4 Specs
+    needs: detect
+    if: needs.detect.outputs.lean == 'true' || needs.detect.outputs.is_nightly == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: 'go.mod'
+          cache: true
+          cache-dependency-path: '**/go.sum'
+
+      - name: Cache Lean 4 (elan v4.37.1)
+        uses: actions/cache@v6
+        with:
+          path: ~/.elan
+          key: elan-v4.37.1-${{ runner.os }}
+
+      - name: Install pinned Lean 4.37.1
+        run: |
+          set -euo pipefail
+          if [ ! -x "${HOME}/.elan/bin/lean" ]; then
+            curl -fsSL --retry 3 --retry-delay 5 https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+              | sh -s -- -y --default-toolchain leanprover/lean4:v4.37.1 --no-modify-path
+          fi
+          echo "${HOME}/.elan/bin" >> "$GITHUB_PATH"
+          "${HOME}/.elan/bin/lean" --version | tee /dev/stderr | grep -F "4.37.1"
+
+      - name: Verify L0 Lean 4 specs (verify.go)
+        run: |
+          set -euo pipefail
+          go run ./scripts/ci/verify.go --stage=lean --require-lean
+
+  security:
+    name: Security (govulncheck)
+    needs: detect
+    if: needs.detect.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: 'go.mod'
+          cache: true
+          cache-dependency-path: '**/go.sum'
+
+      - name: Install pinned govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
+
+      - name: govulncheck (tools/kakeravet)
+        working-directory: tools/kakeravet
+        env:
+          GOWORK: off
+        run: govulncheck ./...
+
+      - name: govulncheck (core)
+        working-directory: core
+        env:
+          GOWORK: off
+        run: govulncheck ./...
+
+      - name: govulncheck (root, go.work active)
+        run: govulncheck ./...
+
+  windows-test:
+    name: Windows Build and Test
+    needs: detect
+    if: needs.detect.outputs.cross_platform == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: 'go.mod'
+          cache: true
+          cache-dependency-path: '**/go.sum'
+
+      - name: Run native Windows Make without sh.exe
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $makeExecutable = (Get-Command make -ErrorAction Stop).Source
+          $env:PATH = (($env:PATH -split ';') | Where-Object {
+            $_ -and -not (Test-Path (Join-Path $_ 'sh.exe'))
+          }) -join ';'
+          Remove-Item Env:SHELL, Env:MAKESHELL -ErrorAction SilentlyContinue
+          & $makeExecutable help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $makeExecutable 'DATE=2026-12-26T00:00:00Z' build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $makeExecutable clean
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Native Windows verification (verify.go)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          go version
+          go run ./scripts/ci/verify.go --stage=core --skip-lint
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go run ./scripts/ci/verify.go --stage=root --skip-lint
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  macos-test:
+    name: macOS Build and Test
+    needs: detect
+    if: needs.detect.outputs.cross_platform == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: 'go.mod'
+          cache: true
+          cache-dependency-path: '**/go.sum'
+
+      - name: Native macOS verification (verify.go)
+        run: |
+          set -euo pipefail
+          go version
+          go run ./scripts/ci/verify.go --stage=core --skip-lint
+          go run ./scripts/ci/verify.go --stage=root --skip-lint
+
+  nightly-tla-bench:
+    name: Nightly TLC Formal & Benchmarks
+    needs: detect
+    if: needs.detect.outputs.is_nightly == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: 'go.mod'
+          cache: true
+          cache-dependency-path: '**/go.sum'
+
+      - name: Set up Java (TLC runtime)
+        uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Cache tla2tools.jar (v1.7.4)
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/tlaplus
+          key: tla2tools-v1.7.4-936a262061c91469
+
+      - name: Download and verify tla2tools.jar SHA-256
+        run: |
+          set -euo pipefail
+          TLA_VERSION="v1.7.4"
+          TLA_SHA256="936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
+          TLA_JAR="${HOME}/.cache/tlaplus/tla2tools.jar"
+          mkdir -p "$(dirname "$TLA_JAR")"
+          if [ ! -f "$TLA_JAR" ]; then
+            curl -fsSL --retry 3 --retry-delay 5 \
+              "https://github.com/tlaplus/tlaplus/releases/download/${TLA_VERSION}/tla2tools.jar" \
+              -o "$TLA_JAR"
+          fi
+          printf '%s  %s\n' "$TLA_SHA256" "$TLA_JAR" | sha256sum -c -
+
+      - name: Run L1 TLC model checking and mutation probes (verify.go)
+        run: |
+          set -euo pipefail
+          go run ./scripts/ci/verify.go --stage=tla --tla-module=all --require-tlc
+          go run ./scripts/ci/verify.go --stage=mutate --tla-module=all --require-tlc
+
+      - name: Run L3 benchmark smoke (verify.go)
+        run: |
+          set -euo pipefail
+          go run ./scripts/ci/verify.go --stage=bench

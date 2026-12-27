@@ -1,0 +1,318 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"go.uber.org/goleak"
+
+	"github.com/wentf9/kakera/core/osfs"
+	"github.com/wentf9/kakera/core/ports"
+	"github.com/wentf9/kakera/internal/entry/cli"
+)
+
+func buildMinimalTestTorrentBytes(t *testing.T, name string) []byte {
+	t.Helper()
+	bStr := func(s string) []byte {
+		return []byte(strconv.Itoa(len(s)) + ":" + s)
+	}
+	bBytes := func(b []byte) []byte {
+		var buf bytes.Buffer
+		buf.WriteString(strconv.Itoa(len(b)))
+		buf.WriteByte(':')
+		buf.Write(b)
+		return buf.Bytes()
+	}
+	bInt := func(n int64) []byte {
+		return []byte("i" + strconv.FormatInt(n, 10) + "e")
+	}
+	bDict := func(kvs ...[]byte) []byte {
+		var buf bytes.Buffer
+		buf.WriteByte('d')
+		for _, kv := range kvs {
+			buf.Write(kv)
+		}
+		buf.WriteByte('e')
+		return buf.Bytes()
+	}
+	info := bDict(
+		bStr("length"), bInt(512),
+		bStr("name"), bStr(name),
+		bStr("piece length"), bInt(16384),
+		bStr("pieces"), bBytes(bytes.Repeat([]byte{0x11}, 20)),
+	)
+	return bDict(
+		bStr("announce"), bStr("https://tracker.example/announce"),
+		bStr("info"), info,
+	)
+}
+
+func TestReadScopedFileBounded(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	sfs := osfs.NewScopedFS()
+	dir := t.TempDir()
+	samplePath := filepath.Join(dir, "sample.bin")
+	payload := []byte("hello-kakera")
+	if err := os.WriteFile(samplePath, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := readScopedFileBounded(sfs, samplePath, int64(len(payload)))
+	if err != nil {
+		t.Fatalf("readScopedFileBounded exact: %v", err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("got %q, want %q", got, payload)
+	}
+
+	if _, err := readScopedFileBounded(sfs, samplePath, int64(len(payload)-1)); !errors.Is(err, cli.ErrFileTooLarge) {
+		t.Fatalf("oversized err = %v, want cli.ErrFileTooLarge", err)
+	}
+
+	if _, err := readScopedFileBounded(sfs, filepath.Join(dir, "missing.bin"), 1024); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("missing file err = %v, want ports.ErrNotFound", err)
+	}
+
+	if _, err := readScopedFileBounded(sfs, dir, 1024); err == nil {
+		t.Fatal("expected error reading directory")
+	}
+
+	var zeroSFS osfs.ScopedFS
+	if _, err := readScopedFileBounded(nil, samplePath, 1024); !errors.Is(err, ports.ErrInvalidArgument) {
+		t.Fatalf("nil sfs err = %v, want ports.ErrInvalidArgument", err)
+	}
+	if _, err := readScopedFileBounded(&zeroSFS, samplePath, 1024); !errors.Is(err, ports.ErrInvalidArgument) {
+		t.Fatalf("zero sfs err = %v, want ports.ErrInvalidArgument", err)
+	}
+	if _, err := readScopedFileBounded(sfs, samplePath, 0); !errors.Is(err, ports.ErrInvalidArgument) {
+		t.Fatalf("zero maxBytes err = %v, want ports.ErrInvalidArgument", err)
+	}
+	if _, err := readScopedFileBounded(sfs, samplePath, math.MaxInt64); !errors.Is(err, ports.ErrInvalidArgument) {
+		t.Fatalf("MaxInt64 maxBytes err = %v, want ports.ErrInvalidArgument", err)
+	}
+}
+
+func TestRunProcessWithContext_AddTorrentAndRetryWiring(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	const (
+		gidErr    = "00000000000000aa"
+		gidPaused = "00000000000000bb"
+	)
+	torrentBytes := buildMinimalTestTorrentBytes(t, "arch.iso")
+	wantB64 := base64.StdEncoding.EncodeToString(torrentBytes)
+
+	var (
+		torrentHits atomic.Int32
+		resumeHits  atomic.Int32
+		gotB64      string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/tasks/torrent":
+			torrentHits.Add(1)
+			var req cli.AddTorrentRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			gotB64 = req.TorrentBase64
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(cli.TaskDTO{GID: gidErr, Protocol: "bt", State: "pending", Name: "arch.iso"})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/tasks/"+gidErr:
+			_ = json.NewEncoder(w).Encode(cli.TaskDTO{GID: gidErr, State: "error"})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/tasks/"+gidPaused:
+			_ = json.NewEncoder(w).Encode(cli.TaskDTO{GID: gidPaused, State: "paused"})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/tasks/"+gidErr+"/resume":
+			resumeHits.Add(1)
+			_ = json.NewEncoder(w).Encode(cli.StatusResponse{Status: "ok"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	tmpDir := t.TempDir()
+	validTorrentPath := filepath.Join(tmpDir, "arch.torrent")
+	if err := os.WriteFile(validTorrentPath, torrentBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	corruptTorrentPath := filepath.Join(tmpDir, "corrupt.torrent")
+	if err := os.WriteFile(corruptTorrentPath, []byte("not-bencode"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oversizedTorrentPath := filepath.Join(tmpDir, "huge.torrent")
+	if err := os.WriteFile(oversizedTorrentPath, bytes.Repeat([]byte{'x'}, cli.MaxAPITorrentFileBytes+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := runProcessWithContext(
+		context.Background(),
+		[]string{"add-torrent", "--api-url", srv.URL, "--color", "never", validTorrentPath},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		staticEnv{},
+		nil,
+	)
+	if code != exitCodeOK {
+		t.Fatalf("add-torrent valid code = %d, stderr = %q", code, stderr.String())
+	}
+	if gotB64 != wantB64 || !strings.Contains(stdout.String(), "Added "+gidErr) {
+		t.Fatalf("unexpected add-torrent result: b64Match=%v stdout=%q", gotB64 == wantB64, stdout.String())
+	}
+
+	hitsBefore := torrentHits.Load()
+	for _, badPath := range []string{filepath.Join(tmpDir, "missing.torrent"), corruptTorrentPath, oversizedTorrentPath} {
+		stdout.Reset()
+		stderr.Reset()
+		code = runProcessWithContext(
+			context.Background(),
+			[]string{"add-torrent", "--api-url", srv.URL, badPath},
+			strings.NewReader(""),
+			&stdout,
+			&stderr,
+			staticEnv{},
+			nil,
+		)
+		if code != exitCodeError {
+			t.Fatalf("add-torrent %s code = %d, want %d (stderr=%q)", badPath, code, exitCodeError, stderr.String())
+		}
+	}
+	if torrentHits.Load() != hitsBefore {
+		t.Fatalf("invalid local torrent files triggered %d HTTP calls, want 0", torrentHits.Load()-hitsBefore)
+	}
+
+	stderr.Reset()
+	if code := runProcessWithContext(context.Background(), []string{"add-torrent"}, strings.NewReader(""), &stdout, &stderr, staticEnv{}, nil); code != exitCodeUsage {
+		t.Fatalf("add-torrent missing arg code = %d, want %d", code, exitCodeUsage)
+	}
+	if code := runProcessWithContext(context.Background(), []string{"retry", "--all", gidErr}, strings.NewReader(""), &stdout, &stderr, staticEnv{}, nil); code != exitCodeUsage {
+		t.Fatalf("retry --all <gid> code = %d, want %d", code, exitCodeUsage)
+	}
+
+	stderr.Reset()
+	code = runProcessWithContext(
+		context.Background(),
+		[]string{"retry", "--api-url", srv.URL, "--color", "never", gidPaused},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		staticEnv{},
+		nil,
+	)
+	if code != exitCodeError || !strings.Contains(stderr.String(), "kakera resume") {
+		t.Fatalf("retry paused = (%d, %q), want exitCodeError with kakera resume", code, stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = runProcessWithContext(
+		context.Background(),
+		[]string{"retry", "--api-url", srv.URL, "--color", "never", gidErr},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		staticEnv{},
+		nil,
+	)
+	if code != exitCodeOK || !strings.Contains(stdout.String(), "Retried "+gidErr) || resumeHits.Load() != 1 {
+		t.Fatalf("retry error = (%d, stdout=%q, stderr=%q, hits=%d)", code, stdout.String(), stderr.String(), resumeHits.Load())
+	}
+}
+
+func TestRunProcessWithContext_WatchAndRSSDispatch(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	var watchHits, rssHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/watch/status":
+			watchHits.Add(1)
+			_ = json.NewEncoder(w).Encode(cli.WatchStatusDTO{
+				Enabled: true, WatchEnabled: true, PollInterval: "10s", SettleDelay: "2s",
+				Dirs: []cli.WatchDirStatusDTO{{ID: "inbox", Path: "/watch", Enabled: true}},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/watch/scan":
+			watchHits.Add(1)
+			_ = json.NewEncoder(w).Encode(cli.WatchScanResultDTO{WatchID: "inbox", DirsScanned: 1, FilesEnqueued: 1})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/rss/feeds":
+			rssHits.Add(1)
+			_ = json.NewEncoder(w).Encode(cli.RSSFeedListResponse{
+				Items: []cli.RSSFeedDTO{{ID: "feed-1", Name: "PT", URL: "https://pt.example/rss", Enabled: true}},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/rss/rules/test":
+			rssHits.Add(1)
+			_ = json.NewEncoder(w).Encode(cli.TestRSSRuleResponse{
+				TotalItems: 1, MatchedItems: 1,
+				Items: []cli.TestRSSRuleItemDTO{{Title: "Show S01E01 1080p", Matched: true, EpisodeKeys: []string{"S01E01"}}},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"code":"not_found","message":"missing"}`))
+		}
+	}))
+	defer srv.Close()
+
+	run := func(args ...string) (int, string, string) {
+		var stdout, stderr bytes.Buffer
+		code := runProcessWithContext(context.Background(), args, strings.NewReader(""), &stdout, &stderr, staticEnv{}, nil)
+		return code, stdout.String(), stderr.String()
+	}
+
+	code, out, errOut := run("watch", "status", "--api-url", srv.URL, "--color", "never")
+	if code != exitCodeOK || !strings.Contains(out, "inbox") || errOut != "" {
+		t.Fatalf("watch status = (%d, %q, %q)", code, out, errOut)
+	}
+	code, out, errOut = run("watch", "scan", "--id", "inbox", "--json", "--api-url", srv.URL)
+	if code != exitCodeOK || !strings.Contains(out, `"dirs_scanned": 1`) || errOut != "" {
+		t.Fatalf("watch scan --json = (%d, %q, %q)", code, out, errOut)
+	}
+	code, out, errOut = run("rss", "feed", "ls", "--api-url", srv.URL, "--color", "never")
+	if code != exitCodeOK || !strings.Contains(out, "feed-1") || errOut != "" {
+		t.Fatalf("rss feed ls = (%d, %q, %q)", code, out, errOut)
+	}
+	code, out, errOut = run("rss", "rule", "test", "--include", "1080p", "--sample", "Show S01E01 1080p", "--api-url", srv.URL, "--color", "never")
+	if code != exitCodeOK || !strings.Contains(out, "MATCH") || !strings.Contains(out, "S01E01") || errOut != "" {
+		t.Fatalf("rss rule test = (%d, %q, %q)", code, out, errOut)
+	}
+	if watchHits.Load() != 2 || rssHits.Load() != 2 {
+		t.Fatalf("unexpected hit counts watch=%d rss=%d", watchHits.Load(), rssHits.Load())
+	}
+
+	// Help dispatch returns exitCodeOK and prints usage.
+	for _, helpArgs := range [][]string{{"watch", "--help"}, {"rss", "--help"}, {"help", "watch"}, {"help", "rss"}} {
+		code, out, errOut = run(helpArgs...)
+		if code != exitCodeOK || !strings.Contains(out, "Usage:") || errOut != "" {
+			t.Fatalf("%v = (%d, %q, %q)", helpArgs, code, out, errOut)
+		}
+	}
+
+	// Usage error returns exitCodeUsage and redacts secrets.
+	code, _, errOut = run("rss", "feed", "add", "--name", "PT", "--url", "ftp://pt.example/rss?passkey=CLISECRET999")
+	if code != exitCodeUsage || strings.Contains(errOut, "CLISECRET999") {
+		t.Fatalf("bad rss feed add = (%d, %q)", code, errOut)
+	}
+
+	// API 404 returns exitCodeError.
+	code, _, errOut = run("rss", "feed", "get", "missing", "--api-url", srv.URL)
+	if code != exitCodeError || !strings.Contains(errOut, "not_found") {
+		t.Fatalf("rss feed get 404 = (%d, %q)", code, errOut)
+	}
+}

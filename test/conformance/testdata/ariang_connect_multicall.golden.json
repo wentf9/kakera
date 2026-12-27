@@ -1,0 +1,54 @@
+{
+  "id": "ariang-connect-1",
+  "jsonrpc": "2.0",
+  "result": [
+    [
+      {
+        "enabledFeatures": [
+          "Async DNS",
+          "BitTorrent",
+          "HTTPS",
+          "IPv6",
+          "Message Digest",
+          "Metalink"
+        ],
+        "version": "1.37.0-Kakera"
+      }
+    ],
+    [
+      {
+        "allow-overwrite": "false",
+        "auto-file-renaming": "true",
+        "bt-sequential": "false",
+        "check-certificate": "true",
+        "connect-timeout": "30",
+        "continue": "true",
+        "dir": "<DOWNLOAD_DIR>",
+        "lowest-speed-limit": "0",
+        "max-concurrent-downloads": "5",
+        "max-connection-per-server": "16",
+        "max-download-limit": "0",
+        "max-overall-download-limit": "0",
+        "max-overall-upload-limit": "0",
+        "max-tries": "5",
+        "max-upload-limit": "0",
+        "min-split-size": "2097152",
+        "retry-wait": "5",
+        "seed-ratio": "1",
+        "split": "16",
+        "timeout": "60",
+        "user-agent": "Kakera/0.1.0"
+      }
+    ],
+    [
+      {
+        "downloadSpeed": "0",
+        "numActive": "0",
+        "numStopped": "0",
+        "numStoppedTotal": "0",
+        "numWaiting": "0",
+        "uploadSpeed": "0"
+      }
+    ]
+  ]
+}

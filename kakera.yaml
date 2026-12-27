@@ -1,0 +1,280 @@
+# Kakera Configuration Template
+#
+# Start Kakera with this file:
+#   kakera serve --config ./kakera.yaml
+#
+# Configuration precedence (highest to lowest):
+#   CLI flags > KAKERA_* env vars > SQLite runtime sparse layer > kakera.yaml > built-in defaults
+#
+# Reload YAML configuration without restarting:
+#   kill -HUP <pid>   (or POST /api/v2/config/reload)
+#
+# Strict YAML decoding is enforced (unknown keys fail startup).
+# Avoid committing real credentials; inject secrets via KAKERA_* environment variables when possible.
+
+server:
+  # Bind address for Aria2 JSON-RPC (/jsonrpc), Native REST/SSE API v2 (/api/v2/*),
+  # embedded WebUI (/), health checks (/healthz), and Prometheus metrics (/metrics).
+  listen_addr: "127.0.0.1"
+  listen_port: 6800
+  # Authentication token for RPC/API requests. Set KAKERA_RPC_SECRET in production.
+  rpc_secret: ""
+  # CORS policy: use "*" with allow_origin_all: true, or specify an explicit origin
+  # (e.g. "https://ui.example.com") with allow_origin_all: false.
+  cors_allow_origin: "*"
+  allow_origin_all: true
+  # Optional TLS certificate & key pair (both must be set together to enable HTTPS/WSS).
+  # tls_cert: "/etc/kakera/tls.crt"
+  # tls_key: "/etc/kakera/tls.key"
+
+storage:
+  # Default directory for completed downloads.
+  dir: "./downloads"
+  # Optional staging directory for in-progress .part files (empty = store alongside target).
+  # temp_dir: "./downloads/.tmp"
+  # Directory for SQLite state database (WAL mode, crash-recoverable).
+  state_dir: "./state"
+  db_name: "kakera.db"
+  # Suffix for in-progress downloads (must be dot-prefixed and POSIX/Windows safe).
+  part_suffix: ".part"
+  # Global write-back disk buffer budget and block size.
+  disk_buffer_budget: "64M"
+  disk_block_size: "512K"
+  # Duplicate active/pending task URI handling: reject | skip | allow
+  duplicate_policy: "reject"
+  # Automatically resume active tasks after daemon restart or crash recovery.
+  auto_resume: true
+  # Automatic history cleanup (0 disables).
+  history_max_items: 0
+  history_max_age_days: 0
+  # Scope: completed | all_stopped
+  history_cleanup_scope: "completed"
+  history_cleanup_interval: "1h"
+  # Low-disk-space auto-pause guard (0 disables; e.g. "2G" pauses active downloads below 2 GiB free).
+  disk_space_min_free: "0"
+  disk_space_check_interval: "30s"
+
+log:
+  # Level: debug | info | warn | error
+  level: "info"
+  # Format: text | json
+  format: "text"
+  # Optional log file path (empty writes to stderr).
+  # file: "/var/log/kakera/kakera.log"
+  max_size: "50M"
+  max_backups: 3
+
+network:
+  # Optional custom DNS servers (host:port) or DNS-over-HTTPS endpoint.
+  # dns_servers:
+  #   - "1.1.1.1:53"
+  #   - "8.8.8.8:53"
+  # doh_url: "https://cloudflare-dns.com/dns-query"
+  # IP stack preference: auto | ipv4_first | ipv6_first | ipv4_only | ipv6_only
+  ip_preference: "auto"
+  # Enable HTTP/3 (QUIC) transport with automatic fallback.
+  enable_http3: true
+  # Optional Netscape/JSON HTTP cookie file loaded at startup and reloaded on SIGHUP.
+  # cookies_file: "/etc/kakera/cookies.txt"
+  # Enable .netrc credential lookup for HTTP/WebDAV/FTP (fail-closed default: false).
+  netrc_enabled: false
+  # netrc_path: "/etc/kakera/.netrc"
+
+proxy:
+  # Global fallback proxy (http://, https://, socks5://, socks5h://).
+  # all_proxy: "socks5h://127.0.0.1:1080"
+  # Bypass list (domains, suffixes, CIDRs).
+  # no_proxy:
+  #   - "localhost"
+  #   - "127.0.0.1"
+  #   - "10.0.0.0/8"
+  # Optional ordered rule-based proxy routing (first match wins).
+  # rules:
+  #   - kind: "domain_suffix"
+  #     pattern: "internal.example"
+  #     action: "direct"
+  #   - kind: "cidr"
+  #     pattern: "192.168.0.0/16"
+  #     action: "direct"
+  #   - kind: "default"
+  #     action: "proxy"
+  #     proxy_url: "http://127.0.0.1:8080"
+
+schedule:
+  # Time-window global bandwidth scheduling.
+  enabled: false
+  default_limit: "0"
+  # windows:
+  #   - days: ["mon", "tue", "wed", "thu", "fri"]
+  #     start: "09:00"
+  #     end: "18:00"
+  #     limit: "10M"
+
+bt:
+  enabled: true
+  # BitTorrent TCP/UDP listen port (0 picks an ephemeral port).
+  listen_port: 26881
+  enable_dht: true
+  enable_pex: true
+  enable_lpd: false
+  # UPnP/NAT-PMP port forwarding (automatically disabled for BEP-27 private torrents).
+  enable_port_forwarding: true
+  peer_id_prefix: "-KK0100-"
+  user_agent: "Kakera/0.1.0"
+  # External public tracker list subscriptions (automatically ignored for BEP-27 private torrents).
+  # tracker_subscribe_urls:
+  #   - "https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt"
+  tracker_refresh_interval: "24h"
+  anti_leech:
+    enabled: false
+    # Mode: ban | log_only
+    mode: "ban"
+    ban_ttl: "24h"
+    persist_bans: true
+    use_builtin_rules: true
+    ignore_private_ips: true
+    strict_tit_for_tat: true
+    stall_upload_pause_enabled: true
+    stall_upload_timeout: "10m"
+    stall_upload_min_bytes: "64M"
+    progress_cheat_enabled: true
+    min_torrent_size: "32M"
+    min_upload_bytes: "32M"
+    max_unreported_bytes: "64M"
+    max_progress_diff: 0.10
+    max_rewind_diff: 0.05
+    max_upload_ratio: 1.10
+    rule_refresh_interval: "6h"
+    # allowed_cidrs: []
+    # blocked_cidrs: []
+    # allowed_peer_ids: []
+    # blocked_peer_ids: []
+    # allowed_client_names: []
+    # blocked_client_names: []
+    # rule_subscribe_urls: []
+
+webui:
+  # Serve the embedded WebUI at / on the main listener.
+  enabled: true
+  # Optional external static WebUI directory (e.g. AriaNg); empty uses built-in WebUI.
+  # dir: "/var/www/ariang"
+
+api:
+  # Native REST & SSE API v2 (/api/v2/*).
+  enabled: true
+  # Prometheus metrics endpoint (/metrics).
+  enable_metrics: true
+  # On-demand Go pprof endpoints (/debug/pprof/*); keep disabled unless profiling.
+  enable_pprof: false
+
+compat:
+  # Thin protocol adapters for *arr ecosystems (Sonarr / Radarr / Prowlarr / Lidarr).
+  # Mounted on the main listener with optional path_prefix.
+  qbittorrent:
+    enabled: false
+    # path_prefix: "/qb"
+    username: "admin"
+    # Prefer KAKERA_COMPAT_QBITTORRENT_PASSWORD over plaintext in YAML.
+    # password: ""
+  transmission:
+    enabled: false
+    # path_prefix: ""
+    username: "admin"
+    # Prefer KAKERA_COMPAT_TRANSMISSION_PASSWORD over plaintext in YAML.
+    # password: ""
+
+automation:
+  # Master switch for Watch Directory and RSS automation.
+  enabled: false
+  watch:
+    enabled: false
+    poll_interval: "10s"
+    settle_delay: "2s"
+    max_file_size: "10M"
+    # dirs:
+    #   - id: "inbox"
+    #     path: "./watch"
+    #     enabled: true
+    #     recursive: true
+    #     map_subdirs_to_category: true
+    #     auto_create_category: true
+    #     on_success: "rename"   # rename | move | delete | keep
+    #     on_error: "rename"     # rename | move | keep
+    #     patterns: [".torrent", ".magnet", ".urls", ".txt"]
+  rss:
+    enabled: false
+    default_interval: "15m"
+    min_interval: "1m"
+    fetch_timeout: "30s"
+    max_feed_bytes: "4M"
+    max_concurrent_fetches: 3
+    max_items_per_feed: 200
+    seen_retention_days: 90
+
+streaming:
+  # Enable static VOD MPEG-DASH (.mpd) engine (DRM & live DASH fail closed).
+  dash_enabled: true
+  # Multi-track selection policy for HLS/DASH: default | all | video_only
+  track_selection: "default"
+  # audio_languages: ["en", "ja", "zh"]
+  # subtitle_languages: ["zh", "en"]
+  # HLS live/event recording limits (0 disables duration/byte cap).
+  hls_live_max_duration: "0s"
+  hls_live_max_bytes: "0"
+  hls_live_stall_timeout: "60s"
+  hls_live_from_start: false
+
+hooks:
+  shell_timeout: "30s"
+  # Shell hooks receive task metadata as arguments/environment variables.
+  # on_download_start: "/etc/kakera/hooks/on-start.sh"
+  # on_download_pause: "/etc/kakera/hooks/on-pause.sh"
+  # on_download_stop: "/etc/kakera/hooks/on-stop.sh"
+  # on_download_complete: "/etc/kakera/hooks/on-complete.sh"
+  # on_download_error: "/etc/kakera/hooks/on-error.sh"
+  # on_bt_download_complete: "/etc/kakera/hooks/on-bt-complete.sh"
+  # webhooks:
+  #   - url: "https://hooks.example.com/kakera"
+  #     secret: ""
+  #     events: ["on-download-complete", "on-download-error"]
+  #     timeout: "10s"
+  #     max_retries: 3
+  #     retry_base_wait: "1s"
+
+extproto:
+  # Optional defaults for S3 (SigV4) and SFTP v3 downloads.
+  # s3:
+  #   endpoint: "https://s3.example.com"
+  #   region: "us-east-1"
+  #   access_key_id: ""
+  #   secret_access_key: ""
+  #   use_path_style: false
+  #   skip_verify_tls: false
+  # sftp:
+  #   known_hosts_file: "/etc/kakera/known_hosts"
+  #   username: ""
+  #   private_key_file: "/etc/kakera/id_ed25519"
+
+download:
+  # Global default download options (overridable per category, domain, or task).
+  max_concurrent_downloads: 5
+  max_connection_per_server: 16
+  split: 16
+  min_split_size: "2M"
+  max_download_limit: "0"
+  max_overall_download_limit: "0"
+  max_upload_limit: "0"
+  max_overall_upload_limit: "0"
+  lowest_speed_limit: "0"
+  user_agent: "Kakera/0.1.0"
+  seed_ratio: 1.0
+  # seed_time: "0s"
+  max_tries: 5
+  retry_wait: "5s"
+  timeout: "60s"
+  connect_timeout: "30s"
+  auto_file_renaming: true
+  allow_overwrite: false
+  continue: true
+  check_certificate: true
+  bt_sequential: false

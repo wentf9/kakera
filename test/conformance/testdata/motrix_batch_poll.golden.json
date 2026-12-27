@@ -1,0 +1,40 @@
+[
+  {
+    "id": "1",
+    "jsonrpc": "2.0",
+    "result": {
+      "downloadSpeed": "0",
+      "numActive": "0",
+      "numStopped": "1",
+      "numStoppedTotal": "1",
+      "numWaiting": "0",
+      "uploadSpeed": "0"
+    }
+  },
+  {
+    "id": "2",
+    "jsonrpc": "2.0",
+    "result": []
+  },
+  {
+    "id": "3",
+    "jsonrpc": "2.0",
+    "result": []
+  },
+  {
+    "id": "4",
+    "jsonrpc": "2.0",
+    "result": [
+      {
+        "bitfield": "e0",
+        "completedLength": "3145728",
+        "errorCode": "0",
+        "gid": "<GID_1>",
+        "numPieces": "3",
+        "pieceLength": "1048576",
+        "status": "complete",
+        "totalLength": "3145728"
+      }
+    ]
+  }
+]

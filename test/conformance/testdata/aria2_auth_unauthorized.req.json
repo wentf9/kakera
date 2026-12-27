@@ -1,0 +1,8 @@
+{
+  "id": "ae-unauth-1",
+  "jsonrpc": "2.0",
+  "method": "aria2.getVersion",
+  "params": [
+    "token:wrongsecret123"
+  ]
+}

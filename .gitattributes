@@ -1,0 +1,18 @@
+# Unified cross-platform line-ending contract: keep LF under Windows core.autocrlf=true for gofmt and hash determinism
+* text=auto eol=lf
+*.go text eol=lf
+*.mod text eol=lf
+*.sum text eol=lf
+*.work text eol=lf
+*.sql text eol=lf
+*.sh text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.lean text eol=lf
+Makefile text eol=lf
+*.ps1 text eol=crlf
+*.zip binary
+*.gz binary
+*_gen.go linguist-generated=true

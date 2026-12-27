@@ -1,0 +1,47 @@
+version: "2"
+run:
+  timeout: 5m
+  tests: true
+  modules-download-mode: readonly
+  build-tags:
+    - e2e
+
+linters:
+  enable:
+    - errcheck
+    - ineffassign
+    - misspell
+    - copyloopvar
+    - errorlint
+    - unconvert
+    - govet
+    - staticcheck
+    - unused
+    - gocognit
+    - lll
+    - nolintlint
+  settings:
+    gocognit:
+      min-complexity: 25
+    lll:
+      line-length: 200
+      tab-width: 4
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+  exclusions:
+    rules:
+      - path: "_test\\.go"
+        linters:
+          - errcheck
+        source: "<-"
+      - linters:
+          - lll
+        source: "^\\s*//"
+      - linters:
+          - lll
+        source: "https?://"
+
+formatters:
+  enable:
+    - gofmt

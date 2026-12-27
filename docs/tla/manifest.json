@@ -1,0 +1,3636 @@
+{
+  "schema_version": 2,
+  "hash_baseline_commit": "6cc5f6e",
+  "policies": {
+    "forbid_strong_fairness": true,
+    "forbid_deadlock_flag": true,
+    "max_non_test_lines_per_change": 500,
+    "max_modules_per_change": 1,
+    "require_tests_on_owned_change": true,
+    "stale_open_markers": [
+      "OPEN in Go",
+      "REAL OPEN GO BUG",
+      "not yet implemented in production Go",
+      "open persistence bug"
+    ],
+    "fault_fairness_regex": "(?i)(Err|Fail|Crash|Abort|Drop|Stall|Timeout|Fault)",
+    "property_escape_regexes": [
+      "\\\\/\\s*crashed\\b",
+      "\\\\/\\s*aborted\\b"
+    ],
+    "min_mutation_probes_per_module": 2,
+    "forbid_line_refs_in_protocol_specs": true,
+    "forbid_bug_toggles_in_protocol_specs": true,
+    "max_legacy_bug_toggles": 0,
+    "max_protocol_tla_lines": 450,
+    "max_protocol_tla_vars": 18,
+    "max_protocol_normative_cfgs": 3
+  },
+  "exemption_limits": {
+    "audit:allow-no-deadlock": 0,
+    "audit:allow-sf": 0,
+    "audit:allow-typeok-bound": 0,
+    "cov:defensive-unreachable": 0
+  },
+  "legacy_overrides": {
+    "RangeSteal": {
+      "max_lines": 489,
+      "max_cfgs": 4
+    },
+    "SchedulerLifecycle": {
+      "max_cfgs": 7
+    }
+  },
+  "modules": [
+    {
+      "name": "DualActor",
+      "tla": "DualActor.tla",
+      "spec_tier": "protocol",
+      "owned_go_files": [
+        "core/internal/foundation/actor/dual_actor.go"
+      ],
+      "assumption_sources": [
+        "core/internal/foundation/actor/ring_queue.go",
+        "core/conc/nursery.go"
+      ],
+      "refinement_contract": {
+        "abstract_summary": "Dual-lane control-priority actor with explicit Stop vs run-context cancel priority, exact-once FIFO dispatch, and bounded acquire channel drain.",
+        "protocol_seams": [
+          "Control-lane priority over acquire lane and wakeup signal handoff",
+          "Stop() vs Run(ctx) cancellation ordering and post-done quiescence",
+          "In-flight acquire sender registration, blocking enqueue, and stop-triggered unblock"
+        ],
+        "out_of_scope": [
+          "RingQueue concrete slice growth/allocation layout",
+          "Concrete channel buffer memory footprint and GC timing",
+          "Caller payload semantics beyond request/control identity"
+        ]
+      },
+      "delegated_to_go": [
+        {
+          "item": "RingQueue concrete circular-buffer FIFO and resize correctness",
+          "owner_layer": "unit",
+          "refs": [
+            "core/internal/foundation/actor/ring_queue.go",
+            "core/internal/foundation/actor/dual_actor_test.go"
+          ]
+        },
+        {
+          "item": "Structured concurrency and goroutine leak-free shutdown",
+          "owner_layer": "kakeravet",
+          "refs": [
+            "core/conc/nursery.go",
+            "tools/kakeravet/analyzers/linearlease"
+          ]
+        }
+      ],
+      "contract_surface": [
+        {
+          "file": "core/internal/foundation/actor/dual_actor.go",
+          "types": [
+            "DualActorConfig"
+          ],
+          "funcs": [
+            "NewDualActor",
+            "DualActor.SendControl",
+            "DualActor.SendAcquire",
+            "DualActor.Stop",
+            "DualActor.Done",
+            "DualActor.Run"
+          ]
+        }
+      ],
+      "contract_surface_sha256": {
+        "core/internal/foundation/actor/dual_actor.go": "3946f3a1eed636ec1e37c6e44bc6e10b2366555ad5f468d6145badb4ea44b7f7"
+      },
+      "escape_hatches": [
+        "AllowCallerCancel"
+      ],
+      "non_escape_allow_constants": [
+        "AllowCtrlFlood"
+      ],
+      "allowed_fault_fairness": [],
+      "configs": [
+        {
+          "cfg": "DualActor.cfg",
+          "role": "main",
+          "expect_liveness": true,
+          "expected_exit_code": 0,
+          "budget_floors": {
+            "AcquireBufCap": 1
+          },
+          "set_size_floors": {
+            "ReqIds": 2,
+            "CtrlIds": 2,
+            "StopCtrls": 1
+          }
+        },
+        {
+          "cfg": "DualActor_CtrlFlood.cfg",
+          "role": "liveness",
+          "expect_liveness": true,
+          "expected_exit_code": 0,
+          "budget_floors": {
+            "AcquireBufCap": 1
+          },
+          "set_size_floors": {
+            "ReqIds": 1,
+            "CtrlIds": 3,
+            "StopCtrls": 1
+          }
+        },
+        {
+          "cfg": "DualActor_MultiBuf.cfg",
+          "role": "no_escape",
+          "expect_liveness": false,
+          "expected_exit_code": 0,
+          "budget_floors": {
+            "AcquireBufCap": 2
+          },
+          "set_size_floors": {
+            "ReqIds": 4,
+            "CtrlIds": 2,
+            "StopCtrls": 1
+          }
+        }
+      ],
+      "invariants": [
+        {
+          "name": "StopPhaseOrdering",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/foundation/actor/dual_actor_test.go:TestDualActorShutdownDrainsAndStopsHangingSenders",
+            "core/internal/foundation/actor/dual_actor_test.go:TestDualActorStopTerminatesUnderContinuousControlFlood"
+          ]
+        },
+        {
+          "name": "ExactOnceAndFIFO",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/foundation/actor/dual_actor_test.go:TestDualActorSendAcquireStopBarrierZeroDrop",
+            "core/internal/foundation/actor/dual_actor_test.go:TestDualActorSendAcquireContextCancelBarrierZeroDrop",
+            "core/internal/foundation/actor/dual_actor_test.go:TestDualActorDrainAndStopWithPendingPreservesStrictFIFO",
+            "core/internal/foundation/actor/dual_actor_test.go:TestDualActorControlStopDuringAcquireDrainsPendingFIFO"
+          ]
+        },
+        {
+          "name": "ControlPriorityBeforeRequest",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/foundation/actor/dual_actor_test.go:TestDualActorStage1DrainsControlsBeforeRequests",
+            "core/internal/foundation/actor/dual_actor_test.go:TestDualActorControlStopDuringAcquireDrainsPendingFIFO"
+          ]
+        },
+        {
+          "name": "NoLostWakeup",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/foundation/actor/dual_actor_test.go:TestDualActorUnboundedControlBurstNeverBlocks",
+            "core/internal/foundation/actor/dual_actor_test.go:TestDualActorStage1DrainsControlsBeforeRequests"
+          ]
+        },
+        {
+          "name": "PostDoneQuiescence",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/foundation/actor/dual_actor_test.go:TestDualActorShutdownDrainsAndStopsHangingSenders",
+            "core/internal/foundation/actor/dual_actor_test.go:TestDualActorSendAcquireStopBarrierZeroDrop"
+          ]
+        },
+        {
+          "name": "StopPriorityOverCtxCancel",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/foundation/actor/dual_actor_test.go:TestDualActorStopPriorityOverConcurrentContextCancel",
+            "core/internal/foundation/actor/dual_actor_test.go:TestDualActorStage2CtxDoneHonorsStopChPriority"
+          ]
+        },
+        {
+          "name": "PureCtxCancelReturnsCanceled",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/foundation/actor/dual_actor_test.go:TestDualActorContextCancellationAndSendAcquireCancel",
+            "core/internal/foundation/actor/dual_actor_test.go:TestDualActorCtxCancelTerminatesUnderContinuousControlFlood"
+          ]
+        },
+        {
+          "name": "EventuallyAllAcceptedReqsHandled",
+          "kind": "liveness",
+          "go_tests": [
+            "core/internal/foundation/actor/dual_actor_test.go:TestDualActorSendAcquireStopBarrierZeroDrop",
+            "core/internal/foundation/actor/dual_actor_test.go:TestDualActorSendAcquireContextCancelBarrierZeroDrop"
+          ]
+        },
+        {
+          "name": "EventuallyAllAcceptedCtrlsHandled",
+          "kind": "liveness",
+          "go_tests": [
+            "core/internal/foundation/actor/dual_actor_test.go:TestDualActorUnboundedControlBurstNeverBlocks",
+            "core/internal/foundation/actor/dual_actor_test.go:TestDualActorShutdownDrainsAndStopsHangingSenders"
+          ]
+        },
+        {
+          "name": "RegisteredSendersEventuallyUnblock",
+          "kind": "liveness",
+          "go_tests": [
+            "core/internal/foundation/actor/dual_actor_test.go:TestDualActorShutdownDrainsAndStopsHangingSenders",
+            "core/internal/foundation/actor/dual_actor_test.go:TestDualActorContextCancellationAndSendAcquireCancel"
+          ]
+        },
+        {
+          "name": "StopEventuallyReachesDone",
+          "kind": "liveness",
+          "go_tests": [
+            "core/internal/foundation/actor/dual_actor_test.go:TestDualActorStopTerminatesUnderContinuousControlFlood",
+            "core/internal/foundation/actor/dual_actor_test.go:TestDualActorCtxCancelTerminatesUnderContinuousControlFlood"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "OperationStream",
+      "tla": "OperationStream.tla",
+      "spec_tier": "protocol",
+      "owned_go_files": [
+        "core/events/stream.go",
+        "core/events/kind.go",
+        "core/events/variants.go",
+        "core/internal/scheduler/queries.go"
+      ],
+      "shared_seam_files": [
+        "core/internal/scheduler/scheduler.go",
+        "core/engine/engine.go",
+        "core/engine/facades.go"
+      ],
+      "assumption_sources": [
+        "core/conc/ctx_mutex.go",
+        "core/events/bus.go"
+      ],
+      "refinement_contract": {
+        "abstract_summary": "Dual-lane state/coalesced event stream with snapshot pump, FIFO oldest-key eviction, terminal progress preface latching, and stall-watchdog abort.",
+        "protocol_seams": [
+          "State-event FIFO zero-loss queue vs coalesced-key overwrite and oldest-key FIFO eviction",
+          "Terminal event progress preface latch ordering and stale-progress suppression",
+          "Snapshot pump close/abort handshake and consumer/producer unblock wakeup"
+        ],
+        "out_of_scope": [
+          "Concrete 250ms stall-watchdog timer duration (tested via synctest)",
+          "JSON/RPC serialization of individual event payload fields",
+          "Downstream WebUI/RPC subscriber fan-out framing"
+        ]
+      },
+      "delegated_to_go": [
+        {
+          "item": "Concrete 250ms watchdog timer and virtual-clock backpressure timing",
+          "owner_layer": "synctest",
+          "refs": [
+            "core/events/stream_test.go"
+          ]
+        },
+        {
+          "item": "Event payload variant schema and bus broadcast fan-out",
+          "owner_layer": "unit",
+          "refs": [
+            "core/events/bus_test.go",
+            "core/events/variants_test.go"
+          ]
+        }
+      ],
+      "contract_surface": [
+        {
+          "file": "core/events/kind.go",
+          "enums": [
+            "EventKind",
+            "BackpressurePolicy"
+          ]
+        },
+        {
+          "file": "core/events/variants.go",
+          "types": [
+            "Event"
+          ]
+        },
+        {
+          "file": "core/events/stream.go",
+          "types": [
+            "OperationStreamConfig"
+          ],
+          "funcs": [
+            "NewOperationStream",
+            "OperationStream.Emit",
+            "OperationStream.Next",
+            "OperationStream.Close",
+            "OperationStream.HasReader"
+          ]
+        }
+      ],
+      "contract_surface_sha256": {
+        "core/events/kind.go": "ab378a2cfc4cbb67e740c3c1698019241317c61a34bd18aa0affea37c2ae26a7",
+        "core/events/stream.go": "908e328a67b6fd93fe714fb9d2cf39f37aa8f9dd1cd0722fea5e5d04eb4dbc53",
+        "core/events/variants.go": "45d9966a550cf5ca547741113cbf848ffc12e25937f95f5beec4bd6c5605a992"
+      },
+      "escape_hatches": [
+        "AllowDirectCancel",
+        "AllowPumpAbort",
+        "AllowEarlyClose"
+      ],
+      "allowed_fault_fairness": [
+        {
+          "substring": "WF_vars(PumpWatchdogAbortLock)",
+          "rationale": "Models the 250ms stall watchdog firing only while blocked in emittingState (wait_space/woken_space) under SpecStalledConsumer without a deadline; unguarded PumpCloseNowLock remains non-fair. Note Go disables the 250ms watchdog when consumerActive() && hasDeadline."
+        },
+        {
+          "substring": "WF_vars(PumpAbortStep)",
+          "rationale": "Reactive teardown of an already-aborting/aborted pump after closeNow() has been invoked; never initiates an abort."
+        }
+      ],
+      "configs": [
+        {
+          "cfg": "OperationStream.cfg",
+          "role": "no_escape",
+          "expect_liveness": true,
+          "expected_exit_code": 0,
+          "budget_floors": {
+            "BufferCap": 2,
+            "MaxCoalesceKeys": 2,
+            "MaxPumpSeq": 3,
+            "MaxDirectSeq": 1
+          }
+        },
+        {
+          "cfg": "OperationStream_StalledConsumer.cfg",
+          "role": "liveness",
+          "expect_liveness": true,
+          "expected_exit_code": 0,
+          "budget_floors": {
+            "BufferCap": 1,
+            "MaxCoalesceKeys": 2,
+            "MaxPumpSeq": 3,
+            "MaxDirectSeq": 1
+          }
+        },
+        {
+          "cfg": "OperationStream_Fairness.cfg",
+          "role": "liveness",
+          "expect_liveness": true,
+          "expected_exit_code": 0,
+          "budget_floors": {
+            "BufferCap": 2,
+            "MaxCoalesceKeys": 2,
+            "MaxPumpSeq": 1,
+            "MaxDirectSeq": 1
+          }
+        }
+      ],
+      "invariants": [
+        {
+          "name": "ZeroStateEventLossAndFIFO",
+          "kind": "safety",
+          "go_tests": [
+            "core/events/stream_test.go:TestOperationStreamCloseDrainsResidualThenEOF",
+            "core/events/stream_test.go:TestOperationStreamConcurrentProducersPreserveTerminalOrdering",
+            "core/internal/scheduler/p0_whitebox_regressions_test.go:TestOrderedStreamPump_ActiveConsumerExactFIFO",
+            "core/internal/scheduler/p0_whitebox_regressions_test.go:TestOrderedStreamPump_ActiveConsumerBurstOverMaxCapLosslessFIFO"
+          ]
+        },
+        {
+          "name": "PumpDoneQueueEmpty",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/scheduler/p0_whitebox_regressions_test.go:TestOrderedStreamPump_EarlyStreamClosePreventsDeadPumpQueueRefill",
+            "core/internal/scheduler/p0_whitebox_regressions_test.go:TestOrderedStreamPump_ActiveConsumerBurstOverMaxCapLosslessFIFO"
+          ]
+        },
+        {
+          "name": "OldestKeyFIFOEviction",
+          "kind": "safety",
+          "go_tests": [
+            "core/events/stream_test.go:TestOperationStreamEvictsOldestCoalesceKey",
+            "core/events/stream_test.go:TestOperationStreamRetryProgressNeverOvertakesQueuedTerminal"
+          ]
+        },
+        {
+          "name": "LastProgressBeforeTerminal",
+          "kind": "safety",
+          "go_tests": [
+            "core/events/stream_test.go:TestOperationStreamFlushesLastProgressBeforeTerminal",
+            "core/events/stream_test.go:TestOperationStreamConcurrentProducersPreserveTerminalOrdering"
+          ]
+        },
+        {
+          "name": "NoStaleProgressDelivered",
+          "kind": "safety",
+          "go_tests": [
+            "core/events/stream_test.go:TestOperationStreamDropsStaleProgressWhileTerminalQueued",
+            "core/events/stream_test.go:TestOperationStreamRetryProgressNeverOvertakesQueuedTerminal"
+          ]
+        },
+        {
+          "name": "NoProgressOvertakingTerminal",
+          "kind": "safety",
+          "go_tests": [
+            "core/events/stream_test.go:TestOperationStreamRetryProgressNeverOvertakesQueuedTerminal",
+            "core/events/stream_test.go:TestOperationStreamDropsStaleProgressWhileTerminalQueued"
+          ]
+        },
+        {
+          "name": "PerGIDCausalOrder",
+          "kind": "safety",
+          "go_tests": [
+            "core/events/stream_test.go:TestOperationStreamNonTerminalStateExtractsPrefaceCausalOrder",
+            "core/events/stream_test.go:TestOperationStreamRetryProgressNeverOvertakesQueuedTerminal",
+            "core/internal/scheduler/third_pass_whitebox_test.go:TestOrderedStreamPump_MultiKeyInterleavedCoalescingPreventsOOMAndPreservesCausalOrder"
+          ]
+        },
+        {
+          "name": "NoLostWakeup",
+          "kind": "safety",
+          "go_tests": [
+            "core/events/stream_test.go:TestOperationStreamBlockingBackpressure",
+            "core/events/stream_test.go:TestOperationStreamBlockedEmitHonorsContextAndClose",
+            "core/events/stream_test.go:TestOperationStreamConcurrentProducersPreserveTerminalOrdering"
+          ]
+        },
+        {
+          "name": "CloseUnblocksProducers",
+          "kind": "liveness",
+          "go_tests": [
+            "core/events/stream_test.go:TestOperationStreamBlockedEmitHonorsContextAndClose",
+            "core/internal/scheduler/p0_whitebox_regressions_test.go:TestOrderedStreamPump_EarlyStreamClosePreventsDeadPumpQueueRefill"
+          ]
+        },
+        {
+          "name": "CloseUnblocksStreamCallers",
+          "kind": "liveness",
+          "go_tests": [
+            "core/events/stream_test.go:TestOperationStreamBlockedEmitHonorsContextAndClose",
+            "core/events/stream_test.go:TestOperationStreamCloseDrainsResidualThenEOF",
+            "core/internal/scheduler/p0_whitebox_regressions_test.go:TestOrderedStreamPump_EarlyStreamClosePreventsDeadPumpQueueRefill"
+          ]
+        },
+        {
+          "name": "BlockedConsumerEventuallyWakes",
+          "kind": "liveness",
+          "go_tests": [
+            "core/events/stream_test.go:TestOperationStreamConcurrentProducersPreserveTerminalOrdering"
+          ]
+        },
+        {
+          "name": "BlockedEmittersEventuallyUnblock",
+          "kind": "liveness",
+          "go_tests": [
+            "core/events/stream_test.go:TestOperationStreamBlockingBackpressure",
+            "core/events/stream_test.go:TestOperationStreamBlockedEmitHonorsContextAndClose"
+          ]
+        },
+        {
+          "name": "NeitherLaneStarves",
+          "kind": "liveness",
+          "go_tests": [
+            "core/events/stream_test.go:TestOperationStreamRetryProgressNeverOvertakesQueuedTerminal",
+            "core/events/stream_test.go:TestOperationStreamFlushesLastProgressBeforeTerminal"
+          ]
+        },
+        {
+          "name": "PumpFinishEventuallyTerminates",
+          "kind": "liveness",
+          "go_tests": [
+            "core/engine/stream_pump_regressions_test.go:TestEngine_CloseNoConsumerOverflowDoesNotDeadlockOrExhaustDeadline",
+            "core/engine/stream_pump_regressions_test.go:TestEngine_ReadOnlyStreamStatsOverflowFastAbortsWithoutStarvingHooks",
+            "core/internal/scheduler/third_pass_whitebox_test.go:TestOrderedStreamPump_FinishAndWaitPropagatesDeadlineExceeded"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "DiskPipeline",
+      "tla": "DiskPipeline.tla",
+      "spec_tier": "protocol",
+      "owned_go_files": [
+        "internal/host/disk/budget.go",
+        "internal/host/disk/sink.go",
+        "internal/host/disk/writer.go",
+        "internal/host/disk/read.go",
+        "internal/host/disk/pool.go",
+        "internal/host/disk/factory.go"
+      ],
+      "assumption_sources": [
+        "core/conc/nursery.go",
+        "core/osfs/scoped_fs.go",
+        "core/ports/httpfetch.go"
+      ],
+      "refinement_contract": {
+        "abstract_summary": "Shared GlobalBufferBudget across multi-sink async disk writers with coalescing pending/ready queues, read/sync barriers, pressure flushes, sticky write errors, and close drain.",
+        "protocol_seams": [
+          "Linear GlobalBufferBudget conservation across acquire, pressure flush, write-error drain, and close",
+          "Per-sink WAW ordering, selective ReadAt barrier skip, and FlushAndSync durability barrier",
+          "Close opMu writer/reader exclusion and writer nursery exit draining"
+        ],
+        "out_of_scope": [
+          "Concrete OS preallocation/pwrite/fsync syscall error codes and page-cache timing",
+          "Periodic background flush timer intervals (Clock == nil regime modeled in TLA+)",
+          "Byte-level buffer pool slice recycling and zero-copy alignment"
+        ]
+      },
+      "delegated_to_go": [
+        {
+          "item": "Periodic flush timer intervals and manual-clock backpressure behavior",
+          "owner_layer": "unit",
+          "refs": [
+            "internal/host/disk/disk_test.go",
+            "internal/host/disk/regressions_test.go"
+          ]
+        },
+        {
+          "item": "DiskSink and ReadableDiskSink port contract parity between sim and real disk host adapter",
+          "owner_layer": "unit",
+          "refs": [
+            "internal/host/disk/tck_test.go",
+            "core/ports/tck/fetch_sink.go",
+            "core/ports/tck/readable_sink.go"
+          ]
+        },
+        {
+          "item": "Multi-component backpressure simulation under randomized fault injection",
+          "owner_layer": "dst",
+          "refs": [
+            "core/internal/sim/dst_backpressure_test.go"
+          ]
+        }
+      ],
+      "contract_surface": [
+        {
+          "file": "internal/host/disk/budget.go",
+          "funcs": [
+            "NewGlobalBufferBudget",
+            "GlobalBufferBudget.Acquire",
+            "GlobalBufferBudget.Release",
+            "GlobalBufferBudget.HasWaiters"
+          ]
+        },
+        {
+          "file": "internal/host/disk/sink.go",
+          "funcs": [
+            "BufferedFileSink.Submit",
+            "BufferedFileSink.Sync",
+            "BufferedFileSink.FlushAndSync",
+            "BufferedFileSink.Close"
+          ]
+        },
+        {
+          "file": "internal/host/disk/read.go",
+          "funcs": [
+            "BufferedFileSink.Flush",
+            "BufferedFileSink.ReadAt"
+          ]
+        }
+      ],
+      "contract_surface_sha256": {
+        "internal/host/disk/budget.go": "8ad930ee9aa04e0a3825c9694ec7f7b5e194b8f063ec56134721627bdc0154f0",
+        "internal/host/disk/read.go": "eef73f40cb451b07bbb8cd973fda658c4210ec6218bd32c2f5d0a7e0a9edd2ad",
+        "internal/host/disk/sink.go": "3cec3b1c3ff723ca53242e7a549099f4278489ea44cac5a79dae02ecec8a5f38"
+      },
+      "escape_hatches": [
+        "AllowCancel"
+      ],
+      "non_escape_allow_constants": [
+        "AllowClose",
+        "AllowWriteError"
+      ],
+      "allowed_fault_fairness": [],
+      "configs": [
+        {
+          "cfg": "DiskPipeline.cfg",
+          "role": "main",
+          "expect_liveness": true,
+          "expected_exit_code": 0,
+          "budget_floors": {
+            "BudgetLimit": 1,
+            "QueueDepth": 1,
+            "MaxOps": 3,
+            "MaxFaults": 1
+          },
+          "set_size_floors": {
+            "Sinks": 2,
+            "Callers": 2,
+            "Blocks": 1
+          }
+        },
+        {
+          "cfg": "DiskPipeline_Liveness2.cfg",
+          "role": "no_escape",
+          "expect_liveness": true,
+          "expected_exit_code": 0,
+          "budget_floors": {
+            "BudgetLimit": 2,
+            "QueueDepth": 1,
+            "MaxOps": 3,
+            "MaxFaults": 0
+          },
+          "set_size_floors": {
+            "Sinks": 2,
+            "Callers": 3,
+            "Blocks": 2
+          }
+        },
+        {
+          "cfg": "DiskPipeline_CloseDrain.cfg",
+          "role": "no_escape",
+          "expect_liveness": true,
+          "expected_exit_code": 0,
+          "budget_floors": {
+            "BudgetLimit": 1,
+            "QueueDepth": 1,
+            "MaxOps": 4,
+            "MaxFaults": 0
+          },
+          "set_size_floors": {
+            "Sinks": 2,
+            "Callers": 2,
+            "Blocks": 1
+          }
+        }
+      ],
+      "invariants": [
+        {
+          "name": "BudgetBoundsAndNoUnderflow",
+          "kind": "safety",
+          "go_tests": [
+            "internal/host/disk/disk_test.go:TestGlobalBufferBudget_FailClosedAndFIFO",
+            "internal/host/disk/disk_test.go:TestGlobalBufferBudget_ReleaseUnderflowClampsToZero",
+            "internal/host/disk/disk_test.go:TestSubmitExceedsBudgetLimitAndCrossSinkOneBlockBudgetNoDeadlock",
+            "internal/host/disk/disk_test.go:TestDiskSinkThroughputAndMemoryCeiling",
+            "internal/host/disk/metrics_test.go:TestDiskMetrics_WriteErrorsAndBufferWatermarks"
+          ]
+        },
+        {
+          "name": "LinearBlockConservation",
+          "kind": "safety",
+          "go_tests": [
+            "internal/host/disk/disk_test.go:TestBlockPool_LifecycleAndZeroValue",
+            "internal/host/disk/disk_test.go:TestSharedBudget64WorkersAcrossMultipleSinks",
+            "internal/host/disk/disk_test.go:TestAckFlushedOrderingAndWriteErrorSuppression",
+            "internal/host/disk/disk_test.go:TestSlowDiskBackpressureCancelSyncAndClose"
+          ]
+        },
+        {
+          "name": "AllClosedImpliesBudgetZero",
+          "kind": "safety",
+          "go_tests": [
+            "internal/host/disk/disk_test.go:TestSlowDiskBackpressureCancelSyncAndClose",
+            "internal/host/disk/disk_test.go:TestConcurrentCloseIsIdempotent",
+            "internal/host/disk/regressions_test.go:TestRegression_Major4_ClockNilPressureFlushNoDeadlock"
+          ]
+        },
+        {
+          "name": "PendingDisjoint",
+          "kind": "safety",
+          "go_tests": [
+            "internal/host/disk/disk_test.go:TestCoalescingAndWriteAfterWriteOrdering",
+            "internal/host/disk/read_test.go:TestBufferedFileSink_ReadAtSelectivelyFlushesAndSizeTracksPending"
+          ]
+        },
+        {
+          "name": "NoWriterLostWakeup",
+          "kind": "safety",
+          "go_tests": [
+            "internal/host/disk/regressions_test.go:TestRegression_Major4_ClockNilPressureFlushNoDeadlock",
+            "internal/host/disk/disk_test.go:TestSubmitExceedsBudgetLimitAndCrossSinkOneBlockBudgetNoDeadlock",
+            "internal/host/disk/disk_test.go:TestSmallQueueDepthCancelRetainsPendingData"
+          ]
+        },
+        {
+          "name": "WAWOrdering",
+          "kind": "safety",
+          "go_tests": [
+            "internal/host/disk/disk_test.go:TestCoalescingAndWriteAfterWriteOrdering",
+            "internal/host/disk/regressions_test.go:TestRegression_Blocker3_DeterministicFlushPoppedInversion",
+            "internal/host/disk/regressions_test.go:TestRegression_Blocker3_MultiOverwriteWithCanceledFlushAndSync"
+          ]
+        },
+        {
+          "name": "RAWAndDurability",
+          "kind": "safety",
+          "go_tests": [
+            "internal/host/disk/read_test.go:TestBufferedFileSink_ReadAtSelectivelyFlushesAndSizeTracksPending",
+            "internal/host/disk/read_test.go:TestBufferedFileSink_ConcurrentWriteAndReadAtLinearizable",
+            "internal/host/disk/disk_test.go:TestAckFlushedOrderingAndWriteErrorSuppression",
+            "internal/host/disk/regressions_test.go:TestRegression_SyncCallOrderAndNonStickyError",
+            "internal/host/disk/tck_test.go:TestDiskSink_TCK_DefaultConfig"
+          ]
+        },
+        {
+          "name": "AckOnlyAfterWriteAndRelease",
+          "kind": "safety",
+          "go_tests": [
+            "internal/host/disk/disk_test.go:TestAckFlushedOrderingAndWriteErrorSuppression"
+          ]
+        },
+        {
+          "name": "CloseLifecycleSafety",
+          "kind": "safety",
+          "go_tests": [
+            "internal/host/disk/disk_test.go:TestConcurrentCloseIsIdempotent",
+            "internal/host/disk/disk_test.go:TestSlowDiskBackpressureCancelSyncAndClose",
+            "internal/host/disk/read_test.go:TestBufferedFileSink_ReadAtFlushSizeFailClosed",
+            "internal/host/disk/tck_test.go:TestDiskSink_TCK_DefaultConfig"
+          ]
+        },
+        {
+          "name": "WaitQueueWellFormed",
+          "kind": "safety",
+          "go_tests": [
+            "internal/host/disk/disk_test.go:TestGlobalBufferBudget_FailClosedAndFIFO",
+            "internal/host/disk/metrics_test.go:TestDiskMetrics_WriteErrorsAndBufferWatermarks"
+          ]
+        },
+        {
+          "name": "AllCallersTerminate",
+          "kind": "liveness",
+          "go_tests": [
+            "internal/host/disk/regressions_test.go:TestRegression_Major4_ClockNilPressureFlushNoDeadlock",
+            "internal/host/disk/disk_test.go:TestSlowDiskBackpressureCancelSyncAndClose",
+            "internal/host/disk/disk_test.go:TestSharedBudget64WorkersAcrossMultipleSinks"
+          ]
+        },
+        {
+          "name": "WritersEventuallyDrain",
+          "kind": "liveness",
+          "go_tests": [
+            "internal/host/disk/disk_test.go:TestFlushTimeoutTimerFlushesPartialBuffers",
+            "internal/host/disk/regressions_test.go:TestRegression_FlushTimeoutTimerReArmsUnderSteadyFullBlockTraffic",
+            "internal/host/disk/disk_test.go:TestSmallQueueDepthCancelRetainsPendingData"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "FinalizerRecovery",
+      "tla": "FinalizerRecovery.tla",
+      "spec_tier": "protocol",
+      "owned_go_files": [
+        "core/internal/scheduler/finalizer.go",
+        "core/internal/scheduler/finalizer_slots.go",
+        "core/internal/scheduler/bootstrap.go",
+        "core/domain/task/finalizing.go"
+      ],
+      "shared_seam_files": [
+        "core/internal/scheduler/callbacks.go",
+        "core/internal/scheduler/actions.go",
+        "core/internal/scheduler/actor_loop.go",
+        "core/internal/scheduler/schedule.go",
+        "core/internal/scheduler/scheduler.go",
+        "core/osfs/scoped_fs.go",
+        "core/osfs/ops_unix.go",
+        "core/osfs/ops_windows.go",
+        "internal/host/storage/sqlite/store.go"
+      ],
+      "assumption_sources": [
+        "core/conc/nursery.go",
+        "core/ports/localfs.go",
+        "core/ports/repo.go"
+      ],
+      "refinement_contract": {
+        "abstract_summary": "Crash-safe task finalization state machine covering same-volume rename and cross-volume stage/sync/rename with two-phase DB commits, orphan .part cleanup, and bootstrap crash recovery.",
+        "protocol_seams": [
+          "Same-volume rename + dir sync vs cross-volume staging write/sync/rename durability boundary",
+          "Strict DB terminal commit before .part cleanup and Step 6 persist retry convergence",
+          "Crash/restart bootstrap reconciliation for both Completed and BT Seeding tasks"
+        ],
+        "out_of_scope": [
+          "Platform filename sanitization and Windows reserved-name/truncation rules (L0/unit)",
+          "SQLite WAL locking internals and schema migration DDL",
+          "OS-specific EXDEV errno detection details across Unix/Windows"
+        ]
+      },
+      "delegated_to_go": [
+        {
+          "item": "POSIX/Windows filename sanitization, reserved names, and path traversal bounds",
+          "owner_layer": "unit",
+          "refs": [
+            "core/domain/pathalg/sanitize.go",
+            "core/domain/pathalg/pathalg_test.go"
+          ]
+        },
+        {
+          "item": "Cross-volume crash-recovery randomized simulation across multi-component world",
+          "owner_layer": "dst",
+          "refs": [
+            "core/internal/sim/dst_finalizer_crash_test.go",
+            "core/internal/sim/dst_crash_recovery_test.go"
+          ]
+        },
+        {
+          "item": "Scoped LocalFS OS boundary isolation and TCK compliance",
+          "owner_layer": "kakeravet",
+          "refs": [
+            "core/osfs/tck_test.go",
+            "tools/kakeravet/analyzers/osboundary"
+          ]
+        }
+      ],
+      "contract_surface": [
+        {
+          "file": "core/domain/task/finalizing.go",
+          "enums": [
+            "FinalizingPhase"
+          ]
+        },
+        {
+          "file": "core/internal/scheduler/finalizer.go",
+          "funcs": [
+            "Finalizer.Finalize",
+            "Finalizer.CleanupSourceParts",
+            "Finalizer.CleanupStagingFiles"
+          ]
+        },
+        {
+          "file": "core/internal/scheduler/finalizer_slots.go",
+          "funcs": [
+            "Finalizer.ReserveTaskSlots",
+            "Finalizer.ReleaseTaskSlots"
+          ]
+        }
+      ],
+      "contract_surface_sha256": {
+        "core/domain/task/finalizing.go": "6aae93d92ea1a10bae540b9c1f77240b948e7b84af97ee56152488768c8213e2",
+        "core/internal/scheduler/finalizer.go": "198ecf450972b693ed36dd8158ec9dbebbe81fe020f830139de7d443ab540aeb",
+        "core/internal/scheduler/finalizer_slots.go": "7ef04ca20473c2d292e905f852b4a555244aa062c8722729a7f2030154cb55e3"
+      },
+      "escape_hatches": [],
+      "allowed_fault_fairness": [],
+      "configs": [
+        {
+          "cfg": "FinalizerRecovery.cfg",
+          "role": "main",
+          "expect_liveness": true,
+          "expected_exit_code": 0,
+          "budget_floors": {
+            "MaxCrashes": 2,
+            "MaxStep6Faults": 2
+          },
+          "set_size_floors": {
+            "Tasks": 2,
+            "CrossVolTasks": 1,
+            "SeedTasks": 1
+          }
+        },
+        {
+          "cfg": "FinalizerRecovery_CrossVolBoth.cfg",
+          "role": "companion",
+          "expect_liveness": true,
+          "expected_exit_code": 0,
+          "budget_floors": {
+            "MaxCrashes": 2,
+            "MaxStep6Faults": 1
+          },
+          "set_size_floors": {
+            "Tasks": 2,
+            "CrossVolTasks": 2,
+            "SeedTasks": 1
+          }
+        },
+        {
+          "cfg": "FinalizerRecovery_SameVolSeed.cfg",
+          "role": "companion",
+          "expect_liveness": true,
+          "expected_exit_code": 0,
+          "budget_floors": {
+            "MaxCrashes": 2,
+            "MaxStep6Faults": 1
+          },
+          "set_size_floors": {
+            "Tasks": 2,
+            "CrossVolTasks": 1,
+            "SeedTasks": 2
+          }
+        }
+      ],
+      "invariants": [
+        {
+          "name": "NoDataLoss",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/scheduler/finalizer_test.go:TestFinalizer_CrossVolumeCopySyncRenameAndDeferredPartCleanup",
+            "core/internal/scheduler/bootstrap_test.go:TestBootstrap_ReconcileFinalizingAtEveryStep",
+            "core/internal/sim/dst_finalizer_crash_test.go:TestDST_FinalizerCrossVolumeCrashReconcile"
+          ]
+        },
+        {
+          "name": "NoSilentOverwrite",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/scheduler/finalizer_test.go:TestFinalizer_ConflictPolicies",
+            "core/internal/scheduler/bootstrap_test.go:TestBootstrap_Bug1_AutoRenameCrashBetweenCommittedAndCompleted",
+            "core/internal/scheduler/tla_defects_regressions_test.go:TestRegression_Step0ConcurrentTargetSlotReservationAndCrashReRename"
+          ]
+        },
+        {
+          "name": "NoPartialTargetExposed",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/scheduler/finalizer_test.go:TestFinalizer_CrossVolumeInsufficientSpaceCleansStaging",
+            "core/internal/sim/dst_finalizer_crash_test.go:TestDST_FinalizerCrossVolumeCrashReconcile"
+          ]
+        },
+        {
+          "name": "ExclusiveTargetSlots",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/scheduler/tla_defects_regressions_test.go:TestRegression_Step0ConcurrentTargetSlotReservationAndCrashReRename",
+            "core/internal/scheduler/bootstrap_test.go:TestBootstrap_Bug2_CrossVolumeCrashAfterRenameBeforeCommitted"
+          ]
+        },
+        {
+          "name": "FinalizingWorkerCoherence",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/scheduler/tla_defects_regressions_test.go:TestRegression_Step6FinalizePersistRetryDeferredControlsAndShutdownDrain"
+          ]
+        },
+        {
+          "name": "SeedingSessionCoherence",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/scheduler/p0_regressions_test.go:TestBootstrap_BTFinalizingCrashRecoveryStartsSeedingSession"
+          ]
+        },
+        {
+          "name": "NoOrphanPartsWhenDone",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/scheduler/tla_defects_regressions_test.go:TestRegression_Step7CleanupRetryAndBootstrapOrphanPartsAllStates",
+            "core/internal/scheduler/finalizer_test.go:TestFinalizer_SameVolumeAtomicRename",
+            "core/internal/sim/dst_finalizer_crash_test.go:TestDST_FinalizerCrossVolumeCrashReconcile"
+          ]
+        },
+        {
+          "name": "NoStagingOrphanCollision",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/scheduler/finalizer_test.go:TestFinalizer_CrossVolumeInsufficientSpaceCleansStaging",
+            "core/internal/scheduler/finalizer_test.go:TestFinalizer_CrossVolumeCancelCleansStaging",
+            "core/internal/scheduler/bootstrap_test.go:TestBootstrap_ReconcileFinalizingAtEveryStep",
+            "core/internal/scheduler/bootstrap_test.go:TestBootstrap_Bug2_CrossVolumeCrashAfterRenameBeforeCommitted",
+            "core/internal/sim/dst_finalizer_crash_test.go:TestDST_FinalizerCrossVolumeCrashReconcile"
+          ]
+        },
+        {
+          "name": "PartCleanupStrictlyAfterTerminalDB",
+          "kind": "action",
+          "go_tests": [
+            "core/internal/scheduler/finalizer_test.go:TestFinalizer_CrossVolumeCopySyncRenameAndDeferredPartCleanup",
+            "core/internal/scheduler/tla_defects_regressions_test.go:TestRegression_Step6FinalizePersistRetryDeferredControlsAndShutdownDrain"
+          ]
+        },
+        {
+          "name": "Step6RetryEventuallyCommits",
+          "kind": "liveness",
+          "go_tests": [
+            "core/internal/scheduler/tla_defects_regressions_test.go:TestRegression_Step6FinalizePersistRetryDeferredControlsAndShutdownDrain"
+          ]
+        },
+        {
+          "name": "DeferredControlsEventuallyResolved",
+          "kind": "liveness",
+          "go_tests": [
+            "core/internal/scheduler/scheduler_test.go:TestScheduler_NonInterruptibleFinalizingDeferredControl",
+            "core/internal/scheduler/scheduler_test.go:TestScheduler_DeferredPauseBTAndCallerCtxCancel",
+            "core/internal/scheduler/tla_defects_regressions_test.go:TestRegression_Step6FinalizePersistRetryDeferredControlsAndShutdownDrain",
+            "core/internal/scheduler/third_pass_regressions_test.go:TestBootstrap_DeferredControlsOnUnreconciledFinalizingResolveOnRetry"
+          ]
+        },
+        {
+          "name": "ShutdownTimeoutRecoversCleanly",
+          "kind": "liveness",
+          "go_tests": [
+            "core/internal/scheduler/p0_regressions_test.go:TestScheduler_ShutdownTimeoutDuringFinalizingPreservesCrashRecovery",
+            "core/internal/scheduler/tla_defects_regressions_test.go:TestRegression_Step6FinalizePersistRetryDeferredControlsAndShutdownDrain"
+          ]
+        },
+        {
+          "name": "EventuallyNoStagingLeftovers",
+          "kind": "liveness",
+          "go_tests": [
+            "core/internal/scheduler/bootstrap_test.go:TestBootstrap_ReconcileFinalizingAtEveryStep",
+            "core/internal/sim/dst_finalizer_crash_test.go:TestDST_FinalizerCrossVolumeCrashReconcile"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "SchedulerLifecycle",
+      "tla": "SchedulerLifecycle.tla",
+      "spec_tier": "protocol",
+      "owned_go_files": [
+        "core/domain/task/state.go",
+        "core/domain/task/model.go",
+        "core/domain/fsm/state.go",
+        "core/domain/fsm/transition.go",
+        "core/internal/scheduler/actor_loop.go",
+        "core/internal/scheduler/callbacks.go",
+        "core/internal/scheduler/actions.go",
+        "core/internal/scheduler/actions_files.go",
+        "core/internal/scheduler/actions_v1.go",
+        "core/internal/scheduler/delete_files.go",
+        "core/internal/scheduler/messages.go",
+        "core/internal/scheduler/recheck.go",
+        "core/internal/scheduler/recheck_verify.go",
+        "core/internal/scheduler/recheck_verify_nonbt.go",
+        "core/internal/scheduler/scheduler.go",
+        "core/internal/scheduler/schedule.go",
+        "core/domain/fsm/effect.go",
+        "core/domain/fsm/input.go",
+        "core/domain/fsm/event.go"
+      ],
+      "shared_seam_files": [
+        "core/internal/scheduler/queries.go",
+        "core/engine/engine.go",
+        "core/engine/internal/assembly/lifecycle.go",
+        "core/internal/rangesteal/lifecycle.go",
+        "internal/host/engine/bt/session.go"
+      ],
+      "assumption_sources": [
+        "core/conc/nursery.go",
+        "core/internal/foundation/actor/dual_actor.go",
+        "core/ports/engine.go",
+        "core/ports/repo.go"
+      ],
+      "refinement_contract": {
+        "abstract_summary": "Scheduler task FSM and generation-fenced async worker orchestration covering slot reservation, ResumeSeeding bypass, manual recheck, persist retries, deferred controls, and two-stage shutdown drain.",
+        "protocol_seams": [
+          "Monotonic generation fencing across session callbacks, verifiers, and finalizers",
+          "Download slot bound, draining-slot reservation, and zero-slot ResumeSeeding bypass",
+          "Two-stage Engine.Close/Scheduler.Shutdown drain with persist-retry convergence"
+        ],
+        "out_of_scope": [
+          "Concrete retry backoff delays and rate-limiter token bucket math",
+          "RPC/API/CLI request parsing, option merging, and HTTP status formatting",
+          "Underlying protocol transport bytes and peer wire framing"
+        ]
+      },
+      "delegated_to_go": [
+        {
+          "item": "End-to-end scheduler shutdown and multi-task randomized simulation",
+          "owner_layer": "dst",
+          "refs": [
+            "core/internal/sim/dst_scheduler_shutdown_test.go"
+          ]
+        },
+        {
+          "item": "Concrete virtual-clock retry backoff and lifecycle timing",
+          "owner_layer": "synctest",
+          "refs": [
+            "core/internal/scheduler/scheduler_test.go",
+            "core/internal/scheduler/recheck_test.go"
+          ]
+        },
+        {
+          "item": "No bypass of canonical scheduler/actor seams across entry layers",
+          "owner_layer": "kakeravet",
+          "refs": [
+            "tools/kakeravet/analyzers/seamguard/rules_spec.go"
+          ]
+        }
+      ],
+      "contract_surface": [
+        {
+          "file": "core/domain/task/state.go",
+          "enums": [
+            "TaskStateKind"
+          ]
+        },
+        {
+          "file": "core/domain/fsm/state.go",
+          "all_exported_types": true
+        },
+        {
+          "file": "core/domain/fsm/input.go",
+          "all_exported_types": true
+        },
+        {
+          "file": "core/domain/fsm/effect.go",
+          "all_exported_types": true
+        },
+        {
+          "file": "core/domain/fsm/transition.go",
+          "funcs": [
+            "TransitionTask"
+          ]
+        },
+        {
+          "file": "core/internal/scheduler/messages.go",
+          "enums": [
+            "deferredKind",
+            "persistRetryKind"
+          ]
+        },
+        {
+          "file": "core/internal/scheduler/recheck.go",
+          "enums": [
+            "recheckKind"
+          ]
+        },
+        {
+          "file": "core/internal/scheduler/delete_files.go",
+          "funcs": [
+            "Scheduler.RemoveWithOptions"
+          ]
+        },
+        {
+          "file": "core/internal/scheduler/scheduler.go",
+          "funcs": [
+            "Scheduler.Shutdown",
+            "Scheduler.Pause",
+            "Scheduler.Unpause",
+            "Scheduler.Cancel",
+            "Scheduler.Remove",
+            "Scheduler.Recheck",
+            "Scheduler.AddURI"
+          ]
+        }
+      ],
+      "contract_surface_sha256": {
+        "core/domain/fsm/effect.go": "dbe184c570d926c5ae1296822c01bf7bce26a92ed29a91d62c94b01a42d8ccee",
+        "core/domain/fsm/input.go": "7c7bfabf3175aa37445a41f33efe17db3d91a983ef4ccd3f14c2126b2b9d1838",
+        "core/domain/fsm/state.go": "6734e41f3908e43abb332bd628e385bc98a9f33703669d0f352114ac36fe1a0b",
+        "core/domain/fsm/transition.go": "3a6031a029b16c83d305f5d2593b362e783932ed0a70a36707cd815cd665e149",
+        "core/domain/task/state.go": "d56219735bb574b8bc3dfffebb5ecf7b3e490b95dd75fe9db0609838514d18f5",
+        "core/internal/scheduler/delete_files.go": "7faa5077b49c90061ecd7f6ed7471827bbe534e6a2e69abb1416fa2693d69f72",
+        "core/internal/scheduler/messages.go": "02ff67eff15f7790ee03704467f3d4cf4eda4baaa0134ab13ea16065ccd96635",
+        "core/internal/scheduler/recheck.go": "a920ff5c222eac96a10ab8e9aacad17d4a129302c2ec9333ace09ca83cf92ee2",
+        "core/internal/scheduler/scheduler.go": "f0ebfa4988def64364d53226bb821fae289b38201f6a1bbc5fd333a276a262ef"
+      },
+      "escape_hatches": [
+        "AllowShutdown"
+      ],
+      "non_escape_allow_constants": [
+        "AllowProgress",
+        "AllowRecheck",
+        "AllowSyncStartFail",
+        "AllowVerify"
+      ],
+      "allowed_fault_fairness": [
+        {
+          "substring": "WF_vars(RetryFailedPersist(t))",
+          "rationale": "Normative timer-driven recovery action retrying previously failed persists (not a spontaneous fault injection)."
+        }
+      ],
+      "configs": [
+        {
+          "cfg": "SchedulerLifecycle.cfg",
+          "role": "main",
+          "expect_liveness": true,
+          "expected_exit_code": 0,
+          "budget_floors": {
+            "MaxConcurrent": 1,
+            "MaxGen": 2,
+            "MaxRepoFails": 2
+          },
+          "set_size_floors": {
+            "BtTasks": 1,
+            "HttpTasks": 1
+          }
+        },
+        {
+          "cfg": "SchedulerLifecycle_NoShutdown.cfg",
+          "role": "no_escape",
+          "expect_liveness": true,
+          "expected_exit_code": 0,
+          "budget_floors": {
+            "MaxConcurrent": 1,
+            "MaxGen": 2,
+            "MaxRepoFails": 2
+          },
+          "set_size_floors": {
+            "BtTasks": 1,
+            "HttpTasks": 1
+          }
+        },
+        {
+          "cfg": "SchedulerLifecycle_MultiSlot.cfg",
+          "role": "safety",
+          "expect_liveness": false,
+          "expected_exit_code": 0,
+          "budget_floors": {
+            "MaxConcurrent": 2,
+            "MaxGen": 2,
+            "MaxRepoFails": 0
+          },
+          "set_size_floors": {
+            "BtTasks": 1,
+            "HttpTasks": 2
+          }
+        },
+        {
+          "cfg": "SchedulerLifecycle_ResumeBypass.cfg",
+          "role": "safety",
+          "expect_liveness": false,
+          "expected_exit_code": 0,
+          "budget_floors": {
+            "MaxConcurrent": 1,
+            "MaxGen": 2,
+            "MaxRepoFails": 0
+          },
+          "set_size_floors": {
+            "HttpTasks": 2,
+            "BtTasks": 1
+          }
+        },
+        {
+          "cfg": "SchedulerLifecycle_Recheck.cfg",
+          "role": "safety",
+          "expect_liveness": false,
+          "expected_exit_code": 0,
+          "budget_floors": {
+            "MaxConcurrent": 1,
+            "MaxGen": 2,
+            "MaxRepoFails": 1
+          },
+          "set_size_floors": {
+            "BtTasks": 1,
+            "HttpTasks": 1
+          }
+        },
+        {
+          "cfg": "SchedulerLifecycle_RecheckBT.cfg",
+          "role": "liveness",
+          "expect_liveness": true,
+          "expected_exit_code": 0,
+          "budget_floors": {
+            "MaxConcurrent": 1,
+            "MaxGen": 3,
+            "MaxRepoFails": 1
+          },
+          "set_size_floors": {
+            "BtTasks": 1,
+            "HttpTasks": 0
+          }
+        },
+        {
+          "cfg": "SchedulerLifecycle_RecheckHTTP.cfg",
+          "role": "no_escape",
+          "expect_liveness": true,
+          "expected_exit_code": 0,
+          "budget_floors": {
+            "MaxConcurrent": 1,
+            "MaxGen": 3,
+            "MaxRepoFails": 1
+          },
+          "set_size_floors": {
+            "BtTasks": 0,
+            "HttpTasks": 1
+          }
+        }
+      ],
+      "invariants": [
+        {
+          "name": "DownloadSlotBound",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/scheduler/scheduler_test.go:TestScheduler_MaxConcurrentDownloadsAndChangePosition",
+            "core/internal/scheduler/scheduler_test.go:TestScheduler_BTPostFinalizeResumeAndSlotIsolation",
+            "core/internal/scheduler/recheck_test.go:TestRecheck_SlotIsolationThroughFinalizing"
+          ]
+        },
+        {
+          "name": "AtMostOneLiveSession",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/scheduler/review_regressions_test.go:TestScheduler_PauseImmediateUnpauseSerializesSessionsAndFlushes",
+            "core/internal/scheduler/p0_regressions_test.go:TestScheduler_StateErrorImmediateUnpauseSerializesStoppingSession",
+            "core/internal/scheduler/p0_regressions_test.go:TestScheduler_StateErrorDuringInFlightStartImmediateUnpauseSerializes"
+          ]
+        },
+        {
+          "name": "VerifierDrainExclusivity",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/scheduler/verify_drain_test.go:TestVerifyDrain_PauseUnpauseReschedulesAfterVerifierExit",
+            "core/internal/scheduler/recheck_test.go:TestRecheck_PauseAndRemoveMidRecheckDrain"
+          ]
+        },
+        {
+          "name": "StateSessionCoherence",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/scheduler/tla_defects_regressions_test.go:TestRegression_PartialEffectRollbackKeepsLiveSessionAndVerifier",
+            "core/internal/scheduler/tla_defects_regressions_test.go:TestRegression_CompletedAndSeedingFinishedPersistRetry",
+            "core/internal/scheduler/tla_defects_regressions_test.go:TestRegression_Step6FinalizePersistRetryDeferredControlsAndShutdownDrain",
+            "core/internal/scheduler/p6_fixes_test.go:TestScheduler_FinalizedAwareSessionErrorTransitionsToError",
+            "core/internal/scheduler/recheck_test.go:TestRecheck_CompletedIntactCorruptAndPausedFlows",
+            "core/internal/scheduler/recheck_test.go:TestRecheck_PersistRetryPreservesOutcomeAndProgress"
+          ]
+        },
+        {
+          "name": "CompletedAtStateInvariant",
+          "kind": "safety",
+          "go_tests": [
+            "core/domain/task/model_test.go:TestTaskCompletedAtAllowedAndDisallowedStates",
+            "core/internal/scheduler/scheduler_test.go:TestScheduler_BTPostFinalizeResumeAndSlotIsolation",
+            "core/internal/scheduler/recheck_test.go:TestRecheck_CompletedPauseUnpauseClearsCompletedAt",
+            "core/internal/scheduler/recheck_test.go:TestRecheck_BTRepairStagePauseRaceAndPersistRetryClearsCompletedAt",
+            "core/internal/scheduler/recheck_test.go:TestRecheck_RemoveWithoutDeleteFilesDuringVerifyFailPersistRetryPreservesPart",
+            "core/internal/scheduler/recheck_test.go:TestRecheck_StagedRecheckAfterCancelPersistRetry",
+            "core/internal/scheduler/bootstrap_test.go:TestBootstrap_InterruptedFinalizedRecheck",
+            "core/internal/scheduler/bootstrap_test.go:TestBootstrap_InterruptedBTRecheckAfterRepairStagingPreservesPartAndClearsCompletedAt",
+            "core/internal/scheduler/bootstrap_test.go:TestBootstrap_MultiFilePartialBTRecheckStagingFinishesStagingAndResetsProgress",
+            "core/internal/scheduler/bootstrap_test.go:TestBootstrap_StagedBTRepairPausedAndPendingCrashRecovery"
+          ]
+        },
+        {
+          "name": "NoProgressMutationInFinalizing",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/scheduler/pause_all_whitebox_test.go:TestScheduler_StateVerifyingSessionCallbackGuards",
+            "core/internal/scheduler/p0_whitebox_regressions_test.go:TestScheduler_ShutdownSessionStoppedDoesNotOverwriteVerifyingOrSeeding",
+            "core/internal/scheduler/p0_whitebox_regressions_test.go:TestScheduler_StaleSessionStoppedCannotUnderflowOrOverwriteProgress"
+          ]
+        },
+        {
+          "name": "GenMonotonicAndBounded",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/scheduler/p0_whitebox_regressions_test.go:TestScheduler_HandleSessionErrorRejectsZeroGenAndStaleStartupGen",
+            "core/internal/scheduler/p0_whitebox_regressions_test.go:TestScheduler_HandleSessionStartedPreservesEvictedGenAcrossStopHandoff"
+          ]
+        },
+        {
+          "name": "SchedulablePendingHasTrigger",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/scheduler/pause_all_regression_test.go:TestScheduler_PauseAllTransientPendingFailureDoesNotStarve",
+            "core/internal/scheduler/pause_all_whitebox_test.go:TestScheduler_HandlePauseAllSessionlessActiveNoStarvation",
+            "core/internal/scheduler/p0_regressions_test.go:TestScheduler_TryScheduleNextTransientDBErrorRetriesAutomatically",
+            "core/internal/scheduler/review_regressions_test.go:TestScheduler_SlotReservationOnPauseAllUnpauseAllAndSlowPause"
+          ]
+        },
+        {
+          "name": "DrainBarrierSoundness",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/scheduler/review_regressions_test.go:TestScheduler_ShutdownDuringInFlightStartCancelsOrphanSession",
+            "core/internal/scheduler/p0_regressions_test.go:TestScheduler_ShutdownTimeoutDuringFinalizingPreservesCrashRecovery",
+            "core/internal/scheduler/p0_regressions_test.go:TestScheduler_CleanShutdownRecordsGenuineFinalizerError",
+            "core/internal/scheduler/tla_defects_regressions_test.go:TestRegression_Step6FinalizePersistRetryDeferredControlsAndShutdownDrain",
+            "core/internal/scheduler/delete_files_test.go:TestRemoveWithOptions_VerifyingWaitsForVerifierExit",
+            "core/internal/scheduler/delete_files_test.go:TestRemoveWithOptions_SymlinkWarningAndShutdownPendingDelete",
+            "core/internal/scheduler/recheck_test.go:TestRecheck_ShutdownDrainsGatedBTRepairVerifierAndPreservesPart",
+            "core/internal/scheduler/recheck_test.go:TestRecheck_StagedRecheckAfterCancelPersistRetry",
+            "core/engine/internal/assembly/lifecycle_test.go:TestOpLifecycle_CancelBridgeAndWaitDrain",
+            "core/engine/engine_test.go:TestEngine_StrictReverseOrderShutdownAndIdempotency"
+          ]
+        },
+        {
+          "name": "NoZombieStoppingSession",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/scheduler/tla_defects_regressions_test.go:TestRegression_PartialEffectRollbackKeepsLiveSessionAndVerifier",
+            "core/internal/scheduler/boundary_gaps_whitebox_test.go:TestRegression_FinalizeExitReleasesSlotsAndRegistersStopBeforeScheduling"
+          ]
+        },
+        {
+          "name": "NoReservedSlotTheft",
+          "kind": "action",
+          "go_tests": [
+            "core/internal/scheduler/review_regressions_test.go:TestScheduler_SlotReservationOnPauseAllUnpauseAllAndSlowPause",
+            "core/internal/scheduler/boundary_gaps_regressions_test.go:TestRegression_TryScheduleNextStopsOnFirstTransientDBFailure",
+            "core/internal/scheduler/scheduler_test.go:TestScheduler_BTPostFinalizeResumeAndSlotIsolation",
+            "core/internal/scheduler/scheduler_test.go:TestScheduler_MaxConcurrentDownloadsAndChangePosition"
+          ]
+        },
+        {
+          "name": "NoDisallowedPauseSnapshot",
+          "kind": "action",
+          "go_tests": [
+            "core/internal/scheduler/p0_whitebox_regressions_test.go:TestScheduler_ShutdownSessionStoppedDoesNotOverwriteVerifyingOrSeeding",
+            "core/internal/scheduler/p0_whitebox_regressions_test.go:TestScheduler_StaleSessionStoppedCannotUnderflowOrOverwriteProgress",
+            "core/internal/scheduler/p0_whitebox_regressions_test.go:TestScheduler_HandleSessionStartedPreservesEvictedGenAcrossStopHandoff"
+          ]
+        },
+        {
+          "name": "ShutdownAlwaysDrains",
+          "kind": "liveness",
+          "go_tests": [
+            "core/internal/scheduler/scheduler_test.go:TestScheduler_Aria2PaginationPurgeAndGracefulShutdown",
+            "core/internal/scheduler/review_regressions_test.go:TestScheduler_ShutdownDuringInFlightStartCancelsOrphanSession",
+            "core/internal/scheduler/boundary_gaps_regressions_test.go:TestRegression_ShutdownPersistRetryCapAnchoredAtRetryStart",
+            "core/engine/engine_test.go:TestEngine_InflightCancelPrioritizesErrEngineClosed"
+          ]
+        },
+        {
+          "name": "PendingEventuallyScheduled",
+          "kind": "liveness",
+          "go_tests": [
+            "core/internal/scheduler/p0_regressions_test.go:TestScheduler_TryScheduleNextTransientDBErrorRetriesAutomatically",
+            "core/internal/scheduler/pause_all_regression_test.go:TestScheduler_PauseAllTransientPendingFailureDoesNotStarve",
+            "core/internal/scheduler/review_regressions_test.go:TestScheduler_SlotReservationOnPauseAllUnpauseAllAndSlowPause"
+          ]
+        },
+        {
+          "name": "DeferredControlResolves",
+          "kind": "liveness",
+          "go_tests": [
+            "core/internal/scheduler/scheduler_test.go:TestScheduler_NonInterruptibleFinalizingDeferredControl",
+            "core/internal/scheduler/scheduler_test.go:TestScheduler_DeferredPauseBTAndCallerCtxCancel",
+            "core/internal/scheduler/tla_defects_regressions_test.go:TestRegression_Step6FinalizePersistRetryDeferredControlsAndShutdownDrain"
+          ]
+        },
+        {
+          "name": "InFlightEventuallyQuiesces",
+          "kind": "liveness",
+          "go_tests": [
+            "core/internal/scheduler/scheduler_test.go:TestScheduler_FullLifecycleChecksumHooksAndEvents",
+            "core/internal/scheduler/p0_regressions_test.go:TestScheduler_StateErrorImmediateUnpauseSerializesStoppingSession",
+            "core/internal/scheduler/p0_regressions_test.go:TestScheduler_StateErrorDuringInFlightStartImmediateUnpauseSerializes"
+          ]
+        },
+        {
+          "name": "ErrorFreePendingEventuallyCompletes",
+          "kind": "liveness",
+          "go_tests": [
+            "core/internal/scheduler/scheduler_test.go:TestScheduler_FullLifecycleChecksumHooksAndEvents",
+            "core/internal/scheduler/scheduler_test.go:TestScheduler_BTPostFinalizeResumeAndSlotIsolation"
+          ]
+        },
+        {
+          "name": "PersistRetryEventuallyDrains",
+          "kind": "liveness",
+          "go_tests": [
+            "core/internal/scheduler/tla_defects_regressions_test.go:TestRegression_PartialEffectRollbackKeepsLiveSessionAndVerifier",
+            "core/internal/scheduler/tla_defects_regressions_test.go:TestRegression_CompletedAndSeedingFinishedPersistRetry",
+            "core/internal/scheduler/tla_defects_regressions_test.go:TestRegression_Step6FinalizePersistRetryDeferredControlsAndShutdownDrain",
+            "core/internal/scheduler/recheck_test.go:TestRecheck_PersistRetryPreservesOutcomeAndProgress",
+            "core/internal/scheduler/recheck_test.go:TestRecheck_StagedRecheckAfterCancelPersistRetry"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "RangeSteal",
+      "tla": "RangeSteal.tla",
+      "spec_tier": "protocol",
+      "owned_go_files": [
+        "core/internal/rangesteal/session.go",
+        "core/internal/rangesteal/actor_handlers.go",
+        "core/internal/rangesteal/slice.go",
+        "core/internal/rangesteal/worker.go",
+        "core/internal/rangesteal/lifecycle.go",
+        "core/internal/rangesteal/mirror.go",
+        "core/internal/rangesteal/mirror_probe.go",
+        "core/internal/rangesteal/resolve.go",
+        "core/internal/rangesteal/config.go"
+      ],
+      "assumption_sources": [
+        "core/domain/interval/set.go",
+        "core/domain/interval/bitfield.go",
+        "core/conc/nursery.go",
+        "core/ports/httpfetch.go"
+      ],
+      "refinement_contract": {
+        "abstract_summary": "Multi-worker HTTP/FTP work-stealing downloader with multi-mirror probing/failover, ETag/version fencing, disk durability checkpoints, and anti-livelock stall/flush convergence.",
+        "protocol_seams": [
+          "Disjoint active worker slice allocation, work-stealing split, and mirror generation fencing",
+          "No cross-version data stitching across remote source/ETag change and part-reset reprobe",
+          "Checkpoint sync vs terminal FlushAndSync mutual exclusion and 5-way terminal barrier"
+        ],
+        "out_of_scope": [
+          "Unbounded interval-set normalization, merge/diff algebra, and bitfield encoding (L0/unit)",
+          "Concrete HTTP Range header parsing, TLS/proxy dialing, and EWMA throughput math",
+          "Concrete stall watchdog timeout durations (tested via synctest)"
+        ]
+      },
+      "delegated_to_go": [
+        {
+          "item": "Interval-set algebra, canonical binary codec, and bitfield projection",
+          "owner_layer": "unit",
+          "refs": [
+            "core/domain/interval/set.go",
+            "core/domain/interval/interval_test.go",
+            "core/domain/interval/fuzz_test.go"
+          ]
+        },
+        {
+          "item": "Multi-worker work-stealing and failover randomized simulation",
+          "owner_layer": "dst",
+          "refs": [
+            "core/internal/sim/dst_workstealing_test.go"
+          ]
+        },
+        {
+          "item": "ProtocolEngine TCK compliance for RangeSteal",
+          "owner_layer": "unit",
+          "refs": [
+            "core/internal/rangesteal/tck_test.go"
+          ]
+        }
+      ],
+      "contract_surface": [
+        {
+          "file": "core/internal/rangesteal/session.go",
+          "enums": [
+            "sessionPhase",
+            "terminalOutcome"
+          ],
+          "funcs": [
+            "Session.Pause",
+            "Session.Cancel",
+            "Session.UpdateOptions"
+          ]
+        }
+      ],
+      "contract_surface_sha256": {
+        "core/internal/rangesteal/session.go": "abf98b2062f519a31d37728c05eb38c5690c7adae8cbe4bc16236d452d8404ee"
+      },
+      "escape_hatches": [
+        "AllowUserStop"
+      ],
+      "non_escape_allow_constants": [
+        "AllowUnboundedIncompleteFlush",
+        "AllowUnboundedStall"
+      ],
+      "allowed_fault_fairness": [],
+      "configs": [
+        {
+          "cfg": "RangeSteal.cfg",
+          "role": "main",
+          "expect_liveness": true,
+          "expected_exit_code": 0,
+          "budget_floors": {
+            "TotalBlocks": 2,
+            "MinSplit": 2,
+            "MaxMirrorGen": 2,
+            "MaxTries": 2,
+            "MaxFaults": 1,
+            "MaxIncompleteFlushes": 1
+          },
+          "set_size_floors": {
+            "Workers": 2,
+            "Mirrors": 2
+          }
+        },
+        {
+          "cfg": "RangeSteal_MultiFault.cfg",
+          "role": "liveness",
+          "expect_liveness": true,
+          "expected_exit_code": 0,
+          "budget_floors": {
+            "TotalBlocks": 2,
+            "MinSplit": 2,
+            "MaxMirrorGen": 2,
+            "MaxTries": 2,
+            "MaxFaults": 2,
+            "MaxIncompleteFlushes": 2
+          },
+          "set_size_floors": {
+            "Workers": 2,
+            "Mirrors": 2
+          }
+        },
+        {
+          "cfg": "RangeSteal_MultiSplit.cfg",
+          "role": "no_escape",
+          "expect_liveness": true,
+          "expected_exit_code": 0,
+          "budget_floors": {
+            "TotalBlocks": 4,
+            "MinSplit": 2,
+            "MaxMirrorGen": 2,
+            "MaxTries": 1,
+            "MaxFaults": 1,
+            "MaxIncompleteFlushes": 0
+          },
+          "set_size_floors": {
+            "Workers": 2,
+            "Mirrors": 1
+          }
+        },
+        {
+          "cfg": "RangeSteal_AntiLivelock.cfg",
+          "role": "no_escape",
+          "expect_liveness": true,
+          "expected_exit_code": 0,
+          "budget_floors": {
+            "TotalBlocks": 2,
+            "MinSplit": 2,
+            "MaxMirrorGen": 2,
+            "MaxTries": 2,
+            "MaxFaults": 0,
+            "MaxIncompleteFlushes": 2
+          },
+          "set_size_floors": {
+            "Workers": 1,
+            "Mirrors": 2
+          }
+        }
+      ],
+      "invariants": [
+        {
+          "name": "DurableSubsetOfFlushed",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/rangesteal/rangesteal_test.go:TestStrictAckFlushedOnlySegmentsAccounting",
+            "core/internal/rangesteal/regressions_internal_test.go:TestRegression_PhaseStoppingIgnoresLateAckFlushedAndAckDurable",
+            "core/internal/rangesteal/regressions_internal_test.go:TestRegression_PauseStopRequestedRaceWithErrLinkExpired"
+          ]
+        },
+        {
+          "name": "FlushedSubsetOfWritten",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/rangesteal/rangesteal_test.go:TestStrictAckFlushedOnlySegmentsAccounting",
+            "core/internal/rangesteal/regressions_test.go:TestRegression_ReprobeWipeResetsProgressAndPreventsZeroCorruption",
+            "core/internal/rangesteal/regressions_test.go:TestRegression_ForcePauseAfterProbeWipePublishesEmptySegments"
+          ]
+        },
+        {
+          "name": "DurableSubsetOfSynced",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/rangesteal/rangesteal_test.go:TestStrictAckFlushedOnlySegmentsAccounting",
+            "core/internal/rangesteal/edge_cases_test.go:TestCancelWhileCheckpointSyncBlockedZeroLeaks",
+            "core/internal/rangesteal/regressions_test.go:TestRegression_ForcePauseAfterProbeWipePublishesEmptySegments",
+            "core/internal/rangesteal/contracts_internal_test.go:TestContract_CheckpointSyncPromotesOnlyPreSyncSnapshot"
+          ]
+        },
+        {
+          "name": "SnapshotConsistentWithDisk",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/rangesteal/rangesteal_test.go:TestStrictAckFlushedOnlySegmentsAccounting",
+            "core/internal/rangesteal/rangesteal_test.go:TestResumeValidatorMismatchResetsSegments",
+            "core/internal/rangesteal/regressions_test.go:TestRegression_ProbePhasePausePreservesResumedValidators",
+            "core/internal/rangesteal/regressions_test.go:TestRegression_PartWipeBeforeResolvedEmitsEmptyProgressOnENOSPC",
+            "core/internal/rangesteal/regressions_test.go:TestRegression_ForcePauseAfterProbeWipePublishesEmptySegments"
+          ]
+        },
+        {
+          "name": "NoCrossVersionStitching",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/rangesteal/rangesteal_test.go:TestMidDownloadETagMutation_ErrSourceChanged",
+            "core/internal/rangesteal/rangesteal_test.go:TestPerMirrorErrSourceChangedFailover",
+            "core/internal/rangesteal/rangesteal_test.go:TestResumeValidatorMismatchResetsSegments",
+            "core/internal/rangesteal/contracts_internal_test.go:TestContract_HandleProbeDoneRejectsStaleMirrorGenOrReprobeOnSuccess"
+          ]
+        },
+        {
+          "name": "ByteRangeConservation",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/rangesteal/rangesteal_test.go:TestDownloadSizes_0B_1KB_10MiB_WorkStealing",
+            "core/internal/rangesteal/rangesteal_test.go:TestSlowAndStalledWorkerEviction",
+            "core/internal/rangesteal/rangesteal_test.go:TestStrictAckFlushedOnlySegmentsAccounting",
+            "core/internal/rangesteal/contracts_internal_test.go:TestContract_SliceStealDisjointnessAndOverlapRecycle",
+            "core/internal/sim/dst_workstealing_test.go:TestDST_WorkStealingConcurrencyAndFaults"
+          ]
+        },
+        {
+          "name": "SliceBoundsValid",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/rangesteal/contracts_internal_test.go:TestContract_SliceStealDisjointnessAndOverlapRecycle",
+            "core/internal/rangesteal/rangesteal_test.go:TestDownloadSizes_0B_1KB_10MiB_WorkStealing",
+            "core/internal/rangesteal/edge_cases_test.go:TestHighConcurrencyExceeds16Threads"
+          ]
+        },
+        {
+          "name": "SyncFlushMutualExclusion",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/rangesteal/contracts_internal_test.go:TestContract_SyncAndFlushMutualExclusion"
+          ]
+        },
+        {
+          "name": "TerminalFlushBarrierSound",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/rangesteal/contracts_internal_test.go:TestContract_TerminalFlushFiveWayBarrier",
+            "core/internal/rangesteal/edge_cases_test.go:TestPauseDuringSlowCompletionFlush"
+          ]
+        },
+        {
+          "name": "CompletedDataIntact",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/rangesteal/rangesteal_test.go:TestDownloadSizes_0B_1KB_10MiB_WorkStealing",
+            "core/internal/rangesteal/rangesteal_test.go:TestMultiMirrorFailoverAndTransientRetry",
+            "core/internal/rangesteal/rangesteal_test.go:TestPauseFlushAndCancelZeroLeaks",
+            "core/internal/sim/dst_workstealing_test.go:TestDST_WorkStealingConcurrencyAndFaults"
+          ]
+        },
+        {
+          "name": "StoppingHasOutcome",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/rangesteal/regressions_internal_test.go:TestRegression_TerminalActorStopSetsPhaseStoppingAgainstQueuedStop",
+            "core/internal/rangesteal/regressions_internal_test.go:TestRegression_PhaseStoppingIgnoresLateAckFlushedAndAckDurable",
+            "core/internal/rangesteal/regressions_internal_test.go:TestRegression_PauseStopRequestedRaceWithErrLinkExpired"
+          ]
+        },
+        {
+          "name": "ErrLinkExpiredPreservesFlushed",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/rangesteal/rangesteal_test.go:TestLinkExpiredAndHotSwapURL",
+            "core/internal/rangesteal/regressions_internal_test.go:TestRegression_PauseStopRequestedRaceWithErrLinkExpired"
+          ]
+        },
+        {
+          "name": "DeadExpiredPreservesFlushed",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/rangesteal/rangesteal_test.go:TestLinkExpiredAndHotSwapURL",
+            "core/internal/rangesteal/regressions_internal_test.go:TestRegression_PauseStopRequestedRaceWithErrLinkExpired",
+            "core/internal/rangesteal/contracts_internal_test.go:TestContract_MirrorFailureAccountingAllClasses",
+            "core/internal/rangesteal/regressions_test.go:TestRegression_RS01_MirrorLastErrOverwrite",
+            "core/internal/rangesteal/regressions_internal_test.go:TestRegression_G4_EvictedDiskErrAndSourceChangedTerminalDead"
+          ]
+        },
+        {
+          "name": "NoSelfCanceledProbePoison",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/rangesteal/rangesteal_test.go:TestMultiMirrorFailoverAndTransientRetry",
+            "core/internal/rangesteal/contracts_internal_test.go:TestContract_RepeatedIncompleteFlushAbortsWithErrFlushIncomplete",
+            "core/internal/rangesteal/regressions_test.go:TestRegression_RS07_SelfCanceledProbeOnLaggingFlush"
+          ]
+        },
+        {
+          "name": "NoSpuriousErrorOnRunCtxCancel",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/rangesteal/regressions_test.go:TestRegression_BG_RS_04_ErrorFlushingIOErrorAndRunCtxCancel",
+            "core/internal/rangesteal/rangesteal_test.go:TestPauseFlushAndCancelZeroLeaks",
+            "core/internal/rangesteal/regressions_test.go:TestRegression_RS08_RunCtxCancelNoSpuriousOnError"
+          ]
+        },
+        {
+          "name": "NoThawedMirrorStarvedByProbe",
+          "kind": "safety",
+          "go_tests": [
+            "core/internal/rangesteal/regressions_test.go:TestRegression_ScheduleNextDualClockTOCTOU",
+            "core/internal/rangesteal/rangesteal_test.go:TestMultiMirrorFailoverAndTransientRetry",
+            "core/internal/rangesteal/regressions_test.go:TestRegression_RS06_ThawedMirrorNotStarvedByDynamicProbe",
+            "core/internal/rangesteal/regressions_internal_test.go:TestRegression_RS06_HandleAckFlushedUnblocksExhaustedHealthyMirror"
+          ]
+        },
+        {
+          "name": "EventuallyTerminates",
+          "kind": "liveness",
+          "go_tests": [
+            "core/internal/rangesteal/regressions_test.go:TestRegression_DualStalledMirrorsExhaustRetriesWithoutPingPong",
+            "core/internal/rangesteal/regressions_test.go:TestRegression_ObsoleteRetryTimerDoesNotStallCompletionFlush",
+            "core/internal/rangesteal/regressions_test.go:TestRegression_ScheduleNextDualClockTOCTOU",
+            "core/internal/rangesteal/rangesteal_test.go:TestPauseFlushAndCancelZeroLeaks",
+            "core/internal/rangesteal/contracts_internal_test.go:TestContract_RepeatedIncompleteFlushAbortsWithErrFlushIncomplete"
+          ]
+        },
+        {
+          "name": "FaultFreeEventuallyCompletes",
+          "kind": "liveness",
+          "go_tests": [
+            "core/internal/rangesteal/rangesteal_test.go:TestDownloadSizes_0B_1KB_10MiB_WorkStealing",
+            "core/internal/rangesteal/edge_cases_test.go:TestHighConcurrencyExceeds16Threads",
+            "core/internal/rangesteal/edge_cases_test.go:TestUnlimitedMaxTriesAndAlreadyCompleteResume"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "BTSessionHandshake",
+      "tla": "BTSessionHandshake.tla",
+      "spec_tier": "protocol",
+      "owned_go_files": [
+        "internal/host/engine/bt/engine.go",
+        "internal/host/engine/bt/errors.go",
+        "internal/host/engine/bt/session_lifecycle.go",
+        "internal/host/engine/bt/session_setup.go",
+        "internal/host/engine/bt/session.go",
+        "internal/host/engine/bt/storage.go",
+        "internal/host/engine/bt/storage_piece.go",
+        "internal/host/engine/bt/tracker_stop.go",
+        "internal/host/engine/bt/tracker_sub.go"
+      ],
+      "shared_seam_files": [
+        "core/internal/scheduler/callbacks.go",
+        "core/internal/scheduler/actor_loop.go",
+        "core/internal/scheduler/messages.go"
+      ],
+      "assumption_sources": [
+        "core/conc/nursery.go",
+        "core/ports/engine.go",
+        "internal/host/engine/bt/layout.go"
+      ],
+      "refinement_contract": {
+        "abstract_summary": "BitTorrent session setup, BEP-27 public/private client isolation, file-selection reconciliation, finalize-to-seeding storage rebind handshake, tracker stop announcement, and concurrent shutdown.",
+        "protocol_seams": [
+          "BEP-27 zero-leak separation between public magnet metadata client and private torrent client",
+          "Finalize-to-seeding handle exclusivity, storage rebind, and no-stranded-seeding on shutdown",
+          "At-most-once stopped tracker announce and zero callbacks after shutdown returns"
+        ],
+        "out_of_scope": [
+          "anacrolix/torrent internal peer wire, DHT/PEX/uTP socket I/O, and piece hashing",
+          "Anti-leech CIDR/client rule parsing, peer scoring, and subscription HTTP fetching",
+          "Bencode/magnet URI syntax parsing and piece-length byte arithmetic"
+        ]
+      },
+      "delegated_to_go": [
+        {
+          "item": "Lock-ordering guard forbidding holding BT session mutexes across anacrolix/torrent calls (SG-05/SG-06)",
+          "owner_layer": "kakeravet",
+          "refs": [
+            "tools/kakeravet/analyzers/seamguard/rules_spec.go"
+          ]
+        },
+        {
+          "item": "Real BT engine setup, BEP-27 private-torrent isolation, and handshake regressions",
+          "owner_layer": "unit",
+          "refs": [
+            "internal/host/engine/bt/session_handshake_regressions_test.go",
+            "internal/host/engine/bt/pt_compliance_test.go"
+          ]
+        },
+        {
+          "item": "End-to-end BT anti-leech and lifecycle integration",
+          "owner_layer": "unit",
+          "refs": [
+            "internal/host/engine/bt/anti_leech_integration_test.go",
+            "internal/host/engine/bt/session_lifecycle_test.go"
+          ]
+        },
+        {
+          "item": "Two-phase FinalizedAwareSession contract coverage (BT intentionally remains alive in phaseFinalizing after OnCompleted awaiting OnFinalized/seeding rather than exiting like single-phase tck.RunProtocolEngineSuite)",
+          "owner_layer": "unit",
+          "refs": [
+            "internal/host/engine/bt/session_contracts_test.go",
+            "internal/host/engine/bt/bt_test.go",
+            "core/ports/tck/engine.go"
+          ]
+        }
+      ],
+      "contract_surface": [
+        {
+          "file": "internal/host/engine/bt/session_lifecycle.go",
+          "enums": [
+            "btSessionPhase"
+          ],
+          "funcs": [
+            "Session.UpdateOptions"
+          ]
+        },
+        {
+          "file": "internal/host/engine/bt/storage.go",
+          "enums": [
+            "storageMode"
+          ]
+        },
+        {
+          "file": "internal/host/engine/bt/session.go",
+          "funcs": [
+            "Session.Pause",
+            "Session.Cancel",
+            "Session.OnFinalized"
+          ]
+        },
+        {
+          "file": "internal/host/engine/bt/engine.go",
+          "funcs": [
+            "Engine.Start",
+            "Engine.Close",
+            "Engine.CloseContext"
+          ]
+        }
+      ],
+      "contract_surface_sha256": {
+        "internal/host/engine/bt/engine.go": "30295893be151af1e4f8f81c7fead3f57da414e81bf1e09e861693d3384af82e",
+        "internal/host/engine/bt/session.go": "4adaa5c2f42b165326716814348b43e31696ab30437c1a70cb60681192eee959",
+        "internal/host/engine/bt/session_lifecycle.go": "cae61f50b0f2b277e0ee19638daa4f947c8944fe9f66c65090bd75a0e259e0e6",
+        "internal/host/engine/bt/storage.go": "641cde70edd1274682ff90bf302caa5f0859827e91ecd9308c9be16ed72f6520"
+      },
+      "escape_hatches": [
+        "AllowShutdown"
+      ],
+      "allowed_fault_fairness": [],
+      "configs": [
+        {
+          "cfg": "BTSessionHandshake.cfg",
+          "role": "main",
+          "expect_liveness": true,
+          "expected_exit_code": 0
+        },
+        {
+          "cfg": "BTSessionHandshake_InternalShutdown.cfg",
+          "role": "liveness",
+          "expect_liveness": true,
+          "expected_exit_code": 0
+        },
+        {
+          "cfg": "BTSessionHandshake_NormalProgress.cfg",
+          "role": "no_escape",
+          "expect_liveness": true,
+          "expected_exit_code": 0
+        }
+      ],
+      "invariants": [
+        {
+          "name": "BEP27ZeroLeakIsolation",
+          "kind": "safety",
+          "go_tests": [
+            "internal/host/engine/bt/pt_compliance_test.go:TestPTCompliance_PrivateTorrentZeroLeakAndStoppedAnnounce",
+            "internal/host/engine/bt/pt_compliance_test.go:TestPTCompliance_PrivateMagnetUpgradesFailClosedToPrivateClient",
+            "internal/host/engine/bt/pt_compliance_test.go:TestPTCompliance_SubscribedTrackersPublicOnlyNeverPrivate"
+          ]
+        },
+        {
+          "name": "PhaseStorageCoherence",
+          "kind": "safety",
+          "go_tests": [
+            "internal/host/engine/bt/session_lifecycle_test.go:TestBT_SessionLifecyclePhaseGuardsUpdateOptions",
+            "internal/host/engine/bt/session_lifecycle_test.go:TestBT_StartupTOCTOUUpdateOptionsBeforeAttachMetadata",
+            "internal/host/engine/bt/session_handshake_regressions_test.go:TestBT_SetupOpenStorageReconcileAndAbortCoherence",
+            "internal/host/engine/bt/review_regressions_test.go:TestBT_OnFinalizedAutoFileRenamingSeedsRenamedTarget"
+          ]
+        },
+        {
+          "name": "FinalizerHandleExclusivity",
+          "kind": "safety",
+          "go_tests": [
+            "internal/host/engine/bt/session_contracts_test.go:TestBT_FinalizerHandleExclusivityAcrossModes",
+            "internal/host/engine/bt/session_lifecycle_test.go:TestBT_StorageApplySelectionModeGuardAndAtomicClose",
+            "internal/host/engine/bt/review_regressions_test.go:TestBT_OnFinalizedAutoFileRenamingSeedsRenamedTarget",
+            "internal/host/engine/bt/session_durability_regressions_test.go:TestBT_FinishDownloadSyncErrorCleansUpBeforeOnError"
+          ]
+        },
+        {
+          "name": "AtMostOnceStoppedPerClient",
+          "kind": "safety",
+          "go_tests": [
+            "internal/host/engine/bt/session_contracts_test.go:TestBT_StoppedAnnounceAtMostOncePerClient",
+            "internal/host/engine/bt/pt_compliance_test.go:TestPTCompliance_PrivateTorrentZeroLeakAndStoppedAnnounce",
+            "internal/host/engine/bt/pt_compliance_test.go:TestPTCompliance_PrivateMagnetUpgradesFailClosedToPrivateClient"
+          ]
+        },
+        {
+          "name": "NoLeakedResourcesOnShutdown",
+          "kind": "safety",
+          "go_tests": [
+            "internal/host/engine/bt/session_handshake_regressions_test.go:TestBT_ShutdownMagnetLeakSeedingAnnounceAndOnFinalized",
+            "internal/host/engine/bt/session_handshake_regressions_test.go:TestBT_SetupOpenStorageReconcileAndAbortCoherence",
+            "internal/host/engine/bt/session_handshake_regressions_test.go:TestBT_DetachPublicUpgradeUnclaimedAndExpiredCtxShutdown",
+            "internal/host/engine/bt/session_contracts_test.go:TestBT_PauseAndCancelCloseOpenRAFHandles",
+            "internal/host/engine/bt/session_durability_regressions_test.go:TestBT_AbortSetupTorrentPauseSyncsBufferedDiskSink",
+            "internal/host/engine/bt/session_durability_regressions_test.go:TestBT_ApplySelectionFlushesSinkAndShutdownDrainsUpdateMu",
+            "internal/host/engine/bt/session_durability_regressions_test.go:TestBT_FinishDownloadSyncErrorCleansUpBeforeOnError"
+          ]
+        },
+        {
+          "name": "StoppedAnnouncedOnCleanShutdown",
+          "kind": "safety",
+          "go_tests": [
+            "internal/host/engine/bt/pt_compliance_test.go:TestPTCompliance_PrivateTorrentZeroLeakAndStoppedAnnounce",
+            "internal/host/engine/bt/pt_compliance_test.go:TestPTCompliance_SetupFailureEmitsStoppedAnnounce",
+            "internal/host/engine/bt/session_handshake_regressions_test.go:TestBT_ShutdownMagnetLeakSeedingAnnounceAndOnFinalized",
+            "internal/host/engine/bt/bt_test.go:TestBT_SeedingRatioAutoStopAndDirectSeedingFromTargetFiles"
+          ]
+        },
+        {
+          "name": "NoCallbackAfterShutdownReturned",
+          "kind": "safety",
+          "go_tests": [
+            "internal/host/engine/bt/session_contracts_test.go:TestBT_ShutdownWaitsForInFlightCallbackAndSilencesAfterReturn",
+            "internal/host/engine/bt/session_handshake_regressions_test.go:TestBT_ShutdownMagnetLeakSeedingAnnounceAndOnFinalized"
+          ]
+        },
+        {
+          "name": "NoCallbackInitiatedAfterStopped",
+          "kind": "safety",
+          "go_tests": [
+            "internal/host/engine/bt/session_handshake_regressions_test.go:TestBT_NoPostStopCallbacksAndEnterSeedingPhaseGuards",
+            "internal/host/engine/bt/session_handshake_regressions_test.go:TestBT_ShutdownMagnetLeakSeedingAnnounceAndOnFinalized"
+          ]
+        },
+        {
+          "name": "NoSpuriousErrorOnShutdown",
+          "kind": "safety",
+          "go_tests": [
+            "internal/host/engine/bt/session_contracts_test.go:TestBT_ShutdownMarksStoppedAndCancelsBeforePhaseClosed",
+            "internal/host/engine/bt/session_handshake_regressions_test.go:TestBT_ShutdownMagnetLeakSeedingAnnounceAndOnFinalized",
+            "internal/host/engine/bt/session_handshake_regressions_test.go:TestBT_SetupOpenStorageReconcileAndAbortCoherence",
+            "internal/host/engine/bt/session_handshake_regressions_test.go:TestSessionHandshake_UntrustedMagnetSchedulerSubstringEmitsOnError"
+          ]
+        },
+        {
+          "name": "NoStrandedSeedingAfterShutdown",
+          "kind": "action",
+          "go_tests": [
+            "internal/host/engine/bt/session_durability_regressions_test.go:TestBT_OnFinalizedConcurrentShutdownFailsClosed",
+            "internal/host/engine/bt/session_handshake_regressions_test.go:TestBT_ShutdownMagnetLeakSeedingAnnounceAndOnFinalized",
+            "core/internal/scheduler/p6_fixes_test.go:TestScheduler_FinalizedAwareSessionErrorTransitionsToError"
+          ]
+        },
+        {
+          "name": "MonotonicPhaseAndSelectionLock",
+          "kind": "action",
+          "go_tests": [
+            "internal/host/engine/bt/session_lifecycle_test.go:TestBT_SessionLifecyclePhaseGuardsUpdateOptions",
+            "internal/host/engine/bt/session_handshake_regressions_test.go:TestBT_UpdateOptionsSynchronizedWithShutdownAndClosedPhase"
+          ]
+        },
+        {
+          "name": "NoStuckWaitFinalized",
+          "kind": "liveness",
+          "go_tests": [
+            "internal/host/engine/bt/session_lifecycle_test.go:TestBT_SessionLifecyclePhaseGuardsUpdateOptions",
+            "internal/host/engine/bt/session_handshake_regressions_test.go:TestBT_ShutdownMagnetLeakSeedingAnnounceAndOnFinalized",
+            "internal/host/engine/bt/session_durability_regressions_test.go:TestBT_OnFinalizedConcurrentShutdownFailsClosed"
+          ]
+        },
+        {
+          "name": "NoStuckFinalizing",
+          "kind": "liveness",
+          "go_tests": [
+            "core/internal/scheduler/p6_fixes_test.go:TestScheduler_FinalizedAwareSessionReceivesRenamedFilesAfterRepoCommit",
+            "core/internal/scheduler/p6_fixes_test.go:TestScheduler_FinalizedAwareSessionErrorTransitionsToError",
+            "core/internal/scheduler/scheduler_test.go:TestScheduler_HookBTCompleteForSeedingAndCompleted"
+          ]
+        },
+        {
+          "name": "ShutdownAlwaysTerminates",
+          "kind": "liveness",
+          "go_tests": [
+            "internal/host/engine/bt/review_regressions_test.go:TestBT_ConcurrentSnapshotPauseDropNoDeadlock",
+            "internal/host/engine/bt/session_durability_regressions_test.go:TestBT_ApplySelectionFlushesSinkAndShutdownDrainsUpdateMu",
+            "internal/host/engine/bt/session_handshake_regressions_test.go:TestBT_UpdateOptionsSynchronizedWithShutdownAndClosedPhase",
+            "internal/host/engine/bt/session_durability_regressions_test.go:TestBT_OnFinalizedConcurrentShutdownFailsClosed"
+          ]
+        },
+        {
+          "name": "NormalSetupEventuallyReachesDownloadOrSeed",
+          "kind": "liveness",
+          "go_tests": [
+            "internal/host/engine/bt/bt_test.go:TestBT_SingleGIDMagnetAndMultiFileSelectFile",
+            "internal/host/engine/bt/pt_compliance_test.go:TestPTCompliance_PrivateMagnetUpgradesFailClosedToPrivateClient",
+            "internal/host/engine/bt/bt_test.go:TestBT_SeedingRatioAutoStopAndDirectSeedingFromTargetFiles"
+          ]
+        },
+        {
+          "name": "NormalPathEventuallyTerminates",
+          "kind": "liveness",
+          "go_tests": [
+            "internal/host/engine/bt/bt_test.go:TestBT_SingleGIDMagnetAndMultiFileSelectFile",
+            "internal/host/engine/bt/bt_test.go:TestBT_SeedingRatioAutoStopAndDirectSeedingFromTargetFiles",
+            "internal/host/engine/bt/review_regressions_test.go:TestBT_OnFinalizedAutoFileRenamingSeedsRenamedTarget"
+          ]
+        },
+        {
+          "name": "NormalPathEventuallyReachesDownloadOrSeed",
+          "kind": "liveness",
+          "go_tests": [
+            "internal/host/engine/bt/bt_test.go:TestBT_SingleGIDMagnetAndMultiFileSelectFile",
+            "internal/host/engine/bt/pt_compliance_test.go:TestPTCompliance_PrivateMagnetUpgradesFailClosedToPrivateClient",
+            "internal/host/engine/bt/pt_compliance_test.go:TestPTCompliance_PrivateTorrentZeroLeakAndStoppedAnnounce",
+            "internal/host/engine/bt/bt_test.go:TestBT_SeedingRatioAutoStopAndDirectSeedingFromTargetFiles"
+          ]
+        }
+      ]
+    }
+  ],
+  "defects": [
+    {
+      "id": "TLA-01",
+      "module": "RangeSteal",
+      "kind": "defect",
+      "status": "retired",
+      "go_tests": [
+        "core/internal/rangesteal/regressions_test.go:TestRegression_ReprobeWipeResetsProgressAndPreventsZeroCorruption",
+        "core/internal/rangesteal/regressions_test.go:TestRegression_PartWipeBeforeResolvedEmitsEmptyProgressOnENOSPC",
+        "core/internal/rangesteal/regressions_test.go:TestRegression_ForcePauseAfterProbeWipePublishesEmptySegments"
+      ]
+    },
+    {
+      "id": "TLA-02",
+      "module": "RangeSteal",
+      "kind": "defect",
+      "status": "retired",
+      "go_tests": [
+        "core/internal/rangesteal/regressions_internal_test.go:TestRegression_HandleProbeDoneRejectsStaleProbeGen",
+        "core/internal/rangesteal/contracts_internal_test.go:TestContract_HandleProbeDoneRejectsStaleMirrorGenOrReprobeOnSuccess"
+      ]
+    },
+    {
+      "id": "TLA-03",
+      "module": "RangeSteal",
+      "kind": "defect",
+      "status": "retired",
+      "go_tests": [
+        "core/internal/rangesteal/regressions_test.go:TestRegression_ProbePhasePausePreservesResumedValidators",
+        "core/internal/rangesteal/regressions_test.go:TestRegression_ForcePauseAfterProbeWipePublishesEmptySegments",
+        "core/internal/rangesteal/regressions_test.go:TestRegression_ReprobeWipeResetsProgressAndPreventsZeroCorruption"
+      ]
+    },
+    {
+      "id": "TLA-04",
+      "module": "RangeSteal",
+      "kind": "defect",
+      "status": "retired",
+      "go_tests": [
+        "core/internal/rangesteal/regressions_test.go:TestRegression_ScheduleNextDualClockTOCTOU",
+        "core/internal/rangesteal/regressions_internal_test.go:TestRegression_MaybeSpawnWorkersLaunchesProbeWhenProbingWithZeroInFlight"
+      ]
+    },
+    {
+      "id": "TLA-05",
+      "module": "BTSessionHandshake",
+      "kind": "defect",
+      "status": "retired",
+      "go_tests": [
+        "internal/host/engine/bt/session_handshake_regressions_test.go:TestBT_ShutdownMagnetLeakSeedingAnnounceAndOnFinalized",
+        "internal/host/engine/bt/session_handshake_regressions_test.go:TestBT_SetupOpenStorageReconcileAndAbortCoherence",
+        "internal/host/engine/bt/session_handshake_regressions_test.go:TestBT_DetachPublicUpgradeUnclaimedAndExpiredCtxShutdown"
+      ]
+    },
+    {
+      "id": "TLA-06",
+      "module": "BTSessionHandshake",
+      "kind": "defect",
+      "status": "retired",
+      "go_tests": [
+        "internal/host/engine/bt/session_handshake_regressions_test.go:TestBT_ShutdownMagnetLeakSeedingAnnounceAndOnFinalized"
+      ]
+    },
+    {
+      "id": "TLA-07",
+      "module": "BTSessionHandshake",
+      "kind": "defect",
+      "status": "retired",
+      "go_tests": [
+        "internal/host/engine/bt/session_handshake_regressions_test.go:TestBT_NoPostStopCallbacksAndEnterSeedingPhaseGuards",
+        "internal/host/engine/bt/session_handshake_regressions_test.go:TestBT_ShutdownMagnetLeakSeedingAnnounceAndOnFinalized"
+      ]
+    },
+    {
+      "id": "TLA-08",
+      "module": "BTSessionHandshake",
+      "kind": "defect",
+      "status": "retired",
+      "go_tests": [
+        "internal/host/engine/bt/session_contracts_test.go:TestBT_ShutdownMarksStoppedAndCancelsBeforePhaseClosed",
+        "internal/host/engine/bt/session_handshake_regressions_test.go:TestBT_ShutdownMagnetLeakSeedingAnnounceAndOnFinalized"
+      ]
+    },
+    {
+      "id": "TLA-09",
+      "module": "BTSessionHandshake",
+      "kind": "defect",
+      "status": "retired",
+      "go_tests": [
+        "internal/host/engine/bt/session_durability_regressions_test.go:TestBT_OnFinalizedConcurrentShutdownFailsClosed"
+      ]
+    },
+    {
+      "id": "TLA-10",
+      "module": "SchedulerLifecycle",
+      "kind": "defect",
+      "status": "retired",
+      "go_tests": [
+        "core/internal/scheduler/pause_all_regression_test.go:TestScheduler_PauseAllTransientPendingFailureDoesNotStarve",
+        "core/internal/scheduler/pause_all_whitebox_test.go:TestScheduler_HandlePauseAllSessionlessActiveNoStarvation"
+      ]
+    },
+    {
+      "id": "TLA-11",
+      "module": "RangeSteal",
+      "kind": "defect",
+      "status": "retired",
+      "go_tests": [
+        "core/internal/rangesteal/regressions_internal_test.go:TestRegression_PauseStopRequestedRaceWithErrLinkExpired"
+      ]
+    },
+    {
+      "id": "TLA-12",
+      "module": "FinalizerRecovery",
+      "kind": "defect",
+      "status": "retired",
+      "go_tests": [
+        "core/internal/scheduler/tla_defects_regressions_test.go:TestRegression_Step6FinalizePersistRetryDeferredControlsAndShutdownDrain"
+      ]
+    },
+    {
+      "id": "TLA-13",
+      "module": "FinalizerRecovery",
+      "kind": "defect",
+      "status": "retired",
+      "go_tests": [
+        "core/internal/scheduler/tla_defects_regressions_test.go:TestRegression_Step0ConcurrentTargetSlotReservationAndCrashReRename"
+      ]
+    },
+    {
+      "id": "TLA-14",
+      "module": "FinalizerRecovery",
+      "kind": "defect",
+      "status": "retired",
+      "go_tests": [
+        "core/internal/scheduler/tla_defects_regressions_test.go:TestRegression_Step7CleanupRetryAndBootstrapOrphanPartsAllStates"
+      ]
+    },
+    {
+      "id": "TLA-15",
+      "module": "SchedulerLifecycle",
+      "kind": "defect",
+      "status": "retired",
+      "go_tests": [
+        "core/domain/fsm/fsm_test.go:TestGoldenEffectSequences",
+        "core/domain/fsm/fsm_test.go:TestSessionEffectForceFlags",
+        "core/internal/scheduler/tla_defects_regressions_test.go:TestRegression_PartialEffectRollbackKeepsLiveSessionAndVerifier"
+      ]
+    },
+    {
+      "id": "TLA-16",
+      "module": "SchedulerLifecycle",
+      "kind": "defect",
+      "status": "retired",
+      "go_tests": [
+        "core/internal/scheduler/tla_defects_regressions_test.go:TestRegression_Step6FinalizePersistRetryDeferredControlsAndShutdownDrain"
+      ]
+    },
+    {
+      "id": "TLA-17",
+      "module": "SchedulerLifecycle",
+      "kind": "defect",
+      "status": "retired",
+      "go_tests": [
+        "core/internal/scheduler/tla_defects_regressions_test.go:TestRegression_CompletedAndSeedingFinishedPersistRetry"
+      ]
+    },
+    {
+      "id": "TLA-18",
+      "module": "OperationStream",
+      "kind": "defect",
+      "status": "retired",
+      "go_tests": [
+        "core/events/stream_test.go:TestOperationStreamDropsStaleProgressWhileTerminalQueued",
+        "core/events/stream_test.go:TestOperationStreamNonTerminalStateExtractsPrefaceCausalOrder"
+      ]
+    },
+    {
+      "id": "TLA-19",
+      "module": "OperationStream",
+      "kind": "defect",
+      "status": "retired",
+      "go_tests": [
+        "core/events/stream_test.go:TestOperationStreamRetryProgressNeverOvertakesQueuedTerminal"
+      ]
+    },
+    {
+      "id": "TLA-20",
+      "module": "SchedulerLifecycle",
+      "kind": "contract_gap",
+      "status": "retired",
+      "go_tests": [
+        "core/internal/scheduler/review_regressions_test.go:TestScheduler_FinalizingIgnoresConcurrentBTSessionError",
+        "core/internal/scheduler/p6_fixes_test.go:TestScheduler_FinalizedAwareSessionErrorTransitionsToError",
+        "core/internal/scheduler/boundary_gaps_regressions_test.go:TestRegression_SeedingSessionRequiresFinalizedAwareSession",
+        "internal/host/engine/bt/session_durability_regressions_test.go:TestBT_OnFinalizedConcurrentShutdownFailsClosed"
+      ]
+    },
+    {
+      "id": "TLA-21",
+      "module": "SchedulerLifecycle",
+      "kind": "contract_gap",
+      "status": "retired",
+      "go_tests": [
+        "core/internal/scheduler/pause_all_whitebox_test.go:TestScheduler_StateVerifyingSessionCallbackGuards"
+      ]
+    }
+  ],
+  "boundary_gaps": [
+    {
+      "id": "BG-FIN-01",
+      "module": "FinalizerRecovery",
+      "severity": "info",
+      "status": "covered",
+      "introduced_in": "fa0adb3",
+      "assumption_in_tla": "Each task owns an isolated workDir[t].",
+      "production_reality": "Production defaults to a shared DefaultTempDir; findAlreadyRenamedConflictDestLocked skips slots claimed by other tasks in Finalizer.claimed and .part paths claimed in Finalizer.claimedParts (including across distinct targetDirs), and refreshes foreign unfinished task .part keys via TaskRepo after observing an existing altPart on disk so newly persisted tasks creating altPart are visible.",
+      "locations": [
+        "core/internal/scheduler/finalizer_slots.go",
+        "core/internal/scheduler/finalizer.go",
+        "core/internal/scheduler/bootstrap.go"
+      ],
+      "covering_tests": [
+        "core/internal/scheduler/boundary_gaps_regressions_test.go:TestRegression_SharedWorkDirStep0RecoverySkipsClaimedAndActiveParts"
+      ],
+      "rationale": "Fixed and verified by shared-workDir regression tests covering claimed Copying slots (with and without own renamed .part) and unfinished paused tasks."
+    },
+    {
+      "id": "BG-FIN-02",
+      "module": "FinalizerRecovery",
+      "severity": "info",
+      "status": "covered",
+      "introduced_in": "fa0adb3",
+      "assumption_in_tla": "Each task owns an isolated workDir[t].",
+      "production_reality": "Both Bootstrap and runtime Step 7 cleanup/retry (cleanupOrEnqueueSourceParts and retryPendingPartCleanups via buildRuntimeProtectedPartPaths) protect StateError tasks with CompletedAt.IsNone(), failing closed (deferring deletion) if TaskRepo.ListTasks returns an error or runCtx is canceled.",
+      "locations": [
+        "core/internal/scheduler/schedule.go",
+        "core/internal/scheduler/bootstrap.go"
+      ],
+      "covering_tests": [
+        "core/internal/scheduler/boundary_gaps_regressions_test.go:TestRegression_RuntimeStep7CleanupProtectsEvictedResumableErrorParts"
+      ],
+      "rationale": "Fixed and verified across immediate cleanup, retry cleanup, post-finalize StateError non-blocking, and transient ListTasks fail-closed deferral."
+    },
+    {
+      "id": "BG-SCH-01",
+      "module": "SchedulerLifecycle",
+      "severity": "info",
+      "status": "covered",
+      "introduced_in": "fa0adb3",
+      "assumption_in_tla": "Slot release, session teardown registration, drain eviction, and schedule trigger happen in one atomic transition.",
+      "production_reality": "commitFinalizeFailed and commitFinalizeSucceeded suppress scheduling during applyTransition, then call ReleaseTaskSlots, stopSessionAsync, markTaskDrainEvicted, and post-commit cleanup before restoring suppressSchedule and invoking tryScheduleNext.",
+      "locations": [
+        "core/internal/scheduler/callbacks.go",
+        "core/internal/scheduler/actor_loop.go"
+      ],
+      "covering_tests": [
+        "core/internal/scheduler/boundary_gaps_whitebox_test.go:TestRegression_FinalizeExitReleasesSlotsAndRegistersStopBeforeScheduling"
+      ],
+      "rationale": "Fixed and verified via whitebox synctest observing taskSlots, isTaskDraining, and isEvictedGen at the exact moment tryScheduleNext persists the next pending task."
+    },
+    {
+      "id": "BG-SCH-02",
+      "module": "SchedulerLifecycle",
+      "severity": "info",
+      "status": "covered",
+      "introduced_in": "fa0adb3",
+      "assumption_in_tla": "Shutdown(ctx) drains Step 6 persistRetry under fairness without a 2s watchdog cap.",
+      "production_reality": "shouldAbandonShutdownPersistRetry anchors shutdownNoDeadlinePersistCap at max(shutdownStartedAt, persistRetry.startedAt) (preserving startedAt across same-kind retries in enqueuePersistRetry) so both slow in-flight copies during Shutdown and pre-shutdown retries get the full 2s grace window.",
+      "locations": [
+        "core/internal/scheduler/messages.go",
+        "core/internal/scheduler/schedule.go"
+      ],
+      "covering_tests": [
+        "core/internal/scheduler/boundary_gaps_regressions_test.go:TestRegression_ShutdownPersistRetryCapAnchoredAtRetryStart"
+      ],
+      "rationale": "Fixed and verified via deterministic synctest covering slow copy + transient Step 6 recovery, slow copy + persistent Step 6 full 2s budget, and pre-shutdown retry grace window."
+    },
+    {
+      "id": "BG-SCH-03",
+      "module": "SchedulerLifecycle",
+      "severity": "info",
+      "status": "covered",
+      "assumption_in_tla": "When a seeding-capable ProtocolSession emits OnError during StateFinalizing, btFinErr forces CommitFinalize to fail into StateError (modeling FinalizedAwareSession.OnFinalized failing closed; guarded by MP-SL-07 and retired TLA-20).",
+      "production_reality": "handleSessionError ignores OnError during StateFinalizing so Finalizer completes uninterrupted; handleSessionStarted (for StateSeeding) and notifySessionFinalized enforce ports.FinalizedAwareSession at runtime, failing closed via failSeedingSession into StateError (with persistRetrySessionError on transient DB error) and canceling the session if omitted. core/ports/engine.go godoc mandates that seeding sessions implement FinalizedAwareSession and fail closed from OnFinalized after error, stop, or close; bt.Session is the sole production seeding implementation and fails closed in OnFinalized.",
+      "locations": [
+        "core/internal/scheduler/callbacks.go",
+        "core/ports/engine.go",
+        "core/internal/scheduler/boundary_gaps_regressions_test.go",
+        "docs/tla/SchedulerLifecycle.tla"
+      ],
+      "covering_tests": [
+        "core/internal/scheduler/review_regressions_test.go:TestScheduler_FinalizingIgnoresConcurrentBTSessionError",
+        "core/internal/scheduler/p6_fixes_test.go:TestScheduler_FinalizedAwareSessionErrorTransitionsToError",
+        "core/internal/scheduler/boundary_gaps_regressions_test.go:TestRegression_SeedingSessionRequiresFinalizedAwareSession",
+        "internal/host/engine/bt/session_durability_regressions_test.go:TestBT_OnFinalizedConcurrentShutdownFailsClosed"
+      ],
+      "rationale": "Runtime-enforced in handleSessionStarted and notifySessionFinalized (with deterministic synctest coverage for Finalizing->Seeding, transient DB error retry, and direct resume seeding), documented on ports.FinalizedAwareSession, and guarded by MP-SL-07 plus TLA-20 contract tests."
+    },
+    {
+      "id": "BG-SCH-04",
+      "module": "SchedulerLifecycle",
+      "severity": "info",
+      "status": "covered",
+      "assumption_in_tla": "On a transient Repo.UpdateTask failure inside ScheduleNext, the model stops the current scheduling sweep and arms sched.retry, preserving strict NoReservedSlotTheft FIFO ordering across pending tasks.",
+      "production_reality": "tryScheduleNext breaks on the first failed applyTransition (for both download and ResumeSeeding entries) and arms scheduleRetryPending, matching SchedulerLifecycle.tla's ScheduleNext and preserving strict FIFO ordering plus MaxConcurrentDownloads under partial DB errors.",
+      "locations": [
+        "core/internal/scheduler/schedule.go",
+        "core/internal/scheduler/boundary_gaps_regressions_test.go",
+        "docs/tla/SchedulerLifecycle.tla"
+      ],
+      "covering_tests": [
+        "core/internal/scheduler/boundary_gaps_regressions_test.go:TestRegression_TryScheduleNextStopsOnFirstTransientDBFailure"
+      ],
+      "rationale": "Aligned tryScheduleNext with SchedulerLifecycle.tla by stopping on the first transient DB failure and retrying via scheduleRetryPending; verified by deterministic synctest across multi-slot download, single-slot download, and ResumeSeeding entries."
+    },
+    {
+      "id": "BG-SCH-05",
+      "module": "SchedulerLifecycle",
+      "severity": "info",
+      "status": "covered",
+      "assumption_in_tla": "Abstracted-out refinement notes cover omitted pre-existing details; tryScheduleNext's iterative reservedSlots clamp loop is abstracted to the equivalent declarative DrainingBefore cardinality (retiring SchedulerLifecycle_SlotClamp.cfg).",
+      "production_reality": "The remaining pre-existing TLA+ omissions (transient DB failure inside applyDeferredControl and BT shouldSeedTask == false path) are enumerated in SchedulerLifecycle.tla's Abstracted out header (persistRetrySeedingFinished now routes through Parked -> Stopping in TLA+), the monotone reservedSlots clamp branch is exercised with 3 tasks at MaxConcurrentDownloads = 1, and applyDeferredControl transient DB failure is covered by TestRegression_ApplyDeferredControlTransientDBFailure.",
+      "locations": [
+        "docs/tla/SchedulerLifecycle.tla",
+        "core/internal/scheduler/schedule.go",
+        "core/internal/scheduler/callbacks.go",
+        "core/internal/scheduler/review_regressions_test.go",
+        "core/internal/scheduler/boundary_gaps_regressions_test.go"
+      ],
+      "covering_tests": [
+        "core/internal/scheduler/review_regressions_test.go:TestScheduler_SlotReservationOnPauseAllUnpauseAllAndSlowPause",
+        "core/internal/scheduler/boundary_gaps_regressions_test.go:TestRegression_ApplyDeferredControlTransientDBFailure"
+      ],
+      "rationale": "Omissions documented in SchedulerLifecycle.tla header and clamp branch verified by ClampsReservedSlotsAcrossMultipleDrainingTasks (3 tasks, 2 concurrently draining at MaxConcurrentDownloads=1)."
+    },
+    {
+      "id": "BG-SCH-06",
+      "module": "SchedulerLifecycle",
+      "severity": "info",
+      "status": "covered",
+      "assumption_in_tla": "SchedulerLifecycle.tla models finalized manual recheck VerifyFail nondeterministically clearing or preserving completedAt without modeling on-disk BT stageBTFilesForRepair target-to-.part moves or Bootstrap recovery.",
+      "production_reality": "stageBTFilesForRepair rolls back already-moved multi-file targets on mid-loop cancel/error (returning false to preserve CompletedAt when all files restore cleanly); unified isUnfinishedPartOwner (exempting StateVerifying in finalizer_slots.go, bootstrap.go, and delete_files.go) and protectsTaskParts (also covering in-flight verifiers and persistRetryStagedRecheck) protect repair-staged .part files from Finalizer legacy conflict hijacking, sibling RemoveWithOptions(DeleteFiles:true), Step-7 cleanup, and Bootstrap orphan cleanup. checkDrainComplete drains in-flight verifiers and shutdown-surviving retries during Shutdown. On restart, reconcileBootstrapStagedBTParts (for Paused/Pending) and reconcileVerifying finish staging any remaining multi-file targets to canonical .part paths while respecting protected parts/targets, reset stale 100% progress, and clear CompletedAt before orphan cleanup; isStagedRemovedBTTask spares staged Removed BT parts. applyPendingRecheckOnExit atomically applies pending ClearCompletedAt/progress on Verifying -> Paused|Removed (persistRetryVerifyFail) and Paused|Pending -> Paused|Pending|Removed (persistRetryStagedRecheck). If reconcileStagedRecheckAfterCancel hits a transient DB error, persistRetryStagedRecheck blocks tryScheduleNext (reserving a non-seeding download slot), protects .part, survives Shutdown with the bounded shouldAbandonShutdownPersistRetry watchdog, and schedules Pending tasks into download repair on retry success.",
+      "locations": [
+        "core/internal/scheduler/messages.go",
+        "core/internal/scheduler/recheck_verify.go",
+        "core/internal/scheduler/recheck.go",
+        "core/internal/scheduler/actor_loop.go",
+        "core/internal/scheduler/actions.go",
+        "core/internal/scheduler/callbacks.go",
+        "core/internal/scheduler/schedule.go",
+        "core/internal/scheduler/bootstrap.go",
+        "core/internal/scheduler/delete_files.go",
+        "core/internal/scheduler/finalizer_slots.go"
+      ],
+      "covering_tests": [
+        "core/internal/scheduler/finalizer_test.go:TestFinalizer_LegacyConflictRecoveryDoesNotHijackFinalizedVerifyingBTPart",
+        "core/internal/scheduler/recheck_verify_test.go:TestStageBTFilesForRepair_MidLoopCancelAndErrorRollback",
+        "core/internal/scheduler/bootstrap_test.go:TestBootstrap_InterruptedBTRecheckAfterRepairStagingPreservesPartAndClearsCompletedAt",
+        "core/internal/scheduler/bootstrap_test.go:TestBootstrap_MultiFilePartialBTRecheckStagingFinishesStagingAndResetsProgress",
+        "core/internal/scheduler/bootstrap_test.go:TestBootstrap_RemovedBTTaskStagedRepairPartProtection",
+        "core/internal/scheduler/bootstrap_test.go:TestBootstrap_StagedBTRepairPausedAndPendingCrashRecovery",
+        "core/internal/scheduler/recheck_test.go:TestRecheck_BTRepairStagePauseRaceAndPersistRetryClearsCompletedAt",
+        "core/internal/scheduler/recheck_test.go:TestRecheck_RemoveWithoutDeleteFilesDuringVerifyFailPersistRetryPreservesPart",
+        "core/internal/scheduler/recheck_test.go:TestRecheck_ShutdownDrainsGatedBTRepairVerifierAndPreservesPart",
+        "core/internal/scheduler/recheck_test.go:TestRecheck_StagedRecheckAfterCancelPersistRetry"
+      ],
+      "rationale": "Closes all silent data-loss, legacy-slot hijack, partial-staging stranding, and false ResumeSeeding windows across BT repair staging, mid-loop rollback, Shutdown verifier/retry drain, transient DB retries, concurrent Pause/Unpause/Remove races, and Bootstrap crash recovery."
+    },
+    {
+      "id": "BG-RS-01",
+      "module": "RangeSteal",
+      "severity": "info",
+      "status": "covered",
+      "introduced_in": "0121f57",
+      "assumption_in_tla": "TLA-02 (retired; formerly BugStaleProbeAccept) verifies mirrorGen/reprobeRequested fencing in the spec; probeGen is structurally omitted (single initial probe) and enforced in Go.",
+      "production_reality": "handleProbeDone rejects stale probeGen on both success (including partWiped=true) and error while closing the stale sink, and relaunches a probe on success when reprobeRequested or mirrorGen != mirrors.gen.",
+      "locations": [
+        "core/internal/rangesteal/actor_handlers.go"
+      ],
+      "covering_tests": [
+        "core/internal/rangesteal/regressions_internal_test.go:TestRegression_HandleProbeDoneRejectsStaleProbeGen",
+        "core/internal/rangesteal/contracts_internal_test.go:TestContract_HandleProbeDoneRejectsStaleMirrorGenOrReprobeOnSuccess"
+      ],
+      "rationale": "Covered by deterministic whitebox regression tests exercising stale probeGen during phaseProbing/phaseTransferring and stale mirrorGen/reprobeRequested on err == nil."
+    },
+    {
+      "id": "BG-RS-03",
+      "module": "RangeSteal",
+      "severity": "info",
+      "status": "covered",
+      "assumption_in_tla": "ActorHandleAckDurable promotes only the pre-sync snapshot sync.cand into durableSegments (never live flushedSegments; guarded by MP-RS-14), and contracts_internal_test.go locks the corresponding sync/flush and repeated-incomplete-flush boundary contracts.",
+      "production_reality": "startCheckpointSync snapshots flushedSegments into cand before Sync begins, and handleAckDurable promotes only that matching-generation candidate snapshot even when new ctrlAckFlushed messages advance flushedSegments mid-sync. handleCheckpointTick is ignored in phaseProbing and while syncInFlight in phaseTransferring (preserving syncGen), and verifyCompletionAfterFlush stays in phaseTransferring on the first maxIncompleteFlushes iterations before aborting with ErrFlushIncomplete.",
+      "locations": [
+        "core/internal/rangesteal/contracts_internal_test.go",
+        "core/internal/rangesteal/actor_handlers.go",
+        "docs/tla/manifest.json"
+      ],
+      "covering_tests": [
+        "core/internal/rangesteal/contracts_internal_test.go:TestContract_CheckpointSyncPromotesOnlyPreSyncSnapshot",
+        "core/internal/rangesteal/contracts_internal_test.go:TestContract_SyncAndFlushMutualExclusion",
+        "core/internal/rangesteal/contracts_internal_test.go:TestContract_RepeatedIncompleteFlushAbortsWithErrFlushIncomplete"
+      ],
+      "rationale": "Covered by deterministic whitebox contract tests in contracts_internal_test.go (with TestContract_CheckpointSyncPromotesOnlyPreSyncSnapshot also linked under DurableSubsetOfSynced)."
+    },
+    {
+      "id": "BG-DISK-01",
+      "module": "DiskPipeline",
+      "severity": "info",
+      "status": "covered",
+      "assumption_in_tla": "Models Clock == nil regime to prove deadlock freedom without timer rescue.",
+      "production_reality": "Production runs with Clock != nil and FlushTimeout timer re-arming.",
+      "locations": [
+        "internal/host/disk/writer.go"
+      ],
+      "covering_tests": [
+        "internal/host/disk/regressions_test.go:TestRegression_FlushTimeoutTimerReArmsUnderSteadyFullBlockTraffic"
+      ],
+      "rationale": "Verified by dedicated Go regression test with virtual clock."
+    },
+    {
+      "id": "BG-BT-01",
+      "module": "BTSessionHandshake",
+      "severity": "info",
+      "status": "accepted_non_goal",
+      "assumption_in_tla": "Models dual-client storage and trackerSubscriber isolation; does not jointly model st.mu with anacrolix/torrent Client._mu or DiskPipeline backpressure.",
+      "production_reality": "scopedTorrentStorage calls DiskSink methods under st.mu alongside anacrolix/torrent internal locks.",
+      "locations": [
+        "internal/host/engine/bt/storage.go",
+        "internal/host/engine/bt/storage_piece.go"
+      ],
+      "covering_tests": [],
+      "rationale": "Cross-library lock-order proof across anacrolix/torrent is outside single-module TLA+ scope; guarded by race tests (scopedTorrentStorage context propagation is closed under BG-BT-05)."
+    },
+    {
+      "id": "BG-BT-03",
+      "module": "BTSessionHandshake",
+      "severity": "info",
+      "status": "covered",
+      "assumption_in_tla": "BTSessionHandshake.tla verifies SetupMagnetDetachPublic !claimed cleanup and ShutdownFinishOnDone post-nursery cleanup on expired caller ctx (retired TLA-05, guarded by MP-BT-03).",
+      "production_reality": "detachPublicUpgradeTorrent returning !claimed (stopped or mismatched s.tor) leaves the torrent untouched and returns context.Canceled so caller abortSetupTorrent drops the torrent, closes storage, and emits <= 1 event=stopped; Cancel(expiredCtx) while run() is parked inside OnMetadataResolved or phaseDownloading completes post-nursery stopTorrentAndAnnounce cleanup so retrying the same torrent succeeds without ErrDuplicateTask.",
+      "locations": [
+        "internal/host/engine/bt/session.go",
+        "internal/host/engine/bt/session_setup.go",
+        "internal/host/engine/bt/session_handshake_regressions_test.go"
+      ],
+      "covering_tests": [
+        "internal/host/engine/bt/session_handshake_regressions_test.go:TestBT_DetachPublicUpgradeUnclaimedAndExpiredCtxShutdown"
+      ],
+      "rationale": "Covered by deterministic Go regression tests exercising !claimed detach cleanup and Cancel(expiredCtx) during OnMetadataResolved and phaseDownloading, and linked under TLA-05."
+    },
+    {
+      "id": "BG-BT-04",
+      "module": "BTSessionHandshake",
+      "severity": "info",
+      "status": "covered",
+      "assumption_in_tla": "NoLeakedResourcesOnShutdown guarantees zero open .part handles after teardown, and BEP27ZeroLeakIsolation guarantees publicClient drops upgraded private magnets and TrackerSubTick never injects before s.layout != nil (MP-BT-08).",
+      "production_reality": "BT tests directly assert storageModeClosed and f.raf == nil && f.sink == nil on open raf/sink handles after both Pause and Cancel, len(pubCl.Torrents()) == 0 immediately after private magnet upgrade while seeding on privateClient, applySubscribedTrackers no-op during unresolved magnet state (s.client = pubClient, s.layout = nil), and defer cb.release() runs inside conc.RunWait in runShutdownWaitsForCallbackCase for fast failure.",
+      "locations": [
+        "internal/host/engine/bt/session_contracts_test.go",
+        "internal/host/engine/bt/session_durability_regressions_test.go",
+        "internal/host/engine/bt/pt_compliance_test.go"
+      ],
+      "covering_tests": [
+        "internal/host/engine/bt/session_contracts_test.go:TestBT_PauseAndCancelCloseOpenRAFHandles",
+        "internal/host/engine/bt/session_contracts_test.go:TestBT_ShutdownWaitsForInFlightCallbackAndSilencesAfterReturn",
+        "internal/host/engine/bt/session_durability_regressions_test.go:TestBT_AbortSetupTorrentPauseSyncsBufferedDiskSink",
+        "internal/host/engine/bt/session_durability_regressions_test.go:TestBT_ApplySelectionFlushesSinkAndShutdownDrainsUpdateMu",
+        "internal/host/engine/bt/pt_compliance_test.go:TestPTCompliance_PrivateMagnetUpgradesFailClosedToPrivateClient",
+        "internal/host/engine/bt/pt_compliance_test.go:TestPTCompliance_SubscribedTrackersPublicOnlyNeverPrivate"
+      ],
+      "rationale": "Hardened Go contract, durability, and PT compliance tests with direct raf/sink zero-handle assertions (linking TestBT_AbortSetupTorrentPauseSyncsBufferedDiskSink and TestBT_PauseAndCancelCloseOpenRAFHandles under NoLeakedResourcesOnShutdown), publicClient zero-torrent check on upgrade, and layout == nil tracker guard check."
+    },
+    {
+      "id": "BG-OS-01",
+      "module": "OperationStream",
+      "severity": "info",
+      "status": "covered",
+      "assumption_in_tla": "Abstracts HasReader()/nextCalls and the 250ms stall watchdog into SpecStalledConsumer (PumpWatchdogAbortLock guarded by wait_space/woken_space).",
+      "production_reality": "Production distinguishes Next() callers from read-only Stats() callers and enforces a 250ms stall watchdog on shutdown without an explicit deadline (the watchdog is disabled when consumerActive() && hasDeadline, where caller ctx.Done() governs). See BG-OS-02 for HasReader() stickiness and timer.Reset coverage.",
+      "locations": [
+        "core/events/stream.go",
+        "core/internal/scheduler/queries.go"
+      ],
+      "covering_tests": [
+        "core/engine/stream_pump_regressions_test.go:TestEngine_CloseNoConsumerOverflowDoesNotDeadlockOrExhaustDeadline",
+        "core/engine/stream_pump_regressions_test.go:TestEngine_ReadOnlyStreamStatsOverflowFastAbortsWithoutStarvingHooks",
+        "core/engine/stream_pump_regressions_test.go:TestEngine_CloseAbandonedActiveConsumerDeadlinePropagatesError"
+      ],
+      "rationale": "Covered by deterministic synctest regressions covering the 0ms no-reader fast abort, the 250ms stall watchdog abort under context.Background(), and the 400ms explicit deadline bypass."
+    },
+    {
+      "id": "BG-DA-01",
+      "module": "DualActor",
+      "severity": "info",
+      "status": "covered",
+      "assumption_in_tla": "Models single-control ActorHandleControl with ~runCtxCanceled checked per item and omits re-entrant Stop()/SendControl() inside OnRequest.",
+      "production_reality": "DualActor.drainControls executes the entire popped batch before checking ctx.Err() (so a queued StopCtrl runs even if ctx cancels mid-batch), and OnRequest may invoke SendControl and Stop re-entrantly without deadlocking.",
+      "locations": [
+        "core/internal/foundation/actor/dual_actor.go",
+        "core/internal/foundation/actor/dual_actor_test.go"
+      ],
+      "covering_tests": [
+        "core/internal/foundation/actor/dual_actor_test.go:TestDualActorReentrantStopAndSendControlInOnRequest",
+        "core/internal/foundation/actor/dual_actor_test.go:TestDualActorMidBatchCtxCancelWithQueuedStopCtrl"
+      ],
+      "rationale": "Verified at Layer 3 with race-enabled Go unit tests without introducing a drainBatch slice into DualActor.tla."
+    },
+    {
+      "id": "BG-DISK-02",
+      "module": "DiskPipeline",
+      "severity": "info",
+      "status": "covered",
+      "assumption_in_tla": "Fault/close TLC configs run at BudgetLimit = 1, Blocks = {b1}, and MaxFaults <= 1 to stay tractable.",
+      "production_reality": "Production runs with multi-block budgets and multiple concurrent faults where Close discards both pending and ready blocks alongside an active write, WriteAt errors race concurrent waiter cancellation, and multiple sinks can fail WriteAt concurrently.",
+      "locations": [
+        "internal/host/disk/sink.go",
+        "internal/host/disk/writer.go",
+        "internal/host/disk/regressions_test.go"
+      ],
+      "covering_tests": [
+        "internal/host/disk/regressions_test.go:TestRegression_Budget2MultiBlockCloseAndWriteErrCancel"
+      ],
+      "rationale": "Covered at Layer 3 by BudgetLimit=3*blk Close discard of activeWrite + ready + pending blocks, BudgetLimit=2*blk concurrent WriteAt error + waiter cancel verified before Close, and two-sink concurrent WriteAt faults (MaxFaults >= 2)."
+    },
+    {
+      "id": "BG-DISK-03",
+      "module": "DiskPipeline",
+      "severity": "info",
+      "status": "covered",
+      "assumption_in_tla": "Assumes uniform 1-block weights, omits maxPending eviction, and never reaches >= 2 simultaneous waiters woken in one NotifyWaiters pass.",
+      "production_reality": "Multiple SinkFactories can share one GlobalBufferBudget with distinct block sizes, maxPending can evict partial entries, and a single large release can wake multiple FIFO waiters.",
+      "locations": [
+        "internal/host/disk/budget.go",
+        "internal/host/disk/sink.go",
+        "internal/host/disk/regressions_test.go"
+      ],
+      "covering_tests": [
+        "internal/host/disk/regressions_test.go:TestRegression_BG_DISK_03_HeterogeneousWaitersAndMaxPendingEviction"
+      ],
+      "rationale": "Covered at Layer 3 with goleak.VerifyNone across heterogeneous 16 KiB/4 KiB SinkFactories sharing one GlobalBufferBudget under gated slow disk with pressure flush and FIFO non-bypass, a single 16 KiB Release waking three queued 4 KiB waiters while keeping an 8 KiB waiter and trailing 4 KiB waiter blocked, and maxPending==2 eviction under Clock==nil with strict WAW ordering."
+    },
+    {
+      "id": "BG-DISK-04",
+      "module": "DiskPipeline",
+      "severity": "info",
+      "status": "covered",
+      "assumption_in_tla": "Models BudgetLimit as a constant and asserts bCur <= BudgetLimit at all times.",
+      "production_reality": "GlobalBufferBudget.SetLimit allows runtime shrinking with transient cur > limit while in-flight blocks drain via pressure flushers.",
+      "locations": [
+        "internal/host/disk/budget.go",
+        "internal/host/disk/factory.go",
+        "internal/host/disk/sink.go",
+        "internal/host/disk/reload_test.go"
+      ],
+      "covering_tests": [
+        "internal/host/disk/reload_test.go:TestRegression_BG_DISK_04_DynamicSetLimitAndReconfigureInterleavings"
+      ],
+      "rationale": "Covered at Layer 3 with goleak.VerifyNone across SetLimit shrink (cur > limit) + concurrent Close discarding over-budget blocks and unblocking waiting sink, SetLimit shrink + grow immediately waking a blocked Submit waiter while slow WriteAt remains gated, and SinkFactory.Reconfigure shrink/grow deterministically interleaved with old- and new-blockSize sinks performing concurrent Submit/Flush/FlushAndSync/ReadAt/Close with linearizable RAW checks. DiskPipeline.tla constant BudgetLimit invariants remain sound because SetLimit rejects shrinking below queued waiters and Reconfigure rejects shrinking below MaxActiveBlockSize."
+    },
+    {
+      "id": "BG-FIN-03",
+      "module": "FinalizerRecovery",
+      "severity": "info",
+      "status": "covered",
+      "assumption_in_tla": "Init assumes durable workDir .part entry at s0 and SyncDir succeeds durably on Unix/Windows.",
+      "production_reality": "mkdirAllSegmentsInRoot (used by MkdirAll and OpenRandomAccess) syncs each newly created directory's parent inside the root, and OpenRandomAccess syncs the leaf parent directory when creating a new file (zero extra fsync for already-existing entries). EnsureRoot creates root dirs outside os.Root via os.MkdirAll without fsyncing pre-existing ancestors (which may be execute-only); OpenWriteNew creates transient staging files committed via Sync/Close/Rename (which syncs parents). Physical best-effort boundaries are explicitly documented in core/ports/localfs.go, core/osfs/ops_unix.go (non-fsyncable FUSE/exFAT/FAT32 returning EINVAL/EROFS/EBADF/EOPNOTSUPP degrade to nil; EIO fails closed), and core/osfs/ops_windows.go (syncRootDirOS validates dir existence/type only).",
+      "locations": [
+        "core/osfs/scoped_fs.go",
+        "core/osfs/ops_unix.go",
+        "core/osfs/ops_windows.go",
+        "core/ports/localfs.go"
+      ],
+      "covering_tests": [
+        "core/osfs/scoped_fs_test.go:TestScopedFSMkdirAllAndOpenRandomAccessSyncParentOnCreate",
+        "core/osfs/ops_unix_test.go:TestSyncDirErrorMappingUnix"
+      ],
+      "rationale": "Parent directories are now durably synced on brand-new directory and file creation inside os.Root without extra fsync overhead on existing paths, and non-fsyncable POSIX filesystems and Windows semantics are tested and explicitly documented as physical boundaries."
+    },
+    {
+      "id": "BG-FIN-04",
+      "module": "FinalizerRecovery",
+      "severity": "info",
+      "status": "covered",
+      "assumption_in_tla": "Each task owns an isolated workDir[t].",
+      "production_reality": "Step-0 conflict auto-rename moves origPart to a length-safe GID-scoped .kakera-part-<gid>-<fileIndex><partSuffix> (falling back to .part when exceeding 255B) so dual crashes in shared DefaultTempDir never swap parts across tasks. Step-0 UpdateTask failure and multi-file Step-0 errors perform best-effort rollback to origPart only when origPart does not exist. All recovery/cleanup/probe paths check step0Part before RelPath.WithSuffix(partSuffix) while retaining fallback compatibility for legacy foo (1).part crash images. buildProtectedPartPaths iterates deterministically by TaskID, protects origPart and step0Part for all non-post-finalize tasks (including StateError with CompletedAt.IsNone()), enables legacy renamed-part protection for both StateFinalizing(Phase=None) and StateError(CompletedAt.IsNone()), and tracks shared claimedLegacy across tasks so two same-name Phase=None tasks protect both alt1 and alt2.",
+      "locations": [
+        "core/internal/scheduler/finalizer.go",
+        "core/internal/scheduler/finalizer_slots.go",
+        "core/internal/scheduler/bootstrap.go"
+      ],
+      "covering_tests": [
+        "core/internal/scheduler/boundary_gaps_regressions_test.go:TestRegression_BG_FIN_04_SharedTempDirStep0DisambiguationAndProtection"
+      ],
+      "rationale": "GID-scoped Step-0 .part naming, rollback on Step-0 failure, and deterministic shared-legacy/StateError protection eliminate all three shared DefaultTempDir Step-0 windows while preserving backward compatibility for legacy renamed .part crash images."
+    },
+    {
+      "id": "BG-FIN-05",
+      "module": "FinalizerRecovery",
+      "severity": "info",
+      "status": "covered",
+      "assumption_in_tla": "Omits Step 0, Step 1 FS, and Step 2 DB errors (only injects Step 6 DB and Step 7 remove faults).",
+      "production_reality": "finalizeForScheduler wraps Step-2 UpdateFinalizingPhase(Committed) failures in step2CommitError while returning CleanupParts (standalone Finalize omits CleanupParts on error). handleFinalizeDone detects step2CommitError and enqueues persistRetryFinalizeOk{needsStep2Commit:true}, preserving FinalizingPhase=Copying, target/.part slots, activeFinalizeGen, and deferredControls (never moving to StateError). retrySinglePersist retries UpdateFinalizingPhase first, then clears needsStep2Commit and calls commitFinalizeSucceeded so Step 6 retries never re-run Step 2; Shutdown(Background) enforces the 2s cap leaving FinalizingPhase=Copying for Bootstrap recovery. commitFinalizeSucceeded also releases task slots after cleanupOrEnqueueSourceParts (still before tryScheduleNext).",
+      "locations": [
+        "core/internal/scheduler/finalizer.go",
+        "core/internal/scheduler/messages.go",
+        "core/internal/scheduler/callbacks.go",
+        "core/internal/scheduler/schedule.go"
+      ],
+      "covering_tests": [
+        "core/internal/scheduler/boundary_gaps_whitebox_test.go:TestFinalizer_Step2ErrorWrapsAndReturnsCleanupPartsForScheduler",
+        "core/internal/scheduler/boundary_gaps_regressions_test.go:TestRegression_BG_FIN_05_Step2RetryPreservesCopyingAndConverges",
+        "core/internal/scheduler/boundary_gaps_regressions_test.go:TestRegression_BG_FIN_04_ConcurrentLegacyPhaseNoneAfterCallbacksFix"
+      ],
+      "rationale": "Transient and persistent Step-2 UpdateFinalizingPhase failures now retry inside persistRetryFinalizeOk while preserving FinalizingPhase=Copying, deferred controls, and slots, converging cleanly on retry or after Shutdown(Background) 2s cap + Bootstrap recovery without StateError or duplicate files."
+    },
+    {
+      "id": "BG-RS-04",
+      "module": "RangeSteal",
+      "severity": "info",
+      "status": "covered",
+      "assumption_in_tla": "Omits DiskSink write/sync/flush/close I/O errors and restricts RunCtxCancel to probing/pausing (omitting errorFlushing).",
+      "production_reality": "Submit, FlushAndSync, and Close I/O errors abort Session cleanly to OnError (covered by TestRegression_DiskSinkCallerIOErrors). On ErrLinkExpired, phaseErrorFlushing performs a best-effort FlushAndSync; if FlushAndSync hits an I/O error or hard runCtx cancellation, durableSegments stays strictly at the last synced checkpoint (or empty) so DurableSubsetOfSynced and SnapshotConsistentWithDisk hold, finalizeOutcome preserves outcomeError/ErrLinkExpired, and resume re-fetches any unsynced tail cleanly.",
+      "locations": [
+        "core/internal/rangesteal/actor_handlers.go",
+        "core/internal/rangesteal/lifecycle.go",
+        "core/internal/rangesteal/regressions_test.go"
+      ],
+      "covering_tests": [
+        "core/internal/rangesteal/regressions_test.go:TestRegression_DiskSinkCallerIOErrors",
+        "core/internal/rangesteal/regressions_test.go:TestRegression_BG_RS_04_ErrorFlushingIOErrorAndRunCtxCancel"
+      ],
+      "rationale": "Doc comments on abortWithError, handleFlushDone, and handlePauseFlushDone clarify best-effort ErrLinkExpired durability, and deterministic synctest regressions cover FlushAndSync I/O errors (with and without prior checkpoint, including crash-and-resume re-fetch) and runCtx cancellation during phaseErrorFlushing with zero leaked handles or goroutines."
+    },
+    {
+      "id": "BG-BT-05",
+      "module": "BTSessionHandshake",
+      "severity": "info",
+      "status": "covered",
+      "assumption_in_tla": "InternalFairness assumes in-flight DeliverCallback and FinishDownloadSyncOK eventually return without hanging shutdown.",
+      "production_reality": "ports.SessionCallbacks.OnMetadataResolved(ctx, meta) accepts ctx; sessionBridge.OnMetadataResolved fails closed on nil ctx and selects on ctx.Done(), b.sessionCtx.Done(), and actor.Done(); bt.Session.emitMetadataWithReconcile passes nursery.Context(); finishDownloadAndNotify calls SyncAndReleaseForFinalizeContext(ctx); scopedTorrentStorage propagates sessionCtx to Flush/FlushAndSync/Size while Close(syncOnClose=true) derives a bounded context from context.WithoutCancel(sessionCtx).",
+      "locations": [
+        "core/ports/engine.go",
+        "core/internal/scheduler/messages.go",
+        "internal/host/engine/bt/storage.go",
+        "internal/host/engine/bt/session_setup.go",
+        "internal/host/engine/bt/session.go"
+      ],
+      "covering_tests": [
+        "internal/host/engine/bt/session_durability_regressions_test.go:TestBT_FinishDownloadFlushAndSyncUnblocksOnCancelAndPause",
+        "internal/host/engine/bt/session_durability_regressions_test.go:TestBT_ScopedStorageHonorsSessionCtxAndCloseWithoutCancel",
+        "core/internal/scheduler/metadata_bridge_test.go:TestSessionBridge_OnMetadataResolvedCtxAndStalledActor",
+        "internal/host/engine/bt/session_durability_regressions_test.go:TestBT_SessionPauseAndCancelAbortStalledOnMetadataResolved"
+      ],
+      "rationale": "Closed by propagating session/nursery context end-to-end across scopedTorrentStorage DiskSink calls, finishDownloadAndNotify, and the cross-module SessionCallbacks.OnMetadataResolved(ctx, meta) signature (Option 2.B), while keeping Close(syncOnClose=true) durable via context.WithoutCancel(sessionCtx) plus defaultStopAnnounceCap."
+    },
+    {
+      "id": "BG-OS-02",
+      "module": "OperationStream",
+      "severity": "info",
+      "status": "covered",
+      "assumption_in_tla": "Omits HasReader() monotonicity, slow-consumer timer.Reset(250ms), and orderedStreamPump multi-slot ring / drop-tail caps.",
+      "production_reality": "OperationStream.HasReader() now tracks activeReaders.Load() > 0 || delivered.Load() > 0 (while Stats().NextCalls remains monotonic), so zero-delivery canceled Next(ctx) or EOF reverts HasReader() to false and orderedStreamPump.isFullWithNoConsumerLocked preserves 0ms fast-abort on shutdown; slow-but-advancing consumers reset the 250ms stall watchdog without premature abort.",
+      "locations": [
+        "core/events/stream.go",
+        "core/internal/scheduler/queries.go"
+      ],
+      "covering_tests": [
+        "core/events/stream_test.go:TestOperationStreamZeroDeliveryCancelRevertsHasReader",
+        "core/engine/stream_pump_regressions_test.go:TestEngine_CloseSlowConsumerWatchdogResetNoPrematureAbort",
+        "core/engine/stream_pump_regressions_test.go:TestEngine_CloseAfterZeroDeliveryCanceledNextStillFastAborts"
+      ],
+      "rationale": "Fixes zero-delivery canceled Next(ctx) stickiness in HasReader() and isFullWithNoConsumerLocked while preserving sticky HasReader() once any event is delivered, and verifies multi-interval timer.Reset(250ms) lossless FIFO draining under no-deadline Engine.Close via deterministic synctest regressions."
+    }
+  ],
+  "drift_ledger": [],
+  "mutation_probes": [
+    {
+      "id": "MP-DA-01",
+      "module": "DualActor",
+      "cfg": "DualActor_CtrlFlood.cfg",
+      "operator": "StopCloseCtrl",
+      "find": "ctrlClosed' = TRUE",
+      "replace": "ctrlClosed' = ctrlClosed",
+      "expected_exit_code": 13,
+      "description": "Omitting ctrlClosed=TRUE in StopCloseCtrl violates EventuallyAllAcceptedCtrlsHandled and StopEventuallyReachesDone."
+    },
+    {
+      "id": "MP-DA-02",
+      "module": "DualActor",
+      "cfg": "DualActor.cfg",
+      "operator": "EnterStopping",
+      "find": "IF stopCh THEN \"nil\" ELSE \"canceled\"",
+      "replace": "\"nil\"",
+      "expected_exit_code": 12,
+      "description": "Returning nil on pure ctx cancellation violates PureCtxCancelReturnsCanceled."
+    },
+    {
+      "id": "MP-DA-03",
+      "module": "DualActor",
+      "cfg": "DualActor_CtrlFlood.cfg",
+      "operator": "ActorHandleControl",
+      "find": "/\\ ~runCtxCanceled ",
+      "replace": "",
+      "expected_exit_code": 13,
+      "description": "Dropping ~runCtxCanceled exit guard in ActorHandleControl violates StopEventuallyReachesDone under control flood."
+    },
+    {
+      "id": "MP-DA-04",
+      "module": "DualActor",
+      "cfg": "DualActor.cfg",
+      "operator": "StopCloseCh",
+      "find": "/\\ ctrlClosed /\\ ~stopCh",
+      "replace": "/\\ acqClosed /\\ ~stopCh",
+      "expected_exit_code": 12,
+      "description": "Closing stopCh without waiting for ctrlClosed violates StopPhaseOrdering."
+    },
+    {
+      "id": "MP-DA-05",
+      "module": "DualActor",
+      "cfg": "DualActor.cfg",
+      "operator": "ActorDrainCtrlDone",
+      "find": "phase = \"draining_ctrl\" /\\ Len(ctrlQueue) = 0",
+      "replace": "phase = \"draining_ctrl\" /\\ (Len(ctrlQueue) = 0 \\/ pendingReq # NONE)",
+      "expected_exit_code": 12,
+      "expected_violation": "ControlPriorityBeforeRequest",
+      "description": "Draining pendingReq before ctrlQueue empties violates ControlPriorityBeforeRequest."
+    },
+    {
+      "id": "MP-DA-06",
+      "module": "DualActor",
+      "cfg": "DualActor_MultiBuf.cfg",
+      "operator": "SendAcquireUnblockStop",
+      "find": "reqState[r] = \"registered\" /\\ (stopCh \\/ ActorDone)",
+      "replace": "FALSE",
+      "expected_exit_code": 11,
+      "expected_violation": "Deadlock reached",
+      "description": "Disabling SendAcquireUnblockStop strands registered senders after stopCh closes, triggering deadlock in DualActor_MultiBuf.cfg."
+    },
+    {
+      "id": "MP-OS-01",
+      "module": "OperationStream",
+      "cfg": "OperationStream_Fairness.cfg",
+      "operator": "ConsumerPopState",
+      "find": "preferCoalesced' = TRUE",
+      "replace": "preferCoalesced' = FALSE",
+      "expected_exit_code": 13,
+      "description": "Breaking preferCoalesced alternation in ConsumerPopState violates NeitherLaneStarves."
+    },
+    {
+      "id": "MP-OS-02",
+      "module": "OperationStream",
+      "cfg": "OperationStream_StalledConsumer.cfg",
+      "operator": "PumpCloseNowLock",
+      "find": "AllowPumpAbort",
+      "replace": "FALSE",
+      "expected_exit_code": 13,
+      "description": "Disabling watchdog PumpCloseNowLock violates PumpFinishEventuallyTerminates under stalled consumer."
+    },
+    {
+      "id": "MP-OS-03",
+      "module": "OperationStream",
+      "cfg": "OperationStream.cfg",
+      "operator": "DoEnqueueState",
+      "find": "extractPref == k \\in TaskKeys /\\ coalLatest[k] # NONE",
+      "replace": "extractPref == k \\in TaskKeys /\\ ev.terminal /\\ coalLatest[k] # NONE",
+      "expected_exit_code": 12,
+      "description": "Skipping non-terminal preface extraction in DoEnqueueState violates PerGIDCausalOrder."
+    },
+    {
+      "id": "MP-OS-04",
+      "module": "OperationStream",
+      "cfg": "OperationStream.cfg",
+      "operator": "EligibleCoalIndices",
+      "find": "~HasQueuedStateFor(coalOrder[i])",
+      "replace": "TRUE",
+      "expected_exit_code": 12,
+      "description": "Dropping queued-state gating in EligibleCoalIndices violates NoProgressOvertakingTerminal / PerGIDCausalOrder."
+    },
+    {
+      "id": "MP-OS-05",
+      "module": "OperationStream",
+      "cfg": "OperationStream.cfg",
+      "operator": "DoEmitCoalesced",
+      "find": "Head(coalOrder)",
+      "replace": "coalOrder[Len(coalOrder)]",
+      "expected_exit_code": 12,
+      "description": "Evicting newest key instead of Head(coalOrder) violates OldestKeyFIFOEviction."
+    },
+    {
+      "id": "MP-OS-06",
+      "module": "OperationStream",
+      "cfg": "OperationStream.cfg",
+      "operator": "DoEmitCoalesced",
+      "find": "IF k \\in TaskKeys /\\ latches[k] > 0 THEN",
+      "replace": "IF FALSE THEN",
+      "expected_exit_code": 12,
+      "description": "Skipping the terminal-latch drop check in DoEmitCoalesced violates NoStaleProgressDelivered."
+    },
+    {
+      "id": "MP-OS-07",
+      "module": "OperationStream",
+      "cfg": "OperationStream_StalledConsumer.cfg",
+      "operator": "FairnessStalledConsumer",
+      "find": "WF_vars(PumpCoreStep)",
+      "replace": "TRUE",
+      "expected_exit_code": 13,
+      "description": "Removing WF_vars(PumpCoreStep) in SpecStalledConsumer is no longer masked by PumpWatchdogAbortLock while idle and violates PumpFinishEventuallyTerminates."
+    },
+    {
+      "id": "MP-OS-08",
+      "module": "OperationStream",
+      "cfg": "OperationStream_Fairness.cfg",
+      "operator": "ConsumerPopPreface",
+      "find": "/\\ UNCHANGED <<coalOrder, coalLatest, latches, nextLatch, preferCoalesced, streamClosed,",
+      "replace": "/\\ preferCoalesced' = FALSE\n    /\\ UNCHANGED <<coalOrder, coalLatest, latches, nextLatch, streamClosed,",
+      "expected_exit_code": 13,
+      "expected_violation": "NeitherLaneStarves",
+      "description": "Resetting preferCoalesced on preface pop starves coalOrder and violates NeitherLaneStarves now that ConsumerPopPreface no longer flips obs.coalBit."
+    },
+    {
+      "id": "MP-DP-01",
+      "module": "DiskPipeline",
+      "cfg": "DiskPipeline_Liveness2.cfg",
+      "operator": "FlushExecSync",
+      "find": "sSynced' = [sSynced EXCEPT ![s] = sDisk[s]]",
+      "replace": "sSynced' = sSynced",
+      "expected_exit_code": 12,
+      "description": "Skipping file.Sync durability update in FlushExecSync violates RAWAndDurability."
+    },
+    {
+      "id": "MP-DP-02",
+      "module": "DiskPipeline",
+      "cfg": "DiskPipeline_Liveness2.cfg",
+      "operator": "WriterExecWriteOK",
+      "find": "sWriter' = [sWriter EXCEPT ![s].pc = \"releasing\"]",
+      "replace": "sWriter' = [sWriter EXCEPT ![s].pc = \"ack_pending\"]",
+      "expected_exit_code": 12,
+      "description": "Skipping the releasing state before ack in WriterExecWriteOK violates AckOnlyAfterWriteAndRelease."
+    },
+    {
+      "id": "MP-DP-03",
+      "module": "DiskPipeline",
+      "cfg": "DiskPipeline_Liveness2.cfg",
+      "operator": "SubmitTriggerPressureFlush",
+      "find": "sSig' = [s \\in Sinks |-> [sSig[s] EXCEPT !.flush = @ \\/ (s \\in caller[c].snap)]]",
+      "replace": "sSig' = sSig",
+      "expected_exit_code": 11,
+      "description": "Omitting triggerPressureFlushers under Clock == nil with AllowCancel/AllowClose disabled triggers budget deadlock."
+    },
+    {
+      "id": "MP-DP-04",
+      "module": "DiskPipeline",
+      "cfg": "DiskPipeline_Liveness2.cfg",
+      "operator": "SubmitCommit",
+      "find": "ov == SelectBlk(sPending[s], b)  rem == DropBlk(sPending[s], b)",
+      "replace": "ov == <<>>  rem == sPending[s]",
+      "expected_exit_code": 12,
+      "description": "Skipping overlap eviction when committing a fresh block in SubmitCommit violates PendingDisjoint."
+    },
+    {
+      "id": "MP-DP-05",
+      "module": "DiskPipeline",
+      "cfg": "DiskPipeline_Liveness2.cfg",
+      "operator": "ReadPushBarrier",
+      "find": "ov # <<>> \\/ sWriter[s].active.blk = b \\/ HasReadyBlk(sReady[s], b)",
+      "replace": "ov # <<>> \\/ HasReadyBlk(sReady[s], b)",
+      "expected_exit_code": 12,
+      "description": "Omitting the in-flight activeWrite overlap check in ReadPushBarrier violates RAWAndDurability."
+    },
+    {
+      "id": "MP-DP-06",
+      "module": "DiskPipeline",
+      "cfg": "DiskPipeline_Liveness2.cfg",
+      "operator": "CallerSignalWriter",
+      "find": "sSig' = [sSig EXCEPT ![s].wake = TRUE]",
+      "replace": "sSig' = sSig",
+      "expected_exit_code": 12,
+      "description": "Dropping post-unlock signalWriter() wakeup violates NoWriterLostWakeup."
+    },
+    {
+      "id": "MP-DP-07",
+      "module": "DiskPipeline",
+      "cfg": "DiskPipeline.cfg",
+      "operator": "WriterRecordErrorRelease",
+      "find": "ApplyRelease(w.drainedBlocks, bGranted)",
+      "replace": "ApplyRelease(0, bGranted)",
+      "expected_exit_code": 12,
+      "description": "Skipping drained-block budget release after recordWriteError violates LinearBlockConservation."
+    },
+    {
+      "id": "MP-DP-08",
+      "module": "DiskPipeline",
+      "cfg": "DiskPipeline_Liveness2.cfg",
+      "operator": "WriterPopNext",
+      "find": "msg == Head(sReady[s])  rest == Tail(sReady[s])",
+      "replace": "msg == IF Len(sReady[s]) >= 2 /\\ sReady[s][1].kind = \"chunk\" /\\ sReady[s][2].kind = \"chunk\" THEN sReady[s][2] ELSE Head(sReady[s])  rest == IF Len(sReady[s]) >= 2 /\\ sReady[s][1].kind = \"chunk\" /\\ sReady[s][2].kind = \"chunk\" THEN <<sReady[s][1]>> \\o SubSeq(sReady[s], 3, Len(sReady[s])) ELSE Tail(sReady[s])",
+      "expected_exit_code": 12,
+      "description": "Swapping the first two adjacent chunks in WriterPopNext (without overtaking barriers) violates WAWOrdering."
+    },
+    {
+      "id": "MP-DP-09",
+      "module": "DiskPipeline",
+      "cfg": "DiskPipeline.cfg",
+      "operator": "OpReaders",
+      "find": "({\"idle\"} \\cup ClosePCs)",
+      "replace": "({\"idle\", \"fs_sync\"} \\cup ClosePCs)",
+      "expected_exit_code": 12,
+      "description": "Excluding fs_sync from opMu.RLock lets Close finish before file.Sync(), triggering io_after_close in CloseLifecycleSafety."
+    },
+    {
+      "id": "MP-DP-10",
+      "module": "DiskPipeline",
+      "cfg": "DiskPipeline.cfg",
+      "operator": "CloseFinish",
+      "find": "ApplyRelease(rel, bGranted)",
+      "replace": "ApplyRelease(0, bGranted)",
+      "expected_exit_code": 12,
+      "description": "Omitting queued-block budget release in CloseFinish violates AllClosedImpliesBudgetZero / LinearBlockConservation."
+    },
+    {
+      "id": "MP-FR-01",
+      "module": "FinalizerRecovery",
+      "cfg": "FinalizerRecovery.cfg",
+      "operator": "Step1SameVolSyncDst",
+      "find": "dTarget' = [dTarget EXCEPT ![db[t].dest] = vTarget[db[t].dest]]",
+      "replace": "dTarget' = dTarget",
+      "expected_exit_code": 12,
+      "description": "Skipping destination SyncDir in Step1SameVolSyncDst before source SyncDir and Step 2 commit violates NoDataLoss / NoSilentOverwrite."
+    },
+    {
+      "id": "MP-FR-02",
+      "module": "FinalizerRecovery",
+      "cfg": "FinalizerRecovery.cfg",
+      "operator": "BootQueueFor",
+      "find": "{\"Completed\", \"Pending\", \"Paused\", \"Removed\"}",
+      "replace": "{\"Completed\", \"Pending\"}",
+      "expected_exit_code": 12,
+      "description": "Omitting Paused/Removed from BootQueueFor violates NoOrphanPartsWhenDone."
+    },
+    {
+      "id": "MP-FR-03",
+      "module": "FinalizerRecovery",
+      "cfg": "FinalizerRecovery.cfg",
+      "operator": "SlotFree",
+      "find": "vTarget[s] = \"NONE\" /\\ s \\notin claimed",
+      "replace": "vTarget[s] = \"NONE\"",
+      "expected_exit_code": 12,
+      "description": "Dropping claimed-slot exclusion in SlotFree violates ExclusiveTargetSlots."
+    },
+    {
+      "id": "MP-FR-04",
+      "module": "FinalizerRecovery",
+      "cfg": "FinalizerRecovery.cfg",
+      "operator": "Step6Fail",
+      "find": "![t] = \"s6_retry\"",
+      "replace": "![t] = \"idle\"",
+      "expected_exit_code": 12,
+      "description": "Dropping Step 6 retry state transition in Step6Fail violates FinalizingWorkerCoherence."
+    },
+    {
+      "id": "MP-FR-05",
+      "module": "FinalizerRecovery",
+      "cfg": "FinalizerRecovery.cfg",
+      "operator": "Step1CrossVolSync",
+      "find": "dStage' = [dStage EXCEPT ![t] = vStage[t]]",
+      "replace": "dStage' = dStage",
+      "expected_exit_code": 12,
+      "description": "Skipping staging dst.Sync in Step1CrossVolSync violates NoPartialTargetExposed."
+    },
+    {
+      "id": "MP-FR-06",
+      "module": "FinalizerRecovery",
+      "cfg": "FinalizerRecovery.cfg",
+      "operator": "Step7Post",
+      "find": "needSeedRec == postState = \"Seeding\" /\\ ~draining /\\ t \\notin liveSeed",
+      "replace": "needSeedRec == FALSE",
+      "expected_exit_code": 12,
+      "description": "Skipping reconcileRecoveredSeeding in Step7Post leaves a sessionless Seeding task, violating SeedingSessionCoherence."
+    },
+    {
+      "id": "MP-SL-01",
+      "module": "SchedulerLifecycle",
+      "cfg": "SchedulerLifecycle.cfg",
+      "operator": "HandleSessionMetadata",
+      "find": "IsOpen /\\ act[t].sess = g",
+      "replace": "FALSE /\\ IsOpen /\\ act[t].sess = g",
+      "expected_exit_code": 13,
+      "description": "Disabling HandleSessionMetadata violates ErrorFreePendingEventuallyCompletes (no spontaneous error escape)."
+    },
+    {
+      "id": "MP-SL-02",
+      "module": "SchedulerLifecycle",
+      "cfg": "SchedulerLifecycle_MultiSlot.cfg",
+      "operator": "CanScheduleWith",
+      "find": "SlotHoldersWith(st, ac) + DrainingBefore(t, st, comp, ss, vers) < MaxConcurrent",
+      "replace": "SlotHoldersWith(st, ac) + DrainingBefore(t, st, comp, ss, vers) <= MaxConcurrent",
+      "expected_exit_code": 12,
+      "description": "Off-by-one <= bound in CanScheduleWith violates DownloadSlotBound."
+    },
+    {
+      "id": "MP-SL-03",
+      "module": "SchedulerLifecycle",
+      "cfg": "SchedulerLifecycle.cfg",
+      "operator": "ApplyPauseAll",
+      "find": "ELSE TriggerSched(shutdownPhase, ns, sched)",
+      "replace": "ELSE sched",
+      "expected_exit_code": 12,
+      "description": "Retired TLA-10: omitting reschedule after partial PauseAll DB failure violates SchedulablePendingHasTrigger."
+    },
+    {
+      "id": "MP-SL-04",
+      "module": "SchedulerLifecycle",
+      "cfg": "SchedulerLifecycle.cfg",
+      "operator": "UserStopOrDefer",
+      "find": "\\/ FailNoop",
+      "replace": "\\/ (SpendFail /\\ act' = [act EXCEPT ![t] = ClearSessVerify(@)] /\\ sessState' = StopSess(t, sessState, act[t]) /\\ UNCHANGED <<metaVars, taskState, gen, ctrlVars, verifiers, finalizers, pendingCb, sched, shutdownPhase>>)",
+      "expected_exit_code": 12,
+      "description": "Retired TLA-15: stopping session before persist rollback violates StateSessionCoherence."
+    },
+    {
+      "id": "MP-SL-05",
+      "module": "SchedulerLifecycle",
+      "cfg": "SchedulerLifecycle.cfg",
+      "operator": "HandleFinalizeDoneOk",
+      "find": "FailEnqueue(t, \"FinalizeOk\", sessState, verifiers, nf, pendingCb)",
+      "replace": "(SpendFail /\\ act' = [act EXCEPT ![t].fin = 0] /\\ ctrl' = [ctrl EXCEPT ![t] = EmptyCtrl] /\\ finalizers' = nf /\\ shutdownPhase' = NextPhase(shutdownPhase, sessState, verifiers, nf, persistRetry) /\\ UNCHANGED <<metaVars, taskState, gen, dirty, btFinErr, persistRetry, sessState, verifiers, pendingCb, sched>>)",
+      "expected_exit_code": 12,
+      "description": "Retired TLA-16: dropping Step 6 FinalizeOk persistRetry violates StateSessionCoherence."
+    },
+    {
+      "id": "MP-SL-06",
+      "module": "SchedulerLifecycle",
+      "cfg": "SchedulerLifecycle.cfg",
+      "operator": "HandleSessionCompleted",
+      "find": "FailEnqueue(t, \"DownloadFinished\", [sessState EXCEPT ![t][g] = \"Parked\"], verifiers, finalizers, pendingCb)",
+      "replace": "(SpendFail /\\ sessState' = [sessState EXCEPT ![t][g] = \"Parked\"] /\\ UNCHANGED <<metaVars, taskState, genVars, ctrlVars, verifiers, finalizers, pendingCb, sched, shutdownPhase>>)",
+      "expected_exit_code": 12,
+      "description": "Retired TLA-17: dropping one-shot DownloadFinished persistRetry violates StateSessionCoherence."
+    },
+    {
+      "id": "MP-SL-07",
+      "module": "SchedulerLifecycle",
+      "cfg": "SchedulerLifecycle.cfg",
+      "operator": "HandleSessionError",
+      "find": "btFinErr' = [btFinErr EXCEPT ![t] = TRUE]",
+      "replace": "UNCHANGED btFinErr",
+      "expected_exit_code": 12,
+      "description": "Retired TLA-20 contract guard: dropping OnFinalized fail-closed latch after BT error during Finalizing violates StateSessionCoherence."
+    },
+    {
+      "id": "MP-SL-08",
+      "module": "SchedulerLifecycle",
+      "cfg": "SchedulerLifecycle.cfg",
+      "operator": "HandleSessionProgress",
+      "find": "taskState[t] \\in TransferStates",
+      "replace": "taskState[t] \\in TransferStates \\cup {\"Verifying\", \"Finalizing\"}",
+      "expected_exit_code": 12,
+      "description": "Retired TLA-21 contract guard: omitting isRunningTransferState guard in HandleSessionProgress violates NoProgressMutationInFinalizing."
+    },
+    {
+      "id": "MP-SL-09",
+      "module": "SchedulerLifecycle",
+      "cfg": "SchedulerLifecycle.cfg",
+      "operator": "HandleSessionStopped",
+      "find": "g > gen[t].evicted",
+      "replace": "TRUE",
+      "expected_exit_code": 12,
+      "description": "Dropping evictedGen guard in HandleSessionStopped pause-snapshot check violates NoProgressMutationInFinalizing."
+    },
+    {
+      "id": "MP-SL-10",
+      "module": "SchedulerLifecycle",
+      "cfg": "SchedulerLifecycle_MultiSlot.cfg",
+      "operator": "IsDrainingWith",
+      "find": "{\"Starting\", \"Stopping\"}",
+      "replace": "{\"Starting\"}",
+      "expected_exit_code": 12,
+      "description": "Omitting Stopping from IsDrainingWith violates SchedulablePendingHasTrigger (and breaks drain serialization)."
+    },
+    {
+      "id": "MP-SL-11",
+      "module": "SchedulerLifecycle",
+      "cfg": "SchedulerLifecycle.cfg",
+      "operator": "UserStopOrDefer",
+      "find": "taskState[t] = \"Pending\" /\\ IsDraining(t)",
+      "replace": "FALSE",
+      "expected_exit_code": 12,
+      "description": "Omitting wasDrainingPending reschedule trigger on Pause/Remove violates SchedulablePendingHasTrigger."
+    },
+    {
+      "id": "MP-SL-12",
+      "module": "SchedulerLifecycle",
+      "cfg": "SchedulerLifecycle_NoShutdown.cfg",
+      "operator": "RetryFailedPersist",
+      "find": "k = \"FinalizeOk\"       -> taskState[t] = \"Finalizing\"",
+      "replace": "k = \"FinalizeOk\"       -> FALSE /\\ taskState[t] = \"Finalizing\"",
+      "expected_exit_code": 11,
+      "description": "Disabling FinalizeOk retry under AllowShutdown = FALSE hits Deadlock reached (no shutdown masking)."
+    },
+    {
+      "id": "MP-SL-13",
+      "module": "SchedulerLifecycle",
+      "cfg": "SchedulerLifecycle_MultiSlot.cfg",
+      "operator": "CanScheduleWith",
+      "find": "SlotHoldersWith(st, ac) + DrainingBefore(t, st, comp, ss, vers) < MaxConcurrent",
+      "replace": "SlotHoldersWith(st, ac) < MaxConcurrent",
+      "expected_exit_code": 13,
+      "description": "Removing DrainingBefore slot reservation violates action property NoReservedSlotTheft."
+    },
+    {
+      "id": "MP-SL-14",
+      "module": "SchedulerLifecycle",
+      "cfg": "SchedulerLifecycle.cfg",
+      "operator": "HandleSessionError",
+      "find": "taskState[t] = \"Removed\" \\/ IsClosing \\/ act[t].sess /= g",
+      "replace": "taskState[t] = \"Removed\" \\/ IsClosing",
+      "expected_exit_code": 12,
+      "description": "Dropping act[t].sess /= g generation fence on queued HandleSessionError violates StateSessionCoherence."
+    },
+    {
+      "id": "MP-SL-15",
+      "module": "SchedulerLifecycle",
+      "cfg": "SchedulerLifecycle.cfg",
+      "operator": "HandleSeedingFinished",
+      "find": "![t][g] = \"Parked\"",
+      "replace": "![t][g] = \"Stopped\"",
+      "expected_exit_code": 12,
+      "description": "Marking SeedingFinished session Stopped immediately on initial DB failure skips teardown/draining and violates StateSessionCoherence."
+    },
+    {
+      "id": "MP-SL-16",
+      "module": "SchedulerLifecycle",
+      "cfg": "SchedulerLifecycle_Recheck.cfg",
+      "operator": "IsDrainingWith",
+      "find": "(\\E g \\in Gens : ss[t][g] \\in {\"Starting\", \"Stopping\"}) \\/ vers[t] /= {}",
+      "replace": "(\\E g \\in Gens : ss[t][g] \\in {\"Starting\", \"Stopping\"})",
+      "expected_exit_code": 12,
+      "description": "Omitting in-flight verifiers from IsDrainingWith violates VerifierDrainExclusivity by allowing concurrent verifiers or an overlapping session."
+    },
+    {
+      "id": "MP-SL-17",
+      "module": "SchedulerLifecycle",
+      "cfg": "SchedulerLifecycle_Recheck.cfg",
+      "operator": "HandleVerifyDoneOk",
+      "find": "IF IsOpen /\\ taskState[t] \\notin TerminalStates /\\ ~IsDrainingWith(t, sessState, nv) THEN TriggerSched(shutdownPhase, taskState, sched) ELSE sched",
+      "replace": "sched",
+      "expected_exit_code": 12,
+      "description": "Omitting reschedule on stale verifier exit (handleVerifyExited) violates SchedulablePendingHasTrigger."
+    },
+    {
+      "id": "MP-SL-18",
+      "module": "SchedulerLifecycle",
+      "cfg": "SchedulerLifecycle_Recheck.cfg",
+      "operator": "SlotHoldersWith",
+      "find": "(st[t] \\in {\"Verifying\", \"Finalizing\"} /\\ ac[t].recheck = \"None\")",
+      "replace": "st[t] \\in {\"Verifying\", \"Finalizing\"}",
+      "expected_exit_code": 12,
+      "description": "Counting manual recheck tasks against download slots in SlotHoldersWith violates DownloadSlotBound."
+    },
+    {
+      "id": "MP-SL-19",
+      "module": "SchedulerLifecycle",
+      "cfg": "SchedulerLifecycle_RecheckHTTP.cfg",
+      "operator": "RetryFailedPersist",
+      "find": "[] act[t].recheck = \"Fin\"   -> CommitExit(t, \"Completed\", TRUE, TRUE, sessState, pendingCb, verifiers)",
+      "replace": "[] act[t].recheck = \"Fin\"   -> FALSE",
+      "expected_exit_code": 13,
+      "description": "Disabling VerifyOk persist retry for finalized manual recheck hangs under AllowShutdown = FALSE and violates PersistRetryEventuallyDrains."
+    },
+    {
+      "id": "MP-SL-20",
+      "module": "SchedulerLifecycle",
+      "cfg": "SchedulerLifecycle_RecheckHTTP.cfg",
+      "operator": "ScheduleNext",
+      "find": "nc == IF IsResumeSeeding(t) THEN completedAt ELSE [completedAt EXCEPT ![t] = FALSE]",
+      "replace": "nc == completedAt",
+      "expected_exit_code": 12,
+      "description": "Skipping completedAt reset on non-ResumeSeeding HTTP re-download after Completed -> Recheck -> Pause -> Unpause (MaxGen = 3) violates CompletedAtStateInvariant."
+    },
+    {
+      "id": "MP-SL-21",
+      "module": "SchedulerLifecycle",
+      "cfg": "SchedulerLifecycle_RecheckBT.cfg",
+      "operator": "CommitFinalize",
+      "find": "ELSE IF noLiveBT THEN (IF gen[t].seq < MaxGen THEN \"Pending\" ELSE \"Paused\") ELSE \"Seeding\"",
+      "replace": "ELSE \"Seeding\"",
+      "expected_exit_code": 12,
+      "description": "Dropping sessionless BT noLiveBT fallback in CommitFinalize leaves a sessionless Seeding task and violates StateSessionCoherence."
+    },
+    {
+      "id": "MP-SL-22",
+      "module": "SchedulerLifecycle",
+      "cfg": "SchedulerLifecycle_RecheckHTTP.cfg",
+      "operator": "HandleVerifyDoneOk",
+      "find": "\\/ (act[t].recheck = \"Fin\" /\\ CommitExit(t, \"Completed\", TRUE, FALSE, sessState, pendingCb, nv))",
+      "replace": "\\/ (act[t].recheck = \"Fin\" /\\ CommitEnterFinalizing(t, g, nv, FALSE, FALSE))",
+      "expected_exit_code": 12,
+      "description": "Routing finalized manual recheck VerifyOk back through Finalizing instead of Completed violates CompletedAtStateInvariant."
+    },
+    {
+      "id": "MP-SL-23",
+      "module": "SchedulerLifecycle",
+      "cfg": "SchedulerLifecycle_RecheckBT.cfg",
+      "operator": "ApplyBeginShutdown",
+      "find": "!.recheck = IF taskState[t] = \"Verifying\" THEN \"None\" ELSE @",
+      "replace": "!.recheck = @",
+      "expected_exit_code": 12,
+      "description": "Preserving act[t].recheck on Verifying during ApplyBeginShutdown diverges from cancelVerifier and violates DrainBarrierSoundness."
+    },
+    {
+      "id": "MP-SL-24",
+      "module": "SchedulerLifecycle",
+      "cfg": "SchedulerLifecycle_RecheckBT.cfg",
+      "operator": "HandleVerifyDoneOk",
+      "find": "shutdownPhase' = NextPhase(shutdownPhase, sessState, nv, finalizers, persistRetry)",
+      "replace": "UNCHANGED shutdownPhase",
+      "expected_exit_code": 11,
+      "description": "Omitting checkDrainComplete / NextPhase update on verifier exit during ShuttingDown stalls in ShuttingDown and hits Deadlock reached."
+    },
+    {
+      "id": "MP-SL-25",
+      "module": "SchedulerLifecycle",
+      "cfg": "SchedulerLifecycle_RecheckBT.cfg",
+      "operator": "ApplyBeginShutdown",
+      "find": "NextPhase(\"ShuttingDown\", nss, verifiers, finalizers, nr)",
+      "replace": "NextPhase(\"ShuttingDown\", nss, [t \\in Tasks |-> {}], finalizers, nr)",
+      "expected_exit_code": 12,
+      "description": "Ignoring in-flight verifiers in ApplyBeginShutdown NextPhase closes drainWaitCh prematurely and violates DrainBarrierSoundness."
+    },
+    {
+      "id": "MP-RS-01",
+      "module": "RangeSteal",
+      "cfg": "RangeSteal_AntiLivelock.cfg",
+      "operator": "Exhausted",
+      "find": "mpool.tries >= MaxTries",
+      "replace": "FALSE",
+      "expected_exit_code": 13,
+      "description": "Disabling Exhausted bound violates EventuallyTerminates under unbounded stalls."
+    },
+    {
+      "id": "MP-RS-02",
+      "module": "RangeSteal",
+      "cfg": "RangeSteal.cfg",
+      "operator": "FlushDoneBody",
+      "find": "!.outcome = \"completed\", !.termErr = \"none\"",
+      "replace": "!.outcome = \"error\", !.termErr = \"none\"",
+      "expected_exit_code": 13,
+      "description": "Turning completed outcome into error violates FaultFreeEventuallyCompletes."
+    },
+    {
+      "id": "MP-RS-03",
+      "module": "RangeSteal",
+      "cfg": "RangeSteal_AntiLivelock.cfg",
+      "operator": "FlushDoneBody",
+      "find": "nr >= MaxIncompleteFlushes",
+      "replace": "FALSE",
+      "expected_exit_code": 13,
+      "description": "Disabling MaxIncompleteFlushes bound violates EventuallyTerminates under unbounded lagging-ack flushes."
+    },
+    {
+      "id": "MP-RS-04",
+      "module": "RangeSteal",
+      "cfg": "RangeSteal_MultiSplit.cfg",
+      "operator": "WorkerReadAndSubmit",
+      "find": "cur < sl.end /\\ IfMatchValid(sl)",
+      "replace": "FALSE",
+      "expected_exit_code": 11,
+      "description": "Disabling WorkerReadAndSubmit under AllowUserStop = FALSE reaches deadlock (no deadlock masking)."
+    },
+    {
+      "id": "MP-RS-05",
+      "module": "RangeSteal",
+      "cfg": "RangeSteal.cfg",
+      "operator": "HandleProbeDone",
+      "find": "prior' = (IF probe.wiped THEN EmptyPrior ELSE prior) /\\ prog' = (IF probe.wiped THEN EmptyProg ELSE prog)",
+      "replace": "prior' = prior /\\ prog' = prog",
+      "expected_exit_code": 12,
+      "description": "Retired TLA-01: skipping resetProbedProgress on reprobe after .part wipe violates FlushedSubsetOfWritten / DurableSubsetOfSynced / SnapshotConsistentWithDisk."
+    },
+    {
+      "id": "MP-RS-06",
+      "module": "RangeSteal",
+      "cfg": "RangeSteal.cfg",
+      "operator": "HandleProbeDone",
+      "find": "reprobeNow == probe.reprobe \\/ probe.mGen /= mpool.gen",
+      "replace": "reprobeNow == probe.st = \"doneErr\" /\\ probe.reprobe",
+      "expected_exit_code": 12,
+      "description": "Retired TLA-02: accepting stale mirrorGen/reprobeRequested probe on success violates NoCrossVersionStitching / SnapshotConsistentWithDisk."
+    },
+    {
+      "id": "MP-RS-07",
+      "module": "RangeSteal",
+      "cfg": "RangeSteal.cfg",
+      "operator": "HandleProbeDone",
+      "find": "IF probe.wiped THEN prog' = EmptyProg /\\ sess' = [sess EXCEPT !.ver = \"none\"] ELSE UNCHANGED <<prog, sess>>",
+      "replace": "UNCHANGED <<prog, sess>>",
+      "expected_exit_code": 12,
+      "description": "Retired TLA-03: skipping resetProbedProgress on probe completion during pausing after .part wipe violates FlushedSubsetOfWritten / DurableSubsetOfSynced / SnapshotConsistentWithDisk."
+    },
+    {
+      "id": "MP-RS-08",
+      "module": "RangeSteal",
+      "cfg": "RangeSteal.cfg",
+      "operator": "StopCleanup",
+      "find": "rst == probe.wiped /\\ ~sess.resolved",
+      "replace": "rst == FALSE",
+      "expected_exit_code": 12,
+      "description": "Retired TLA-03 fallback: omitting StopCleanup wipe reset on UserCancel/RunCtxCancel violates FlushedSubsetOfWritten / DurableSubsetOfSynced / SnapshotConsistentWithDisk."
+    },
+    {
+      "id": "MP-RS-09",
+      "module": "RangeSteal",
+      "cfg": "RangeSteal.cfg",
+      "operator": "ScheduleNext",
+      "find": "abort /\\ allExp /\\ sess.sinkOpen",
+      "replace": "abort /\\ allExp /\\ sess.sinkOpen /\\ ~sess.stopReq",
+      "expected_exit_code": 12,
+      "description": "Retired TLA-11: skipping errorFlushing when stopReq is set violates ErrLinkExpiredPreservesFlushed."
+    },
+    {
+      "id": "MP-RS-10",
+      "module": "RangeSteal",
+      "cfg": "RangeSteal.cfg",
+      "operator": "ScheduleNext",
+      "find": "LiveWorkers = {} /\\ ~FlushingInFlight /\\ ~SyncInFlight",
+      "replace": "LiveWorkers = {} /\\ ~FlushingInFlight",
+      "expected_exit_code": 12,
+      "description": "Starting completion FlushAndSync while checkpoint Sync is in flight violates SyncFlushMutualExclusion."
+    },
+    {
+      "id": "MP-RS-11",
+      "module": "RangeSteal",
+      "cfg": "RangeSteal.cfg",
+      "operator": "StartTerminalFlush",
+      "find": "~flush.termStarted /\\ TerminalFlushBarrierClear",
+      "replace": "~flush.termStarted /\\ ~FlushingInFlight",
+      "expected_exit_code": 12,
+      "description": "Dropping the 5-way barrier before terminal FlushAndSync violates TerminalFlushBarrierSound."
+    },
+    {
+      "id": "MP-RS-12",
+      "module": "RangeSteal",
+      "cfg": "RangeSteal.cfg",
+      "operator": "IfMatchValid",
+      "find": "mirrors[sl.mirror].remote = sl.etag",
+      "replace": "TRUE",
+      "expected_exit_code": 12,
+      "description": "Dropping per-mirror If-Match precondition violates NoCrossVersionStitching."
+    },
+    {
+      "id": "MP-RS-13",
+      "module": "RangeSteal",
+      "cfg": "RangeSteal_MultiSplit.cfg",
+      "operator": "AllocateSlice",
+      "find": "wSlice' = [wSlice EXCEPT ![v].end = mid, ![w] = mk(mid, ve)]",
+      "replace": "wSlice' = [wSlice EXCEPT ![w] = mk(mid, ve)]",
+      "expected_exit_code": 12,
+      "description": "Failing to shrink victim End on steal violates SliceBoundsValid."
+    },
+    {
+      "id": "MP-RS-14",
+      "module": "RangeSteal",
+      "cfg": "RangeSteal.cfg",
+      "operator": "ActorHandleAckDurable",
+      "find": "SetDur(sync.cand)",
+      "replace": "SetDur(prog.flushed)",
+      "expected_exit_code": 12,
+      "description": "Promoting live flushedSegments instead of pre-sync sync.cand violates DurableSubsetOfSynced."
+    },
+    {
+      "id": "MP-RS-15",
+      "module": "RangeSteal",
+      "cfg": "RangeSteal_MultiFault.cfg",
+      "operator": "Penalize",
+      "find": "IF IsDeadMirror(ms[m]) THEN ms",
+      "replace": "IF FALSE THEN ms",
+      "expected_exit_code": 12,
+      "expected_violation": "DeadExpiredPreservesFlushed",
+      "description": "RS-01: overwriting mirrorEntry.lastErr on an already-expired/fatal mirror violates DeadExpiredPreservesFlushed."
+    },
+    {
+      "id": "MP-RS-16",
+      "module": "RangeSteal",
+      "cfg": "RangeSteal.cfg",
+      "operator": "HandleMirrorProbedNormal",
+      "find": "ELSE IF pg.can THEN\n           mirrors' = [mirrors EXCEPT ![m].st = IF @ = \"probing\" THEN \"unprobed\" ELSE @] /\\ sess' = WithSched(sess, sess.runCtx = \"live\") /\\ UNCHANGED mpool",
+      "replace": "ELSE IF pg.can THEN\n           mirrors' = [mirrors EXCEPT ![m].st = \"penalized\", ![m].hasErr = TRUE, ![m].lastErr = \"selfCanceled\"] /\\ sess' = WithSched(sess, sess.runCtx = \"live\") /\\ UNCHANGED mpool",
+      "expected_exit_code": 12,
+      "expected_violation": "NoSelfCanceledProbePoison",
+      "description": "RS-07: failing to fence self-canceled dynamic mirror probes on lagging flush violates NoSelfCanceledProbePoison."
+    },
+    {
+      "id": "MP-RS-17",
+      "module": "RangeSteal",
+      "cfg": "RangeSteal.cfg",
+      "operator": "HandleProbeDone",
+      "find": "IF sess.runCtx = \"canceled\"",
+      "replace": "IF FALSE",
+      "expected_exit_code": 12,
+      "expected_violation": "NoSpuriousErrorOnRunCtxCancel",
+      "description": "RS-08: letting drained canceled ctrlProbeDone abort with outcomeError on pure runCtx cancel violates NoSpuriousErrorOnRunCtxCancel."
+    },
+    {
+      "id": "MP-RS-18",
+      "module": "RangeSteal",
+      "cfg": "RangeSteal.cfg",
+      "operator": "NeedsRetry",
+      "find": "{m \\in Mirrors : ms[m].st = \"penalized\"} /= {}",
+      "replace": "Probing(ms) = {} /\\ EligibleUnprobed(ms) = {} /\\ Viable(ms) /= {}",
+      "expected_exit_code": 12,
+      "expected_violation": "NoThawedMirrorStarvedByProbe",
+      "description": "RS-06: omitting retry timer while another mirror is dynamically probing starves thawed healthy mirrors and violates NoThawedMirrorStarvedByProbe."
+    },
+    {
+      "id": "MP-BT-01",
+      "module": "BTSessionHandshake",
+      "cfg": "BTSessionHandshake_NormalProgress.cfg",
+      "operator": "SetupReconcilePublish",
+      "find": "runPC = \"ReconcileChecked\"",
+      "replace": "FALSE",
+      "expected_exit_code": 11,
+      "description": "Disabling SetupReconcilePublish without shutdown escape triggers raw TLC deadlock (rc=11)."
+    },
+    {
+      "id": "MP-BT-02",
+      "module": "BTSessionHandshake",
+      "cfg": "BTSessionHandshake.cfg",
+      "operator": "FinishDownloadSyncErr",
+      "find": "IF ~stopped THEN\n         /\\ StopTorrentAndAnnounce(FALSE)\n         /\\ IF ~canceled THEN StartCallback(\"Error\", 0)",
+      "replace": "IF TRUE THEN\n         /\\ StopTorrentAndAnnounce(FALSE)\n         /\\ IF TRUE THEN StartCallback(\"Error\", 0)",
+      "expected_exit_code": 12,
+      "description": "Removing both ~stopped and ~canceled guards in FinishDownloadSyncErr violates NoCallbackInitiatedAfterStopped."
+    },
+    {
+      "id": "MP-BT-03",
+      "module": "BTSessionHandshake",
+      "cfg": "BTSessionHandshake.cfg",
+      "operator": "ShutdownFinishOnDone",
+      "find": "StopTorrentAndAnnounce(shut.ctxExpired)",
+      "replace": "(IF shut.ctxExpired THEN UNCHANGED <<phase, storage, torVars, sess>> ELSE StopTorrentAndAnnounce(FALSE))",
+      "expected_exit_code": 12,
+      "description": "Skipping post-nursery StopTorrentAndAnnounce when caller ctx expired (retired TLA-05) violates NoLeakedResourcesOnShutdown."
+    },
+    {
+      "id": "MP-BT-04",
+      "module": "BTSessionHandshake",
+      "cfg": "BTSessionHandshake.cfg",
+      "operator": "SeedingGoalSendAnnounce",
+      "find": "DropClient(sess.seedAnnCl, TRUE)",
+      "replace": "DropClient(sess.seedAnnCl, ~canceled)",
+      "expected_exit_code": 12,
+      "description": "Gating seeding-goal event=stopped on ~canceled instead of context.WithoutCancel (retired TLA-06) violates StoppedAnnouncedOnCleanShutdown."
+    },
+    {
+      "id": "MP-BT-05",
+      "module": "BTSessionHandshake",
+      "cfg": "BTSessionHandshake.cfg",
+      "operator": "FinishDownloadEmitCompleted",
+      "find": "IF canceled \\/ stopped \\/ phase # \"Finalizing\" THEN",
+      "replace": "IF FALSE THEN",
+      "expected_exit_code": 12,
+      "description": "Bypassing the pre-call stop/phase guard before OnCompleted (retired TLA-07) violates NoCallbackInitiatedAfterStopped."
+    },
+    {
+      "id": "MP-BT-06",
+      "module": "BTSessionHandshake",
+      "cfg": "BTSessionHandshake.cfg",
+      "operator": "StartShutdown",
+      "find": "stopped' = TRUE /\\ canceled' = TRUE /\\ UNCHANGED phase",
+      "replace": "phase' = \"Closed\" /\\ UNCHANGED <<stopped, canceled>>",
+      "expected_exit_code": 12,
+      "description": "Marking phase=Closed before setting stopped and canceling nursery (retired TLA-08) violates NoSpuriousErrorOnShutdown."
+    },
+    {
+      "id": "MP-BT-07",
+      "module": "BTSessionHandshake",
+      "cfg": "BTSessionHandshake.cfg",
+      "operator": "CoreFinalizeSeedCommit",
+      "find": "IF stopped \\/ canceled \\/ phase = \"Closed\" \\/ storage.mode = \"Closed\" \\/ sess.client = \"None\" THEN",
+      "replace": "IF FALSE THEN",
+      "expected_exit_code": 13,
+      "expected_violation": "NoStrandedSeedingAfterShutdown",
+      "description": "Dropping the shutdown/close guard in CoreFinalizeSeedCommit commits coreState=Seeding after stop/close/drop, violating NoStrandedSeedingAfterShutdown."
+    },
+    {
+      "id": "MP-BT-08",
+      "module": "BTSessionHandshake",
+      "cfg": "BTSessionHandshake.cfg",
+      "operator": "TrackerSubTick",
+      "find": "sess.client # \"None\" /\\ sess.layoutSet",
+      "replace": "sess.client # \"None\"",
+      "expected_exit_code": 12,
+      "description": "Dropping the sess.layoutSet guard in TrackerSubTick injects subscribed trackers into resolving private magnets, violating BEP27ZeroLeakIsolation."
+    },
+    {
+      "id": "MP-BT-09",
+      "module": "BTSessionHandshake",
+      "cfg": "BTSessionHandshake.cfg",
+      "operator": "UpdateOptionsSelectFileCommit",
+      "find": "IF stopped \\/ phase = \"Closed\" THEN",
+      "replace": "IF FALSE THEN",
+      "expected_exit_code": 13,
+      "description": "Dropping the stopped/phase=Closed guard in commitOptionsUpdate mutates select-file after stop/close, violating MonotonicPhaseAndSelectionLock."
+    },
+    {
+      "id": "MP-BT-10",
+      "module": "BTSessionHandshake",
+      "cfg": "BTSessionHandshake.cfg",
+      "operator": "ShutdownFinishOnDone",
+      "find": "shut.pc = \"WaitingDone\" /\\ runPC = \"RunExited\"",
+      "replace": "shut.pc = \"WaitingDone\"",
+      "expected_exit_code": 12,
+      "description": "Allowing ShutdownFinishOnDone to return before nursery.Close() (runPC=RunExited) violates NoCallbackAfterShutdownReturned."
+    },
+    {
+      "id": "MP-BT-11",
+      "module": "BTSessionHandshake",
+      "cfg": "BTSessionHandshake.cfg",
+      "operator": "CoreFinalizeSeedPrep",
+      "find": "SetTargetData(TRUE)",
+      "replace": "UNCHANGED torVars",
+      "expected_exit_code": 13,
+      "expected_violation": "NoStrandedSeedingAfterShutdown",
+      "description": "Omitting AllowDataUpload in CoreFinalizeSeedPrep leaves targetData=FALSE on commit to Seeding, violating NoStrandedSeedingAfterShutdown."
+    },
+    {
+      "id": "MP-BT-12",
+      "module": "BTSessionHandshake",
+      "cfg": "BTSessionHandshake_NormalProgress.cfg",
+      "operator": "FinishDownloadSyncOK",
+      "find": "runPC = \"FinalizingSync\" /\\ storage.mode = \"Downloading\"",
+      "replace": "FALSE",
+      "expected_exit_code": 13,
+      "description": "Disabling FinishDownloadSyncOK in NormalProgress (no_escape) is no longer masked by FinishDownloadSyncErr fairness and violates liveness."
+    }
+  ]
+}

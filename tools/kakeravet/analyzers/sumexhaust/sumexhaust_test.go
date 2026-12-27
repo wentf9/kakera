@@ -1,0 +1,24 @@
+package sumexhaust_test
+
+import (
+	"testing"
+
+	"github.com/wentf9/kakera/tools/kakeravet/analyzers/sumexhaust"
+	"golang.org/x/tools/go/analysis/analysistest"
+)
+
+func TestSumExhaust(t *testing.T) {
+	testdata := analysistest.TestData()
+	analysistest.Run(
+		t,
+		testdata,
+		sumexhaust.NewAnalyzer(),
+		"example.com/sumdef",
+		"example.com/sumalias",
+		"example.com/sumuse",
+		"example.com/sumusealias",
+		"github.com/wentf9/kakera/core/domain/secret",
+		"github.com/wentf9/kakera/core/domain/fsm",
+		"github.com/wentf9/kakera/core/ports/tck",
+	)
+}

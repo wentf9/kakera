@@ -1,0 +1,58 @@
+[
+  {
+    "id": "1",
+    "jsonrpc": "2.0",
+    "method": "aria2.getGlobalStat",
+    "params": [
+      "{{TOKEN}}"
+    ]
+  },
+  {
+    "id": "2",
+    "jsonrpc": "2.0",
+    "method": "aria2.tellActive",
+    "params": [
+      "{{TOKEN}}",
+      [
+        "gid",
+        "status",
+        "totalLength",
+        "completedLength"
+      ]
+    ]
+  },
+  {
+    "id": "3",
+    "jsonrpc": "2.0",
+    "method": "aria2.tellWaiting",
+    "params": [
+      "{{TOKEN}}",
+      0,
+      100,
+      [
+        "gid",
+        "status"
+      ]
+    ]
+  },
+  {
+    "id": "4",
+    "jsonrpc": "2.0",
+    "method": "aria2.tellStopped",
+    "params": [
+      "{{TOKEN}}",
+      -1,
+      100,
+      [
+        "gid",
+        "status",
+        "totalLength",
+        "completedLength",
+        "pieceLength",
+        "numPieces",
+        "bitfield",
+        "errorCode"
+      ]
+    ]
+  }
+]

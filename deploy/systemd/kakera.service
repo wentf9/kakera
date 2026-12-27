@@ -1,0 +1,68 @@
+# Kakera systemd service unit
+#
+# Installation example (Linux):
+#   sudo useradd --system --no-create-home --shell /usr/sbin/nologin kakera
+#   sudo install -Dm755 ./bin/kakera /usr/local/bin/kakera
+#   sudo install -d -o kakera -g kakera -m 0750 /etc/kakera
+#   sudo install -d -o kakera -g kakera -m 0755 /var/lib/kakera/downloads
+#   sudo install -d -o kakera -g kakera -m 0700 /var/lib/kakera/state
+#   sudo install -o kakera -g kakera -m 0640 ./kakera.yaml /etc/kakera/kakera.yaml
+#   # Optional secrets file (mode 0600, owned by kakera):
+#   #   echo 'KAKERA_RPC_SECRET=change-me' | sudo tee /etc/kakera/kakera.env >/dev/null
+#   #   sudo chown kakera:kakera /etc/kakera/kakera.env && sudo chmod 0600 /etc/kakera/kakera.env
+#   sudo install -Dm644 ./deploy/systemd/kakera.service /etc/systemd/system/kakera.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now kakera.service
+#
+# Hot-reload YAML configuration without dropping active downloads:
+#   sudo systemctl reload kakera.service
+
+[Unit]
+Description=Kakera High-Concurrency Download Engine
+Documentation=https://github.com/wentf9/kakera
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=kakera
+Group=kakera
+ConfigurationDirectory=kakera
+ConfigurationDirectoryMode=0750
+StateDirectory=kakera
+StateDirectoryMode=0755
+WorkingDirectory=/var/lib/kakera
+EnvironmentFile=-/etc/kakera/kakera.env
+ExecStart=/usr/local/bin/kakera serve \
+  --config /etc/kakera/kakera.yaml \
+  --dir /var/lib/kakera/downloads \
+  --state-dir /var/lib/kakera/state
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5s
+KillSignal=SIGTERM
+TimeoutStopSec=30s
+LimitNOFILE=65536
+
+# Security hardening
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+UMask=0027
+ReadWritePaths=/var/lib/kakera
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,56 @@
+# Build and release artifacts
+bin/
+/dist/
+/downloads/
+/state/
+
+# Test, profiling, and coverage artifacts
+coverage.out
+coverage.html
+*.coverprofile
+*.test
+*.prof
+temp_tests/
+
+# Go workspace checksums generated locally when go.work is active
+go.work.sum
+
+# SQLite databases and WAL/SHM/journal runtime files
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite3-journal
+
+# Incomplete download temporary files
+*.part
+
+# Editor, OS, and local agent files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.agent/
+.agents/*
+!.agents/skills/
+.agents/skills/*
+!.agents/skills/convergent-review-fix/
+!.agents/skills/convergent-review-fix/**
+!.agents/skills/formal-concurrency-review/
+!.agents/skills/formal-concurrency-review/**
+!.agents/skills/lean4-formal-falsification/
+!.agents/skills/lean4-formal-falsification/**
+.gemini/
+.claude/
+CLAUDE.md
+GEMINI.md
+skills-lock.json

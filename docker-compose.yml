@@ -1,0 +1,67 @@
+# Kakera Docker Compose deployment template.
+#
+# Quick start:
+#   KAKERA_RPC_SECRET="change-me" docker compose up -d --build
+#
+# WebUI / JSON-RPC / API v2:
+#   http://127.0.0.1:6800/
+#
+# Notes:
+# - Dockerfile runs as distroless non-root UID/GID 65532:65532 with no shell/curl.
+#   Named volumes inherit 65532:65532 ownership automatically; if you switch to host
+#   bind mounts, chown the host directories to 65532:65532 first.
+# - Because distroless has no shell or curl, probe http://<host>:6800/healthz (or
+#   /api/v2/health) from your reverse proxy, orchestrator, or monitoring system.
+
+services:
+  kakera:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: kakera
+    user: "65532:65532"
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
+    ports:
+      # Bind RPC/WebUI/API to loopback by default; set KAKERA_BIND_ADDR=0.0.0.0
+      # only together with a strong KAKERA_RPC_SECRET or a reverse proxy.
+      - "${KAKERA_BIND_ADDR:-127.0.0.1}:${KAKERA_PORT:-6800}:6800/tcp"
+      # BitTorrent listen port (TCP + UDP for uTP/DHT).
+      - "${KAKERA_BT_PORT:-26881}:26881/tcp"
+      - "${KAKERA_BT_PORT:-26881}:26881/udp"
+    environment:
+      KAKERA_RPC_SECRET: "${KAKERA_RPC_SECRET:-}"
+      KAKERA_LOG_LEVEL: "${KAKERA_LOG_LEVEL:-info}"
+      KAKERA_LOG_FORMAT: "${KAKERA_LOG_FORMAT:-json}"
+      KAKERA_WEB_UI: "${KAKERA_WEB_UI:-true}"
+      KAKERA_MAX_CONCURRENT_DOWNLOADS: "${KAKERA_MAX_CONCURRENT_DOWNLOADS:-5}"
+    volumes:
+      - kakera_downloads:/downloads
+      - kakera_state:/state
+      # Alternative host bind mounts (run `chown -R 65532:65532 ./downloads ./state` first):
+      # - ./downloads:/downloads
+      # - ./state:/state
+      # Optional custom YAML configuration (uncomment `command` below as well):
+      # - ./kakera.yaml:/etc/kakera/kakera.yaml:ro
+    # command:
+    #   - serve
+    #   - --config
+    #   - /etc/kakera/kakera.yaml
+    #   - --rpc-listen-addr
+    #   - 0.0.0.0
+    #   - --dir
+    #   - /downloads
+    #   - --state-dir
+    #   - /state
+
+volumes:
+  kakera_downloads:
+  kakera_state:
