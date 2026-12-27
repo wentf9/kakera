@@ -149,23 +149,23 @@ type FinalizedAwareSession interface {
 
 type SessionCallbacks interface {
 	OnMetadataResolved(ctx context.Context, meta ResolvedMetadata) error
-	OnProgress(snapshot task.TaskProgress)
+	OnProgress(progress task.TaskProgress, metrics task.TaskLiveMetrics)
 	OnStateHint(state task.TaskStateKind)
 	OnCompleted()
-	OnError(code int, err error)
+	OnError(kind task.ErrorKind, err error)
 }
 
 type SessionUpdate struct {
 	Options        option.EffectiveTaskOptions
 	URIs           algebraic.Option[[]string]
-	FilePriorities algebraic.Option[[]int] // 0-indexed (aligned with Task.Files[i], not 1-based TaskFile.Index).
+	FilePriorities algebraic.Option[[]int] // 0-indexed (aligned with Task.Files[i].Index).
 }
 
 type ProtocolSession interface {
 	Pause(ctx context.Context) error
 	Cancel(ctx context.Context) error
 	UpdateOptions(update SessionUpdate) error
-	Snapshot() task.TaskProgress
+	Snapshot() (task.TaskProgress, task.TaskLiveMetrics)
 	Peers() []PeerInfo
 }
 

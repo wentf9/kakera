@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/wentf9/kakera/core/domain/algebraic"
-	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/domain/task"
 )
 
@@ -99,10 +98,9 @@ type ProgressUpdate struct {
 	UpdatedAt time.Time
 }
 
-type TaskRepo interface {
+type TaskStore interface {
 	CreateTask(ctx context.Context, t *task.Task) error
 	GetTask(ctx context.Context, id task.TaskID) (*task.Task, error)
-	GetTaskByGID(ctx context.Context, gid task.GID) (*task.Task, error)
 	FindByInfoHash(ctx context.Context, ih task.InfoHash) ([]*task.Task, error)
 	FindByURI(ctx context.Context, uri string) ([]*task.Task, error)
 	ListTasks(ctx context.Context, query TaskQuery) ([]*task.Task, error)
@@ -113,17 +111,27 @@ type TaskRepo interface {
 	BatchUpdateProgress(ctx context.Context, updates []ProgressUpdate) error
 	DeleteTask(ctx context.Context, id task.TaskID) error
 	PurgeStopped(ctx context.Context) (int64, error)
-	GetGlobalOptions(ctx context.Context) (option.GlobalOptionLayer, error)
-	SaveGlobalOptions(ctx context.Context, opts option.GlobalOptionLayer, updatedAt time.Time) error
 	MaxTaskID(ctx context.Context) (task.TaskID, error)
+}
+
+type CategoryStore interface {
 	CreateCategory(ctx context.Context, cat *task.Category) error
 	GetCategory(ctx context.Context, name task.CategoryName) (*task.Category, error)
 	ListCategories(ctx context.Context) ([]*task.Category, error)
 	UpdateCategory(ctx context.Context, cat *task.Category) error
 	DeleteCategory(ctx context.Context, name task.CategoryName) (int64, error)
 	CountTasksByCategory(ctx context.Context) (map[task.CategoryName]int, error)
+}
+
+type TagStore interface {
 	EnsureTags(ctx context.Context, names []task.TagName, createdAt time.Time) error
 	ListTags(ctx context.Context) ([]task.TagSummary, error)
 	DeleteTag(ctx context.Context, name task.TagName) (int64, error)
+}
+
+type TaskRepo interface {
+	TaskStore
+	CategoryStore
+	TagStore
 	Close() error
 }

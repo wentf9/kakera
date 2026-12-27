@@ -18,6 +18,7 @@ import (
 
 	"github.com/wentf9/kakera/core/domain/algebraic"
 	"github.com/wentf9/kakera/core/domain/fsm"
+	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/domain/pathalg"
 	"github.com/wentf9/kakera/core/domain/secret"
 	"github.com/wentf9/kakera/core/domain/task"
@@ -29,10 +30,13 @@ var (
 		Now() time.Time
 		Sleep(ctx context.Context, d time.Duration) error
 	} = (ports.Clock)(nil)
-	_ io.ReaderAt    = (ports.RandomAccessFile)(nil)
-	_ io.WriterAt    = (ports.RandomAccessFile)(nil)
-	_ io.Reader      = (ports.Entropy)(nil)
-	_ io.WriteCloser = (ports.SyncWriteCloser)(nil)
+	_ io.ReaderAt         = (ports.RandomAccessFile)(nil)
+	_ io.WriterAt         = (ports.RandomAccessFile)(nil)
+	_ io.Reader           = (ports.Entropy)(nil)
+	_ io.WriteCloser      = (ports.SyncWriteCloser)(nil)
+	_ ports.TaskStore     = (ports.TaskRepo)(nil)
+	_ ports.CategoryStore = (ports.TaskRepo)(nil)
+	_ ports.TagStore      = (ports.TaskRepo)(nil)
 )
 
 func TestSentinelErrorsDistinct(t *testing.T) {
@@ -396,6 +400,10 @@ func TestTaskOrderAndTaskQueryValidation(t *testing.T) {
 }
 
 func TestFetchOptionsCloneAndRedacted(t *testing.T) {
+	proxyURL, err := option.ParseProxyOverride("http://u:p@127.0.0.1:8080")
+	if err != nil {
+		t.Fatalf("ParseProxyOverride: %v", err)
+	}
 	orig := ports.FetchOptions{
 		Headers: map[string][]string{
 			"Authorization": {"Bearer secret-token"},
@@ -403,7 +411,7 @@ func TestFetchOptionsCloneAndRedacted(t *testing.T) {
 		},
 		UserAgent:            "Kakera/1.0",
 		Referer:              "https://ref.example.com/page?token=refsecret",
-		ProxyURL:             "http://u:p@127.0.0.1:8080",
+		ProxyOverride:        algebraic.Some(proxyURL),
 		ExpectedETag:         `"v1-abcdef"`,
 		ExpectedLastModified: "Sun, 13 Dec 2026 00:00:00 GMT",
 		ExpectedTotalLength:  4096,
@@ -432,14 +440,33 @@ func TestFetchOptionsCloneAndRedacted(t *testing.T) {
 	if strings.Contains(red.Referer, "refsecret") {
 		t.Fatalf("Referer secret not redacted: %q", red.Referer)
 	}
-	if strings.Contains(red.ProxyURL, "u:p") {
-		t.Fatalf("ProxyURL credentials not redacted: %q", red.ProxyURL)
+	redProxy, ok := red.ProxyOverride.Get()
+	if !ok {
+		t.Fatalf("Redacted() dropped ProxyOverride")
+	}
+	redProxyURL, ok := redProxy.URL()
+	if !ok || strings.Contains(redProxyURL, "u:p") || !strings.Contains(redProxyURL, "127.0.0.1:8080") {
+		t.Fatalf("ProxyOverride credentials not redacted properly: %q", redProxyURL)
 	}
 	if red.ExpectedETag != orig.ExpectedETag || red.ExpectedLastModified != orig.ExpectedLastModified || red.ExpectedTotalLength != orig.ExpectedTotalLength {
 		t.Fatalf("FetchOptions.Redacted() altered validators: got etag=%q lm=%q total=%d", red.ExpectedETag, red.ExpectedLastModified, red.ExpectedTotalLength)
 	}
 	if orig.Headers["Authorization"][0] != "Bearer secret-token" {
 		t.Fatalf("FetchOptions.Redacted() mutated original headers")
+	}
+	if origPO, ok := orig.ProxyOverride.Get(); !ok {
+		t.Fatalf("FetchOptions.Redacted() cleared original ProxyOverride")
+	} else if origURL, _ := origPO.URL(); !strings.Contains(origURL, "u:p") {
+		t.Fatalf("FetchOptions.Redacted() mutated original ProxyOverride")
+	}
+
+	directOpt := ports.FetchOptions{ProxyOverride: algebraic.Some(option.DirectProxyOverride())}.Redacted()
+	if directPO, ok := directOpt.ProxyOverride.Get(); !ok || !directPO.IsDirect() {
+		t.Fatalf("Redacted() did not preserve DirectProxyOverride: %+v", directOpt.ProxyOverride)
+	}
+	noneOpt := ports.FetchOptions{}.Redacted()
+	if noneOpt.ProxyOverride.IsSome() {
+		t.Fatalf("Redacted() turned None ProxyOverride into Some")
 	}
 }
 
@@ -451,7 +478,7 @@ func TestResolvedMetadataClone(t *testing.T) {
 	orig := ports.ResolvedMetadata{
 		Name:          "file.bin",
 		TotalLength:   1024,
-		Files:         []task.TaskFile{{Index: 1, RelPath: dest, Length: 1024, Selected: true}},
+		Files:         []task.TaskFile{{Index: 0, RelPath: dest, Length: 1024, Selected: true}},
 		ETag:          `"etag-v2"`,
 		LastModified:  "Sun, 13 Dec 2026 00:00:00 GMT",
 		AcceptRanges:  true,
@@ -484,20 +511,15 @@ func TestHookEventValidateCloneAndRedacted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseLocalRootedDestFor(windows): %v", err)
 	}
-	gid, err := task.ParseGID("0123456789abcdef")
-	if err != nil {
-		t.Fatalf("ParseGID: %v", err)
-	}
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 
 	valid := ports.HookEvent{
 		Hook:         fsm.HookError,
 		TaskID:       task.TaskID(42),
-		GID:          gid,
 		Name:         "movie.mkv",
 		TargetDir:    dir,
-		Files:        []task.TaskFile{{Index: 1, RelPath: dest, Length: 100, Selected: true}},
-		ErrorCode:    3,
+		Files:        []task.TaskFile{{Index: 0, RelPath: dest, Length: 100, Selected: true}},
+		ErrorKind:    task.ErrorNotFound,
 		ErrorMessage: "failed fetching https://user:pw@dl.example.com/a?token=tok123",
 		OccurredAt:   now,
 	}
@@ -531,10 +553,29 @@ func TestHookEventValidateCloneAndRedacted(t *testing.T) {
 		t.Errorf("expected ErrInvalidArgument for zero OccurredAt")
 	}
 
-	badCode := valid
-	badCode.ErrorCode = -1
-	if !errors.Is(badCode.Validate(), ports.ErrInvalidArgument) {
-		t.Errorf("expected ErrInvalidArgument for negative ErrorCode")
+	errHookNone := valid
+	errHookNone.ErrorKind = task.ErrorNone
+	if !errors.Is(errHookNone.Validate(), ports.ErrInvalidArgument) {
+		t.Errorf("expected ErrInvalidArgument for HookError with ErrorNone")
+	}
+
+	errHookInvalid := valid
+	errHookInvalid.ErrorKind = task.ErrorKind(255)
+	if !errors.Is(errHookInvalid.Validate(), ports.ErrInvalidArgument) {
+		t.Errorf("expected ErrInvalidArgument for out-of-range ErrorKind")
+	}
+
+	completeHookWithErr := valid
+	completeHookWithErr.Hook = fsm.HookComplete
+	if !errors.Is(completeHookWithErr.Validate(), ports.ErrInvalidArgument) {
+		t.Errorf("expected ErrInvalidArgument for non-error hook with concrete ErrorKind")
+	}
+
+	completeHookValid := valid
+	completeHookValid.Hook = fsm.HookComplete
+	completeHookValid.ErrorKind = task.ErrorNone
+	if err := completeHookValid.Validate(); err != nil {
+		t.Errorf("expected valid non-error hook with ErrorNone, got %v", err)
 	}
 
 	badFlavor := valid.Clone()

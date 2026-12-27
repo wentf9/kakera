@@ -16,13 +16,12 @@ import (
 type HookEvent struct {
 	Hook         fsm.HookKind
 	TaskID       task.TaskID
-	GID          task.GID
 	Name         string
 	Category     algebraic.Option[task.CategoryName]
 	Tags         []task.TagName
 	TargetDir    pathalg.LocalDir
 	Files        []task.TaskFile
-	ErrorCode    int
+	ErrorKind    task.ErrorKind
 	ErrorMessage string
 	OccurredAt   time.Time
 }
@@ -33,12 +32,14 @@ func (e HookEvent) Validate() error {
 		return fmt.Errorf("%w: invalid hook kind %v", ErrInvalidArgument, e.Hook)
 	case !e.TaskID.IsValid():
 		return fmt.Errorf("%w: invalid task id %d", ErrInvalidArgument, e.TaskID)
-	case !e.GID.IsValid():
-		return fmt.Errorf("%w: invalid task gid", ErrInvalidArgument)
 	case !e.TargetDir.IsValid():
 		return fmt.Errorf("%w: invalid target dir", ErrInvalidArgument)
-	case e.ErrorCode < 0:
-		return fmt.Errorf("%w: negative error code %d", ErrInvalidArgument, e.ErrorCode)
+	case !e.ErrorKind.IsValid():
+		return fmt.Errorf("%w: invalid error kind %d", ErrInvalidArgument, uint8(e.ErrorKind))
+	case e.Hook == fsm.HookError && !e.ErrorKind.IsError():
+		return fmt.Errorf("%w: error hook requires concrete error kind", ErrInvalidArgument)
+	case e.Hook != fsm.HookError && e.ErrorKind != task.ErrorNone:
+		return fmt.Errorf("%w: non-error hook %s must not carry error kind %s", ErrInvalidArgument, e.Hook, e.ErrorKind)
 	case e.OccurredAt.IsZero():
 		return fmt.Errorf("%w: zero occurred_at timestamp", ErrInvalidArgument)
 	}

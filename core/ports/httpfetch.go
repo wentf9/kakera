@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/wentf9/kakera/core/domain/algebraic"
+	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/domain/pathalg"
 	"github.com/wentf9/kakera/core/domain/redact"
 )
@@ -14,7 +15,7 @@ type FetchOptions struct {
 	Headers              map[string][]string
 	UserAgent            string
 	Referer              string
-	ProxyURL             string
+	ProxyOverride        algebraic.Option[option.ProxyOverride]
 	ExpectedETag         string
 	ExpectedLastModified string
 	// ExpectedTotalLength enforces resource total-length consistency across ranged
@@ -49,8 +50,8 @@ func (o FetchOptions) Redacted() FetchOptions {
 	if out.Referer != "" {
 		out.Referer = redact.URL(out.Referer)
 	}
-	if out.ProxyURL != "" {
-		out.ProxyURL = redact.ProxyURL(out.ProxyURL)
+	if po, ok := out.ProxyOverride.Get(); ok {
+		out.ProxyOverride = algebraic.Some(po.Redacted())
 	}
 	return out
 }
