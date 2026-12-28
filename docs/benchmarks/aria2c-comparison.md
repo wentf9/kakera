@@ -2,7 +2,8 @@
 
 > 测定时间：`2026-12-26T13:14:02Z`  
 > 基线提交：`953d7f5`  
-> 基准套件：[scripts/bench/aria2c_compare.go](../../scripts/bench/aria2c_compare.go)（纯 Go 标准库，零外部依赖，可一键复现）
+> 基准套件：[scripts/bench/aria2c_compare.go](../../scripts/bench/aria2c_compare.go)（纯 Go 标准库，零外部依赖，可一键复现）  
+> **v1.0.0 架构说明**：以下实测数据采集于 Pre-v1.0.0 基线提交 `953d7f5`。当前 `v1.0.0` 架构已将原生接口定型为 `/api/v1/*`、全栈统一 16 位十六进制 `TaskID`（仅在 Aria2 兼容边界无损映射为 GID），并将 Aria2 JSON-RPC 降格为默认关闭的可选边缘插件（`compat.aria2.enabled: true` → `/compat/aria2/jsonrpc`）。基准复现套件 `scripts/bench/aria2c_compare.go` 已同步适配上述参数与路径，执行第 5 节复现命令即可按 v1.0.0 架构自动启用 Aria2 兼容插件对比。
 
 本报告在**完全同构的运行环境**下，对 **Kakera**（纯 Go、零 CGO 静态二进制）与 **`aria2c 1.36.0`**（C++ 参考实现）执行端到端对比测试，覆盖三个核心工程维度：
 
@@ -126,7 +127,7 @@
 
 **深度分析**：
 1. **零脏文件暴露（原子 `.part` 隔离）**：Kakera 始终写入 `crash.bin.part`，直到 100% 完成并 `fsync` 后才原子重命名为 `crash.bin`（对应 TLA+ 规约 `FinalizerRecovery`）。即使在任意时刻掉电，目标目录中也不会出现半成品 `crash.bin`，杜绝媒体库（Plex/Jellyfin/Emby）或 `*arr` 自动化刮削误吞损坏文件。而 `aria2c` 无论是否调优，均直接原地写入 `crash.bin`，强杀后 100% 留下内容损坏的目标路径文件。
-2. **开箱即用的崩溃恢复**：Kakera 默认开启 SQLite WAL 持久化与 `auto_resume=true`，无需配置额外参数即可在重启后以**原 GID** 自动续传。`aria2c` 默认 RPC 进程不保存会话，遇到 `SIGKILL` 后整个任务队列全部丢失；即使用户手动配置了 `--save-session-interval=1 --auto-save-interval=1 --input-file`（远激进于其默认的 60 秒保存周期），重启后虽可续传且因 1 秒控制文件刷盘略微降低重下浪费（10.49% vs 15.67%），但仍无法避免原 GID 变更与目标路径脏文件暴露。
+2. **开箱即用的崩溃恢复**：Kakera 默认开启 SQLite WAL 持久化与 `auto_resume=true`，无需配置额外参数即可在重启后以**原 `TaskID`（Aria2 RPC 侧映射为原 GID）**自动续传。`aria2c` 默认 RPC 进程不保存会话，遇到 `SIGKILL` 后整个任务队列全部丢失；即使用户手动配置了 `--save-session-interval=1 --auto-save-interval=1 --input-file`（远激进于其默认的 60 秒保存周期），重启后虽可续传且因 1 秒控制文件刷盘略微降低重下浪费（10.49% vs 15.67%），但仍无法避免原 GID 变更与目标路径脏文件暴露。
 
 ---
 
@@ -135,7 +136,7 @@
 - **优先选择 Kakera 的场景**：
   - 需要**断电/崩溃零损坏与开箱自动恢复**的 7×24 NAS / HomeLab / 自动化下载节点（不向目标目录暴露半成品文件）；
   - 需要**多任务高并发吞吐**或突破 16 连接上限的高带宽环境；
-  - 需要**单静态二进制零依赖部署**（内置 WebUI、TUI、API v2、Prometheus、BEP-27 私有种子隔离、BT 反吸血、Watch/RSS、qBittorrent/Transmission 兼容层、HLS/DASH/S3/SFTP/WebDAV）。
+  - 需要**单静态二进制零依赖部署**（内置 WebUI、TUI、原生 API v1、Prometheus、BEP-27 私有种子隔离、BT 反吸血、Watch/RSS、可选 Aria2/qBittorrent/Transmission 兼容插件、HLS/DASH/S3/SFTP/WebDAV）。
 - **`aria2c` 仍有优势的场景**：
   - 极度受限的内存环境（如 `< 32 MiB` 可用 RAM 的嵌入式设备），C++ 运行时与动态链接可提供最低 ~14 MiB 的常驻内存。
 

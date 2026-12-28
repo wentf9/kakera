@@ -1,6 +1,6 @@
 # Kakera
 
-**纯 Go、零 CGO 高并发下载引擎：兼容 Aria2 生态、断电安全原子落盘、内嵌 WebUI / TUI，并经六层形式化验证守护。**
+**纯 Go、零 CGO 高并发下载引擎：断电安全原子落盘、内嵌 WebUI / TUI、可选 Aria2 / qBittorrent / Transmission 兼容插件，并经六层形式化验证守护。**
 
 [English](README.md) | 简体中文
 
@@ -21,10 +21,10 @@
   - **流媒体**：HLS（`.m3u8`、AES-128-CBC 解密、`#EXT-X-MEDIA` 多音轨/WebVTT 字幕、直播/Event 滑动窗口并发录制与优雅结束保存 `finish`）与静态 VOD MPEG-DASH（`.mpd`，对 DRM 与动态流 fail-closed 拒收）。
   - **扩展协议**：S3（SigV4）、WebDAV/WebDAVS、FTP/FTPS、SFTP v3，统一支持多连接分片窃取、单任务多文件递归下载与非连续断点续传。
 - **多接入层与 HomeLab / `*arr` 生态**：
-  - **Aria2 JSON-RPC 2.0**（HTTP + WebSocket + `system.multicall`），通过未修改官方 AriaNg 1.3.15 Chrome CDP 端到端一致性测试。
-  - **原生 REST & SSE API v2**（`/api/v2/*`）、Prometheus `/metrics`、按需 `/debug/pprof/*` 与 8 阶段分层配置热重载（`SIGHUP` / API / WebUI）。
-  - **内嵌 WebUI**（`go:embed`，支持英/简中/繁中/日 4 种语言）、**Bubble Tea v2 TUI**（`kakera tui`）与完整 **CLI**（支持类 `aria2c <url>` 前台直下模式 `kakera get` 及 `aria2.session` 导入）。
-  - **NAS / PT 自动化**：任务分类与标签、Watch Directory 目录自动入队、RSS / Atom / RDF / Torznab 订阅与 Smart Episode 剧集去重，以及 **qBittorrent WebUI API v2** 与 **Transmission RPC** 薄兼容层，直接对接 Sonarr / Radarr / Prowlarr / Lidarr。
+  - **原生 REST & SSE API v1**（`/api/v1/*`，`/api/*` 永久专属）：严格拒绝未知键、仅 `Authorization: Bearer` 鉴权、RFC 7396 `null` 清除覆盖、`GET /api/v1/config` 下发统一 155 字段 `schema` 元数据、Prometheus `/metrics`、按需 `/debug/pprof/*` 与统一分层配置热重载（`SIGHUP` / API / WebUI）。
+  - **内嵌 WebUI**（`go:embed`，纯 `/api/v1/*` + SSE、155 字段 Schema 驱动统一配置面板、支持英/简中/繁中/日 4 种语言）、**Bubble Tea v2 TUI**（`kakera tui`）与完整 **CLI**（支持类 `aria2c <url>` 前台直下模式 `kakera get` 及双模式 `import-session`）。
+  - **可选边缘兼容插件**（默认均关闭，强制非空不交前缀、独立凭据与非回环 Fail-Closed 鉴权）：**Aria2 JSON-RPC 2.0**（`/compat/aria2/jsonrpc`，HTTP + WebSocket + `system.multicall`，默认 `allow_shutdown: false`，通过未修改官方 AriaNg 1.3.15 Chrome CDP E2E 测试）、**qBittorrent WebUI API v2**（`/compat/qbittorrent/api/v2/*`）与 **Transmission RPC**（`/compat/transmission/rpc`），直接对接 Sonarr / Radarr / Prowlarr / Lidarr。
+  - **NAS / PT 自动化**：任务分类与标签、Watch Directory 目录自动入队，以及 RSS / Atom / RDF / Torznab 订阅与 Smart Episode 智能剧集去重。
 - **六层形式化与工程验证体系（L0–L5）**：8 份纯标准库 Lean 4 规约（`specs/lean/`）、7 份协议阶 TLA+ 规约（`docs/tla/`，`defects=0`、`open boundary_gaps=0`）、9 项定制 `tools/kakeravet` 静态分析器、`-race`/`synctest`/`goleak`/TCK/Fuzz、万级种子 DST 确定性仿真及进程/浏览器 E2E。
 
 ---
@@ -33,13 +33,13 @@
 
 双方在同构 `debian:bookworm-slim` 容器与宿主机真实 XFS NVMe 磁盘（非 `tmpfs`）下实测。完整环境、测试方法、全量数据与一键复现步骤见 [docs/benchmarks/aria2c-comparison.md](docs/benchmarks/aria2c-comparison.md) 及 [scripts/bench/aria2c_compare.go](scripts/bench/aria2c_compare.go)。
 
-| 对比场景 | Kakera（`v0.1.0` 静态二进制） | `aria2c 1.36.0` | 核心结论 |
+| 对比场景 | Kakera（`v0.1.0` 基线 `953d7f5`，静态二进制） | `aria2c 1.36.0` | 核心结论 |
 | :--- | :--- | :--- | :--- |
-| **冷启动 Idle RSS** | **31.25 MiB**（含 WebUI / API v2 / BT / SQLite） | **14.23 MiB**（纯 RPC 进程） | `aria2c` 空闲内存更低；Kakera 稳低于 40 MiB NFR 上限 |
+| **冷启动 Idle RSS** | **31.25 MiB**（含 WebUI / 原生 API / BT / SQLite） | **14.23 MiB**（纯 RPC 进程） | `aria2c` 空闲内存更低；Kakera 稳低于 40 MiB NFR 上限 |
 | **单文件 512 MiB（16 连接，16M 缓冲）** | **973.1 MiB/s**（`VmHWM` 64.1 MiB） | **582.2 MiB/s**（`VmHWM` 29.6 MiB） | 匹配 16M 缓冲下 **Kakera 快 1.67×**，峰值内存可随预算线性下调 |
 | **多任务 4×128 MiB（64 并发流）** | **1,038.2 MiB/s**（峰值 **2,184.6**，`VmHWM` 133.1 MiB） | **606.7 MiB/s**（16M）/ **557.8 MiB/s**（64M） | 多核调度 + 共享全局写缓冲，**Kakera 快 1.71×–1.86×** 且峰值内存有界 |
 | **`SIGKILL` 中途强杀（开箱默认）** | 自动恢复 **3/3**，脏目标暴露 **0/3**，SHA-256 **3/3** | 自动恢复 **0/3**，损坏目标文件暴露 **3/3** | 零配置自动续传且 `.part` 隔离杜绝脏文件暴露 |
-| **`SIGKILL` 中途强杀（`aria2c` 1s 调优）** | 自动恢复 **3/3**，脏目标暴露 **0/3**，保留原 GID | 自动恢复 **3/3**，脏目标暴露 **3/3**，GID 变更 | `aria2c` 即使调优至 1s 刷盘，仍原地写入最终文件名 |
+| **`SIGKILL` 中途强杀（`aria2c` 1s 调优）** | 自动恢复 **3/3**，脏目标暴露 **0/3**，保留原 `TaskID`（Aria2 RPC 侧原 GID） | 自动恢复 **3/3**，脏目标暴露 **3/3**，GID 变更 | `aria2c` 即使调优至 1s 刷盘，仍原地写入最终文件名 |
 
 ---
 
@@ -61,19 +61,19 @@ make build
 使用仓库根目录配置模板 [kakera.yaml](kakera.yaml) 启动：
 
 ```sh
-KAKERA_RPC_SECRET="change-me" ./bin/kakera serve --config ./kakera.yaml
+KAKERA_SECRET="change-me" ./bin/kakera serve --config ./kakera.yaml
 ```
 
 默认监听 `http://127.0.0.1:6800`，提供以下入口：
 
 | 路径 | 用途 |
 | :--- | :--- |
-| `/` | 内嵌 WebUI（亦可通过 `webui.dir` 挂载 AriaNg 等外部前端） |
-| `/jsonrpc` | Aria2 JSON-RPC 2.0（HTTP POST 与 WebSocket） |
-| `/api/v2/*` | 原生 REST API v2 与 `/api/v2/events` SSE 实时事件流 |
+| `/` | 内嵌 WebUI（纯 `/api/v1/*` + SSE，亦可通过 `webui.dir` 挂载外部前端） |
+| `/api/v1/*` | 原生 REST API v1 与 `/api/v1/events` SSE 实时事件流（仅 `Authorization: Bearer`；`/api/*` 永久专属） |
 | `/healthz` | 存活健康检查（`200 OK`） |
-| `/metrics` | Prometheus 指标导出 |
-| `[<prefix>]/api/v2/{auth,app,torrents,transfer}/*`、`[<prefix>]/transmission/rpc` | 可选 qBittorrent / Transmission 兼容适配层（在 `compat.*` 启用） |
+| `/metrics` | Prometheus 指标导出（配置 `server.secret` 时需 `Authorization: Bearer`） |
+| `/compat/aria2/jsonrpc` | 可选 Aria2 JSON-RPC 2.0 兼容插件（HTTP POST 与 WebSocket；默认关闭，经 `compat.aria2.*` 启用） |
+| `/compat/qbittorrent/api/v2/*`、`/compat/transmission/rpc` | 可选 qBittorrent / Transmission 兼容插件（默认关闭，经 `compat.{qbittorrent,transmission}.*` 启用；强制非空不交前缀与独立凭据） |
 
 ### 常用 CLI 与直下命令
 
@@ -82,20 +82,21 @@ KAKERA_RPC_SECRET="change-me" ./bin/kakera serve --config ./kakera.yaml
 kakera https://example.com/archive.tar.zst -d ./downloads -s 16
 kakera get magnet:?xt=urn:btih:...
 
-# 通过 Native API v2 管理后台守护进程
-export KAKERA_RPC_SECRET="change-me"
+# 通过 Native API v1 管理后台守护进程
+export KAKERA_SECRET="change-me"
 kakera add https://example.com/file.iso --category linux --tag distro
 kakera add-torrent ./ubuntu.torrent --bt-sequential
 kakera add-metalink ./release.meta4
 kakera ls
-kakera status <gid>
-kakera recheck <gid>
-kakera rm <gid> --delete-files
+kakera status <id>
+kakera recheck <id>
+kakera rm <id> --delete-files
 
 # 启动交互式终端面板
 kakera tui
 
-# 从已有 aria2.session 导入历史队列
+# 从已有 aria2.session 导入历史队列（支持在线守护进程模式与离线 EXCLUSIVE 锁模式）
+kakera import-session --api-url http://127.0.0.1:6800 /path/to/aria2.session
 kakera import-session --state-dir ./state /path/to/aria2.session
 ```
 
@@ -108,10 +109,10 @@ kakera import-session --state-dir ./state /path/to/aria2.session
 仓库提供非 root（`65532:65532` distroless、只读根文件系统、`cap_drop: ALL`）编排模板 [docker-compose.yml](docker-compose.yml)：
 
 ```sh
-KAKERA_RPC_SECRET="change-me" docker compose up -d --build
+KAKERA_SECRET="change-me" docker compose up -d --build
 ```
 
-启动后访问 `http://127.0.0.1:6800/`。如需对外暴露，请配合 TLS 反向代理，或在设置强口令 `KAKERA_RPC_SECRET` 后将 `KAKERA_BIND_ADDR` 设为 `0.0.0.0`。
+启动后访问 `http://127.0.0.1:6800/`。如需对外暴露，请配合 TLS 反向代理，或在设置强口令 `KAKERA_SECRET` 后为 Docker Compose 宿主机端口映射设置 `KAKERA_HOST_ADDR=0.0.0.0`（裸机运行 `kakera serve` 时则设置 `KAKERA_LISTEN_ADDR=0.0.0.0`）。非回环监听下，所有已启用的 `compat.*` 插件必须分别配置非空独立凭据（Fail-Closed）。
 
 ### Linux systemd 服务
 
@@ -146,15 +147,15 @@ sudo systemctl reload kakera.service
 
 ## 配置说明
 
-完整且通过严格校验（`KnownFields`）的 15 节配置模板见 [kakera.yaml](kakera.yaml)（涵盖 `server`、`storage`、`log`、`network`、`proxy`、`schedule`、`bt`、`webui`、`api`、`compat`、`automation`、`streaming`、`hooks`、`extproto`、`download`），逐字段约束与环境变量请查阅 [完整配置参考手册](docs/guide/configuration.md)。
+完整且通过严格校验（`KnownFields`）的 15 节 / 155 项统一 `runtime_config` 配置模板见 [kakera.yaml](kakera.yaml)（涵盖 `server`、`storage`、`log`、`network`、`proxy`、`schedule`、`bt`、`webui`、`api`、`compat`、`automation`、`streaming`、`hooks`、`extproto`、`download`），逐字段约束与环境变量请查阅 [完整配置参考手册](docs/guide/configuration.md)。
 
-配置优先级（从高到低）：
+宿主配置优先级（6 层格，从高到低）：
 
 ```text
-CLI 参数 > KAKERA_* 环境变量 > SQLite 运行时 sparse 层 > kakera.yaml > 内置默认值
+内存临时覆盖 > CLI 参数 > KAKERA_* 环境变量 > SQLite runtime_config 稀疏层 > kakera.yaml > 内置默认值
 ```
 
-单任务下载选项另按 6 层确定性合并：`task > category > domain > env/cli > global_dyn > yaml > builtin`。
+单任务下载选项另按正交的 4 层格确定性解析：`task > category > domain > global`（与 [OptionResolve.lean](specs/lean/OptionResolve.lean) 1:1 对齐），支持 RFC 7396 `null` 清除覆盖、强类型 `seed_time`（`"unlimited"` / `"0s"` / `"60m"`）与 `proxy_override`（`"direct"` / 代理 URL）。
 
 ---
 
@@ -163,7 +164,7 @@ CLI 参数 > KAKERA_* 环境变量 > SQLite 运行时 sparse 层 > kakera.yaml >
 项目采用三模块 Go 工作区（`go.work`），禁止 `replace` 指令：
 
 - `core/`（`github.com/wentf9/kakera/core`）：纯调度内核、领域代数、状态机、`rangesteal`、`osfs` 与确定性仿真（`core/internal/sim`），可在 `GOWORK=off` 下独立验证与嵌入。
-- `internal/` 与 `cmd/kakera/`：宿主驱动（SQLite、磁盘流水线、HTTP/BT/HLS/DASH/ExtProto 引擎、Hooks、Watch/RSS 自动化）与接入层（Aria2 RPC、API v2、qBittorrent/Transmission 适配、内嵌 WebUI、CLI、TUI）。
+- `internal/` 与 `cmd/kakera/`：宿主驱动（含 `PRAGMA user_version = 100` 守卫的 SQLite、磁盘流水线、HTTP/BT/HLS/DASH/ExtProto 引擎、Hooks、Watch/RSS 自动化）与接入层（统一 `httpserver` 网关、原生 API v1、内嵌 WebUI、CLI、TUI 及可选 Aria2/qBittorrent/Transmission 兼容插件）。
 - `tools/kakeravet/`：自定义 `go/analysis` 静态分析器，强制执行六边形依赖矩阵、零 CGO、密钥隔离、封闭枚举穷尽与接缝防绕过。
 
 在仓库根目录执行统一验证入口（**不要**在外部手动设置 `GOWORK=off`，`scripts/ci/verify.go` 按阶段自动管理）：
