@@ -21,6 +21,7 @@ import (
 	"github.com/wentf9/kakera/core/domain/task"
 	"github.com/wentf9/kakera/internal/entry/api"
 	"github.com/wentf9/kakera/internal/entry/cli"
+	"github.com/wentf9/kakera/internal/host/config"
 	"go.uber.org/goleak"
 )
 
@@ -69,9 +70,9 @@ func canonicalE2EDir(path string) string {
 	return cleaned
 }
 
-func mustV2Status(t *testing.T, client *http.Client, method, url, token, body string, want int) string {
+func mustV1Status(t *testing.T, client *http.Client, method, url, token, body string, want int) string {
 	t.Helper()
-	st, respBody := doV2HTTP(t, client, method, url, token, body)
+	st, respBody := doV1HTTP(t, client, method, url, token, body)
 	if st != want {
 		t.Fatalf("%s %s = %d, want %d (body=%s)", method, url, st, want, respBody)
 	}
@@ -87,7 +88,7 @@ func newE2EHTTPClient(t *testing.T) *http.Client {
 
 func mustListAllTasksE2E(t *testing.T, client *http.Client, base, token string) api.TaskListResponse {
 	t.Helper()
-	body := mustV2Status(t, client, http.MethodGet, base+"/api/v2/tasks?limit=100", token, "", http.StatusOK)
+	body := mustV1Status(t, client, http.MethodGet, base+"/api/v1/tasks?limit=100", token, "", http.StatusOK)
 	return mustUnmarshalJSON[api.TaskListResponse](t, body)
 }
 
@@ -104,7 +105,7 @@ func TestProcessE2E_Automation_WatchDirectoryAutoCategoryAndRestart(t *testing.T
 	t.Cleanup(func() { goleak.VerifyNone(t) })
 
 	const (
-		rpcSecret     = "e2e-auto-watch-secret-1"
+		serverSecret  = "e2e-auto-watch-secret-1"
 		showMagnetIH  = "1111111111111111111111111111111111111111"
 		keepMagnetIH  = "2222222222222222222222222222222222222222"
 		directBinName = "watch-direct.bin"
@@ -132,7 +133,7 @@ func TestProcessE2E_Automation_WatchDirectoryAutoCategoryAndRestart(t *testing.T
 	}
 
 	cfgPath := filepath.Join(root, "watch.yaml")
-	writeWatchE2EYAML(t, cfgPath, rpcSecret, watchMainDir, watchKeepDir)
+	writeWatchE2EYAML(t, cfgPath, serverSecret, watchMainDir, watchKeepDir)
 
 	client := newE2EHTTPClient(t)
 	ep01Torrent := buildNoTrackerTestTorrent("ep01.mkv", 16384)
@@ -141,7 +142,7 @@ func TestProcessE2E_Automation_WatchDirectoryAutoCategoryAndRestart(t *testing.T
 
 	d1 := startE2ECompatDaemon(t, dlDir, stateDir, nil, "--config", cfgPath)
 	base1 := "http://" + d1.addr
-	cliEnv1 := buildCLI23E2EEnv(false, "KAKERA_API_URL="+base1, "KAKERA_RPC_SECRET="+rpcSecret)
+	cliEnv1 := buildCLI23E2EEnv(false, "KAKERA_API_URL="+base1, config.EnvSecret+"="+serverSecret)
 
 	catOut := mustExecE2ECLI(t, binPath, cliEnv1, "category", "create", "anime", "--dir", animeSaveDir, "--json")
 	catDTO := mustUnmarshalJSON[cli.CategoryDTO](t, catOut)
@@ -152,33 +153,33 @@ func TestProcessE2E_Automation_WatchDirectoryAutoCategoryAndRestart(t *testing.T
 	dropWatchScenarioFiles(t, watchMainDir, watchKeepDir, ep01Torrent, blockedTorrent, showMagnetIH, keepMagnetIH, httpSrv.URL+"/"+directBinName)
 
 	pollUntilE2E(t, 15*time.Second, "watch background poller to process and post-process all 6 dropped files", func() (bool, error) {
-		stBody := mustV2Status(t, client, http.MethodGet, base1+"/api/v2/watch/status", rpcSecret, "", http.StatusOK)
+		stBody := mustV1Status(t, client, http.MethodGet, base1+"/api/v1/watch/status", serverSecret, "", http.StatusOK)
 		st := mustUnmarshalJSON[api.WatchStatusDTO](t, stBody)
 		if st.EnqueuedTotal < 4 || st.ErrorTotal < 2 {
 			return false, nil
 		}
-		histBody := mustV2Status(t, client, http.MethodGet, base1+"/api/v2/watch/history?limit=50", rpcSecret, "", http.StatusOK)
+		histBody := mustV1Status(t, client, http.MethodGet, base1+"/api/v1/watch/history?limit=50", serverSecret, "", http.StatusOK)
 		return mustUnmarshalJSON[api.WatchHistoryPageDTO](t, histBody).Total >= 6, nil
 	})
 
-	verifyWatchPhase1APIAndCLI(t, client, base1, rpcSecret, binPath, cliEnv1, watchMainDir, watchKeepDir)
-	verifyWatchPhase1Tasks(t, client, base1, rpcSecret, dlDir, animeSaveDir, ep01InfoHash, showMagnetIH, keepMagnetIH, directBinName, directSpec)
+	verifyWatchPhase1APIAndCLI(t, client, base1, serverSecret, binPath, cliEnv1, watchMainDir, watchKeepDir)
+	verifyWatchPhase1Tasks(t, client, base1, serverSecret, dlDir, animeSaveDir, ep01InfoHash, showMagnetIH, keepMagnetIH, directBinName, directSpec)
 
 	d1.StopGracefully(t, 10*time.Second)
-	assertNoSecretLeak(t, "watch d1 stderr", d1.Stderr(), rpcSecret)
+	assertNoSecretLeak(t, "watch d1 stderr", d1.Stderr(), serverSecret)
 
 	d2 := startE2ECompatDaemon(t, dlDir, stateDir, nil, "--config", cfgPath)
 	base2 := "http://" + d2.addr
-	verifyWatchRestartDedup(t, client, base2, rpcSecret, watchMainDir, watchKeepDir, ep01Torrent)
+	verifyWatchRestartDedup(t, client, base2, serverSecret, watchMainDir, watchKeepDir, ep01Torrent)
 
 	d2.StopGracefully(t, 10*time.Second)
-	assertNoSecretLeak(t, "watch d2 stderr", d2.Stderr(), rpcSecret)
+	assertNoSecretLeak(t, "watch d2 stderr", d2.Stderr(), serverSecret)
 }
 
-func writeWatchE2EYAML(t *testing.T, cfgPath, rpcSecret, watchMainDir, watchKeepDir string) {
+func writeWatchE2EYAML(t *testing.T, cfgPath, serverSecret, watchMainDir, watchKeepDir string) {
 	t.Helper()
 	yamlCfg := fmt.Sprintf(`server:
-  rpc_secret: %q
+  secret: %q
 api:
   enabled: true
   enable_metrics: true
@@ -211,7 +212,7 @@ automation:
         enabled: true
         on_success: "keep"
         on_error: "rename"
-`, rpcSecret, watchMainDir, watchKeepDir)
+`, serverSecret, watchMainDir, watchKeepDir)
 	if err := os.WriteFile(cfgPath, []byte(yamlCfg), 0o600); err != nil {
 		t.Fatalf("write %s: %v", cfgPath, err)
 	}
@@ -242,10 +243,10 @@ func verifyWatchPhase1APIAndCLI(
 	watchMainDir, watchKeepDir string,
 ) {
 	t.Helper()
-	statusBody := mustV2Status(t, client, http.MethodGet, base+"/api/v2/watch/status", token, "", http.StatusOK)
+	statusBody := mustV1Status(t, client, http.MethodGet, base+"/api/v1/watch/status", token, "", http.StatusOK)
 	apiStatus := mustUnmarshalJSON[api.WatchStatusDTO](t, statusBody)
 	if !apiStatus.Enabled || !apiStatus.WatchEnabled || apiStatus.ActiveDirs != 2 || apiStatus.EnqueuedTotal != 4 || apiStatus.ErrorTotal != 2 {
-		t.Fatalf("GET /api/v2/watch/status = %+v, want enabled active=2 enqueued=4 error=2", apiStatus)
+		t.Fatalf("GET /api/v1/watch/status = %+v, want enabled active=2 enqueued=4 error=2", apiStatus)
 	}
 
 	cliStatus := mustUnmarshalJSON[cli.WatchStatusDTO](t, mustExecE2ECLI(t, binPath, cliEnv, "watch", "status", "--json"))
@@ -253,7 +254,7 @@ func verifyWatchPhase1APIAndCLI(
 		t.Fatalf("cli watch status --json = %+v, want parity with API", cliStatus)
 	}
 
-	histBody := mustV2Status(t, client, http.MethodGet, base+"/api/v2/watch/history?limit=50", token, "", http.StatusOK)
+	histBody := mustV1Status(t, client, http.MethodGet, base+"/api/v1/watch/history?limit=50", token, "", http.StatusOK)
 	apiHist := mustUnmarshalJSON[api.WatchHistoryPageDTO](t, histBody)
 	cliHist := mustUnmarshalJSON[cli.WatchHistoryPageDTO](t, mustExecE2ECLI(t, binPath, cliEnv, "watch", "history", "--json"))
 	if apiHist.Total != 6 || cliHist.Total != 6 || len(apiHist.Items) != 6 || len(cliHist.Items) != 6 {
@@ -328,11 +329,11 @@ func verifyWatchPhase1Tasks(
 	t.Helper()
 	tasks := mustListAllTasksE2E(t, client, base, token)
 	if tasks.Total != 4 || len(tasks.Items) != 4 {
-		t.Fatalf("GET /api/v2/tasks = total %d (%+v), want 4", tasks.Total, tasks.Items)
+		t.Fatalf("GET /api/v1/tasks = total %d (%+v), want 4", tasks.Total, tasks.Items)
 	}
 
 	var foundEp01, foundShowMagnet, foundKeepMagnet bool
-	var directGID string
+	var directID string
 	wantAnimeDir := canonicalE2EDir(animeSaveDir)
 	for _, tk := range tasks.Items {
 		switch strings.ToLower(tk.InfoHash) {
@@ -353,17 +354,17 @@ func verifyWatchPhase1Tasks(
 			foundKeepMagnet = true
 		default:
 			if tk.Protocol == "http" {
-				directGID = tk.GID
+				directID = tk.ID
 			}
 		}
 	}
-	if !foundEp01 || !foundShowMagnet || !foundKeepMagnet || directGID == "" {
-		t.Fatalf("missing expected watch tasks: ep01=%v show=%v keep=%v directGID=%q (items=%+v)",
-			foundEp01, foundShowMagnet, foundKeepMagnet, directGID, tasks.Items)
+	if !foundEp01 || !foundShowMagnet || !foundKeepMagnet || directID == "" {
+		t.Fatalf("missing expected watch tasks: ep01=%v show=%v keep=%v directID=%q (items=%+v)",
+			foundEp01, foundShowMagnet, foundKeepMagnet, directID, tasks.Items)
 	}
 
 	addr := strings.TrimPrefix(base, "http://")
-	waitV2TaskState(t, client, addr, token, directGID, "completed")
+	waitV1TaskState(t, client, addr, token, directID, "completed")
 	gotHash, gotLen := sha256FileHex(t, filepath.Join(dlDir, directBinName))
 	if gotLen != directSpec.size || gotHash != directSpec.sha256Hex() {
 		t.Fatalf("direct.urls downloaded file mismatch: len=%d (want %d) sha256=%s", gotLen, directSpec.size, gotHash)
@@ -386,11 +387,11 @@ func verifyWatchRestartDedup(
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return false, err
 		}
-		stBody := mustV2Status(t, client, http.MethodGet, base+"/api/v2/watch/status", token, "", http.StatusOK)
+		stBody := mustV1Status(t, client, http.MethodGet, base+"/api/v1/watch/status", token, "", http.StatusOK)
 		return mustUnmarshalJSON[api.WatchStatusDTO](t, stBody).DuplicateTotal >= 1, nil
 	})
 
-	scanBody := mustV2Status(t, client, http.MethodPost, base+"/api/v2/watch/scan", token, `{"watch_id":"w-keep"}`, http.StatusOK)
+	scanBody := mustV1Status(t, client, http.MethodPost, base+"/api/v1/watch/scan", token, `{"watch_id":"w-keep"}`, http.StatusOK)
 	scanRes := mustUnmarshalJSON[api.WatchScanResultDTO](t, scanBody)
 	if scanRes.FilesEnqueued != 0 || scanRes.TasksEnqueued != 0 {
 		t.Fatalf("restarted w-keep scan enqueued unexpected tasks: %+v", scanRes)
@@ -404,7 +405,7 @@ func verifyWatchRestartDedup(
 		t.Fatalf("after restart dedup, task total = %d, want 4 (no double-enqueue)", tasks.Total)
 	}
 
-	statusBody := mustV2Status(t, client, http.MethodGet, base+"/api/v2/watch/status", token, "", http.StatusOK)
+	statusBody := mustV1Status(t, client, http.MethodGet, base+"/api/v1/watch/status", token, "", http.StatusOK)
 	st := mustUnmarshalJSON[api.WatchStatusDTO](t, statusBody)
 	if st.DuplicateTotal < 1 {
 		t.Fatalf("restarted watch status duplicate_total = %d, want >= 1 (%+v)", st.DuplicateTotal, st)
@@ -552,7 +553,7 @@ func TestProcessE2E_Automation_RSSLifecycleDryRunCookieMetricsAndRestart(t *test
 	t.Cleanup(func() { goleak.VerifyNone(t) })
 
 	const (
-		rpcSecret      = "e2e-auto-rss-secret-2"
+		serverSecret   = "e2e-auto-rss-secret-2"
 		secretPasskey  = "SECRET_PASSKEY_999"
 		secretRSSKey   = "SECRET_RSSKEY_888"
 		secretCookie   = "SECRET_COOKIE_777"
@@ -577,46 +578,46 @@ func TestProcessE2E_Automation_RSSLifecycleDryRunCookieMetricsAndRestart(t *test
 	}
 
 	cfgPath := filepath.Join(root, "rss.yaml")
-	writeRSSE2EYAML(t, cfgPath, rpcSecret, watchDir)
+	writeRSSE2EYAML(t, cfgPath, serverSecret, watchDir)
 
 	client := newE2EHTTPClient(t)
 	d1 := startE2ECompatDaemon(t, dlDir, stateDir, nil, "--config", cfgPath)
 	base1 := "http://" + d1.addr
-	cliEnv1 := buildCLI23E2EEnv(false, "KAKERA_API_URL="+base1, "KAKERA_RPC_SECRET="+rpcSecret)
+	cliEnv1 := buildCLI23E2EEnv(false, "KAKERA_API_URL="+base1, config.EnvSecret+"="+serverSecret)
 
-	mustV2Status(t, client, http.MethodPost, base1+"/api/v2/categories", rpcSecret,
-		mustMarshalJSON(t, map[string]any{"name": "anime", "save_dir": animeSaveDir}), http.StatusCreated)
+	mustV1Status(t, client, http.MethodPost, base1+"/api/v1/categories", serverSecret,
+		mustMarshalJSON(t, map[string]any{"name": "anime", "options": map[string]any{"dir": animeSaveDir}}), http.StatusCreated)
 
 	feedURL := fmt.Sprintf("%s/torznab?passkey=%s&rsskey=%s", rssSrv.URL, secretPasskey, secretRSSKey)
-	feedID := createAndSeedRSSFeedE2E(t, client, base1, rpcSecret, binPath, cliEnv1, feedURL, cookieHeader, secretPasskey, secretRSSKey, secretCookie)
+	feedID := createAndSeedRSSFeedE2E(t, client, base1, serverSecret, binPath, cliEnv1, feedURL, cookieHeader, secretPasskey, secretRSSKey, secretCookie)
 
 	rssState.setPhase(2)
-	ruleID := createRSSRuleAndVerifyDryRunE2E(t, client, base1, rpcSecret, binPath, cliEnv1, feedID, rssState, secretPasskey, secretRSSKey, secretCookie)
-	verifyRSSPhase2RefreshAndTasks(t, client, base1, rpcSecret, feedID, animeSaveDir, s01e05InfoHash, s01e07InfoHash, rssState, secretPasskey, secretRSSKey, secretCookie)
+	ruleID := createRSSRuleAndVerifyDryRunE2E(t, client, base1, serverSecret, binPath, cliEnv1, feedID, rssState, secretPasskey, secretRSSKey, secretCookie)
+	verifyRSSPhase2RefreshAndTasks(t, client, base1, serverSecret, feedID, animeSaveDir, s01e05InfoHash, s01e07InfoHash, rssState, secretPasskey, secretRSSKey, secretCookie)
 
 	writeFileAtomicE2E(t, filepath.Join(watchDir, "metrics-probe.magnet"),
 		[]byte("magnet:?xt=urn:btih:4444444444444444444444444444444444444444&dn=MetricsProbe\n"))
-	scanBody := mustV2Status(t, client, http.MethodPost, base1+"/api/v2/watch/scan", rpcSecret, `{"watch_id":"w-metrics"}`, http.StatusOK)
+	scanBody := mustV1Status(t, client, http.MethodPost, base1+"/api/v1/watch/scan", serverSecret, `{"watch_id":"w-metrics"}`, http.StatusOK)
 	if scanRes := mustUnmarshalJSON[api.WatchScanResultDTO](t, scanBody); scanRes.FilesEnqueued != 1 {
 		t.Fatalf("watch scan for metrics = %+v, want FilesEnqueued=1", scanRes)
 	}
-	verifyAutomationPrometheusMetricsE2E(t, client, base1, rpcSecret)
+	verifyAutomationPrometheusMetricsE2E(t, client, base1, serverSecret)
 
 	d1.StopGracefully(t, 10*time.Second)
-	assertNoSecretLeak(t, "rss d1 stderr", d1.Stderr(), rpcSecret, secretPasskey, secretRSSKey, secretCookie)
+	assertNoSecretLeak(t, "rss d1 stderr", d1.Stderr(), serverSecret, secretPasskey, secretRSSKey, secretCookie)
 
 	d2 := startE2ECompatDaemon(t, dlDir, stateDir, nil, "--config", cfgPath)
 	base2 := "http://" + d2.addr
-	verifyRSSRestartPersistenceE2E(t, client, base2, rpcSecret, feedID, ruleID, rssState)
+	verifyRSSRestartPersistenceE2E(t, client, base2, serverSecret, feedID, ruleID, rssState)
 
 	d2.StopGracefully(t, 10*time.Second)
-	assertNoSecretLeak(t, "rss d2 stderr", d2.Stderr(), rpcSecret, secretPasskey, secretRSSKey, secretCookie)
+	assertNoSecretLeak(t, "rss d2 stderr", d2.Stderr(), serverSecret, secretPasskey, secretRSSKey, secretCookie)
 }
 
-func writeRSSE2EYAML(t *testing.T, cfgPath, rpcSecret, watchDir string) {
+func writeRSSE2EYAML(t *testing.T, cfgPath, serverSecret, watchDir string) {
 	t.Helper()
 	yamlCfg := fmt.Sprintf(`server:
-  rpc_secret: %q
+  secret: %q
 api:
   enabled: true
   enable_metrics: true
@@ -645,7 +646,7 @@ automation:
     enabled: true
     default_interval: "1h"
     min_interval: "30s"
-`, rpcSecret, watchDir)
+`, serverSecret, watchDir)
 	if err := os.WriteFile(cfgPath, []byte(yamlCfg), 0o600); err != nil {
 		t.Fatalf("write %s: %v", cfgPath, err)
 	}
@@ -674,7 +675,7 @@ func createAndSeedRSSFeedE2E(
 		t.Fatalf("created RSS feed unexpected: %+v", created)
 	}
 
-	seedBody := mustV2Status(t, client, http.MethodPost, base+"/api/v2/rss/feeds/"+created.ID+"/refresh", token, "", http.StatusOK)
+	seedBody := mustV1Status(t, client, http.MethodPost, base+"/api/v1/rss/feeds/"+created.ID+"/refresh", token, "", http.StatusOK)
 	seedSum := mustUnmarshalJSON[api.RSSRefreshSummaryDTO](t, seedBody)
 	if !seedSum.Seeded || seedSum.ItemsSeeded != 2 || seedSum.ItemsEnqueued != 0 {
 		t.Fatalf("initial backfill=false refresh = %+v, want seeded=true items_seeded=2 items_enqueued=0", seedSum)
@@ -684,13 +685,13 @@ func createAndSeedRSSFeedE2E(
 	}
 
 	// Enable feed now that NextPollAt is 1h in the future so feeds_active==1 without racing manual refresh.
-	mustV2Status(t, client, http.MethodPatch, base+"/api/v2/rss/feeds/"+created.ID, token, `{"enabled":true}`, http.StatusOK)
+	mustV1Status(t, client, http.MethodPatch, base+"/api/v1/rss/feeds/"+created.ID, token, `{"enabled":true}`, http.StatusOK)
 
-	listBody := mustV2Status(t, client, http.MethodGet, base+"/api/v2/rss/feeds", token, "", http.StatusOK)
-	assertNoSecretLeak(t, "GET /api/v2/rss/feeds", listBody, secretPasskey, secretRSSKey, secretCookie)
+	listBody := mustV1Status(t, client, http.MethodGet, base+"/api/v1/rss/feeds", token, "", http.StatusOK)
+	assertNoSecretLeak(t, "GET /api/v1/rss/feeds", listBody, secretPasskey, secretRSSKey, secretCookie)
 	feedList := mustUnmarshalJSON[api.RSSFeedListResponse](t, listBody)
 	if len(feedList.Items) != 1 || !feedList.Items[0].HasCookie || !strings.Contains(feedList.Items[0].URL, redact.Placeholder) {
-		t.Fatalf("GET /api/v2/rss/feeds redaction/cookie mismatch: %+v", feedList)
+		t.Fatalf("GET /api/v1/rss/feeds redaction/cookie mismatch: %+v", feedList)
 	}
 	return created.ID
 }
@@ -705,7 +706,7 @@ func createRSSRuleAndVerifyDryRunE2E(
 	secretPasskey, secretRSSKey, secretCookie string,
 ) string {
 	t.Helper()
-	ruleBody := mustV2Status(t, client, http.MethodPost, base+"/api/v2/rss/rules", token, mustMarshalJSON(t, map[string]any{
+	ruleBody := mustV1Status(t, client, http.MethodPost, base+"/api/v1/rss/rules", token, mustMarshalJSON(t, map[string]any{
 		"name":          "CoolShowRule",
 		"include_regex": "CoolShow",
 		"exclude_regex": "CAM",
@@ -715,9 +716,9 @@ func createRSSRuleAndVerifyDryRunE2E(
 	}), http.StatusCreated)
 	rule := mustUnmarshalJSON[api.RSSRuleDTO](t, ruleBody)
 
-	apiDryBody := mustV2Status(t, client, http.MethodPost, base+"/api/v2/rss/rules/test", token,
+	apiDryBody := mustV1Status(t, client, http.MethodPost, base+"/api/v1/rss/rules/test", token,
 		mustMarshalJSON(t, map[string]any{"rule_id": rule.ID, "feed_id": feedID}), http.StatusOK)
-	assertNoSecretLeak(t, "POST /api/v2/rss/rules/test", apiDryBody, secretPasskey, secretRSSKey, secretCookie)
+	assertNoSecretLeak(t, "POST /api/v1/rss/rules/test", apiDryBody, secretPasskey, secretRSSKey, secretCookie)
 	assertDryRunVerdictsE2E(t, mustUnmarshalJSON[api.TestRSSRuleResponse](t, apiDryBody))
 
 	cliDryOut := mustExecE2ECLI(t, binPath, cliEnv, "rss", "rule", "test", "--rule-id", rule.ID, "--feed", feedID, "--json")
@@ -731,7 +732,7 @@ func createRSSRuleAndVerifyDryRunE2E(
 	if tasks := mustListAllTasksE2E(t, client, base, token); tasks.Total != 0 {
 		t.Fatalf("dry-run rule test had side effects: tasks=%d, want 0", tasks.Total)
 	}
-	itemsBody := mustV2Status(t, client, http.MethodGet, base+"/api/v2/rss/items?feed_id="+feedID, token, "", http.StatusOK)
+	itemsBody := mustV1Status(t, client, http.MethodGet, base+"/api/v1/rss/items?feed_id="+feedID, token, "", http.StatusOK)
 	if page := mustUnmarshalJSON[api.RSSItemsPageDTO](t, itemsBody); page.Total != 2 {
 		t.Fatalf("dry-run rule test wrote rss_seen_items: total=%d, want 2 seeded only", page.Total)
 	}
@@ -777,9 +778,9 @@ func verifyRSSPhase2RefreshAndTasks(
 	secretPasskey, secretRSSKey, secretCookie string,
 ) {
 	t.Helper()
-	refBody := mustV2Status(t, client, http.MethodPost, base+"/api/v2/rss/feeds/"+feedID+"/refresh", token, "", http.StatusOK)
+	refBody := mustV1Status(t, client, http.MethodPost, base+"/api/v1/rss/feeds/"+feedID+"/refresh", token, "", http.StatusOK)
 	ref := mustUnmarshalJSON[api.RSSRefreshSummaryDTO](t, refBody)
-	if ref.ItemsFetched != 4 || ref.ItemsEnqueued != 2 || ref.ItemsEpisodeDup != 1 || ref.ItemsFiltered != 1 || ref.ItemsError != 0 || len(ref.TaskGIDs) != 2 {
+	if ref.ItemsFetched != 4 || ref.ItemsEnqueued != 2 || ref.ItemsEpisodeDup != 1 || ref.ItemsFiltered != 1 || ref.ItemsError != 0 || len(ref.TaskIDs) != 2 {
 		t.Fatalf("phase 2 RSS refresh summary unexpected: %+v", ref)
 	}
 	if rssState.subAFetches.Load() != 1 || rssState.unexpectedTorrentCounts.Load() != 0 ||
@@ -808,11 +809,11 @@ func verifyRSSPhase2RefreshAndTasks(
 		t.Fatalf("RSS enqueued infohashes = %v, want %v", gotHashes, wantHashes)
 	}
 
-	itemsBody := mustV2Status(t, client, http.MethodGet, base+"/api/v2/rss/items?feed_id="+feedID+"&limit=50", token, "", http.StatusOK)
-	assertNoSecretLeak(t, "GET /api/v2/rss/items", itemsBody, secretPasskey, secretRSSKey, secretCookie)
+	itemsBody := mustV1Status(t, client, http.MethodGet, base+"/api/v1/rss/items?feed_id="+feedID+"&limit=50", token, "", http.StatusOK)
+	assertNoSecretLeak(t, "GET /api/v1/rss/items", itemsBody, secretPasskey, secretRSSKey, secretCookie)
 	itemsPage := mustUnmarshalJSON[api.RSSItemsPageDTO](t, itemsBody)
 	if itemsPage.Total != 6 {
-		t.Fatalf("GET /api/v2/rss/items total = %d, want 6", itemsPage.Total)
+		t.Fatalf("GET /api/v1/rss/items total = %d, want 6", itemsPage.Total)
 	}
 	statusByTitle := make(map[string]string, len(itemsPage.Items))
 	for _, it := range itemsPage.Items {
@@ -834,7 +835,7 @@ func verifyRSSPhase2RefreshAndTasks(
 
 func verifyAutomationPrometheusMetricsE2E(t *testing.T, client *http.Client, base, token string) {
 	t.Helper()
-	metricsBody := mustV2Status(t, client, http.MethodGet, base+"/metrics", token, "", http.StatusOK)
+	metricsBody := mustV1Status(t, client, http.MethodGet, base+"/metrics", token, "", http.StatusOK)
 	for _, want := range []string{
 		"kakera_automation_watch_dirs_active 1",
 		"kakera_automation_watch_scans_total ",
@@ -865,7 +866,7 @@ func verifyRSSRestartPersistenceE2E(
 	t.Helper()
 	// Phase 2 replay after restart: persisted rss_seen_items prevents re-downloading S01E05/S01E07.
 	ref1 := mustUnmarshalJSON[api.RSSRefreshSummaryDTO](t,
-		mustV2Status(t, client, http.MethodPost, base+"/api/v2/rss/feeds/"+feedID+"/refresh", token, "", http.StatusOK))
+		mustV1Status(t, client, http.MethodPost, base+"/api/v1/rss/feeds/"+feedID+"/refresh", token, "", http.StatusOK))
 	if ref1.ItemsEnqueued != 0 || ref1.ItemsError != 0 {
 		t.Fatalf("post-restart replay refresh unexpected: %+v", ref1)
 	}
@@ -876,7 +877,7 @@ func verifyRSSRestartPersistenceE2E(
 	// Phase 3 new GUID for S01E05: persisted rss_rule_episodes blocks SubC via smart_episode.
 	rssState.setPhase(3)
 	ref2 := mustUnmarshalJSON[api.RSSRefreshSummaryDTO](t,
-		mustV2Status(t, client, http.MethodPost, base+"/api/v2/rss/feeds/"+feedID+"/refresh", token, "", http.StatusOK))
+		mustV1Status(t, client, http.MethodPost, base+"/api/v1/rss/feeds/"+feedID+"/refresh", token, "", http.StatusOK))
 	if ref2.ItemsEnqueued != 0 || ref2.ItemsEpisodeDup != 1 || ref2.ItemsError != 0 {
 		t.Fatalf("post-restart smart_episode dedup refresh unexpected: %+v", ref2)
 	}
@@ -888,7 +889,7 @@ func verifyRSSRestartPersistenceE2E(
 	if tasks := mustListAllTasksE2E(t, client, base, token); tasks.Total != 3 {
 		t.Fatalf("post-restart task total = %d, want 3", tasks.Total)
 	}
-	ruleBody := mustV2Status(t, client, http.MethodGet, base+"/api/v2/rss/rules/"+ruleID, token, "", http.StatusOK)
+	ruleBody := mustV1Status(t, client, http.MethodGet, base+"/api/v1/rss/rules/"+ruleID, token, "", http.StatusOK)
 	rule := mustUnmarshalJSON[api.RSSRuleDTO](t, ruleBody)
 	if rule.MatchedCount != 2 {
 		t.Fatalf("persisted rule matched_count = %d, want 2", rule.MatchedCount)
@@ -899,8 +900,8 @@ func TestProcessE2E_Automation_HotReloadAndPrivilegedGuard(t *testing.T) {
 	t.Cleanup(func() { goleak.VerifyNone(t) })
 
 	const (
-		rpcSecret   = "e2e-auto-hotreload-secret-3"
-		hotMagnetIH = "3333333333333333333333333333333333333333"
+		serverSecret = "e2e-auto-hotreload-secret-3"
+		hotMagnetIH  = "3333333333333333333333333333333333333333"
 	)
 
 	root := t.TempDir()
@@ -917,7 +918,7 @@ func TestProcessE2E_Automation_HotReloadAndPrivilegedGuard(t *testing.T) {
 		t.Fatalf("write nosec yaml: %v", err)
 	}
 	dNoSec := startE2ECompatDaemon(t, filepath.Join(root, "dl-nosec"), filepath.Join(root, "state-nosec"), nil, "--config", noSecYAMLPath)
-	mustV2Status(t, client, http.MethodPatch, "http://"+dNoSec.addr+"/api/v2/config", "", mustMarshalJSON(t, map[string]any{
+	mustV1Status(t, client, http.MethodPatch, "http://"+dNoSec.addr+"/api/v1/config", "", mustMarshalJSON(t, map[string]any{
 		"patch": map[string]any{
 			"automation.watch.dirs": []map[string]any{
 				{"id": "w-forbidden", "path": hotWatchDir, "enabled": true},
@@ -926,10 +927,10 @@ func TestProcessE2E_Automation_HotReloadAndPrivilegedGuard(t *testing.T) {
 	}), http.StatusForbidden)
 	dNoSec.StopGracefully(t, 10*time.Second)
 
-	// Sub-part B: Authenticated daemon dynamically adds a watch dir via PATCH /api/v2/config and ingests without restart.
+	// Sub-part B: Authenticated daemon dynamically adds a watch dir via PATCH /api/v1/config and ingests without restart.
 	authYAMLPath := filepath.Join(root, "auth.yaml")
 	authYAML := fmt.Sprintf(`server:
-  rpc_secret: %q
+  secret: %q
 api:
   enabled: true
 webui:
@@ -947,19 +948,19 @@ automation:
     enabled: true
     poll_interval: "1h"
     settle_delay: "0s"
-`, rpcSecret)
+`, serverSecret)
 	if err := os.WriteFile(authYAMLPath, []byte(authYAML), 0o600); err != nil {
 		t.Fatalf("write auth yaml: %v", err)
 	}
 	dAuth := startE2ECompatDaemon(t, filepath.Join(root, "dl-auth"), filepath.Join(root, "state-auth"), nil, "--config", authYAMLPath)
 	base := "http://" + dAuth.addr
 
-	before := mustUnmarshalJSON[api.WatchStatusDTO](t, mustV2Status(t, client, http.MethodGet, base+"/api/v2/watch/status", rpcSecret, "", http.StatusOK))
+	before := mustUnmarshalJSON[api.WatchStatusDTO](t, mustV1Status(t, client, http.MethodGet, base+"/api/v1/watch/status", serverSecret, "", http.StatusOK))
 	if before.ActiveDirs != 0 || len(before.Dirs) != 0 {
 		t.Fatalf("initial watch dirs = %+v, want 0", before)
 	}
 
-	patchV2ConfigE2E(t, client, base, rpcSecret, map[string]any{
+	patchV1ConfigE2E(t, client, base, serverSecret, map[string]any{
 		"automation.watch.dirs": []map[string]any{
 			{
 				"id":         "w-hot",
@@ -971,7 +972,7 @@ automation:
 		},
 	})
 
-	after := mustUnmarshalJSON[api.WatchStatusDTO](t, mustV2Status(t, client, http.MethodGet, base+"/api/v2/watch/status", rpcSecret, "", http.StatusOK))
+	after := mustUnmarshalJSON[api.WatchStatusDTO](t, mustV1Status(t, client, http.MethodGet, base+"/api/v1/watch/status", serverSecret, "", http.StatusOK))
 	if after.ActiveDirs != 1 || len(after.Dirs) != 1 || after.Dirs[0].ID != "w-hot" {
 		t.Fatalf("watch status after hot-reload = %+v, want active w-hot", after)
 	}
@@ -980,8 +981,8 @@ automation:
 	writeFileAtomicE2E(t, magnetPath, []byte(fmt.Sprintf("magnet:?xt=urn:btih:%s&dn=HotReloadMagnet\n", hotMagnetIH)))
 
 	scanRes := mustUnmarshalJSON[api.WatchScanResultDTO](t,
-		mustV2Status(t, client, http.MethodPost, base+"/api/v2/watch/scan", rpcSecret, `{"watch_id":"w-hot"}`, http.StatusOK))
-	if scanRes.FilesEnqueued != 1 || scanRes.TasksEnqueued != 1 || len(scanRes.TaskGIDs) != 1 {
+		mustV1Status(t, client, http.MethodPost, base+"/api/v1/watch/scan", serverSecret, `{"watch_id":"w-hot"}`, http.StatusOK))
+	if scanRes.FilesEnqueued != 1 || scanRes.TasksEnqueued != 1 || len(scanRes.TaskIDs) != 1 {
 		t.Fatalf("hot-reloaded watch scan result = %+v, want 1 enqueued task", scanRes)
 	}
 	if _, err := os.Stat(magnetPath + ".added"); err != nil {
@@ -989,11 +990,11 @@ automation:
 	}
 
 	taskDTO := mustUnmarshalJSON[api.TaskDTO](t,
-		mustV2Status(t, client, http.MethodGet, base+"/api/v2/tasks/"+scanRes.TaskGIDs[0], rpcSecret, "", http.StatusOK))
+		mustV1Status(t, client, http.MethodGet, base+"/api/v1/tasks/"+scanRes.TaskIDs[0], serverSecret, "", http.StatusOK))
 	if strings.ToLower(taskDTO.InfoHash) != hotMagnetIH {
 		t.Fatalf("hot-reloaded task info_hash = %q, want %q", taskDTO.InfoHash, hotMagnetIH)
 	}
 
 	dAuth.StopGracefully(t, 10*time.Second)
-	assertNoSecretLeak(t, "hot-reload dAuth stderr", dAuth.Stderr(), rpcSecret)
+	assertNoSecretLeak(t, "hot-reload dAuth stderr", dAuth.Stderr(), serverSecret)
 }

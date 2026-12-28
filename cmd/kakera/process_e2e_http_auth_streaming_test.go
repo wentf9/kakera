@@ -21,6 +21,7 @@ import (
 
 	"github.com/wentf9/kakera/internal/entry/api"
 	"github.com/wentf9/kakera/internal/entry/cli"
+	"github.com/wentf9/kakera/internal/host/config"
 	"go.uber.org/goleak"
 )
 
@@ -185,9 +186,9 @@ func assertBytesEqualFileE2E(t *testing.T, path string, want []byte) {
 func TestProcessE2E_HTTPAuthDaemonCLICookiesMetalinkDASHAndLiveFinish(t *testing.T) {
 	t.Cleanup(func() { goleak.VerifyNone(t) })
 
-	const rpcSecret = "e2e-auth-stream-secret-42"
+	const serverSecret = "e2e-auth-stream-secret-42"
 	allSecrets := []string{
-		rpcSecret,
+		serverSecret,
 		"FILE_SECRET_V1",
 		"FILE_SECRET_V2",
 		"RUNTIME_SECRET_1",
@@ -208,27 +209,27 @@ func TestProcessE2E_HTTPAuthDaemonCLICookiesMetalinkDASHAndLiveFinish(t *testing
 
 	writeFileAtomicE2E(t, cookiesFile, []byte("# Netscape HTTP Cookie File\n127.0.0.1\tFALSE\t/\tFALSE\t0\tfile_c\tFILE_SECRET_V1\n"))
 	writeFileAtomicE2E(t, netrcFile, []byte("machine 127.0.0.1 login netrcuser1 password NETRC_PASS_V1\n"))
-	writeAuthStreamingDaemonYAML(t, cfgPath, rpcSecret, cookiesFile, netrcFile)
+	writeAuthStreamingDaemonYAML(t, cfgPath, serverSecret, cookiesFile, netrcFile)
 
 	daemon := startE2ECompatDaemon(t, dlDir, stateDir, nil, "--config", cfgPath)
 	baseURL := "http://" + daemon.addr
 	client := newE2EHTTPClient(t)
 	cliEnv := buildCLI23E2EEnv(false,
 		"KAKERA_API_URL="+baseURL,
-		"KAKERA_RPC_SECRET="+rpcSecret,
+		config.EnvSecret+"="+serverSecret,
 	)
 
-	verifyProcCookiesAndSIGHUP(t, binPath, cliEnv, client, daemon, rpcSecret, fix, root, dlDir, cookiesFile, netrcFile, allSecrets)
-	verifyProcCLIMetalinkDASHAndLiveFinish(t, binPath, cliEnv, client, daemon.addr, rpcSecret, fix, root, dlDir)
+	verifyProcCookiesAndSIGHUP(t, binPath, cliEnv, client, daemon, serverSecret, fix, root, dlDir, cookiesFile, netrcFile, allSecrets)
+	verifyProcCLIMetalinkDASHAndLiveFinish(t, binPath, cliEnv, client, daemon.addr, serverSecret, fix, root, dlDir)
 
 	daemon.StopGracefully(t, 10*time.Second)
 	assertNoSecretLeak(t, "daemon stderr", daemon.Stderr(), allSecrets...)
 }
 
-func writeAuthStreamingDaemonYAML(t *testing.T, cfgPath, rpcSecret, cookiesFile, netrcFile string) {
+func writeAuthStreamingDaemonYAML(t *testing.T, cfgPath, serverSecret, cookiesFile, netrcFile string) {
 	t.Helper()
 	yamlCfg := fmt.Sprintf(`server:
-  rpc_secret: %q
+  secret: %q
 api:
   enabled: true
 webui:
@@ -239,7 +240,7 @@ network:
   netrc_path: %q
 streaming:
   dash_enabled: true
-`, rpcSecret, cookiesFile, netrcFile)
+`, serverSecret, cookiesFile, netrcFile)
 	if err := os.WriteFile(cfgPath, []byte(yamlCfg), 0o600); err != nil {
 		t.Fatalf("write %s: %v", cfgPath, err)
 	}
@@ -251,7 +252,7 @@ func verifyProcCookiesAndSIGHUP(
 	cliEnv []string,
 	client *http.Client,
 	daemon *e2eDaemon,
-	rpcSecret string,
+	serverSecret string,
 	fix *authStreamingProcFixture,
 	root, dlDir, cookiesFile, netrcFile string,
 	allSecrets []string,
@@ -283,8 +284,8 @@ func verifyProcCookiesAndSIGHUP(
 	// 2. 初始文件层 + 内存层 Cookie 与初始 .netrc 下载验证。
 	tkCookie1 := mustAddProcTask(t, binPath, cliEnv, "-o", "cookie-v1.bin", fix.srv.URL+"/cookie-v1.bin")
 	tkNetrc1 := mustAddProcTask(t, binPath, cliEnv, "-o", "netrc-v1.bin", fix.srv.URL+"/netrc-v1.bin")
-	waitV2TaskState(t, client, daemon.addr, rpcSecret, tkCookie1.GID, "completed")
-	waitV2TaskState(t, client, daemon.addr, rpcSecret, tkNetrc1.GID, "completed")
+	waitV1TaskState(t, client, daemon.addr, serverSecret, tkCookie1.ID, "completed")
+	waitV1TaskState(t, client, daemon.addr, serverSecret, tkNetrc1.ID, "completed")
 	assertBytesEqualFileE2E(t, filepath.Join(dlDir, "cookie-v1.bin"), fix.cookieV1)
 	assertBytesEqualFileE2E(t, filepath.Join(dlDir, "netrc-v1.bin"), fix.netrcV1)
 
@@ -297,7 +298,7 @@ func verifyProcCookiesAndSIGHUP(
 		if !errors.Is(err, errSIGHUPUnsupported) {
 			t.Fatalf("sendReloadSIGHUP: %v", err)
 		}
-		mustV2Status(t, client, http.MethodPost, "http://"+daemon.addr+"/api/v2/config/reload", rpcSecret, "", http.StatusOK)
+		mustV1Status(t, client, http.MethodPost, "http://"+daemon.addr+"/api/v1/config/reload", serverSecret, "", http.StatusOK)
 	} else {
 		pollUntilE2E(t, 10*time.Second, "daemon SIGHUP config reload log", func() (bool, error) {
 			return strings.Count(daemon.Stderr(), `"msg":"config reloaded"`) > reloadCountBefore, nil
@@ -306,8 +307,8 @@ func verifyProcCookiesAndSIGHUP(
 
 	tkCookie2 := mustAddProcTask(t, binPath, cliEnv, "-o", "cookie-v2.bin", fix.srv.URL+"/cookie-v2.bin")
 	tkNetrc2 := mustAddProcTask(t, binPath, cliEnv, "-o", "netrc-v2.bin", fix.srv.URL+"/netrc-v2.bin")
-	waitV2TaskState(t, client, daemon.addr, rpcSecret, tkCookie2.GID, "completed")
-	waitV2TaskState(t, client, daemon.addr, rpcSecret, tkNetrc2.GID, "completed")
+	waitV1TaskState(t, client, daemon.addr, serverSecret, tkCookie2.ID, "completed")
+	waitV1TaskState(t, client, daemon.addr, serverSecret, tkNetrc2.ID, "completed")
 	assertBytesEqualFileE2E(t, filepath.Join(dlDir, "cookie-v2.bin"), fix.cookieV2)
 	assertBytesEqualFileE2E(t, filepath.Join(dlDir, "netrc-v2.bin"), fix.netrcV2)
 
@@ -325,7 +326,7 @@ func verifyProcCLIMetalinkDASHAndLiveFinish(
 	binPath string,
 	cliEnv []string,
 	client *http.Client,
-	daemonAddr, rpcSecret string,
+	daemonAddr, serverSecret string,
 	fix *authStreamingProcFixture,
 	root, dlDir string,
 ) {
@@ -335,7 +336,7 @@ func verifyProcCLIMetalinkDASHAndLiveFinish(
 	cliCookieFile := filepath.Join(root, "cli-cookies.txt")
 	writeFileAtomicE2E(t, cliCookieFile, []byte("# Netscape HTTP Cookie File\n127.0.0.1\tFALSE\t/\tFALSE\t0\tcli_c\tCLI_COOKIE_SECRET\n"))
 	tkCLICookie := mustAddProcTask(t, binPath, cliEnv, "--load-cookies", cliCookieFile, "-o", "cli-cookie.bin", fix.srv.URL+"/cli-cookie.bin")
-	waitV2TaskState(t, client, daemonAddr, rpcSecret, tkCLICookie.GID, "completed")
+	waitV1TaskState(t, client, daemonAddr, serverSecret, tkCLICookie.ID, "completed")
 	assertBytesEqualFileE2E(t, filepath.Join(dlDir, "cli-cookie.bin"), fix.cliCookie)
 
 	// 2. CLI add-metalink 多文件入队与 SHA-256 自动校验。
@@ -347,28 +348,28 @@ func verifyProcCLIMetalinkDASHAndLiveFinish(
 		t.Fatalf("add-metalink items = %d, want 2 (%s)", len(metaResp.Items), metaOut)
 	}
 	for _, it := range metaResp.Items {
-		waitV2TaskState(t, client, daemonAddr, rpcSecret, it.GID, "completed")
+		waitV1TaskState(t, client, daemonAddr, serverSecret, it.ID, "completed")
 	}
 	assertBytesEqualFileE2E(t, filepath.Join(dlDir, "cli-meta-1.bin"), fix.meta1)
 	assertBytesEqualFileE2E(t, filepath.Join(dlDir, "cli-meta-2.bin"), fix.meta2)
 
 	// 3. CLI add 静态 VOD DASH .mpd 入队落盘。
 	tkDASH := mustAddProcTask(t, binPath, cliEnv, "-o", "vod-dash.mp4", fix.srv.URL+"/dash/vod.mpd")
-	waitV2TaskState(t, client, daemonAddr, rpcSecret, tkDASH.GID, "completed")
+	waitV1TaskState(t, client, daemonAddr, serverSecret, tkDASH.ID, "completed")
 	wantDASH := append(append(append([]byte(nil), fix.dashInit...), fix.dashSeg1...), fix.dashSeg2...)
 	assertBytesEqualFileE2E(t, filepath.Join(dlDir, "vod-dash.mp4"), wantDASH)
 
-	// 4. CLI add HLS 直播 + kakera finish <gid> 优雅收尾落盘。
+	// 4. CLI add HLS 直播 + kakera finish <id> 优雅收尾落盘。
 	tkLive := mustAddProcTask(t, binPath, cliEnv, "-o", "daemon-live.ts", fix.srv.URL+"/live/stream.m3u8")
 	minLiveBytes := int64(len(fix.liveSeg0) + len(fix.liveSeg1) + len(fix.liveSeg2))
-	waitProcTaskBytesAtLeast(t, client, daemonAddr, rpcSecret, tkLive.GID, minLiveBytes)
+	waitProcTaskBytesAtLeast(t, client, daemonAddr, serverSecret, tkLive.ID, minLiveBytes)
 
-	finOut := mustExecE2ECLI(t, binPath, cliEnv, "finish", "--json", tkLive.GID)
+	finOut := mustExecE2ECLI(t, binPath, cliEnv, "finish", "--json", tkLive.ID)
 	finResp := mustUnmarshalJSON[cli.StatusResponse](t, finOut)
 	if finResp.Status != "ok" {
 		t.Fatalf("kakera finish --json = %+v, want ok", finResp)
 	}
-	waitV2TaskState(t, client, daemonAddr, rpcSecret, tkLive.GID, "completed")
+	waitV1TaskState(t, client, daemonAddr, serverSecret, tkLive.ID, "completed")
 	wantLive := append(append(append([]byte(nil), fix.liveSeg0...), fix.liveSeg1...), fix.liveSeg2...)
 	assertBytesEqualFileE2E(t, filepath.Join(dlDir, "daemon-live.ts"), wantLive)
 }
@@ -380,15 +381,15 @@ func mustAddProcTask(t *testing.T, binPath string, cliEnv []string, args ...stri
 	return mustUnmarshalJSON[cli.TaskDTO](t, out)
 }
 
-func waitProcTaskBytesAtLeast(t *testing.T, client *http.Client, addr, token, gid string, minBytes int64) {
+func waitProcTaskBytesAtLeast(t *testing.T, client *http.Client, addr, token, taskID string, minBytes int64) {
 	t.Helper()
-	pollUntilE2E(t, 15*time.Second, fmt.Sprintf("task %s completed_length >= %d", gid, minBytes), func() (bool, error) {
-		body := mustV2Status(t, client, http.MethodGet, "http://"+addr+"/api/v2/tasks/"+gid, token, "", http.StatusOK)
+	pollUntilE2E(t, 15*time.Second, fmt.Sprintf("task %s completed_length >= %d", taskID, minBytes), func() (bool, error) {
+		body := mustV1Status(t, client, http.MethodGet, "http://"+addr+"/api/v1/tasks/"+taskID, token, "", http.StatusOK)
 		dto := mustUnmarshalJSON[api.TaskDTO](t, body)
 		if dto.State == "error" || dto.State == "removed" {
-			return false, fmt.Errorf("task %s entered terminal state %q: %s", gid, dto.State, dto.ErrorMessage)
+			return false, fmt.Errorf("task %s entered terminal state %q: %s", taskID, dto.State, dto.ErrorMessage)
 		}
-		return dto.CompletedLength >= minBytes, nil
+		return dto.Progress.CompletedLength >= minBytes, nil
 	})
 }
 
@@ -454,7 +455,7 @@ func TestProcessE2E_HTTPAuthAndStreaming_DirectMode(t *testing.T) {
 	}
 	for _, it := range mItems {
 		if it.State != "completed" {
-			t.Fatalf("direct metalink item %s state = %q, want completed", it.GID, it.State)
+			t.Fatalf("direct metalink item %s state = %q, want completed", it.ID, it.State)
 		}
 	}
 	assertBytesEqualFileE2E(t, filepath.Join(directDir, "direct-m1.bin"), fix.meta1)

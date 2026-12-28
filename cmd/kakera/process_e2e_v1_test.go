@@ -20,12 +20,14 @@ import (
 	"time"
 
 	"github.com/wentf9/kakera/core/conc"
+	"github.com/wentf9/kakera/internal/entry/api"
+	"github.com/wentf9/kakera/internal/host/config"
 	"go.uber.org/goleak"
 )
 
 type e2eWSNotification struct {
 	Method string
-	GID    string
+	TaskID string
 	HasID  bool
 }
 
@@ -52,8 +54,9 @@ func TestE2E_V1_WSPushWebUIAdvancedRPCAndShutdown(t *testing.T) {
 	t.Cleanup(func() { goleak.VerifyNone(t) })
 
 	const (
-		payloadSize int64 = 4 * e2eMiB
-		rpcSecret         = "e2e-v1-secret-88"
+		payloadSize  int64 = 4 * e2eMiB
+		serverSecret       = "e2e-v1-srv-secret-88"
+		aria2Secret        = "e2e-v1-aria2-secret-88"
 	)
 	slowSpec := newE2EFileSpec(505, payloadSize, `"e2e-v1-swap"`, "")
 	slowSpec.throttleBps.Store(128 << 10)
@@ -68,17 +71,21 @@ func TestE2E_V1_WSPushWebUIAdvancedRPCAndShutdown(t *testing.T) {
 	root := t.TempDir()
 	dlDir := filepath.Join(root, "downloads")
 	stateDir := filepath.Join(root, "state")
-	daemon := startE2EDaemon(t, dlDir, stateDir, rpcSecret, "--web-ui")
+	daemon := startE2EDaemonWithEnv(t, dlDir, stateDir, serverSecret, []string{
+		config.EnvCompatAria2Enabled + "=true",
+		config.EnvCompatAria2Secret + "=" + aria2Secret,
+		config.EnvCompatAria2AllowShutdown + "=true",
+	}, "--web-ui")
 
 	tr := &http.Transport{}
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr, Timeout: 10 * time.Second}
 
-	verifyE2EWebUIAndCapabilities(t, client, daemon.addr, rpcSecret)
+	verifyE2EWebUIAndCapabilities(t, client, daemon.addr, aria2Secret)
 
-	unauthWS := dialTestWS(t, daemon.addr, "/jsonrpc")
-	authedWS := dialTestWS(t, daemon.addr, "/jsonrpc")
-	authenticateE2EWS(t, authedWS, rpcSecret)
+	unauthWS := dialTestWS(t, daemon.addr, "/compat/aria2/jsonrpc")
+	authedWS := dialTestWS(t, daemon.addr, "/compat/aria2/jsonrpc")
+	authenticateE2EWS(t, authedWS, aria2Secret)
 
 	unauthNotifCh := make(chan e2eWSNotification, 32)
 	unauthRespCh := make(chan []byte, 4)
@@ -87,8 +94,8 @@ func TestE2E_V1_WSPushWebUIAdvancedRPCAndShutdown(t *testing.T) {
 
 	slowURL := httpSrv.URL + "/slow.bin"
 	fastURL := httpSrv.URL + "/fast.bin"
-	gid := mustCallE2ERPC[string](t, client, daemon.addr, "aria2.addUri", []any{
-		"token:" + rpcSecret,
+	taskID := mustCallE2ERPC[string](t, client, daemon.addr, "aria2.addUri", []any{
+		"token:" + aria2Secret,
 		[]string{slowURL},
 		map[string]any{
 			"out":                       "v1-e2e.bin",
@@ -98,27 +105,27 @@ func TestE2E_V1_WSPushWebUIAdvancedRPCAndShutdown(t *testing.T) {
 		},
 	})
 
-	waitE2EWSNotification(t, authedNotifCh, "aria2.onDownloadStart", gid, 15*time.Second)
+	waitE2EWSNotification(t, authedNotifCh, "aria2.onDownloadStart", taskID, 15*time.Second)
 
-	servers := mustCallE2ERPC[[]map[string]any](t, client, daemon.addr, "aria2.getServers", []any{"token:" + rpcSecret, gid})
+	servers := mustCallE2ERPC[[]map[string]any](t, client, daemon.addr, "aria2.getServers", []any{"token:" + aria2Secret, taskID})
 	verifyE2EGetServers(t, servers, slowURL)
 
-	if res := mustCallE2ERPC[string](t, client, daemon.addr, "aria2.pauseAll", []any{"token:" + rpcSecret}); res != "OK" {
+	if res := mustCallE2ERPC[string](t, client, daemon.addr, "aria2.pauseAll", []any{"token:" + aria2Secret}); res != "OK" {
 		t.Fatalf("aria2.pauseAll = %q, want OK", res)
 	}
-	waitE2EWSNotification(t, authedNotifCh, "aria2.onDownloadPause", gid, 15*time.Second)
+	waitE2EWSNotification(t, authedNotifCh, "aria2.onDownloadPause", taskID, 15*time.Second)
 
 	counts := mustCallE2ERPC[[]int](t, client, daemon.addr, "aria2.changeUri", []any{
-		"token:" + rpcSecret, gid, 1, []string{slowURL}, []string{fastURL},
+		"token:" + aria2Secret, taskID, 1, []string{slowURL}, []string{fastURL},
 	})
 	if len(counts) != 2 || counts[0] != 1 || counts[1] != 1 {
 		t.Fatalf("aria2.changeUri counts = %v, want [1, 1]", counts)
 	}
 
-	if res := mustCallE2ERPC[string](t, client, daemon.addr, "aria2.unpauseAll", []any{"token:" + rpcSecret}); res != "OK" {
+	if res := mustCallE2ERPC[string](t, client, daemon.addr, "aria2.unpauseAll", []any{"token:" + aria2Secret}); res != "OK" {
 		t.Fatalf("aria2.unpauseAll = %q, want OK", res)
 	}
-	waitE2EWSNotification(t, authedNotifCh, "aria2.onDownloadComplete", gid, 20*time.Second)
+	waitE2EWSNotification(t, authedNotifCh, "aria2.onDownloadComplete", taskID, 20*time.Second)
 
 	assertUnauthWSZeroNotifications(t, unauthWS, unauthNotifCh, unauthRespCh)
 
@@ -131,22 +138,20 @@ func TestE2E_V1_WSPushWebUIAdvancedRPCAndShutdown(t *testing.T) {
 	_ = authedWS.Close()
 	_ = wsNursery.Close()
 
-	if res := mustCallE2ERPC[string](t, client, daemon.addr, "aria2.shutdown", []any{"token:" + rpcSecret}); res != "OK" {
+	if res := mustCallE2ERPC[string](t, client, daemon.addr, "aria2.shutdown", []any{"token:" + aria2Secret}); res != "OK" {
 		t.Fatalf("aria2.shutdown = %q, want OK", res)
 	}
 	daemon.WaitCleanExit(t, 10*time.Second)
-	if strings.Contains(daemon.Stderr(), rpcSecret) {
-		t.Fatal("daemon stderr leaked RPC secret")
-	}
+	assertNoSecretLeak(t, "daemon stderr", daemon.Stderr(), serverSecret, aria2Secret)
 }
 
-func authenticateE2EWS(t *testing.T, ws *testWSConn, rpcSecret string) {
+func authenticateE2EWS(t *testing.T, ws *testWSConn, aria2Secret string) {
 	t.Helper()
 	authReq, err := jsonv2.Marshal(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      "ws-auth",
 		"method":  "aria2.getVersion",
-		"params":  []any{"token:" + rpcSecret},
+		"params":  []any{"token:" + aria2Secret},
 	})
 	if err != nil {
 		t.Fatalf("marshal ws auth request: %v", err)
@@ -236,7 +241,7 @@ func assertUnauthWSZeroNotifications(
 	}
 }
 
-func verifyE2EWebUIAndCapabilities(t *testing.T, client *http.Client, addr, rpcSecret string) {
+func verifyE2EWebUIAndCapabilities(t *testing.T, client *http.Client, addr, aria2Secret string) {
 	t.Helper()
 	resp, err := client.Get("http://" + addr + "/")
 	if err != nil {
@@ -250,7 +255,7 @@ func verifyE2EWebUIAndCapabilities(t *testing.T, client *http.Client, addr, rpcS
 
 	ver := mustCallE2ERPC[struct {
 		EnabledFeatures []string `json:"enabledFeatures"`
-	}](t, client, addr, "aria2.getVersion", []any{"token:" + rpcSecret})
+	}](t, client, addr, "aria2.getVersion", []any{"token:" + aria2Secret})
 	if !slices.Contains(ver.EnabledFeatures, "BitTorrent") {
 		t.Fatalf("getVersion enabledFeatures = %v, want BitTorrent", ver.EnabledFeatures)
 	}
@@ -313,19 +318,19 @@ func readE2EWSFrames(ws *testWSConn, notifCh chan<- e2eWSNotification, respCh ch
 		if frame.Method == "" {
 			continue
 		}
-		var gid string
+		var taskID string
 		if len(frame.Params) > 0 {
-			gid = frame.Params[0]["gid"]
+			taskID = frame.Params[0]["gid"]
 		}
 		notifCh <- e2eWSNotification{
 			Method: frame.Method,
-			GID:    gid,
+			TaskID: taskID,
 			HasID:  len(frame.ID) > 0,
 		}
 	}
 }
 
-func waitE2EWSNotification(t *testing.T, ch <-chan e2eWSNotification, wantMethod, wantGID string, timeout time.Duration) {
+func waitE2EWSNotification(t *testing.T, ch <-chan e2eWSNotification, wantMethod, wantTaskID string, timeout time.Duration) {
 	t.Helper()
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
@@ -335,11 +340,11 @@ func waitE2EWSNotification(t *testing.T, ch <-chan e2eWSNotification, wantMethod
 			if n.HasID {
 				t.Errorf("JSON-RPC 2.0 notification %q unexpectedly carried an id field", n.Method)
 			}
-			if n.Method == wantMethod && n.GID == wantGID {
+			if n.Method == wantMethod && n.TaskID == wantTaskID {
 				return
 			}
 		case <-timer.C:
-			t.Fatalf("timed out waiting for WebSocket notification %s for gid=%s", wantMethod, wantGID)
+			t.Fatalf("timed out waiting for WebSocket notification %s for task=%s", wantMethod, wantTaskID)
 		}
 	}
 }
@@ -347,7 +352,10 @@ func waitE2EWSNotification(t *testing.T, ch <-chan e2eWSNotification, wantMethod
 func TestE2E_V1_ImportSessionCLIAndServe(t *testing.T) {
 	t.Cleanup(func() { goleak.VerifyNone(t) })
 
-	const payloadSize int64 = 1 * e2eMiB
+	const (
+		payloadSize  int64 = 1 * e2eMiB
+		serverSecret       = "e2e-import-secret-606"
+	)
 	spec := newE2EFileSpec(606, payloadSize, `"e2e-import-v1"`, "")
 	wantHash := spec.sha256Hex()
 
@@ -362,7 +370,7 @@ func TestE2E_V1_ImportSessionCLIAndServe(t *testing.T) {
 			}
 			hdrMu.Unlock()
 			serveE2EFile(w, r, spec)
-		case "/paused.bin":
+		case "/paused.bin", "/daemon-imported.bin":
 			serveE2EFile(w, r, spec)
 		default:
 			http.NotFound(w, r)
@@ -410,24 +418,12 @@ func TestE2E_V1_ImportSessionCLIAndServe(t *testing.T) {
 		t.Fatalf("unexpected import output: %s", string(impOut))
 	}
 
-	daemon := startE2EDaemon(t, dlDir, stateDir, "")
+	daemon := startE2EDaemon(t, dlDir, stateDir, serverSecret)
 	tr := &http.Transport{}
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr, Timeout: 10 * time.Second}
 
-	deadline := time.Now().Add(20 * time.Second)
-	var completed bool
-	for time.Now().Before(deadline) {
-		stopped := mustCallE2ERPC[[]map[string]any](t, client, daemon.addr, "aria2.tellStopped", []any{0, 10})
-		if len(stopped) == 1 && stopped[0]["status"] == "complete" {
-			completed = true
-			break
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	if !completed {
-		t.Fatalf("imported queued task did not complete on serve startup")
-	}
+	waitE2EV1CompletedCount(t, client, daemon.addr, serverSecret, 1, 20*time.Second)
 
 	gotHash, gotLen := sha256FileHex(t, filepath.Join(dlDir, "imported.bin"))
 	if gotLen != payloadSize || gotHash != wantHash {
@@ -440,13 +436,81 @@ func TestE2E_V1_ImportSessionCLIAndServe(t *testing.T) {
 		t.Fatalf("X-Import-Key header = %q, want v1-session", hdrVal)
 	}
 
-	waiting := mustCallE2ERPC[[]map[string]any](t, client, daemon.addr, "aria2.tellWaiting", []any{0, 10})
-	if len(waiting) != 1 || waiting[0]["status"] != "paused" {
-		t.Fatalf("tellWaiting = %+v, want 1 paused task", waiting)
+	st, pausedBody := doV1HTTP(t, client, http.MethodGet, "http://"+daemon.addr+"/api/v1/tasks?state=paused", serverSecret, "")
+	if st != http.StatusOK {
+		t.Fatalf("GET /api/v1/tasks?state=paused = %d %s", st, pausedBody)
+	}
+	var pausedList api.TaskListResponse
+	if err := jsonv2.Unmarshal([]byte(pausedBody), &pausedList); err != nil {
+		t.Fatalf("unmarshal paused tasks: %v (%s)", err, pausedBody)
+	}
+	if len(pausedList.Items) != 1 || pausedList.Items[0].State != "paused" {
+		t.Fatalf("paused tasks = %+v, want 1 paused task", pausedList.Items)
 	}
 
-	if res := mustCallE2ERPC[string](t, client, daemon.addr, "aria2.shutdown", []any{}); res != "OK" {
-		t.Fatalf("aria2.shutdown = %q, want OK", res)
+	verifyE2EImportSessionDaemonMode(t, binPath, client, daemon.addr, serverSecret, fileSrv.URL, root, dlDir, payloadSize, wantHash)
+
+	daemon.StopGracefully(t, 10*time.Second)
+	assertNoSecretLeak(t, "import-session daemon stderr", daemon.Stderr(), serverSecret)
+}
+
+func waitE2EV1CompletedCount(t *testing.T, client *http.Client, addr, token string, want int, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		st, body := doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/api/v1/tasks?state=completed", token, "")
+		if st != http.StatusOK {
+			t.Fatalf("GET /api/v1/tasks?state=completed = %d %s", st, body)
+		}
+		var list api.TaskListResponse
+		if err := jsonv2.Unmarshal([]byte(body), &list); err != nil {
+			t.Fatalf("unmarshal completed tasks: %v (%s)", err, body)
+		}
+		if len(list.Items) >= want {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
 	}
-	daemon.WaitCleanExit(t, 10*time.Second)
+	t.Fatalf("timed out waiting for %d completed task(s)", want)
+}
+
+func verifyE2EImportSessionDaemonMode(
+	t *testing.T,
+	binPath string,
+	client *http.Client,
+	addr, token, srvURL, root, dlDir string,
+	wantSize int64,
+	wantHash string,
+) {
+	t.Helper()
+	daemonSessionPath := filepath.Join(root, "daemon.session")
+	daemonSessionDoc := strings.Join([]string{
+		srvURL + "/paused.bin",
+		"  out=paused.bin",
+		"  pause=true",
+		"",
+		srvURL + "/daemon-imported.bin",
+		"  out=daemon-imported.bin",
+		"",
+	}, "\n")
+	if err := os.WriteFile(daemonSessionPath, []byte(daemonSessionDoc), 0o600); err != nil {
+		t.Fatalf("write daemon.session: %v", err)
+	}
+	out, err := exec.Command(
+		binPath, "import-session",
+		"--api-url", "http://"+addr,
+		"--token", token,
+		daemonSessionPath,
+	).CombinedOutput()
+	if err != nil {
+		t.Fatalf("kakera import-session --api-url failed: %v\n%s", err, string(out))
+	}
+	if !strings.Contains(string(out), "imported 1 task(s) (1 queued, 0 paused, 1 skipped duplicates)") {
+		t.Fatalf("unexpected daemon import-session output: %s", string(out))
+	}
+	waitE2EV1CompletedCount(t, client, addr, token, 2, 20*time.Second)
+	gotHash, gotLen := sha256FileHex(t, filepath.Join(dlDir, "daemon-imported.bin"))
+	if gotLen != wantSize || gotHash != wantHash {
+		t.Fatalf("daemon-imported.bin mismatch: len=%d sha256=%s", gotLen, gotHash)
+	}
 }

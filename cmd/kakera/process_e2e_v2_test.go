@@ -23,23 +23,24 @@ import (
 	"github.com/wentf9/kakera/core/domain/task"
 	"github.com/wentf9/kakera/internal/entry/api"
 	"github.com/wentf9/kakera/internal/entry/cli"
+	"github.com/wentf9/kakera/internal/host/config"
 	"github.com/wentf9/kakera/internal/termstyle"
 	"go.uber.org/goleak"
 )
 
-func TestE2E_V2_CompiledBinaryCLIClientSSEMetricsAndHotSwap(t *testing.T) {
+func TestE2E_V1_CompiledBinaryCLIClientSSEMetricsAndHotSwap(t *testing.T) {
 	t.Cleanup(func() { goleak.VerifyNone(t) })
 
 	const (
 		payloadSize int64 = 4 * e2eMiB
-		apiSecret         = "e2e-v2-secret-77"
-		swapHdrVal        = "v2-e2e-hotswap-ok"
+		apiSecret         = "e2e-v1-secret-77"
+		swapHdrVal        = "v1-e2e-hotswap-ok"
 	)
 
 	binPath, _ := e2eBinaryPath(t)
-	slowSpec := newE2EFileSpec(707, payloadSize, `"e2e-v2-swap"`, "")
+	slowSpec := newE2EFileSpec(707, payloadSize, `"e2e-v1-swap"`, "")
 	slowSpec.throttleBps.Store(128 << 10)
-	fastSpec := newE2EFileSpec(707, payloadSize, `"e2e-v2-swap"`, "")
+	fastSpec := newE2EFileSpec(707, payloadSize, `"e2e-v1-swap"`, "")
 	wantHash := fastSpec.sha256Hex()
 
 	seg0 := bytes.Repeat([]byte("E2E-HLS-SEG0-"), 256)
@@ -76,10 +77,13 @@ func TestE2E_V2_CompiledBinaryCLIClientSSEMetricsAndHotSwap(t *testing.T) {
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr, Timeout: 10 * time.Second}
 
-	if st, _ := doV2HTTP(t, client, http.MethodGet, "http://"+daemon.addr+"/api/v2/events", "", ""); st != http.StatusUnauthorized {
-		t.Fatalf("unauthenticated GET /api/v2/events = %d, want 401", st)
+	if st, _ := doV1HTTP(t, client, http.MethodGet, "http://"+daemon.addr+"/api/v1/events", "", ""); st != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated GET /api/v1/events = %d, want 401", st)
 	}
-	if st, _ := doV2HTTP(t, client, http.MethodGet, "http://"+daemon.addr+"/debug/pprof/", apiSecret, ""); st != http.StatusNotFound {
+	if st, _ := doV1HTTP(t, client, http.MethodGet, "http://"+daemon.addr+"/api/v2/health", apiSecret, ""); st != http.StatusNotFound {
+		t.Fatalf("legacy GET /api/v2/health = %d, want 404", st)
+	}
+	if st, _ := doV1HTTP(t, client, http.MethodGet, "http://"+daemon.addr+"/debug/pprof/", apiSecret, ""); st != http.StatusNotFound {
 		t.Fatalf("default GET /debug/pprof/ = %d, want 404", st)
 	}
 
@@ -98,7 +102,7 @@ func TestE2E_V2_CompiledBinaryCLIClientSSEMetricsAndHotSwap(t *testing.T) {
 		_ = sseNursery.Close()
 	}()
 	if err := sseNursery.Go(func(context.Context) error {
-		sseErrCh <- readV2SSEStream(sseCtx, daemon.addr, apiSecret, sseReady, sseEvents)
+		sseErrCh <- readV1SSEStream(sseCtx, daemon.addr, apiSecret, sseReady, sseEvents)
 		return nil
 	}); err != nil {
 		t.Fatalf("launch e2e SSE reader: %v", err)
@@ -111,21 +115,21 @@ func TestE2E_V2_CompiledBinaryCLIClientSSEMetricsAndHotSwap(t *testing.T) {
 		t.Fatal("timed out waiting for e2e SSE ready")
 	}
 
-	cliEnv := append(os.Environ(),
+	cliEnv := buildCLI23E2EEnv(false,
 		"KAKERA_API_URL=http://"+daemon.addr,
-		"KAKERA_RPC_SECRET="+apiSecret,
+		config.EnvSecret+"="+apiSecret,
 	)
 
 	verifyE2ECompiledCLISubcommands(t, binPath, cliEnv, client, daemon.addr, apiSecret, httpSrv.URL, swapHdrVal)
 
-	hlsAddOut := mustExecE2ECLI(t, binPath, cliEnv, "add", "--json", "--out", "e2e-v2-hls.ts", httpSrv.URL+"/stream/index.m3u8")
+	hlsAddOut := mustExecE2ECLI(t, binPath, cliEnv, "add", "--json", "--out", "e2e-v1-hls.ts", httpSrv.URL+"/stream/index.m3u8")
 	var hlsTask api.TaskDTO
 	if err := jsonv2.Unmarshal([]byte(hlsAddOut), &hlsTask); err != nil || hlsTask.Protocol != "hls" {
 		t.Fatalf("compiled kakera add m3u8 = (%+v, %v), want protocol=hls (out=%s)", hlsTask, err, hlsAddOut)
 	}
-	waitV2TaskState(t, client, daemon.addr, apiSecret, hlsTask.GID, "completed")
+	waitV1TaskState(t, client, daemon.addr, apiSecret, hlsTask.ID, "completed")
 
-	waitV2SSEEvents(t, sseEvents, map[string]bool{
+	waitV1SSEEvents(t, sseEvents, map[string]bool{
 		"task_added":         true,
 		"task_state_changed": true,
 		"task_completed":     true,
@@ -138,13 +142,13 @@ func TestE2E_V2_CompiledBinaryCLIClientSSEMetricsAndHotSwap(t *testing.T) {
 	if gotHdr, _ := gotSwapHeader.Load().(string); gotHdr != swapHdrVal {
 		t.Fatalf("hotswap X-E2E-Swap header = %q, want %q", gotHdr, swapHdrVal)
 	}
-	gotHash, gotLen := sha256FileHex(t, filepath.Join(dlDir, "e2e-v2-swap.bin"))
+	gotHash, gotLen := sha256FileHex(t, filepath.Join(dlDir, "e2e-v1-swap.bin"))
 	if gotLen != payloadSize || gotHash != wantHash {
-		t.Fatalf("e2e-v2-swap.bin mismatch: len=%d (want %d) sha256=%s (want %s)", gotLen, payloadSize, gotHash, wantHash)
+		t.Fatalf("e2e-v1-swap.bin mismatch: len=%d (want %d) sha256=%s (want %s)", gotLen, payloadSize, gotHash, wantHash)
 	}
-	gotHLS, readErr := os.ReadFile(filepath.Join(dlDir, "e2e-v2-hls.ts"))
+	gotHLS, readErr := os.ReadFile(filepath.Join(dlDir, "e2e-v1-hls.ts"))
 	if readErr != nil || !bytes.Equal(gotHLS, wantHLS) {
-		t.Fatalf("e2e-v2-hls.ts mismatch: len=%d err=%v, want %d bytes", len(gotHLS), readErr, len(wantHLS))
+		t.Fatalf("e2e-v1-hls.ts mismatch: len=%d err=%v, want %d bytes", len(gotHLS), readErr, len(wantHLS))
 	}
 
 	daemon.StopGracefully(t, 10*time.Second)
@@ -162,48 +166,48 @@ func verifyE2ECompiledCLISubcommands(
 ) {
 	t.Helper()
 
-	addOut := mustExecE2ECLI(t, binPath, cliEnv, "add", "--json", "--out", "e2e-v2-swap.bin", "--split", "2", srvURL+"/slow.bin")
+	addOut := mustExecE2ECLI(t, binPath, cliEnv, "add", "--json", "--out", "e2e-v1-swap.bin", "--split", "2", srvURL+"/slow.bin")
 	var added api.TaskDTO
-	if err := jsonv2.Unmarshal([]byte(addOut), &added); err != nil || len(added.GID) != 16 {
+	if err := jsonv2.Unmarshal([]byte(addOut), &added); err != nil || len(added.ID) != 16 {
 		t.Fatalf("compiled kakera add --json failed: err=%v out=%s", err, addOut)
 	}
 
-	lsOut := mustExecE2ECLI(t, binPath, cliEnv, "ls", "--json", "--q", "e2e-v2-swap")
+	lsOut := mustExecE2ECLI(t, binPath, cliEnv, "ls", "--json", "--q", "e2e-v1-swap")
 	var listResp api.TaskListResponse
 	if err := jsonv2.Unmarshal([]byte(lsOut), &listResp); err != nil {
 		t.Fatalf("compiled kakera ls --json unmarshal: %v (out=%s)", err, lsOut)
 	}
-	if listResp.Total != 1 || len(listResp.Items) != 1 || listResp.Items[0].GID != added.GID {
+	if listResp.Total != 1 || len(listResp.Items) != 1 || listResp.Items[0].ID != added.ID {
 		t.Fatalf("compiled kakera ls --json mismatch: %+v", listResp)
 	}
 
-	statusOut := mustExecE2ECLI(t, binPath, cliEnv, "status", "--color=never", added.GID)
-	if !strings.Contains(statusOut, added.GID) || !strings.Contains(statusOut, "e2e-v2-swap.bin") || termstyle.StripANSI(statusOut) != statusOut {
+	statusOut := mustExecE2ECLI(t, binPath, cliEnv, "status", "--color=never", added.ID)
+	if !strings.Contains(statusOut, added.ID) || !strings.Contains(statusOut, "e2e-v1-swap.bin") || termstyle.StripANSI(statusOut) != statusOut {
 		t.Fatalf("compiled kakera status output unexpected: %q", statusOut)
 	}
 
-	pauseOut := mustExecE2ECLI(t, binPath, cliEnv, "pause", "--color=never", added.GID)
-	if !strings.Contains(pauseOut, added.GID) {
+	pauseOut := mustExecE2ECLI(t, binPath, cliEnv, "pause", "--color=never", added.ID)
+	if !strings.Contains(pauseOut, added.ID) {
 		t.Fatalf("compiled kakera pause output unexpected: %q", pauseOut)
 	}
-	waitV2TaskState(t, client, addr, apiSecret, added.GID, "paused")
+	waitV1TaskState(t, client, addr, apiSecret, added.ID, "paused")
 
-	swapOut := mustExecE2ECLI(t, binPath, cliEnv, "hotswap", "--json", added.GID, srvURL+"/fast.bin", "--header", "X-E2E-Swap: "+swapHdrVal)
+	swapOut := mustExecE2ECLI(t, binPath, cliEnv, "hotswap", "--json", added.ID, srvURL+"/fast.bin", "--header", "X-E2E-Swap: "+swapHdrVal)
 	var swapped api.TaskDTO
-	if err := jsonv2.Unmarshal([]byte(swapOut), &swapped); err != nil || swapped.GID != added.GID {
+	if err := jsonv2.Unmarshal([]byte(swapOut), &swapped); err != nil || swapped.ID != added.ID {
 		t.Fatalf("compiled kakera hotswap --json failed: err=%v out=%s", err, swapOut)
 	}
 
-	resumeOut := mustExecE2ECLI(t, binPath, cliEnv, "resume", "--color=never", added.GID)
-	if !strings.Contains(resumeOut, added.GID) {
+	resumeOut := mustExecE2ECLI(t, binPath, cliEnv, "resume", "--color=never", added.ID)
+	if !strings.Contains(resumeOut, added.ID) {
 		t.Fatalf("compiled kakera resume output unexpected: %q", resumeOut)
 	}
-	waitV2TaskState(t, client, addr, apiSecret, added.GID, "completed")
+	waitV1TaskState(t, client, addr, apiSecret, added.ID, "completed")
 }
 
 func verifyE2EPrometheusMetrics(t *testing.T, client *http.Client, addr, apiSecret string) {
 	t.Helper()
-	st, body := doV2HTTP(t, client, http.MethodGet, "http://"+addr+"/metrics", apiSecret, "")
+	st, body := doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/metrics", apiSecret, "")
 	if st != http.StatusOK {
 		t.Fatalf("GET /metrics = %d %s, want 200", st, body)
 	}
@@ -260,7 +264,7 @@ func mustFailE2ECLI(t *testing.T, binPath string, env []string, args ...string) 
 	return stdout, stderr
 }
 
-func TestE2E_V2_CompiledBinaryCLI23SubcommandsAndDirectMode(t *testing.T) {
+func TestE2E_V1_CompiledBinaryCLI23SubcommandsAndDirectMode(t *testing.T) {
 	t.Cleanup(func() { goleak.VerifyNone(t) })
 
 	const apiSecret = "e2e-cli23-secret-91"
@@ -288,11 +292,11 @@ func TestE2E_V2_CompiledBinaryCLI23SubcommandsAndDirectMode(t *testing.T) {
 
 	cliEnv := buildCLI23E2EEnv(false,
 		"KAKERA_API_URL=http://"+daemon.addr,
-		"KAKERA_RPC_SECRET="+apiSecret,
+		config.EnvSecret+"="+apiSecret,
 	)
 
 	verifyE2ECLI23Config(t, binPath, cliEnv, cfgPath)
-	verifyE2ECLI23ConfigOptions(t, binPath, cliEnv)
+	verifyE2ECLI23DownloadConfig(t, binPath, cliEnv)
 	verifyE2ECLI23BTBans(t, binPath, cliEnv)
 	verifyE2ECLI23AddTorrentAndRM(t, binPath, cliEnv, client, daemon.addr, apiSecret, root)
 	verifyE2ECLI23Retry(t, binPath, cliEnv, client, daemon.addr, apiSecret, dlDir, httpSrv.URL, retrySpec, &retry1OK, &retryAllOK)
@@ -382,19 +386,19 @@ func verifyE2ECLI23Config(t *testing.T, binPath string, cliEnv []string, cfgPath
 	}
 
 	snap := mustGetE2EConfigSnapshot(t, binPath, cliEnv)
-	if filepath.Clean(snap.ConfigFile) != filepath.Clean(wantCfgPath) || !snap.HasRPCSecret {
-		t.Fatalf("config get snapshot metadata unexpected: config_file=%q (want %q) has_rpc_secret=%v",
-			snap.ConfigFile, wantCfgPath, snap.HasRPCSecret)
+	if filepath.Clean(snap.ConfigFile) != filepath.Clean(wantCfgPath) || !snap.HasSecret {
+		t.Fatalf("config get snapshot metadata unexpected: config_file=%q (want %q) has_secret=%v",
+			snap.ConfigFile, wantCfgPath, snap.HasSecret)
 	}
-	assertConfigSectionLeaf(t, snap.Config, "log", "level", "info")
-	assertConfigSectionLeaf(t, snap.Config, "storage", "history_max_items", float64(100))
+	assertConfigSectionLeaf(t, snap.Values, "log", "level", "info")
+	assertConfigSectionLeaf(t, snap.Values, "storage", "history_max_items", float64(100))
 
 	setTempOut := mustExecE2ECLI(t, binPath, cliEnv, "config", "set", "--temporary", "--color=never", "log.level=debug")
 	if !strings.Contains(setTempOut, "Updated") {
 		t.Fatalf("config set --temporary unexpected output: %q", setTempOut)
 	}
 	snap = mustGetE2EConfigSnapshot(t, binPath, cliEnv)
-	assertConfigSectionLeaf(t, snap.Config, "log", "level", "debug")
+	assertConfigSectionLeaf(t, snap.Values, "log", "level", "debug")
 	if !slices.Contains(snap.RuntimeOverrides, "log.level") {
 		t.Fatalf("expected log.level in runtime_overrides, got %v", snap.RuntimeOverrides)
 	}
@@ -404,7 +408,7 @@ func verifyE2ECLI23Config(t *testing.T, binPath string, cliEnv []string, cfgPath
 		t.Fatalf("config set storage.history_max_items unexpected output: %q", setDBOut)
 	}
 	snap = mustGetE2EConfigSnapshot(t, binPath, cliEnv)
-	assertConfigSectionLeaf(t, snap.Config, "storage", "history_max_items", float64(50))
+	assertConfigSectionLeaf(t, snap.Values, "storage", "history_max_items", float64(50))
 	if !slices.Contains(snap.DBOverrides, "storage.history_max_items") {
 		t.Fatalf("expected storage.history_max_items in db_overrides, got %v", snap.DBOverrides)
 	}
@@ -414,8 +418,8 @@ func verifyE2ECLI23Config(t *testing.T, binPath string, cliEnv []string, cfgPath
 		t.Fatalf("config reset unexpected output: %q", resetOut)
 	}
 	snap = mustGetE2EConfigSnapshot(t, binPath, cliEnv)
-	assertConfigSectionLeaf(t, snap.Config, "log", "level", "info")
-	assertConfigSectionLeaf(t, snap.Config, "storage", "history_max_items", float64(100))
+	assertConfigSectionLeaf(t, snap.Values, "log", "level", "info")
+	assertConfigSectionLeaf(t, snap.Values, "storage", "history_max_items", float64(100))
 	if slices.Contains(snap.RuntimeOverrides, "log.level") || slices.Contains(snap.DBOverrides, "storage.history_max_items") {
 		t.Fatalf("overrides not cleared after reset: runtime=%v db=%v", snap.RuntimeOverrides, snap.DBOverrides)
 	}
@@ -430,26 +434,32 @@ func verifyE2ECLI23Config(t *testing.T, binPath string, cliEnv []string, cfgPath
 		t.Fatalf("unexpected config reload result: %+v", reloadRes)
 	}
 	snap = mustGetE2EConfigSnapshot(t, binPath, cliEnv)
-	assertConfigSectionLeaf(t, snap.Config, "storage", "history_max_items", float64(75))
+	assertConfigSectionLeaf(t, snap.Values, "storage", "history_max_items", float64(75))
 }
 
-func verifyE2ECLI23ConfigOptions(t *testing.T, binPath string, cliEnv []string) {
+func verifyE2ECLI23DownloadConfig(t *testing.T, binPath string, cliEnv []string) {
 	t.Helper()
-	optsBefore := mustGetE2EGlobalOptions(t, binPath, cliEnv)
-	if _, ok := optsBefore["max-overall-download-limit"]; !ok {
-		t.Fatalf("config options get missing max-overall-download-limit: %+v", optsBefore)
+	mustFailE2ECLI(t, binPath, cliEnv, "config", "options", "get")
+
+	snapBefore := mustGetE2EConfigSnapshot(t, binPath, cliEnv)
+	dlSec, ok := snapBefore.Values["download"].(map[string]any)
+	if !ok {
+		t.Fatalf("config get missing download section: %+v", snapBefore.Values)
+	}
+	if _, hasKey := dlSec["max_overall_download_limit"]; !hasKey {
+		t.Fatalf("download config missing max_overall_download_limit: %+v", dlSec)
 	}
 
-	setOut := mustExecE2ECLI(t, binPath, cliEnv, "config", "options", "set", "--color=never", "max-overall-download-limit=10M")
-	if !strings.Contains(setOut, "max-overall-download-limit") {
-		t.Fatalf("config options set unexpected output: %q", setOut)
+	setOut := mustExecE2ECLI(t, binPath, cliEnv, "config", "set", "--color=never", "download.max_overall_download_limit=10M")
+	if !strings.Contains(setOut, "Updated") {
+		t.Fatalf("config set download.max_overall_download_limit unexpected output: %q", setOut)
 	}
 
-	optsAfter := mustGetE2EGlobalOptions(t, binPath, cliEnv)
+	snapAfter := mustGetE2EConfigSnapshot(t, binPath, cliEnv)
 	const wantRate = "10485760"
-	if got := optsAfter["max-overall-download-limit"]; got != wantRate {
-		t.Fatalf("config options get max-overall-download-limit = %v (%T), want %q", got, got, wantRate)
-	}
+	assertConfigSectionLeaf(t, snapAfter.Values, "download", "max_overall_download_limit", wantRate)
+
+	mustExecE2ECLI(t, binPath, cliEnv, "config", "reset", "--scope", "all", "--color=never", "download.max_overall_download_limit")
 }
 
 func mustGetE2EConfigSnapshot(t *testing.T, binPath string, cliEnv []string) cli.RuntimeConfigSnapshotDTO {
@@ -460,16 +470,6 @@ func mustGetE2EConfigSnapshot(t *testing.T, binPath string, cliEnv []string) cli
 		t.Fatalf("unmarshal config get --json: %v (out=%s)", err, out)
 	}
 	return snap
-}
-
-func mustGetE2EGlobalOptions(t *testing.T, binPath string, cliEnv []string) map[string]any {
-	t.Helper()
-	out := mustExecE2ECLI(t, binPath, cliEnv, "config", "options", "get", "--json")
-	var opts map[string]any
-	if err := jsonv2.Unmarshal([]byte(out), &opts); err != nil {
-		t.Fatalf("unmarshal config options get --json: %v (out=%s)", err, out)
-	}
-	return opts
 }
 
 func assertConfigSectionLeaf(t *testing.T, cfg map[string]any, section, key string, want any) {
@@ -558,21 +558,21 @@ func verifyE2ECLI23AddTorrentAndRM(
 	if err := jsonv2.Unmarshal([]byte(addOut), &added); err != nil {
 		t.Fatalf("unmarshal add-torrent --json: %v (out=%s)", err, addOut)
 	}
-	if added.Protocol != "bt" || len(added.GID) != 16 {
-		t.Fatalf("add-torrent unexpected TaskDTO: protocol=%q gid=%q", added.Protocol, added.GID)
+	if added.Protocol != "bt" || len(added.ID) != 16 {
+		t.Fatalf("add-torrent unexpected TaskDTO: protocol=%q id=%q", added.Protocol, added.ID)
 	}
-	if _, err := task.ParseGID(added.GID); err != nil {
-		t.Fatalf("add-torrent returned invalid GID %q: %v", added.GID, err)
+	if _, err := task.ParseTaskID(added.ID); err != nil {
+		t.Fatalf("add-torrent returned invalid task ID %q: %v", added.ID, err)
 	}
 
-	rmOut := mustExecE2ECLI(t, binPath, cliEnv, "rm", "--force", "--purge", "--delete-files", "--json", added.GID)
+	rmOut := mustExecE2ECLI(t, binPath, cliEnv, "rm", "--force", "--purge", "--delete-files", "--json", added.ID)
 	var rmResp cli.DeleteTaskResponse
 	if err := jsonv2.Unmarshal([]byte(rmOut), &rmResp); err != nil || rmResp.Status != "ok" {
 		t.Fatalf("rm --force --purge --delete-files --json = (%+v, %v), want status=ok (out=%s)", rmResp, err, rmOut)
 	}
 
-	if st, body := doV2HTTP(t, client, http.MethodGet, "http://"+addr+"/api/v2/tasks/"+added.GID, apiSecret, ""); st != http.StatusNotFound {
-		t.Fatalf("GET purged torrent task %s = %d %s, want 404", added.GID, st, body)
+	if st, body := doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/api/v1/tasks/"+added.ID, apiSecret, ""); st != http.StatusNotFound {
+		t.Fatalf("GET purged torrent task %s = %d %s, want 404", added.ID, st, body)
 	}
 }
 
@@ -589,28 +589,28 @@ func verifyE2ECLI23Retry(
 	wantRetryHash := retrySpec.sha256Hex()
 
 	pausedTask := mustAddE2ETaskJSON(t, binPath, cliEnv, "--out", "pause-check.bin", "--split", "1", srvURL+"/slow-pause.bin")
-	mustExecE2ECLI(t, binPath, cliEnv, "pause", "--color=never", pausedTask.GID)
-	waitV2TaskState(t, client, addr, apiSecret, pausedTask.GID, "paused")
+	mustExecE2ECLI(t, binPath, cliEnv, "pause", "--color=never", pausedTask.ID)
+	waitV1TaskState(t, client, addr, apiSecret, pausedTask.ID, "paused")
 
-	_, pausedErr := mustFailE2ECLI(t, binPath, cliEnv, "retry", "--color=never", pausedTask.GID)
+	_, pausedErr := mustFailE2ECLI(t, binPath, cliEnv, "retry", "--color=never", pausedTask.ID)
 	if !strings.Contains(pausedErr, "kakera resume") {
 		t.Fatalf("retry on paused task stderr = %q, want mention of \"kakera resume\"", pausedErr)
 	}
-	assertV2TaskStateNow(t, client, addr, apiSecret, pausedTask.GID, "paused")
+	assertV1TaskStateNow(t, client, addr, apiSecret, pausedTask.ID, "paused")
 
 	err1 := mustAddE2ETaskJSON(t, binPath, cliEnv, "--out", "retry-one.bin", srvURL+"/retry-one.bin")
-	waitV2TaskState(t, client, addr, apiSecret, err1.GID, "error")
+	waitV1TaskState(t, client, addr, apiSecret, err1.ID, "error")
 	retry1OK.Store(true)
 
-	retryOut := mustExecE2ECLI(t, binPath, cliEnv, "retry", "--color=never", err1.GID)
-	if !strings.Contains(retryOut, err1.GID) {
-		t.Fatalf("retry <errored-gid> output unexpected: %q", retryOut)
+	retryOut := mustExecE2ECLI(t, binPath, cliEnv, "retry", "--color=never", err1.ID)
+	if !strings.Contains(retryOut, err1.ID) {
+		t.Fatalf("retry <errored-id> output unexpected: %q", retryOut)
 	}
-	waitV2TaskState(t, client, addr, apiSecret, err1.GID, "completed")
+	waitV1TaskState(t, client, addr, apiSecret, err1.ID, "completed")
 	assertE2EFileHash(t, filepath.Join(dlDir, "retry-one.bin"), retrySpec.size, wantRetryHash)
 
 	err2 := mustAddE2ETaskJSON(t, binPath, cliEnv, "--out", "retry-all.bin", srvURL+"/retry-all.bin")
-	waitV2TaskState(t, client, addr, apiSecret, err2.GID, "error")
+	waitV1TaskState(t, client, addr, apiSecret, err2.ID, "error")
 	retryAllOK.Store(true)
 
 	allOut := mustExecE2ECLI(t, binPath, cliEnv, "retry", "--all", "--json")
@@ -618,14 +618,14 @@ func verifyE2ECLI23Retry(
 	if err := jsonv2.Unmarshal([]byte(allOut), &allRes); err != nil {
 		t.Fatalf("unmarshal retry --all --json: %v (out=%s)", err, allOut)
 	}
-	if !slices.Contains(allRes.Retried, err2.GID) || slices.Contains(allRes.Retried, pausedTask.GID) || len(allRes.Failed) != 0 {
-		t.Fatalf("unexpected retry --all result: %+v (want retried=[%s], not paused=%s)", allRes, err2.GID, pausedTask.GID)
+	if !slices.Contains(allRes.Retried, err2.ID) || slices.Contains(allRes.Retried, pausedTask.ID) || len(allRes.Failed) != 0 {
+		t.Fatalf("unexpected retry --all result: %+v (want retried=[%s], not paused=%s)", allRes, err2.ID, pausedTask.ID)
 	}
-	waitV2TaskState(t, client, addr, apiSecret, err2.GID, "completed")
+	waitV1TaskState(t, client, addr, apiSecret, err2.ID, "completed")
 	assertE2EFileHash(t, filepath.Join(dlDir, "retry-all.bin"), retrySpec.size, wantRetryHash)
 
-	assertV2TaskStateNow(t, client, addr, apiSecret, pausedTask.GID, "paused")
-	mustExecE2ECLI(t, binPath, cliEnv, "rm", "--force", "--purge", "--delete-files", pausedTask.GID)
+	assertV1TaskStateNow(t, client, addr, apiSecret, pausedTask.ID, "paused")
+	mustExecE2ECLI(t, binPath, cliEnv, "rm", "--force", "--purge", "--delete-files", pausedTask.ID)
 }
 
 func mustAddE2ETaskJSON(t *testing.T, binPath string, cliEnv []string, extraArgs ...string) cli.TaskDTO {
@@ -633,24 +633,24 @@ func mustAddE2ETaskJSON(t *testing.T, binPath string, cliEnv []string, extraArgs
 	args := append([]string{"add", "--json"}, extraArgs...)
 	out := mustExecE2ECLI(t, binPath, cliEnv, args...)
 	var dto cli.TaskDTO
-	if err := jsonv2.Unmarshal([]byte(out), &dto); err != nil || len(dto.GID) != 16 {
+	if err := jsonv2.Unmarshal([]byte(out), &dto); err != nil || len(dto.ID) != 16 {
 		t.Fatalf("compiled kakera %v failed: err=%v out=%s", args, err, out)
 	}
 	return dto
 }
 
-func assertV2TaskStateNow(t *testing.T, client *http.Client, addr, token, gid, wantState string) {
+func assertV1TaskStateNow(t *testing.T, client *http.Client, addr, token, taskID, wantState string) {
 	t.Helper()
-	st, body := doV2HTTP(t, client, http.MethodGet, "http://"+addr+"/api/v2/tasks/"+gid, token, "")
+	st, body := doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/api/v1/tasks/"+taskID, token, "")
 	if st != http.StatusOK {
-		t.Fatalf("GET task %s = %d %s, want 200", gid, st, body)
+		t.Fatalf("GET task %s = %d %s, want 200", taskID, st, body)
 	}
 	var dto api.TaskDTO
 	if err := jsonv2.Unmarshal([]byte(body), &dto); err != nil {
-		t.Fatalf("unmarshal task %s: %v (%s)", gid, err, body)
+		t.Fatalf("unmarshal task %s: %v (%s)", taskID, err, body)
 	}
 	if dto.State != wantState {
-		t.Fatalf("task %s state = %q, want %q", gid, dto.State, wantState)
+		t.Fatalf("task %s state = %q, want %q", taskID, dto.State, wantState)
 	}
 }
 
@@ -697,7 +697,7 @@ func verifyE2ECLI23DirectDownload(t *testing.T, binPath, root, downloadURL strin
 	if err := jsonv2.Unmarshal([]byte(jsonOut), &dto); err != nil {
 		t.Fatalf("kakera get --json stdout is not valid cli.TaskDTO: %v\nraw:\n%s", err, jsonOut)
 	}
-	if dto.State != "completed" || dto.TotalLength != spec.size || dto.CompletedLength != spec.size {
+	if dto.State != "completed" || dto.Progress.TotalLength != spec.size || dto.Progress.CompletedLength != spec.size {
 		t.Fatalf("unexpected direct get --json TaskDTO: %+v", dto)
 	}
 	assertE2EFileHash(t, filepath.Join(directDir, "direct-json.bin"), spec.size, wantHash)
@@ -705,7 +705,7 @@ func verifyE2ECLI23DirectDownload(t *testing.T, binPath, root, downloadURL strin
 	assertNoDirectTempDirsRemain(t, isolatedTmp)
 }
 
-func TestE2E_V2_TaxonomyCLI(t *testing.T) {
+func TestE2E_V1_TaxonomyCLI(t *testing.T) {
 	t.Cleanup(func() { goleak.VerifyNone(t) })
 
 	const apiSecret = "e2e-taxonomy-secret-91"
@@ -733,7 +733,7 @@ func TestE2E_V2_TaxonomyCLI(t *testing.T) {
 	tr := &http.Transport{}
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr, Timeout: 10 * time.Second}
-	cliEnv := append(os.Environ(), "KAKERA_API_URL=http://"+daemon.addr, "KAKERA_RPC_SECRET="+apiSecret)
+	cliEnv := buildCLI23E2EEnv(false, "KAKERA_API_URL=http://"+daemon.addr, config.EnvSecret+"="+apiSecret)
 
 	catOut := mustExecE2ECLI(t, binPath, cliEnv,
 		"category", "add", "movies/4k", "--dir", "movies/4k",
@@ -751,20 +751,20 @@ func TestE2E_V2_TaxonomyCLI(t *testing.T) {
 
 	movieTask := mustAddE2ETaskJSON(t, binPath, cliEnv, "--category", "movies/4k", "--tag", "pt,4k", "-o", "e2e-movie.bin", httpSrv.URL+"/movie.bin")
 	plainTask := mustAddE2ETaskJSON(t, binPath, cliEnv, "-o", "e2e-plain.bin", httpSrv.URL+"/plain.bin")
-	waitV2TaskState(t, client, daemon.addr, apiSecret, movieTask.GID, "completed")
-	waitV2TaskState(t, client, daemon.addr, apiSecret, plainTask.GID, "completed")
+	waitV1TaskState(t, client, daemon.addr, apiSecret, movieTask.ID, "completed")
+	waitV1TaskState(t, client, daemon.addr, apiSecret, plainTask.ID, "completed")
 	assertE2EFileHash(t, filepath.Join(dlDir, "movies", "4k", "e2e-movie.bin"), movieSpec.size, movieSpec.sha256Hex())
 	assertE2EFileHash(t, filepath.Join(dlDir, "e2e-plain.bin"), plainSpec.size, plainSpec.sha256Hex())
 
-	verifyE2ETaxonomyCLIMutationsAndFilters(t, binPath, cliEnv, movieTask.GID, plainTask.GID)
+	verifyE2ETaxonomyCLIMutationsAndFilters(t, binPath, cliEnv, movieTask.ID, plainTask.ID)
 }
 
-func verifyE2ETaxonomyCLIMutationsAndFilters(t *testing.T, binPath string, cliEnv []string, movieGID, plainGID string) {
+func verifyE2ETaxonomyCLIMutationsAndFilters(t *testing.T, binPath string, cliEnv []string, movieID, plainID string) {
 	t.Helper()
-	mustExecE2ECLI(t, binPath, cliEnv, "tag", "add", movieGID, "hdr")
-	mustExecE2ECLI(t, binPath, cliEnv, "tag", "del", movieGID, "pt")
+	mustExecE2ECLI(t, binPath, cliEnv, "tag", "add", movieID, "hdr")
+	mustExecE2ECLI(t, binPath, cliEnv, "tag", "del", movieID, "pt")
 
-	statusOut := mustExecE2ECLI(t, binPath, cliEnv, "status", "--color", "never", movieGID)
+	statusOut := mustExecE2ECLI(t, binPath, cliEnv, "status", "--color", "never", movieID)
 	if !strings.Contains(statusOut, "Category:") || !strings.Contains(statusOut, "movies/4k") ||
 		!strings.Contains(statusOut, "Tags:") || !strings.Contains(statusOut, "4k, hdr") {
 		t.Fatalf("status missing category/tags:\n%s", statusOut)
@@ -772,19 +772,23 @@ func verifyE2ETaxonomyCLIMutationsAndFilters(t *testing.T, binPath string, cliEn
 
 	lsMovieOut := mustExecE2ECLI(t, binPath, cliEnv, "ls", "--category", "movies/4k", "--tag", "4k,hdr", "--json")
 	var lsMovie cli.TaskListDTO
-	if err := jsonv2.Unmarshal([]byte(lsMovieOut), &lsMovie); err != nil || lsMovie.Total != 1 || lsMovie.Items[0].GID != movieGID {
+	if err := jsonv2.Unmarshal([]byte(lsMovieOut), &lsMovie); err != nil || lsMovie.Total != 1 || lsMovie.Items[0].ID != movieID {
 		t.Fatalf("ls filtered movies/4k+4k,hdr = (%+v, %v)", lsMovie, err)
 	}
 	lsPlainOut := mustExecE2ECLI(t, binPath, cliEnv, "ls", "--uncategorized", "--untagged", "--json")
 	var lsPlain cli.TaskListDTO
-	if err := jsonv2.Unmarshal([]byte(lsPlainOut), &lsPlain); err != nil || lsPlain.Total != 1 || lsPlain.Items[0].GID != plainGID {
+	if err := jsonv2.Unmarshal([]byte(lsPlainOut), &lsPlain); err != nil || lsPlain.Total != 1 || lsPlain.Items[0].ID != plainID {
 		t.Fatalf("ls filtered uncategorized+untagged = (%+v, %v)", lsPlain, err)
 	}
 
 	patchOut := mustExecE2ECLI(t, binPath, cliEnv, "category", "set", "movies/4k", "--max-download-limit", "0", "--clear", "seed-ratio", "--json")
 	var patched cli.CategoryDTO
-	if err := jsonv2.Unmarshal([]byte(patchOut), &patched); err != nil || patched.MaxDownloadLimit == nil || *patched.MaxDownloadLimit != "0" || patched.SeedRatio != nil {
-		t.Fatalf("category set --json = (%+v, %v)\n%s", patched, err, patchOut)
+	if err := jsonv2.Unmarshal([]byte(patchOut), &patched); err != nil {
+		t.Fatalf("unmarshal category set --json: %v\n%s", err, patchOut)
+	}
+	dlLim, hasDLLim := patched.Options.MaxDownloadLimit.Get()
+	if !hasDLLim || dlLim.String() != "0" || patched.Options.SeedRatio.IsSome() {
+		t.Fatalf("category set --json = %+v\n%s", patched, patchOut)
 	}
 	rmTagOut := mustExecE2ECLI(t, binPath, cliEnv, "tag", "rm", "hdr", "--json")
 	var rmTag cli.DeleteTaxonomyResponse
@@ -797,7 +801,7 @@ func verifyE2ETaxonomyCLIMutationsAndFilters(t *testing.T, binPath string, cliEn
 		t.Fatalf("category rm movies/4k = (%+v, %v)\n%s", rmCat, err, rmCatOut)
 	}
 
-	clrOut := mustExecE2ECLI(t, binPath, cliEnv, "tag", "set", movieGID, "--clear", "--json")
+	clrOut := mustExecE2ECLI(t, binPath, cliEnv, "tag", "set", movieID, "--clear", "--json")
 	var cleared cli.TaskDTO
 	if err := jsonv2.Unmarshal([]byte(clrOut), &cleared); err != nil || cleared.Category != "" || len(cleared.Tags) != 0 {
 		t.Fatalf("tag set --clear = (%+v, %v)\n%s", cleared, err, clrOut)

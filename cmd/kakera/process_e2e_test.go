@@ -29,6 +29,8 @@ import (
 	"time"
 
 	"github.com/wentf9/kakera/core/conc"
+	"github.com/wentf9/kakera/internal/entry/api"
+	"github.com/wentf9/kakera/internal/host/config"
 	"go.uber.org/goleak"
 )
 
@@ -272,7 +274,6 @@ func streamE2ETileRange(ctx context.Context, w http.ResponseWriter, spec e2eFile
 type e2eDaemon struct {
 	cmd       *exec.Cmd
 	addr      string
-	secret    string
 	nursery   *conc.Nursery
 	waitCh    chan error
 	stderrMu  sync.Mutex
@@ -280,23 +281,29 @@ type e2eDaemon struct {
 	cleaned   atomic.Bool
 }
 
-func startE2EDaemon(t *testing.T, dlDir, stateDir, rpcSecret string, extraArgs ...string) *e2eDaemon {
+func startE2EDaemon(t *testing.T, dlDir, stateDir, serverSecret string, extraArgs ...string) *e2eDaemon {
+	t.Helper()
+	return startE2EDaemonWithEnv(t, dlDir, stateDir, serverSecret, nil, extraArgs...)
+}
+
+func startE2EDaemonWithEnv(t *testing.T, dlDir, stateDir, serverSecret string, extraEnv []string, extraArgs ...string) *e2eDaemon {
 	t.Helper()
 	binPath, _ := e2eBinaryPath(t)
 	args := []string{
 		"serve",
 		"--dir", dlDir,
 		"--state-dir", stateDir,
-		"--rpc-listen-addr", "127.0.0.1",
-		"--rpc-listen-port", "0",
+		"--listen-addr", "127.0.0.1",
+		"--listen-port", "0",
 		"--log-format", "json",
 	}
-	if rpcSecret != "" {
-		args = append(args, "--rpc-secret", rpcSecret)
+	if serverSecret != "" {
+		args = append(args, "--secret", serverSecret)
 	}
 	args = append(args, extraArgs...)
 
 	cmd := exec.Command(binPath, args...)
+	cmd.Env = buildCLI23E2EEnv(false, extraEnv...)
 	stderrPipe, err := cmd.StderrPipe()
 	if err != nil {
 		t.Fatalf("stderr pipe: %v", err)
@@ -316,7 +323,6 @@ func startE2EDaemon(t *testing.T, dlDir, stateDir, rpcSecret string, extraArgs .
 
 	d := &e2eDaemon{
 		cmd:     cmd,
-		secret:  rpcSecret,
 		nursery: nursery,
 		waitCh:  make(chan error, 1),
 	}
@@ -476,17 +482,17 @@ func postE2ERPCStatus(t *testing.T, client *http.Client, addr string, reqBody ma
 	if err != nil {
 		t.Fatalf("marshal rpc request: %v", err)
 	}
-	resp, err := client.Post("http://"+addr+"/jsonrpc", "application/json", bytes.NewReader(payload))
+	resp, err := client.Post("http://"+addr+"/compat/aria2/jsonrpc", "application/json", bytes.NewReader(payload))
 	if err != nil {
-		t.Fatalf("POST /jsonrpc: %v", err)
+		t.Fatalf("POST /compat/aria2/jsonrpc: %v", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
-		t.Fatalf("read /jsonrpc response: %v", err)
+		t.Fatalf("read /compat/aria2/jsonrpc response: %v", err)
 	}
 	if resp.StatusCode != wantStatus {
-		t.Fatalf("POST /jsonrpc status = %d, want %d, body=%s", resp.StatusCode, wantStatus, string(raw))
+		t.Fatalf("POST /compat/aria2/jsonrpc status = %d, want %d, body=%s", resp.StatusCode, wantStatus, string(raw))
 	}
 	var env e2eRPCEnvelope
 	if err := jsonv2.Unmarshal(raw, &env); err != nil {
@@ -544,8 +550,14 @@ func TestE2E_FullDownloadAndAuthHTTPAndWS(t *testing.T) {
 	root := t.TempDir()
 	dlDir := filepath.Join(root, "downloads")
 	stateDir := filepath.Join(root, "state")
-	const secretToken = "e2e-secret-alpha-99"
-	daemon := startE2EDaemon(t, dlDir, stateDir, secretToken)
+	const (
+		serverSecret = "e2e-server-secret-alpha-99"
+		aria2Secret  = "e2e-aria2-secret-alpha-99"
+	)
+	daemon := startE2EDaemonWithEnv(t, dlDir, stateDir, serverSecret, []string{
+		config.EnvCompatAria2Enabled + "=true",
+		config.EnvCompatAria2Secret + "=" + aria2Secret,
+	})
 
 	tr := &http.Transport{}
 	defer tr.CloseIdleConnections()
@@ -561,17 +573,27 @@ func TestE2E_FullDownloadAndAuthHTTPAndWS(t *testing.T) {
 		t.Fatalf("unauthorized call = %+v, want {code:1, message:Unauthorized}", unauthEnv.Error)
 	}
 
+	wrongSecEnv := postE2ERPCStatus(t, client, daemon.addr, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      "wrong-sec",
+		"method":  "aria2.getVersion",
+		"params":  []any{"token:" + serverSecret},
+	}, http.StatusBadRequest)
+	if wrongSecEnv.Error == nil || wrongSecEnv.Error.Code != 1 || wrongSecEnv.Error.Message != "Unauthorized" {
+		t.Fatalf("aria2 must reject server.secret (no fallback) = %+v", wrongSecEnv.Error)
+	}
+
 	ver := mustCallE2ERPC[struct {
 		Version         string   `json:"version"`
 		EnabledFeatures []string `json:"enabledFeatures"`
-	}](t, client, daemon.addr, "aria2.getVersion", []any{"token:" + secretToken})
+	}](t, client, daemon.addr, "aria2.getVersion", []any{"token:" + aria2Secret})
 	if !strings.Contains(ver.Version, "e2e-test") {
 		t.Fatalf("getVersion.version = %q, want substring e2e-test", ver.Version)
 	}
 
 	downloadURL := httpSrv.URL + "/download"
-	gid := mustCallE2ERPC[string](t, client, daemon.addr, "aria2.addUri", []any{
-		"token:" + secretToken,
+	taskID := mustCallE2ERPC[string](t, client, daemon.addr, "aria2.addUri", []any{
+		"token:" + aria2Secret,
 		[]string{downloadURL},
 		map[string]any{
 			"split":                     "16",
@@ -580,14 +602,14 @@ func TestE2E_FullDownloadAndAuthHTTPAndWS(t *testing.T) {
 			"checksum":                  "sha-256=" + wantHash,
 		},
 	})
-	if len(gid) != 16 {
-		t.Fatalf("returned GID %q must be 16 lowercase hex chars", gid)
+	if len(taskID) != 16 {
+		t.Fatalf("returned task ID %q must be 16 lowercase hex chars", taskID)
 	}
 
-	ws := dialTestWS(t, daemon.addr, "/jsonrpc")
-	status := waitCompleteViaWSMulticall(t, ws, secretToken, gid, downloadURL, payloadSize)
+	ws := dialTestWS(t, daemon.addr, "/compat/aria2/jsonrpc")
+	status := waitCompleteViaWSMulticall(t, ws, aria2Secret, taskID, downloadURL, payloadSize)
 	_ = ws.Close()
-	verifyCompletedStatusFields(t, status, gid, payloadSize)
+	verifyCompletedStatusFields(t, status, taskID, payloadSize)
 
 	finalPath := filepath.Join(dlDir, e2eCJKFilename)
 	gotHash, gotLen := sha256FileHex(t, finalPath)
@@ -599,15 +621,13 @@ func TestE2E_FullDownloadAndAuthHTTPAndWS(t *testing.T) {
 	}
 
 	daemon.StopGracefully(t, 10*time.Second)
-	if strings.Contains(daemon.Stderr(), secretToken) {
-		t.Fatalf("daemon stderr leaked RPC secret")
-	}
+	assertNoSecretLeak(t, "daemon stderr", daemon.Stderr(), serverSecret, aria2Secret)
 }
 
 func waitCompleteViaWSMulticall(
 	t *testing.T,
 	ws *testWSConn,
-	secretToken, gid, wantURL string,
+	secretToken, taskID, wantURL string,
 	wantSize int64,
 ) map[string]any {
 	t.Helper()
@@ -617,9 +637,9 @@ func waitCompleteViaWSMulticall(
 		"method":  "system.multicall",
 		"params": []any{
 			[]any{
-				map[string]any{"methodName": "aria2.tellStatus", "params": []any{"token:" + secretToken, gid}},
-				map[string]any{"methodName": "aria2.getFiles", "params": []any{"token:" + secretToken, gid}},
-				map[string]any{"methodName": "aria2.getUris", "params": []any{"token:" + secretToken, gid}},
+				map[string]any{"methodName": "aria2.tellStatus", "params": []any{"token:" + secretToken, taskID}},
+				map[string]any{"methodName": "aria2.getFiles", "params": []any{"token:" + secretToken, taskID}},
+				map[string]any{"methodName": "aria2.getUris", "params": []any{"token:" + secretToken, taskID}},
 			},
 		},
 	})
@@ -652,7 +672,7 @@ func waitCompleteViaWSMulticall(
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	t.Fatalf("timed out waiting for GID %s to complete via WebSocket", gid)
+	t.Fatalf("timed out waiting for task %s to complete via WebSocket", taskID)
 	return nil
 }
 
@@ -727,10 +747,10 @@ func decodeWSMulticallTuple(t *testing.T, raw []byte) (map[string]any, []e2eFile
 	return status, files, uris
 }
 
-func verifyCompletedStatusFields(t *testing.T, status map[string]any, gid string, wantSize int64) {
+func verifyCompletedStatusFields(t *testing.T, status map[string]any, taskID string, wantSize int64) {
 	t.Helper()
 	wantSizeStr := strconv.FormatInt(wantSize, 10)
-	if status["gid"] != gid || status["totalLength"] != wantSizeStr || status["completedLength"] != wantSizeStr {
+	if status["gid"] != taskID || status["totalLength"] != wantSizeStr || status["completedLength"] != wantSizeStr {
 		t.Fatalf("unexpected completed status fields: %+v", status)
 	}
 	for _, numKey := range []string{"totalLength", "completedLength", "downloadSpeed", "uploadSpeed", "connections", "pieceLength", "numPieces"} {
@@ -761,11 +781,14 @@ func TestE2E_SIGTERMGracefulShutdownAndRestart(t *testing.T) {
 	client := &http.Client{Transport: tr, Timeout: 10 * time.Second}
 
 	d1 := startE2EDaemon(t, dlDir, stateDir, "")
-	gid := mustCallE2ERPC[string](t, client, d1.addr, "aria2.addUri", []any{
-		[]string{httpSrv.URL + "/archive.bin"},
-		map[string]any{"out": "archive.bin", "split": "4"},
+	added := mustAddE2EV1Task(t, client, d1.addr, "", map[string]any{
+		"uris": []string{httpSrv.URL + "/archive.bin"},
+		"options": map[string]any{
+			"out":   "archive.bin",
+			"split": 4,
+		},
 	})
-	waitStatusTerminalHTTP(t, client, d1.addr, "", gid, 20*time.Second)
+	waitE2EV1TaskState(t, client, d1.addr, "", added.ID, "completed", 20*time.Second)
 
 	gotHash, gotLen := sha256FileHex(t, filepath.Join(dlDir, "archive.bin"))
 	if gotLen != payloadSize || gotHash != wantHash {
@@ -774,12 +797,19 @@ func TestE2E_SIGTERMGracefulShutdownAndRestart(t *testing.T) {
 	d1.StopGracefully(t, 10*time.Second)
 
 	d2 := startE2EDaemon(t, dlDir, stateDir, "")
-	stopped := mustCallE2ERPC[[]map[string]any](t, client, d2.addr, "aria2.tellStopped", []any{0, 10})
-	if len(stopped) != 1 {
-		t.Fatalf("tellStopped len = %d, want 1 (%+v)", len(stopped), stopped)
+	st, body := doV1HTTP(t, client, http.MethodGet, "http://"+d2.addr+"/api/v1/tasks?state=completed", "", "")
+	if st != http.StatusOK {
+		t.Fatalf("GET /api/v1/tasks?state=completed = %d %s, want 200", st, body)
 	}
-	if stopped[0]["gid"] != gid || stopped[0]["status"] != "complete" || stopped[0]["errorCode"] != "0" {
-		t.Fatalf("restarted tellStopped[0] = %+v, want gid=%s complete errorCode=0", stopped[0], gid)
+	var listResp api.TaskListResponse
+	if err := jsonv2.Unmarshal([]byte(body), &listResp); err != nil {
+		t.Fatalf("unmarshal task list: %v (%s)", err, body)
+	}
+	if len(listResp.Items) != 1 {
+		t.Fatalf("completed tasks len = %d, want 1 (%+v)", len(listResp.Items), listResp.Items)
+	}
+	if listResp.Items[0].ID != added.ID || listResp.Items[0].State != "completed" || listResp.Items[0].ErrorKind != "" {
+		t.Fatalf("restarted completed task = %+v, want id=%s completed error_kind=\"\"", listResp.Items[0], added.ID)
 	}
 	d2.StopGracefully(t, 10*time.Second)
 }
@@ -802,20 +832,20 @@ func TestE2E_SIGKILLCrashRecoveryZeroCorruption(t *testing.T) {
 	client := &http.Client{Transport: tr, Timeout: 10 * time.Second}
 
 	d1 := startE2EDaemon(t, dlDir, stateDir, "")
-	gid := mustCallE2ERPC[string](t, client, d1.addr, "aria2.addUri", []any{
-		[]string{httpSrv.URL + "/crash.bin"},
-		map[string]any{
+	added := mustAddE2EV1Task(t, client, d1.addr, "", map[string]any{
+		"uris": []string{httpSrv.URL + "/crash.bin"},
+		"options": map[string]any{
 			"out":                       "crash-recovery.bin",
-			"split":                     "8",
-			"max-connection-per-server": "8",
-			"min-split-size":            "2M",
+			"split":                     8,
+			"max_connection_per_server": 8,
+			"min_split_size":            "2M",
 			"checksum":                  "sha-256=" + wantHash,
 		},
 	})
 
 	partPath := filepath.Join(dlDir, "crash-recovery.bin.part")
 	finalPath := filepath.Join(dlDir, "crash-recovery.bin")
-	waitDurableMidDownload(t, client, d1.addr, gid, partPath, payloadSize)
+	waitDurableMidDownload(t, client, d1.addr, added.ID, partPath, payloadSize)
 
 	d1.KillBrutally(t)
 
@@ -829,9 +859,9 @@ func TestE2E_SIGKILLCrashRecoveryZeroCorruption(t *testing.T) {
 	fileSpec.throttleBps.Store(0)
 	d2 := startE2EDaemon(t, dlDir, stateDir, "")
 
-	status := waitStatusTerminalHTTP(t, client, d2.addr, "", gid, 30*time.Second)
-	if status["status"] != "complete" {
-		t.Fatalf("recovered task status = %+v, want complete", status)
+	recovered := waitE2EV1TaskState(t, client, d2.addr, "", added.ID, "completed", 30*time.Second)
+	if recovered.State != "completed" {
+		t.Fatalf("recovered task = %+v, want completed", recovered)
 	}
 
 	gotHash, gotLen := sha256FileHex(t, finalPath)
@@ -844,18 +874,23 @@ func TestE2E_SIGKILLCrashRecoveryZeroCorruption(t *testing.T) {
 	d2.StopGracefully(t, 10*time.Second)
 }
 
-func waitDurableMidDownload(t *testing.T, client *http.Client, addr, gid, partPath string, totalSize int64) {
+func waitDurableMidDownload(t *testing.T, client *http.Client, addr, taskID, partPath string, totalSize int64) {
 	t.Helper()
 	var firstProgressAt time.Time
 	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
-		st := mustCallE2ERPC[map[string]any](t, client, addr, "aria2.tellStatus", []any{gid})
-		state, _ := st["status"].(string)
-		if state == "complete" || state == "error" {
-			t.Fatalf("task reached terminal state %q before mid-download SIGKILL could fire: %+v", state, st)
+		st, body := doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/api/v1/tasks/"+taskID, "", "")
+		if st != http.StatusOK {
+			t.Fatalf("GET /api/v1/tasks/%s = %d %s", taskID, st, body)
 		}
-		compStr, _ := st["completedLength"].(string)
-		completed, _ := strconv.ParseInt(compStr, 10, 64)
+		var dto api.TaskDTO
+		if err := jsonv2.Unmarshal([]byte(body), &dto); err != nil {
+			t.Fatalf("unmarshal task %s: %v (%s)", taskID, err, body)
+		}
+		if dto.State == "completed" || dto.State == "error" {
+			t.Fatalf("task reached terminal state %q before mid-download SIGKILL could fire: %+v", dto.State, dto)
+		}
+		completed := dto.Progress.CompletedLength
 		_, partErr := os.Stat(partPath)
 		if completed >= 1<<20 && partErr == nil {
 			if firstProgressAt.IsZero() {
@@ -868,7 +903,7 @@ func waitDurableMidDownload(t *testing.T, client *http.Client, addr, gid, partPa
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	t.Fatalf("timed out waiting for durable mid-download checkpoint for GID %s", gid)
+	t.Fatalf("timed out waiting for durable mid-download checkpoint for task %s", taskID)
 }
 
 func parseNFRMinThroughputMBps(raw string, defaultMin float64) (float64, bool, error) {
@@ -1000,19 +1035,19 @@ func runNFRDownloadWithRSSSampling(
 		return n.Go(func(context.Context) error {
 			defer stopSampler()
 			start := time.Now()
-			gid := mustCallE2ERPC[string](t, client, daemon.addr, "aria2.addUri", []any{
-				[]string{downloadURL},
-				map[string]any{
+			added := mustAddE2EV1Task(t, client, daemon.addr, "", map[string]any{
+				"uris": []string{downloadURL},
+				"options": map[string]any{
 					"out":                       "nfr-512m.bin",
-					"split":                     "64",
-					"max-connection-per-server": "64",
-					"min-split-size":            "2M",
+					"split":                     64,
+					"max_connection_per_server": 64,
+					"min_split_size":            "2M",
 				},
 			})
-			status := waitStatusTerminalHTTP(t, client, daemon.addr, "", gid, 60*time.Second)
+			dto := waitE2EV1TaskState(t, client, daemon.addr, "", added.ID, "completed", 60*time.Second)
 			elapsed = time.Since(start)
-			if status["status"] != "complete" {
-				t.Errorf("64-conn NFR download failed: %+v", status)
+			if dto.State != "completed" {
+				t.Errorf("64-conn NFR download failed: %+v", dto)
 			}
 			return nil
 		})
@@ -1038,30 +1073,50 @@ func sampleProcessRSSLoop(ctx context.Context, pid int, peak *atomic.Int64) {
 	}
 }
 
-func waitStatusTerminalHTTP(
+func mustAddE2EV1Task(t *testing.T, client *http.Client, addr, token string, req map[string]any) api.TaskDTO {
+	t.Helper()
+	payload, err := jsonv2.Marshal(req)
+	if err != nil {
+		t.Fatalf("marshal add task request: %v", err)
+	}
+	st, body := doV1HTTP(t, client, http.MethodPost, "http://"+addr+"/api/v1/tasks", token, string(payload))
+	if st != http.StatusCreated {
+		t.Fatalf("POST /api/v1/tasks = %d %s, want 201", st, body)
+	}
+	var dto api.TaskDTO
+	if err := jsonv2.Unmarshal([]byte(body), &dto); err != nil || len(dto.ID) != 16 {
+		t.Fatalf("unmarshal created task: err=%v dto=%+v body=%s", err, dto, body)
+	}
+	return dto
+}
+
+func waitE2EV1TaskState(
 	t *testing.T,
 	client *http.Client,
-	addr, secretToken, gid string,
+	addr, token, taskID, wantState string,
 	timeout time.Duration,
-) map[string]any {
+) api.TaskDTO {
 	t.Helper()
-	var params []any
-	if secretToken != "" {
-		params = []any{"token:" + secretToken, gid}
-	} else {
-		params = []any{gid}
-	}
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		st := mustCallE2ERPC[map[string]any](t, client, addr, "aria2.tellStatus", params)
-		switch st["status"] {
-		case "complete", "error", "removed":
-			return st
+		st, body := doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/api/v1/tasks/"+taskID, token, "")
+		if st != http.StatusOK {
+			t.Fatalf("GET /api/v1/tasks/%s = %d %s", taskID, st, body)
+		}
+		var dto api.TaskDTO
+		if err := jsonv2.Unmarshal([]byte(body), &dto); err != nil {
+			t.Fatalf("unmarshal task %s: %v (%s)", taskID, err, body)
+		}
+		if dto.State == wantState {
+			return dto
+		}
+		if dto.State == "error" && wantState != "error" {
+			t.Fatalf("task %s entered error state: kind=%q msg=%q", taskID, dto.ErrorKind, dto.ErrorMessage)
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	t.Fatalf("timed out waiting for GID %s to finish", gid)
-	return nil
+	t.Fatalf("timed out waiting for task %s to reach state %q", taskID, wantState)
+	return api.TaskDTO{}
 }
 
 func updateAtomicMax(dst *atomic.Int64, val int64) {
