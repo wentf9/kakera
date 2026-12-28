@@ -134,9 +134,6 @@ func TestParseArgsSubcommands(t *testing.T) {
 		{name: "config set --help", args: []string{"config", "set", "--help"}, wantKind: cli.CommandHelp, wantTopic: "config"},
 		{name: "config reset --help", args: []string{"config", "reset", "--help"}, wantKind: cli.CommandHelp, wantTopic: "config"},
 		{name: "config reload --help", args: []string{"config", "reload", "--help"}, wantKind: cli.CommandHelp, wantTopic: "config"},
-		{name: "config options --help", args: []string{"config", "options", "--help"}, wantKind: cli.CommandHelp, wantTopic: "config"},
-		{name: "config options get --help", args: []string{"config", "options", "get", "--help"}, wantKind: cli.CommandHelp, wantTopic: "config"},
-		{name: "config options set --help", args: []string{"config", "options", "set", "--help"}, wantKind: cli.CommandHelp, wantTopic: "config"},
 		{name: "bt-bans --help", args: []string{"bt-bans", "--help"}, wantKind: cli.CommandHelp, wantTopic: "bt-bans"},
 		{name: "bt-bans -h", args: []string{"bt-bans", "-h"}, wantKind: cli.CommandHelp, wantTopic: "bt-bans"},
 		{name: "watch --help", args: []string{"watch", "--help"}, wantKind: cli.CommandHelp, wantTopic: "watch"},
@@ -255,15 +252,15 @@ func TestParseArgsServeOmittedVsSetFlags(t *testing.T) {
 		bare.Serve.Dir.IsSome() ||
 		bare.Serve.TempDir.IsSome() ||
 		bare.Serve.StateDir.IsSome() ||
-		bare.Serve.RPCListenAddr.IsSome() ||
-		bare.Serve.RPCListenPort.IsSome() ||
-		bare.Serve.RPCSecret.IsValid() ||
-		bare.Serve.RPCSecretSet ||
+		bare.Serve.ListenAddr.IsSome() ||
+		bare.Serve.ListenPort.IsSome() ||
+		bare.Serve.Secret.IsValid() ||
+		bare.Serve.SecretSet ||
+		bare.Serve.CORSAllowOrigin.IsSome() ||
 		bare.Serve.LogLevel.IsSome() ||
 		bare.Serve.LogFormat.IsSome() ||
 		bare.Serve.LogFile.IsSome() ||
 		bare.Serve.MaxConcurrentDownloads.IsSome() ||
-		bare.Serve.AllowOriginAll.IsSome() ||
 		bare.Serve.WebUI.IsSome() ||
 		bare.Serve.WebUIDir.IsSome() {
 		t.Fatalf("bare serve should have all optional flags unset, got: %+v", bare.Serve)
@@ -275,16 +272,16 @@ func TestParseArgsServeOmittedVsSetFlags(t *testing.T) {
 		"--dir", "/data/downloads",
 		"--temp-dir", "/tmp/kakera-part",
 		"--state-dir", "/var/lib/kakera",
-		"--rpc-listen-addr", " 0.0.0.0 ",
-		"--rpc-listen-port", "6801",
-		"--rpc-secret", "my-rpc-token-42",
+		"--listen-addr", " 0.0.0.0 ",
+		"--listen-port", "6801",
+		"--secret", "my-api-token-42",
+		"--cors-allow-origin", "https://ui.example.com",
 		"--log-level", "WARNING",
 		"--log-format", "JSON",
 		"--log-file", "/var/log/kakera.log",
 		"--max-concurrent-downloads", "12",
-		"--rpc-allow-origin-all=false",
 		"--web-ui",
-		"--web-ui-dir", "/srv/ariang",
+		"--web-ui-dir", "/srv/webui",
 	}
 	full, err := cli.ParseArgs(fullArgs)
 	if err != nil {
@@ -295,24 +292,24 @@ func TestParseArgsServeOmittedVsSetFlags(t *testing.T) {
 	assertOptionEqual(t, "Dir", full.Serve.Dir, "/data/downloads")
 	assertOptionEqual(t, "TempDir", full.Serve.TempDir, "/tmp/kakera-part")
 	assertOptionEqual(t, "StateDir", full.Serve.StateDir, "/var/lib/kakera")
-	assertOptionEqual(t, "RPCListenAddr", full.Serve.RPCListenAddr, "0.0.0.0")
-	assertOptionEqual(t, "RPCListenPort", full.Serve.RPCListenPort, 6801)
+	assertOptionEqual(t, "ListenAddr", full.Serve.ListenAddr, "0.0.0.0")
+	assertOptionEqual(t, "ListenPort", full.Serve.ListenPort, 6801)
+	assertOptionEqual(t, "CORSAllowOrigin", full.Serve.CORSAllowOrigin, "https://ui.example.com")
 	assertOptionEqual(t, "LogLevel", full.Serve.LogLevel, "warn")
 	assertOptionEqual(t, "LogFormat", full.Serve.LogFormat, "json")
 	assertOptionEqual(t, "LogFile", full.Serve.LogFile, "/var/log/kakera.log")
 	assertOptionEqual(t, "MaxConcurrentDownloads", full.Serve.MaxConcurrentDownloads, 12)
-	assertOptionEqual(t, "AllowOriginAll", full.Serve.AllowOriginAll, false)
 	assertOptionEqual(t, "WebUI", full.Serve.WebUI, true)
-	assertOptionEqual(t, "WebUIDir", full.Serve.WebUIDir, "/srv/ariang")
+	assertOptionEqual(t, "WebUIDir", full.Serve.WebUIDir, "/srv/webui")
 
-	if !full.Serve.RPCSecretSet {
-		t.Fatal("RPCSecretSet = false, want true")
+	if !full.Serve.SecretSet {
+		t.Fatal("SecretSet = false, want true")
 	}
-	if !full.Serve.RPCSecret.IsValid() {
-		t.Fatal("RPCSecret must be valid")
+	if !full.Serve.Secret.IsValid() {
+		t.Fatal("Secret must be valid")
 	}
-	if !full.Serve.RPCSecret.EqualString("my-rpc-token-42") {
-		t.Fatal("RPCSecret content mismatch")
+	if !full.Serve.Secret.EqualString("my-api-token-42") {
+		t.Fatal("Secret content mismatch")
 	}
 }
 
@@ -323,10 +320,10 @@ func TestParseArgsServeShortAliasesAndBoundaryValues(t *testing.T) {
 		"serve",
 		"-c", "/first.yaml",
 		"-d", "/first-dir",
-		"--rpc-listen-port", "0",
+		"--listen-port", "0",
 		"--max-concurrent-downloads", "1",
 		"--log-file", "",
-		"--rpc-allow-origin-all",
+		"--cors-allow-origin", "",
 	})
 	if err != nil {
 		t.Fatalf("ParseArgs unexpected error: %v", err)
@@ -334,10 +331,10 @@ func TestParseArgsServeShortAliasesAndBoundaryValues(t *testing.T) {
 
 	assertOptionEqual(t, "ConfigPath", cmd.Serve.ConfigPath, "/first.yaml")
 	assertOptionEqual(t, "Dir", cmd.Serve.Dir, "/first-dir")
-	assertOptionEqual(t, "RPCListenPort", cmd.Serve.RPCListenPort, 0)
+	assertOptionEqual(t, "ListenPort", cmd.Serve.ListenPort, 0)
 	assertOptionEqual(t, "MaxConcurrentDownloads", cmd.Serve.MaxConcurrentDownloads, 1)
 	assertOptionEqual(t, "LogFile", cmd.Serve.LogFile, "")
-	assertOptionEqual(t, "AllowOriginAll", cmd.Serve.AllowOriginAll, true)
+	assertOptionEqual(t, "CORSAllowOrigin", cmd.Serve.CORSAllowOrigin, "")
 
 	cmd2, err := cli.ParseArgs([]string{
 		"serve",
@@ -345,11 +342,11 @@ func TestParseArgsServeShortAliasesAndBoundaryValues(t *testing.T) {
 		"--config", "/second.yaml",
 		"-d", "/first-dir",
 		"--dir", "/second-dir",
-		"--rpc-listen-port", "65535",
+		"--listen-port", "65535",
 		"--max-concurrent-downloads", "1000",
 		"--log-level", "DEBUG",
 		"--log-format", "Text",
-		"--rpc-allow-origin-all=true",
+		"--cors-allow-origin", "*",
 	})
 	if err != nil {
 		t.Fatalf("ParseArgs upper bounds unexpected error: %v", err)
@@ -357,11 +354,11 @@ func TestParseArgsServeShortAliasesAndBoundaryValues(t *testing.T) {
 
 	assertOptionEqual(t, "ConfigPath", cmd2.Serve.ConfigPath, "/second.yaml")
 	assertOptionEqual(t, "Dir", cmd2.Serve.Dir, "/second-dir")
-	assertOptionEqual(t, "RPCListenPort", cmd2.Serve.RPCListenPort, 65535)
+	assertOptionEqual(t, "ListenPort", cmd2.Serve.ListenPort, 65535)
 	assertOptionEqual(t, "MaxConcurrentDownloads", cmd2.Serve.MaxConcurrentDownloads, 1000)
 	assertOptionEqual(t, "LogLevel", cmd2.Serve.LogLevel, "debug")
 	assertOptionEqual(t, "LogFormat", cmd2.Serve.LogFormat, "text")
-	assertOptionEqual(t, "AllowOriginAll", cmd2.Serve.AllowOriginAll, true)
+	assertOptionEqual(t, "CORSAllowOrigin", cmd2.Serve.CORSAllowOrigin, "*")
 }
 
 func TestParseArgsServeInvalidFlags(t *testing.T) {
@@ -372,10 +369,14 @@ func TestParseArgsServeInvalidFlags(t *testing.T) {
 		args []string
 	}{
 		{name: "unknown flag", args: []string{"serve", "--no-such-flag"}},
-		{name: "negative port", args: []string{"serve", "--rpc-listen-port", "-1"}},
-		{name: "port 65536", args: []string{"serve", "--rpc-listen-port", "65536"}},
-		{name: "port 70000", args: []string{"serve", "--rpc-listen-port", "70000"}},
-		{name: "port non-numeric", args: []string{"serve", "--rpc-listen-port", "abc"}},
+		{name: "removed legacy rpc-listen-addr", args: []string{"serve", "--rpc-listen-addr", "127.0.0.1"}},
+		{name: "removed legacy rpc-listen-port", args: []string{"serve", "--rpc-listen-port", "6800"}},
+		{name: "removed legacy rpc-secret", args: []string{"serve", "--rpc-secret", "tok"}},
+		{name: "removed legacy rpc-allow-origin-all", args: []string{"serve", "--rpc-allow-origin-all"}},
+		{name: "negative port", args: []string{"serve", "--listen-port", "-1"}},
+		{name: "port 65536", args: []string{"serve", "--listen-port", "65536"}},
+		{name: "port 70000", args: []string{"serve", "--listen-port", "70000"}},
+		{name: "port non-numeric", args: []string{"serve", "--listen-port", "abc"}},
 		{name: "max-concurrent zero", args: []string{"serve", "--max-concurrent-downloads", "0"}},
 		{name: "max-concurrent negative", args: []string{"serve", "--max-concurrent-downloads", "-3"}},
 		{name: "max-concurrent above cap", args: []string{"serve", "--max-concurrent-downloads", "1001"}},
@@ -384,22 +385,22 @@ func TestParseArgsServeInvalidFlags(t *testing.T) {
 		{name: "empty log level", args: []string{"serve", "--log-level", ""}},
 		{name: "invalid log format", args: []string{"serve", "--log-format", "yaml"}},
 		{name: "empty log format", args: []string{"serve", "--log-format", ""}},
-		{name: "invalid allow origin bool", args: []string{"serve", "--rpc-allow-origin-all=maybe"}},
+		{name: "CRLF cors-allow-origin", args: []string{"serve", "--cors-allow-origin", "https://a.test\r\n"}},
 		{name: "empty config", args: []string{"serve", "--config", ""}},
 		{name: "whitespace config", args: []string{"serve", "--config", "   "}},
 		{name: "newline config", args: []string{"serve", "--config", "a\nb"}},
 		{name: "empty dir", args: []string{"serve", "--dir", ""}},
 		{name: "empty temp-dir", args: []string{"serve", "--temp-dir", ""}},
 		{name: "empty state-dir", args: []string{"serve", "--state-dir", ""}},
-		{name: "empty listen addr", args: []string{"serve", "--rpc-listen-addr", ""}},
-		{name: "CRLF listen addr", args: []string{"serve", "--rpc-listen-addr", "127.0.0.1\r\n"}},
+		{name: "empty listen addr", args: []string{"serve", "--listen-addr", ""}},
+		{name: "CRLF listen addr", args: []string{"serve", "--listen-addr", "127.0.0.1\r\n"}},
 		{name: "NUL log file", args: []string{"serve", "--log-file", "kakera\x00.log"}},
 		{name: "whitespace-only log file", args: []string{"serve", "--log-file", "   "}},
-		{name: "missing rpc-secret argument", args: []string{"serve", "--rpc-secret"}},
+		{name: "missing secret argument", args: []string{"serve", "--secret"}},
 		{name: "invalid web-ui bool", args: []string{"serve", "--web-ui=maybe"}},
 		{name: "empty web-ui-dir", args: []string{"serve", "--web-ui-dir", ""}},
 		{name: "whitespace web-ui-dir", args: []string{"serve", "--web-ui-dir", "   "}},
-		{name: "control char web-ui-dir", args: []string{"serve", "--web-ui-dir", "/srv/aria\nng"}},
+		{name: "control char web-ui-dir", args: []string{"serve", "--web-ui-dir", "/srv/web\nui"}},
 	}
 
 	for _, tc := range invalidCases {
@@ -414,84 +415,85 @@ func TestParseArgsServeInvalidFlags(t *testing.T) {
 			if cmd.Kind != cli.CommandInvalid {
 				t.Fatalf("Kind = %v, want CommandInvalid", cmd.Kind)
 			}
-			if cmd.Serve.RPCSecret.IsValid() {
-				t.Fatal("failed ParseArgs must not return valid RPCSecret")
+			if cmd.Serve.Secret.IsValid() {
+				t.Fatal("failed ParseArgs must not return valid Secret")
 			}
 		})
 	}
 }
 
-func TestParseArgsRPCSecretLifecycle(t *testing.T) {
+func TestParseArgsSecretLifecycle(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
-	emptyCmd, err := cli.ParseArgs([]string{"serve", "--rpc-secret", ""})
+	emptyCmd, err := cli.ParseArgs([]string{"serve", "--secret", ""})
 	if err != nil {
-		t.Fatalf("ParseArgs(empty rpc-secret) unexpected error: %v", err)
+		t.Fatalf("ParseArgs(empty secret) unexpected error: %v", err)
 	}
-	if !emptyCmd.Serve.RPCSecretSet || emptyCmd.Serve.RPCSecret.IsValid() {
-		t.Fatalf("empty --rpc-secret = (set=%v, valid=%v), want (true, false)", emptyCmd.Serve.RPCSecretSet, emptyCmd.Serve.RPCSecret.IsValid())
+	if !emptyCmd.Serve.SecretSet || emptyCmd.Serve.Secret.IsValid() {
+		t.Fatalf("empty --secret = (set=%v, valid=%v), want (true, false)", emptyCmd.Serve.SecretSet, emptyCmd.Serve.Secret.IsValid())
 	}
 
-	secretCmd, err := cli.ParseArgs([]string{"serve", "--rpc-secret", "alpha-secret-999"})
+	secretCmd, err := cli.ParseArgs([]string{"serve", "--secret", "alpha-secret-999"})
 	if err != nil {
-		t.Fatalf("ParseArgs(rpc-secret) unexpected error: %v", err)
+		t.Fatalf("ParseArgs(secret) unexpected error: %v", err)
 	}
-	boxRef := secretCmd.Serve.RPCSecret
-	if !secretCmd.Serve.RPCSecretSet || !boxRef.EqualString("alpha-secret-999") {
-		t.Fatal("expected valid secret.Box matching --rpc-secret")
+	boxRef := secretCmd.Serve.Secret
+	if !secretCmd.Serve.SecretSet || !boxRef.EqualString("alpha-secret-999") {
+		t.Fatal("expected valid secret.Box matching --secret")
 	}
 }
 
-func TestParseArgsRPCSecretOverrideAndMalformedReset(t *testing.T) {
+func TestParseArgsSecretOverrideAndMalformedReset(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
-	overrideCmd, err := cli.ParseArgs([]string{"serve", "--rpc-secret", "first-secret", "--rpc-secret", "second-secret"})
+	overrideCmd, err := cli.ParseArgs([]string{"serve", "--secret", "first-secret", "--secret", "second-secret"})
 	if err != nil {
 		t.Fatalf("ParseArgs repeated secret error: %v", err)
 	}
-	if !overrideCmd.Serve.RPCSecret.EqualString("second-secret") {
-		t.Fatal("repeated --rpc-secret should keep last value")
+	if !overrideCmd.Serve.Secret.EqualString("second-secret") {
+		t.Fatal("repeated --secret should keep last value")
 	}
 
-	clearCmd, err := cli.ParseArgs([]string{"serve", "--rpc-secret", "first-secret", "--rpc-secret="})
+	clearCmd, err := cli.ParseArgs([]string{"serve", "--secret", "first-secret", "--secret="})
 	if err != nil {
 		t.Fatalf("ParseArgs clear secret error: %v", err)
 	}
-	if !clearCmd.Serve.RPCSecretSet || clearCmd.Serve.RPCSecret.IsValid() {
-		t.Fatal("clearing --rpc-secret with empty string should leave RPCSecretSet=true and RPCSecret invalid")
+	if !clearCmd.Serve.SecretSet || clearCmd.Serve.Secret.IsValid() {
+		t.Fatal("clearing --secret with empty string should leave SecretSet=true and Secret invalid")
 	}
 
-	badAfterGood, err := cli.ParseArgs([]string{"serve", "--rpc-secret", "first-secret", "--rpc-secret", "bad\nsecret"})
-	if !errors.Is(err, cli.ErrInvalidFlag) || badAfterGood.Kind != cli.CommandInvalid || badAfterGood.Serve.RPCSecret.IsValid() {
-		t.Fatalf("malformed after valid = (%+v, %v), want CommandInvalid/ErrInvalidFlag with invalid RPCSecret", badAfterGood, err)
+	badAfterGood, err := cli.ParseArgs([]string{"serve", "--secret", "first-secret", "--secret", "bad\nsecret"})
+	if !errors.Is(err, cli.ErrInvalidFlag) || badAfterGood.Kind != cli.CommandInvalid || badAfterGood.Serve.Secret.IsValid() {
+		t.Fatalf("malformed after valid = (%+v, %v), want CommandInvalid/ErrInvalidFlag with invalid Secret", badAfterGood, err)
 	}
 
-	helpCmd, err := cli.ParseArgs([]string{"serve", "--rpc-secret", "ephemeral-secret", "--help"})
+	helpCmd, err := cli.ParseArgs([]string{"serve", "--secret", "ephemeral-secret", "--help"})
 	if err != nil {
-		t.Fatalf("ParseArgs(serve --rpc-secret ... --help) unexpected error: %v", err)
+		t.Fatalf("ParseArgs(serve --secret ... --help) unexpected error: %v", err)
 	}
-	if helpCmd.Kind != cli.CommandHelp || helpCmd.HelpTopic != "serve" || helpCmd.Serve.RPCSecret.IsValid() {
+	if helpCmd.Kind != cli.CommandHelp || helpCmd.HelpTopic != "serve" || helpCmd.Serve.Secret.IsValid() {
 		t.Fatalf("unexpected help result: %+v", helpCmd)
 	}
 }
 
-func TestParseArgsRPCSecretZeroEcho(t *testing.T) {
+func TestParseArgsSecretZeroEcho(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	const canary = "SuperSecretCanaryXYZ987"
 	echoVectors := [][]string{
-		{"serve", "--rpc-secret", canary + "\nbad"},
-		{"serve", "--rpc-secret", canary + "\x00bad"},
-		{"serve", "--rpc-secret", canary + "\nbad", "--rpc-secret", "later-valid-secret"},
-		{"serve", "--rpc-secret", "earlier-valid-secret", "--rpc-secret", canary + "\rbad", "--rpc-secret", "later-valid-secret"},
-		{"serve", "--rpc-secret", canary, "--rpc-listen-port", "-1"},
-		{"serve", "--rpc-secret", canary, "--unknown-flag"},
-		{"serve", "--rpc-secret", canary, "unexpected-pos"},
-		{"serve", "---rpc-secret=" + canary},
-		{"serve", `---rpc-secret="` + canary + `"`},
-		{"---rpc-secret=" + canary},
-		{"--rpc-secret=" + canary},
-		{"serve", "--rpc-listen-port", "token:" + canary},
+		{"serve", "--secret", canary + "\nbad"},
+		{"serve", "--secret", canary + "\x00bad"},
+		{"serve", "--secret", canary + "\nbad", "--secret", "later-valid-secret"},
+		{"serve", "--secret", "earlier-valid-secret", "--secret", canary + "\rbad", "--secret", "later-valid-secret"},
+		{"serve", "--secret", canary, "--listen-port", "-1"},
+		{"serve", "--secret", canary, "--unknown-flag"},
+		{"serve", "--secret", canary, "unexpected-pos"},
+		{"serve", "---secret=" + canary},
+		{"serve", `---secret="` + canary + `"`},
+		{"---secret=" + canary},
+		{"--secret=" + canary},
+		{"serve", "--rpc-secret=" + canary},
+		{"serve", "--listen-port", "token:" + canary},
 		{"serve", "--log-level", "https://user:" + canary + "@example.com/file?passkey=" + canary},
 		{"serve", "token:" + canary},
 		{"token:" + canary},
@@ -501,7 +503,7 @@ func TestParseArgsRPCSecretZeroEcho(t *testing.T) {
 		if parseErr == nil {
 			t.Fatalf("ParseArgs(%v) succeeded; want error", vec)
 		}
-		if cmd.Kind != cli.CommandInvalid || cmd.Serve.RPCSecret.IsValid() {
+		if cmd.Kind != cli.CommandInvalid || cmd.Serve.Secret.IsValid() {
 			t.Fatalf("ParseArgs(%v) returned non-fail-closed command %+v on error", vec, cmd)
 		}
 		if strings.Contains(parseErr.Error(), canary) {
@@ -509,9 +511,9 @@ func TestParseArgsRPCSecretZeroEcho(t *testing.T) {
 		}
 	}
 
-	t.Run("malformed_rpc_secret_not_cleared_by_later_valid_flag", func(t *testing.T) {
-		if _, err := cli.ParseArgs([]string{"serve", "--rpc-secret", canary + "\nbad", "--rpc-secret", "later-valid"}); !errors.Is(err, cli.ErrInvalidFlag) {
-			t.Fatalf("malformed then valid --rpc-secret error = %v, want ErrInvalidFlag", err)
+	t.Run("malformed_secret_not_cleared_by_later_valid_flag", func(t *testing.T) {
+		if _, err := cli.ParseArgs([]string{"serve", "--secret", canary + "\nbad", "--secret", "later-valid"}); !errors.Is(err, cli.ErrInvalidFlag) {
+			t.Fatalf("malformed then valid --secret error = %v, want ErrInvalidFlag", err)
 		}
 	})
 
@@ -533,23 +535,23 @@ func TestParseArgsServeWebUIImplications(t *testing.T) {
 		t.Fatalf("WebUIDir should be None, got %v", cmd1.Serve.WebUIDir)
 	}
 
-	cmd2, err := cli.ParseArgs([]string{"serve", "--web-ui-dir", "/srv/ariang"})
+	cmd2, err := cli.ParseArgs([]string{"serve", "--web-ui-dir", "/srv/webui"})
 	if err != nil {
 		t.Fatalf("ParseArgs(--web-ui-dir): %v", err)
 	}
 	assertOptionEqual(t, "WebUI", cmd2.Serve.WebUI, true)
-	assertOptionEqual(t, "WebUIDir", cmd2.Serve.WebUIDir, "/srv/ariang")
+	assertOptionEqual(t, "WebUIDir", cmd2.Serve.WebUIDir, "/srv/webui")
 
 	for _, args := range [][]string{
-		{"serve", "--web-ui-dir", "/srv/ariang", "--web-ui=false"},
-		{"serve", "--web-ui=false", "--web-ui-dir", "/srv/ariang"},
+		{"serve", "--web-ui-dir", "/srv/webui", "--web-ui=false"},
+		{"serve", "--web-ui=false", "--web-ui-dir", "/srv/webui"},
 	} {
 		cmd3, err := cli.ParseArgs(args)
 		if err != nil {
 			t.Fatalf("ParseArgs(%v): %v", args, err)
 		}
 		assertOptionEqual(t, "WebUI", cmd3.Serve.WebUI, false)
-		assertOptionEqual(t, "WebUIDir", cmd3.Serve.WebUIDir, "/srv/ariang")
+		assertOptionEqual(t, "WebUIDir", cmd3.Serve.WebUIDir, "/srv/webui")
 	}
 }
 
@@ -563,16 +565,17 @@ func TestParseArgsImportSession(t *testing.T) {
 	if cmd.Kind != cli.CommandImportSession {
 		t.Fatalf("Kind = %v, want CommandImportSession", cmd.Kind)
 	}
-	if cmd.ImportSession.SessionPath != "/var/lib/aria2/aria2.session" || cmd.ImportSession.DryRun {
+	if cmd.ImportSession.SessionPath != "/var/lib/aria2/aria2.session" || cmd.ImportSession.DryRun || cmd.ImportSession.IsDaemonMode() {
 		t.Fatalf("unexpected ImportSession: %+v", cmd.ImportSession)
 	}
 	if cmd.ImportSession.ConfigPath.IsSome() || cmd.ImportSession.Dir.IsSome() ||
 		cmd.ImportSession.TempDir.IsSome() || cmd.ImportSession.StateDir.IsSome() ||
-		cmd.ImportSession.LogLevel.IsSome() || cmd.ImportSession.LogFormat.IsSome() {
+		cmd.ImportSession.LogLevel.IsSome() || cmd.ImportSession.LogFormat.IsSome() ||
+		cmd.ImportSession.APIURL.IsSome() || cmd.ImportSession.Token.IsSome() || cmd.ImportSession.Timeout.IsSome() {
 		t.Fatalf("omitted optional flags should be None: %+v", cmd.ImportSession)
 	}
 
-	full, err := cli.ParseArgs([]string{
+	fullOffline, err := cli.ParseArgs([]string{
 		"import-session",
 		"-i", "/first.session",
 		"--input", "/final.session",
@@ -583,28 +586,68 @@ func TestParseArgsImportSession(t *testing.T) {
 		"--log-level", "DEBUG",
 		"--log-format", "JSON",
 		"--dry-run",
+		"--json",
 	})
 	if err != nil {
-		t.Fatalf("ParseArgs(import-session full): %v", err)
+		t.Fatalf("ParseArgs(import-session offline full): %v", err)
 	}
-	if full.Kind != cli.CommandImportSession || full.ImportSession.SessionPath != "/final.session" || !full.ImportSession.DryRun {
-		t.Fatalf("unexpected ImportSession full: %+v", full.ImportSession)
+	if fullOffline.Kind != cli.CommandImportSession || fullOffline.ImportSession.SessionPath != "/final.session" ||
+		!fullOffline.ImportSession.DryRun || !fullOffline.ImportSession.JSON || fullOffline.ImportSession.IsDaemonMode() {
+		t.Fatalf("unexpected ImportSession fullOffline: %+v", fullOffline.ImportSession)
 	}
-	assertOptionEqual(t, "ConfigPath", full.ImportSession.ConfigPath, "/etc/kakera.yaml")
-	assertOptionEqual(t, "Dir", full.ImportSession.Dir, "/data/downloads")
-	assertOptionEqual(t, "TempDir", full.ImportSession.TempDir, "/data/tmp")
-	assertOptionEqual(t, "StateDir", full.ImportSession.StateDir, "/data/state")
-	assertOptionEqual(t, "LogLevel", full.ImportSession.LogLevel, "debug")
-	assertOptionEqual(t, "LogFormat", full.ImportSession.LogFormat, "json")
+	assertOptionEqual(t, "ConfigPath", fullOffline.ImportSession.ConfigPath, "/etc/kakera.yaml")
+	assertOptionEqual(t, "Dir", fullOffline.ImportSession.Dir, "/data/downloads")
+	assertOptionEqual(t, "TempDir", fullOffline.ImportSession.TempDir, "/data/tmp")
+	assertOptionEqual(t, "StateDir", fullOffline.ImportSession.StateDir, "/data/state")
+	assertOptionEqual(t, "LogLevel", fullOffline.ImportSession.LogLevel, "debug")
+	assertOptionEqual(t, "LogFormat", fullOffline.ImportSession.LogFormat, "json")
 
-	posWithFlags, err := cli.ParseArgs([]string{"import-session", "--dry-run=true", "--state-dir", "/st", "/my/aria2.session"})
+	posWithFlags, err := cli.ParseArgs([]string{"import-session", "/my/aria2.session", "--dry-run=true", "--state-dir", "/st"})
 	if err != nil {
-		t.Fatalf("ParseArgs(import-session flags + pos): %v", err)
+		t.Fatalf("ParseArgs(import-session interleaved): %v", err)
 	}
 	if posWithFlags.ImportSession.SessionPath != "/my/aria2.session" || !posWithFlags.ImportSession.DryRun {
 		t.Fatalf("unexpected posWithFlags: %+v", posWithFlags.ImportSession)
 	}
 	assertOptionEqual(t, "StateDir", posWithFlags.ImportSession.StateDir, "/st")
+
+	daemonCmd, err := cli.ParseArgs([]string{
+		"import-session",
+		"/my/aria2.session",
+		"--api-url", "http://127.0.0.1:6800/",
+		"--secret", "daemon-tok-1",
+		"--timeout", "30s",
+		"--json",
+		"--dry-run",
+	})
+	if err != nil {
+		t.Fatalf("ParseArgs(import-session daemon): %v", err)
+	}
+	if !daemonCmd.ImportSession.IsDaemonMode() || !daemonCmd.ImportSession.JSON || !daemonCmd.ImportSession.DryRun {
+		t.Fatalf("unexpected daemon ImportSession: %+v", daemonCmd.ImportSession)
+	}
+	assertOptionEqual(t, "APIURL", daemonCmd.ImportSession.APIURL, "http://127.0.0.1:6800")
+	tok, err := daemonCmd.ImportSession.ResolveToken(nil)
+	if err != nil || tok != "daemon-tok-1" {
+		t.Fatalf("ResolveToken = (%q, %v), want daemon-tok-1", tok, err)
+	}
+	if daemonCmd.ImportSession.ResolveTimeout() != 30*1e9 {
+		t.Fatalf("ResolveTimeout = %v, want 30s", daemonCmd.ImportSession.ResolveTimeout())
+	}
+
+	daemonEnvCmd, err := cli.ParseArgs([]string{"import-session", "--api-url", "http://127.0.0.1:6800", "/my/aria2.session"})
+	if err != nil {
+		t.Fatalf("ParseArgs(import-session daemon env): %v", err)
+	}
+	envTok, err := daemonEnvCmd.ImportSession.ResolveToken(func(k string) (string, bool) {
+		if k == cli.EnvSecret {
+			return "env-secret-tok", true
+		}
+		return "", false
+	})
+	if err != nil || envTok != "env-secret-tok" {
+		t.Fatalf("ResolveToken(env) = (%q, %v), want env-secret-tok", envTok, err)
+	}
 }
 
 func TestParseArgsImportSessionErrors(t *testing.T) {
@@ -629,6 +672,17 @@ func TestParseArgsImportSessionErrors(t *testing.T) {
 		{name: "invalid log level", args: []string{"import-session", "--log-level", "trace", "/a.session"}, wantErr: cli.ErrInvalidFlag},
 		{name: "invalid log format", args: []string{"import-session", "--log-format", "xml", "/a.session"}, wantErr: cli.ErrInvalidFlag},
 		{name: "invalid dry-run bool", args: []string{"import-session", "--dry-run=maybe", "/a.session"}, wantErr: cli.ErrInvalidFlag},
+		{name: "api-url conflict with config", args: []string{"import-session", "--api-url", "http://127.0.0.1:6800", "--config", "/etc/k.yaml", "/a.session"}, wantErr: cli.ErrInvalidFlag},
+		{name: "api-url conflict with dir", args: []string{"import-session", "--api-url", "http://127.0.0.1:6800", "--dir", "/dl", "/a.session"}, wantErr: cli.ErrInvalidFlag},
+		{name: "api-url conflict with temp-dir", args: []string{"import-session", "--api-url", "http://127.0.0.1:6800", "--temp-dir", "/tmp", "/a.session"}, wantErr: cli.ErrInvalidFlag},
+		{name: "api-url conflict with state-dir", args: []string{"import-session", "--api-url", "http://127.0.0.1:6800", "--state-dir", "/st", "/a.session"}, wantErr: cli.ErrInvalidFlag},
+		{name: "api-url conflict with log-level", args: []string{"import-session", "--api-url", "http://127.0.0.1:6800", "--log-level", "debug", "/a.session"}, wantErr: cli.ErrInvalidFlag},
+		{name: "api-url conflict with log-format", args: []string{"import-session", "--api-url", "http://127.0.0.1:6800", "--log-format", "json", "/a.session"}, wantErr: cli.ErrInvalidFlag},
+		{name: "token without api-url", args: []string{"import-session", "--token", canary, "/a.session"}, wantErr: cli.ErrInvalidFlag},
+		{name: "secret without api-url", args: []string{"import-session", "--secret", canary, "/a.session"}, wantErr: cli.ErrInvalidFlag},
+		{name: "timeout without api-url", args: []string{"import-session", "--timeout", "10s", "/a.session"}, wantErr: cli.ErrInvalidFlag},
+		{name: "control char token redacted", args: []string{"import-session", "--api-url", "http://127.0.0.1:6800", "--token", canary + "\n", "/a.session"}, wantErr: cli.ErrInvalidFlag},
+		{name: "invalid api-url redacted", args: []string{"import-session", "--api-url", "ftp://user:" + canary + "@127.0.0.1:6800", "/a.session"}, wantErr: cli.ErrInvalidFlag},
 		{name: "redacts secret in extra positional", args: []string{"import-session", "/a.session", "token:" + canary}, wantErr: cli.ErrInvalidArgs},
 		{name: "redacts secret in bad flag value", args: []string{"import-session", "--log-level", "https://u:" + canary + "@example.com/dl"}, wantErr: cli.ErrInvalidFlag},
 	}
@@ -680,10 +734,10 @@ func TestFormatUsageAndVersion(t *testing.T) {
 		"--dir", "-d",
 		"--temp-dir",
 		"--state-dir",
-		"--rpc-listen-addr",
-		"--rpc-listen-port",
-		"--rpc-secret",
-		"--rpc-allow-origin-all",
+		"--listen-addr",
+		"--listen-port",
+		"--secret",
+		"--cors-allow-origin",
 		"--web-ui",
 		"--web-ui-dir",
 		"--max-concurrent-downloads",
@@ -705,6 +759,7 @@ func TestFormatUsageAndVersion(t *testing.T) {
 	importFlags := []string{
 		"kakera import-session",
 		"-i", "--input",
+		"--api-url", "--token", "--secret", "--timeout", "--json",
 		"-c", "--config",
 		"-d", "--dir",
 		"--temp-dir",

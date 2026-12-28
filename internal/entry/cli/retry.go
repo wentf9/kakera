@@ -18,12 +18,12 @@ const (
 
 type RetryFlags struct {
 	Client ClientFlags
-	GID    string
+	ID     string
 	All    bool
 }
 
 type RetryFailureDTO struct {
-	GID   string `json:"gid"`
+	ID    string `json:"id"`
 	Error string `json:"error"`
 }
 
@@ -35,7 +35,7 @@ type RetryAllResultDTO struct {
 func FormatRetryUsage(progName string) string {
 	prog := normalizeProgName(progName)
 	var b strings.Builder
-	fmt.Fprintf(&b, "Usage:\n  %s retry [flags] <gid>\n  %s retry [flags] --all\n\n", prog, prog)
+	fmt.Fprintf(&b, "Usage:\n  %s retry [flags] <id>\n  %s retry [flags] --all\n\n", prog, prog)
 	b.WriteString("Flags:\n")
 	b.WriteString("      --all                  Retry all tasks currently in error state\n")
 	appendClientFlagsUsage(&b, "retry")
@@ -68,7 +68,7 @@ func parseRetryArgs(args []string) (ParsedCommand, error) {
 		return ParsedCommand{Kind: CommandRetry, Retry: flags}, nil
 	}
 	if len(posArgs) == 0 {
-		return ParsedCommand{Kind: CommandInvalid}, fmt.Errorf("%w: retry requires <gid> or --all", ErrInvalidArgs)
+		return ParsedCommand{Kind: CommandInvalid}, fmt.Errorf("%w: retry requires <id> or --all", ErrInvalidArgs)
 	}
 	if len(posArgs) > 1 {
 		return ParsedCommand{Kind: CommandInvalid}, fmt.Errorf(
@@ -77,11 +77,11 @@ func parseRetryArgs(args []string) (ParsedCommand, error) {
 			redactFlagError(posArgs[1]),
 		)
 	}
-	gid, err := parseCLIValidGID(posArgs[0])
+	id, err := parseCLIValidTaskID(posArgs[0])
 	if err != nil {
 		return ParsedCommand{Kind: CommandInvalid}, err
 	}
-	flags.GID = gid
+	flags.ID = id
 	return ParsedCommand{Kind: CommandRetry, Retry: flags}, nil
 }
 
@@ -96,18 +96,18 @@ func runRetryCommand(
 	if flags.All {
 		return runRetryAll(ctx, client, jsonMode, out, errOut, styler)
 	}
-	return runRetrySingle(ctx, client, flags.GID, jsonMode, out, styler)
+	return runRetrySingle(ctx, client, flags.ID, jsonMode, out, styler)
 }
 
 func runRetrySingle(
 	ctx context.Context,
 	client *APIClient,
-	gid string,
+	id string,
 	jsonMode bool,
 	out io.Writer,
 	styler termstyle.Styler,
 ) error {
-	taskItem, err := client.GetTask(ctx, gid)
+	taskItem, err := client.GetTask(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -121,24 +121,24 @@ func runRetrySingle(
 			return fmt.Errorf(
 				"%w: task %s is in state %q, not \"error\" (use \"kakera resume\" to resume paused tasks)",
 				ErrTaskNotRetryable,
-				gid,
+				id,
 				displayState,
 			)
 		}
 		return fmt.Errorf(
 			"%w: task %s is in state %q, not \"error\"",
 			ErrTaskNotRetryable,
-			gid,
+			id,
 			displayState,
 		)
 	}
-	if err := client.ResumeTask(ctx, gid); err != nil {
+	if err := client.ResumeTask(ctx, id); err != nil {
 		return err
 	}
 	if jsonMode {
 		return RenderJSON(out, StatusResponse{Status: "ok"})
 	}
-	return RenderActionStatus(out, "Retried", gid, styler)
+	return RenderActionStatus(out, "Retried", id, styler)
 }
 
 func runRetryAll(
@@ -148,29 +148,29 @@ func runRetryAll(
 	out, errOut io.Writer,
 	styler termstyle.Styler,
 ) error {
-	gids, err := collectErroredTaskGIDs(ctx, client)
+	ids, err := collectErroredTaskIDs(ctx, client)
 	if err != nil {
 		return err
 	}
 	result := RetryAllResultDTO{
-		Retried: make([]string, 0, len(gids)),
+		Retried: make([]string, 0, len(ids)),
 		Failed:  make([]RetryFailureDTO, 0),
 	}
-	for _, gid := range gids {
+	for _, id := range ids {
 		if ctx != nil && ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if resumeErr := client.ResumeTask(ctx, gid); resumeErr != nil {
+		if resumeErr := client.ResumeTask(ctx, id); resumeErr != nil {
 			if ctx != nil && ctx.Err() != nil {
 				return ctx.Err()
 			}
 			result.Failed = append(result.Failed, RetryFailureDTO{
-				GID:   gid,
+				ID:    id,
 				Error: client.redactString(resumeErr.Error()),
 			})
 			continue
 		}
-		result.Retried = append(result.Retried, gid)
+		result.Retried = append(result.Retried, id)
 	}
 
 	if jsonMode {
@@ -183,14 +183,14 @@ func runRetryAll(
 		}
 	}
 	if len(result.Failed) > 0 {
-		return fmt.Errorf("retry --all: %d of %d task(s) failed", len(result.Failed), len(gids))
+		return fmt.Errorf("retry --all: %d of %d task(s) failed", len(result.Failed), len(ids))
 	}
 	return nil
 }
 
-func collectErroredTaskGIDs(ctx context.Context, client *APIClient) ([]string, error) {
+func collectErroredTaskIDs(ctx context.Context, client *APIClient) ([]string, error) {
 	seen := make(map[string]struct{})
-	var gids []string
+	var ids []string
 	offset := 0
 	for range retryMaxListPages {
 		list, err := client.ListTasks(ctx, ListTasksFilter{
@@ -209,15 +209,15 @@ func collectErroredTaskGIDs(ctx context.Context, client *APIClient) ([]string, e
 			if st := strings.TrimSpace(item.State); st != "" && !strings.EqualFold(st, "error") {
 				continue
 			}
-			gid := strings.ToLower(strings.TrimSpace(item.GID))
-			if gid == "" {
+			id := strings.ToLower(strings.TrimSpace(item.ID))
+			if id == "" {
 				continue
 			}
-			if _, dup := seen[gid]; dup {
+			if _, dup := seen[id]; dup {
 				continue
 			}
-			seen[gid] = struct{}{}
-			gids = append(gids, gid)
+			seen[id] = struct{}{}
+			ids = append(ids, id)
 			addedThisPage++
 		}
 		offset += len(list.Items)
@@ -228,7 +228,7 @@ func collectErroredTaskGIDs(ctx context.Context, client *APIClient) ([]string, e
 			break
 		}
 	}
-	return gids, nil
+	return ids, nil
 }
 
 func renderRetryAllText(
@@ -243,14 +243,14 @@ func renderRetryAllText(
 		}
 		return nil
 	}
-	for _, gid := range result.Retried {
-		if err := RenderActionStatus(out, "Retried", gid, styler); err != nil {
+	for _, id := range result.Retried {
+		if err := RenderActionStatus(out, "Retried", id, styler); err != nil {
 			return err
 		}
 	}
 	if errOut != nil {
 		for _, f := range result.Failed {
-			_, _ = fmt.Fprintf(errOut, "%s %s: %s\n", styler.Error("Failed"), styler.Bold(f.GID), f.Error)
+			_, _ = fmt.Fprintf(errOut, "%s %s: %s\n", styler.Error("Failed"), styler.Bold(f.ID), f.Error)
 		}
 	}
 	if out == nil {

@@ -3,13 +3,11 @@ package cli
 import (
 	"context"
 	"encoding/base64"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"math"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/wentf9/kakera/core/domain/algebraic"
@@ -19,7 +17,7 @@ import (
 	"github.com/wentf9/kakera/internal/termstyle"
 )
 
-// MaxAPITorrentFileBytes caps raw .torrent reads at 3,000,000 B (4,000,000 B base64) to leave JSON framing headroom inside Native API v2's 4 MiB DefaultMaxBodyBytes.
+// MaxAPITorrentFileBytes caps raw .torrent reads at 3,000,000 B (4,000,000 B base64) to leave JSON framing headroom inside Native API v1's 4 MiB DefaultMaxBodyBytes.
 const MaxAPITorrentFileBytes = 3_000_000
 
 type AddTorrentFlags struct {
@@ -33,22 +31,21 @@ type AddTorrentFlags struct {
 	BTSequential     algebraic.Option[bool]
 	MaxDownloadLimit algebraic.Option[option.ByteRate]
 	MaxUploadLimit   algebraic.Option[option.ByteRate]
+	ProxyOverride    algebraic.Option[option.ProxyOverride]
 	SeedRatio        algebraic.Option[float64]
-	SeedTime         algebraic.Option[algebraic.Duration]
+	SeedTime         algebraic.Option[option.SeedTime]
 	Position         algebraic.Option[int]
+	Paused           algebraic.Option[bool]
 }
 
 type AddTorrentRequest struct {
-	TorrentBase64  string         `json:"torrent_base64"`
-	URIs           []string       `json:"uris,omitempty"`
-	Category       string         `json:"category,omitempty"`
-	Tags           []string       `json:"tags,omitempty"`
-	Dir            string         `json:"dir,omitempty"`
-	MaxUploadLimit string         `json:"max_upload_limit,omitempty"`
-	BTSequential   *bool          `json:"bt_sequential,omitempty"`
-	SelectFile     string         `json:"select_file,omitempty"`
-	Position       *int           `json:"position,omitempty"`
-	Options        map[string]any `json:"options,omitempty"`
+	TorrentBase64 string              `json:"torrent_base64"`
+	URIs          []string            `json:"uris,omitempty"`
+	Category      string              `json:"category,omitempty"`
+	Tags          []string            `json:"tags,omitempty"`
+	Position      *int                `json:"position,omitzero"`
+	Paused        bool                `json:"paused,omitzero"`
+	Options       *option.TaskOptions `json:"options,omitzero"`
 }
 
 func FormatAddTorrentUsage(progName string) string {
@@ -57,13 +54,15 @@ func FormatAddTorrentUsage(progName string) string {
 	fmt.Fprintf(&b, "Usage:\n  %s add-torrent [flags] <torrent-file> [webseed-uri...]\n\n", prog)
 	b.WriteString("Flags:\n")
 	b.WriteString("  -d, --dir <path>                 Download target directory\n")
-	b.WriteString("      --select-file <spec>         1-based file index selection (e.g. 1-3,5)\n")
+	b.WriteString("      --select-file <spec>         0-based file index selection (e.g. 0-2,4)\n")
 	b.WriteString("      --bt-sequential              Download BitTorrent pieces sequentially\n")
 	b.WriteString("      --max-download-limit <rate>  Per-task download speed limit (e.g. 10M, 500K, 0)\n")
 	b.WriteString("      --max-upload-limit <rate>    Per-task upload speed limit (e.g. 5M, 200K, 0)\n")
+	b.WriteString("      --proxy-override <spec>      Per-task proxy override (\"direct\" or proxy URL)\n")
 	b.WriteString("      --seed-ratio <ratio>         Stop seeding after reaching ratio (0 disables limit)\n")
-	b.WriteString("      --seed-time <duration>       Minimum seeding duration (e.g. 0s, 30m, 2h)\n")
+	b.WriteString("      --seed-time <duration>       Minimum seeding duration (e.g. 0s, 30m, 2h, unlimited)\n")
 	b.WriteString("      --position <n>               Zero-based queue insertion position\n")
+	b.WriteString("      --paused                     Add task in paused state\n")
 	b.WriteString("      --category <name>            Assign task to a category\n")
 	b.WriteString("      --tag <tag>                  Attach tag (repeatable or comma-separated)\n")
 	appendClientFlagsUsage(&b, "add-torrent")
@@ -78,7 +77,7 @@ func (c *APIClient) AddTorrent(ctx context.Context, req AddTorrentRequest) (Task
 		return TaskDTO{}, fmt.Errorf("%w: torrent_base64 must not be empty", ErrInvalidArgs)
 	}
 	var out TaskDTO
-	if err := c.doJSON(ctx, http.MethodPost, "/api/v2/tasks/torrent", nil, req, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/tasks/torrent", nil, req, &out); err != nil {
 		return TaskDTO{}, err
 	}
 	return out, nil
@@ -94,13 +93,15 @@ func parseAddTorrentArgs(args []string) (ParsedCommand, error) {
 	dirFlag := &optStringFlag{dst: &flags.Dir}
 	fs.Var(dirFlag, "dir", "download target directory")
 	fs.Var(dirFlag, "d", "shorthand for --dir")
-	fs.Var(&optFileSelectionFlag{dst: &flags.SelectFile}, "select-file", "1-based file index selection")
+	fs.Var(&optFileSelectionFlag{dst: &flags.SelectFile}, "select-file", "0-based file index selection")
 	fs.Var(&optBoolFlag{dst: &flags.BTSequential}, "bt-sequential", "download BitTorrent pieces sequentially")
 	fs.Var(&optByteRateFlag{dst: &flags.MaxDownloadLimit}, "max-download-limit", "per-task download speed limit")
 	fs.Var(&optByteRateFlag{dst: &flags.MaxUploadLimit}, "max-upload-limit", "per-task upload speed limit")
+	fs.Var(&optProxyOverrideFlag{dst: &flags.ProxyOverride, deferredErr: &deferred.proxyErr}, "proxy-override", "per-task proxy override (direct or proxy URL)")
 	fs.Var(&optNonNegFloatFlag{dst: &flags.SeedRatio}, "seed-ratio", "seed ratio limit (>= 0)")
-	fs.Var(&optNonNegDurationFlag{dst: &flags.SeedTime}, "seed-time", "minimum seeding duration (>= 0)")
+	fs.Var(&optSeedTimeFlag{dst: &flags.SeedTime}, "seed-time", "minimum seeding duration (duration or unlimited)")
 	fs.Var(&optIntFlag{dst: &flags.Position, min: 0, max: math.MaxInt}, "position", "queue insertion position (>= 0)")
+	fs.Var(&optBoolFlag{dst: &flags.Paused}, "paused", "add task in paused state")
 	fs.Var(&optCategoryFlag{dst: &flags.Category}, "category", "task category name")
 	fs.Var(&tagListFlag{dst: &flags.Tags}, "tag", "task tag (repeatable or comma-separated)")
 
@@ -179,129 +180,26 @@ func buildAddTorrentRequest(blob []byte, flags AddTorrentFlags) AddTorrentReques
 		TorrentBase64: base64.StdEncoding.EncodeToString(blob),
 		URIs:          flags.WebSeedURIs,
 		Tags:          flags.Tags,
+		Paused:        flags.Paused.OrElse(false),
 	}
 	if cat, ok := flags.Category.Get(); ok {
 		req.Category = cat
 	}
-	if dir, ok := flags.Dir.Get(); ok {
-		req.Dir = dir
-	}
-	if sel, ok := flags.SelectFile.Get(); ok {
-		req.SelectFile = sel.String()
-	}
-	if seq, ok := flags.BTSequential.Get(); ok {
-		req.BTSequential = &seq
-	}
-	if rate, ok := flags.MaxUploadLimit.Get(); ok {
-		req.MaxUploadLimit = rate.String()
-	}
 	if pos, ok := flags.Position.Get(); ok {
 		req.Position = &pos
 	}
-	var opts map[string]any
-	if rate, ok := flags.MaxDownloadLimit.Get(); ok {
-		opts = putOptionValue(opts, "max_download_limit", rate.String())
+	opts := option.TaskOptions{
+		Dir:                flags.Dir,
+		SelectFile:         flags.SelectFile,
+		SequentialDownload: flags.BTSequential,
+		MaxDownloadLimit:   flags.MaxDownloadLimit,
+		MaxUploadLimit:     flags.MaxUploadLimit,
+		ProxyOverride:      flags.ProxyOverride,
+		SeedRatio:          flags.SeedRatio,
+		SeedTime:           flags.SeedTime,
 	}
-	if ratio, ok := flags.SeedRatio.Get(); ok {
-		opts = putOptionValue(opts, "seed_ratio", ratio)
-	}
-	if seedTime, ok := flags.SeedTime.Get(); ok {
-		opts = putOptionValue(opts, "seed_time", seedTime.String())
-	}
-	if len(opts) > 0 {
-		req.Options = opts
+	if !opts.IsEmpty() {
+		req.Options = &opts
 	}
 	return req
-}
-
-func putOptionValue(m map[string]any, key string, val any) map[string]any {
-	if m == nil {
-		m = make(map[string]any, 3)
-	}
-	m[key] = val
-	return m
-}
-
-type optFileSelectionFlag struct {
-	dst *algebraic.Option[option.FileSelection]
-}
-
-func (f *optFileSelectionFlag) String() string {
-	if f == nil || f.dst == nil {
-		return ""
-	}
-	if v, ok := f.dst.Get(); ok {
-		return v.String()
-	}
-	return ""
-}
-
-func (f *optFileSelectionFlag) Set(raw string) error {
-	if strings.ContainsAny(raw, "\x00\r\n") {
-		return errors.New("must not contain control characters")
-	}
-	sel, err := option.ParseFileSelection(strings.TrimSpace(raw))
-	if err != nil {
-		return err
-	}
-	*f.dst = algebraic.Some(sel)
-	return nil
-}
-
-type optNonNegFloatFlag struct {
-	dst *algebraic.Option[float64]
-}
-
-func (f *optNonNegFloatFlag) String() string {
-	if f == nil || f.dst == nil {
-		return ""
-	}
-	if v, ok := f.dst.Get(); ok {
-		return strconv.FormatFloat(v, 'f', -1, 64)
-	}
-	return ""
-}
-
-func (f *optNonNegFloatFlag) Set(raw string) error {
-	if strings.ContainsAny(raw, "\x00\r\n") {
-		return errors.New("must not contain control characters")
-	}
-	v, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
-	if err != nil {
-		return fmt.Errorf("expected finite non-negative number: %w", err)
-	}
-	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || math.Signbit(v) {
-		return errors.New("must be a finite non-negative number")
-	}
-	*f.dst = algebraic.Some(v)
-	return nil
-}
-
-type optNonNegDurationFlag struct {
-	dst *algebraic.Option[algebraic.Duration]
-}
-
-func (f *optNonNegDurationFlag) String() string {
-	if f == nil || f.dst == nil {
-		return ""
-	}
-	if v, ok := f.dst.Get(); ok {
-		return v.String()
-	}
-	return ""
-}
-
-func (f *optNonNegDurationFlag) Set(raw string) error {
-	if strings.ContainsAny(raw, "\x00\r\n") {
-		return errors.New("must not contain control characters")
-	}
-	d, err := algebraic.ParseDuration(strings.TrimSpace(raw))
-	if err != nil {
-		return err
-	}
-	if d.IsNegative() {
-		return fmt.Errorf("duration %s must be non-negative", d.Std())
-	}
-	*f.dst = algebraic.Some(d)
-	return nil
 }

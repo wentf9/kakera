@@ -8,22 +8,16 @@ import (
 	"strings"
 
 	"github.com/wentf9/kakera/core/domain/algebraic"
+	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/domain/task"
 )
 
 type CategoryDTO struct {
-	Name             string         `json:"name"`
-	SaveDir          *string        `json:"save_dir,omitempty"`
-	TempDir          *string        `json:"temp_dir,omitempty"`
-	MaxDownloadLimit *string        `json:"max_download_limit,omitempty"`
-	MaxUploadLimit   *string        `json:"max_upload_limit,omitempty"`
-	SeedRatio        *float64       `json:"seed_ratio,omitempty"`
-	SeedTime         *string        `json:"seed_time,omitempty"`
-	BTSequential     *bool          `json:"bt_sequential,omitempty"`
-	Options          map[string]any `json:"options"`
-	TaskCount        int            `json:"task_count"`
-	CreatedAt        string         `json:"created_at"`
-	UpdatedAt        string         `json:"updated_at"`
+	Name      string                 `json:"name"`
+	Options   CategoryOptionsViewDTO `json:"options"`
+	TaskCount int                    `json:"task_count"`
+	CreatedAt string                 `json:"created_at"`
+	UpdatedAt string                 `json:"updated_at"`
 }
 
 type CategoryListDTO struct {
@@ -31,27 +25,12 @@ type CategoryListDTO struct {
 }
 
 type UpsertCategoryRequest struct {
-	Name             string         `json:"name,omitempty"`
-	SaveDir          *string        `json:"save_dir,omitempty"`
-	TempDir          *string        `json:"temp_dir,omitempty"`
-	MaxDownloadLimit *string        `json:"max_download_limit,omitempty"`
-	MaxUploadLimit   *string        `json:"max_upload_limit,omitempty"`
-	SeedRatio        *float64       `json:"seed_ratio,omitempty"`
-	SeedTime         *string        `json:"seed_time,omitempty"`
-	BTSequential     *bool          `json:"bt_sequential,omitempty"`
-	Options          map[string]any `json:"options,omitempty"`
+	Name    string                 `json:"name,omitempty"`
+	Options option.CategoryOptions `json:"options"`
 }
 
 type PatchCategoryRequest struct {
-	SaveDir          *string        `json:"save_dir,omitempty"`
-	TempDir          *string        `json:"temp_dir,omitempty"`
-	MaxDownloadLimit *string        `json:"max_download_limit,omitempty"`
-	MaxUploadLimit   *string        `json:"max_upload_limit,omitempty"`
-	SeedRatio        *float64       `json:"seed_ratio,omitempty"`
-	SeedTime         *string        `json:"seed_time,omitempty"`
-	BTSequential     *bool          `json:"bt_sequential,omitempty"`
-	Options          map[string]any `json:"options,omitempty"`
-	ClearKeys        []string       `json:"clear_keys,omitempty"`
+	Options option.CategoryOptionsPatch `json:"options"`
 }
 
 type DeleteTaxonomyResponse struct {
@@ -87,11 +66,11 @@ func doCategoryByName[T any](ctx context.Context, c *APIClient, method, name str
 	if err != nil {
 		return zero, err
 	}
-	return doAPIJSON[T](ctx, c, method, "/api/v2/categories/"+escapeCategoryPath(cat), body)
+	return doAPIJSON[T](ctx, c, method, "/api/v1/categories/"+escapeCategoryPath(cat), body)
 }
 
 func (c *APIClient) ListCategories(ctx context.Context) (CategoryListDTO, error) {
-	out, err := doAPIJSON[CategoryListDTO](ctx, c, http.MethodGet, "/api/v2/categories", nil)
+	out, err := doAPIJSON[CategoryListDTO](ctx, c, http.MethodGet, "/api/v1/categories", nil)
 	if err == nil && out.Items == nil {
 		out.Items = []CategoryDTO{}
 	}
@@ -111,7 +90,7 @@ func (c *APIClient) CreateCategory(ctx context.Context, req UpsertCategoryReques
 		return CategoryDTO{}, err
 	}
 	req.Name = cat.String()
-	return doAPIJSON[CategoryDTO](ctx, c, http.MethodPost, "/api/v2/categories", req)
+	return doAPIJSON[CategoryDTO](ctx, c, http.MethodPost, "/api/v1/categories", req)
 }
 
 func (c *APIClient) UpdateCategory(ctx context.Context, name string, req UpsertCategoryRequest) (CategoryDTO, error) {
@@ -120,6 +99,9 @@ func (c *APIClient) UpdateCategory(ctx context.Context, name string, req UpsertC
 }
 
 func (c *APIClient) PatchCategory(ctx context.Context, name string, req PatchCategoryRequest) (CategoryDTO, error) {
+	if req.Options.IsEmpty() {
+		return CategoryDTO{}, fmt.Errorf("%w: category patch must not be empty", ErrInvalidArgs)
+	}
 	return doCategoryByName[CategoryDTO](ctx, c, http.MethodPatch, name, req)
 }
 
@@ -128,7 +110,7 @@ func (c *APIClient) DeleteCategory(ctx context.Context, name string) (DeleteTaxo
 }
 
 func (c *APIClient) ListTags(ctx context.Context) (TagListDTO, error) {
-	out, err := doAPIJSON[TagListDTO](ctx, c, http.MethodGet, "/api/v2/tags", nil)
+	out, err := doAPIJSON[TagListDTO](ctx, c, http.MethodGet, "/api/v1/tags", nil)
 	if err == nil && out.Items == nil {
 		out.Items = []TagDTO{}
 	}
@@ -146,7 +128,7 @@ func (c *APIClient) CreateTags(ctx context.Context, names []string) (TagListDTO,
 	if len(norm) == 0 {
 		return TagListDTO{}, fmt.Errorf("%w: at least one tag name is required", ErrInvalidArgs)
 	}
-	out, err := doAPIJSON[TagListDTO](ctx, c, http.MethodPost, "/api/v2/tags", struct {
+	out, err := doAPIJSON[TagListDTO](ctx, c, http.MethodPost, "/api/v1/tags", struct {
 		Tags []string `json:"tags"`
 	}{Tags: norm})
 	if err == nil && out.Items == nil {
@@ -163,47 +145,47 @@ func (c *APIClient) DeleteTag(ctx context.Context, name string) (DeleteTaxonomyR
 	if err != nil {
 		return DeleteTaxonomyResponse{}, err
 	}
-	return doAPIJSON[DeleteTaxonomyResponse](ctx, c, http.MethodDelete, "/api/v2/tags/"+url.PathEscape(tg.String()), nil)
+	return doAPIJSON[DeleteTaxonomyResponse](ctx, c, http.MethodDelete, "/api/v1/tags/"+url.PathEscape(tg.String()), nil)
 }
 
-func (c *APIClient) SetTaskCategory(ctx context.Context, gid string, category algebraic.Option[string]) (TaskDTO, error) {
+func (c *APIClient) SetTaskCategory(ctx context.Context, id string, category algebraic.Option[string]) (TaskDTO, error) {
 	if !c.IsValid() {
 		return TaskDTO{}, ErrInvalidAPIConfig
 	}
-	cleanGID, err := parseCLIValidGID(gid)
+	cleanID, err := parseCLIValidTaskID(id)
 	if err != nil {
 		return TaskDTO{}, err
 	}
-	catVal := ""
+	catPatch := algebraic.ClearPatch[string]()
 	if raw, ok := category.Get(); ok {
 		parsed, pErr := parseCLICategoryName(raw)
 		if pErr != nil {
 			return TaskDTO{}, pErr
 		}
-		catVal = parsed.String()
+		catPatch = algebraic.SetPatch(parsed.String())
 	}
-	return doAPIJSON[TaskDTO](ctx, c, http.MethodPut, "/api/v2/tasks/"+cleanGID+"/category", struct {
-		Category string `json:"category"`
-	}{Category: catVal})
+	return doAPIJSON[TaskDTO](ctx, c, http.MethodPut, "/api/v1/tasks/"+cleanID+"/category", struct {
+		Category algebraic.Patch[string] `json:"category"`
+	}{Category: catPatch})
 }
 
-func (c *APIClient) SetTaskTags(ctx context.Context, gid string, tags []string) (TaskDTO, error) {
-	return c.mutateTaskTags(ctx, http.MethodPut, gid, tags, true)
+func (c *APIClient) SetTaskTags(ctx context.Context, id string, tags []string) (TaskDTO, error) {
+	return c.mutateTaskTags(ctx, http.MethodPut, id, tags, true)
 }
 
-func (c *APIClient) AddTaskTags(ctx context.Context, gid string, tags []string) (TaskDTO, error) {
-	return c.mutateTaskTags(ctx, http.MethodPost, gid, tags, false)
+func (c *APIClient) AddTaskTags(ctx context.Context, id string, tags []string) (TaskDTO, error) {
+	return c.mutateTaskTags(ctx, http.MethodPost, id, tags, false)
 }
 
-func (c *APIClient) RemoveTaskTags(ctx context.Context, gid string, tags []string) (TaskDTO, error) {
-	return c.mutateTaskTags(ctx, http.MethodDelete, gid, tags, false)
+func (c *APIClient) RemoveTaskTags(ctx context.Context, id string, tags []string) (TaskDTO, error) {
+	return c.mutateTaskTags(ctx, http.MethodDelete, id, tags, false)
 }
 
-func (c *APIClient) mutateTaskTags(ctx context.Context, method, gid string, tags []string, allowEmpty bool) (TaskDTO, error) {
+func (c *APIClient) mutateTaskTags(ctx context.Context, method, id string, tags []string, allowEmpty bool) (TaskDTO, error) {
 	if !c.IsValid() {
 		return TaskDTO{}, ErrInvalidAPIConfig
 	}
-	cleanGID, err := parseCLIValidGID(gid)
+	cleanID, err := parseCLIValidTaskID(id)
 	if err != nil {
 		return TaskDTO{}, err
 	}
@@ -217,7 +199,7 @@ func (c *APIClient) mutateTaskTags(ctx context.Context, method, gid string, tags
 	if norm == nil {
 		norm = []string{}
 	}
-	return doAPIJSON[TaskDTO](ctx, c, method, "/api/v2/tasks/"+cleanGID+"/tags", struct {
+	return doAPIJSON[TaskDTO](ctx, c, method, "/api/v1/tasks/"+cleanID+"/tags", struct {
 		Tags []string `json:"tags"`
 	}{Tags: norm})
 }

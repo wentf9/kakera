@@ -91,8 +91,8 @@ func RenderWatchScanResult(w io.Writer, res WatchScanResultDTO, styler termstyle
 		res.DirsScanned, res.FilesSeen, res.FilesPending, res.FilesEnqueued,
 		res.FilesDuplicate, res.FilesPartial, res.FilesError, res.TasksEnqueued,
 	)
-	if len(res.TaskGIDs) > 0 {
-		fmt.Fprintf(&b, "%s  %s\n", styler.Muted("Task GIDs:  "), strings.Join(sanitizeDisplaySlice(res.TaskGIDs), ", "))
+	if len(res.TaskIDs) > 0 {
+		fmt.Fprintf(&b, "%s  %s\n", styler.Muted("Task IDs:   "), strings.Join(sanitizeDisplaySlice(res.TaskIDs), ", "))
 	}
 	if len(res.Errors) > 0 {
 		fmt.Fprintf(&b, "%s\n", styler.Error("Errors:"))
@@ -230,8 +230,8 @@ func RenderRSSRefreshSummary(w io.Writer, s RSSRefreshSummaryDTO, styler termsty
 			s.ItemsEpisodeDup, s.ItemsFiltered, s.ItemsError,
 		)
 	}
-	if len(s.TaskGIDs) > 0 {
-		fmt.Fprintf(&b, "%s  %s\n", styler.Muted("Task GIDs: "), strings.Join(sanitizeDisplaySlice(s.TaskGIDs), ", "))
+	if len(s.TaskIDs) > 0 {
+		fmt.Fprintf(&b, "%s  %s\n", styler.Muted("Task IDs:  "), strings.Join(sanitizeDisplaySlice(s.TaskIDs), ", "))
 	}
 	_, err := io.WriteString(w, b.String())
 	return err
@@ -379,19 +379,19 @@ func RenderRSSItems(w io.Writer, page RSSItemsPageDTO, styler termstyle.Styler) 
 		_, err := fmt.Fprintln(w, styler.Muted("No RSS items found."))
 		return err
 	}
-	const colStatus, colFeed, colRule, colEp, colGID, colSize = 12, 12, 12, 10, 10, 10
+	const colStatus, colFeed, colRule, colEp, colID, colSize = 12, 12, 12, 10, 10, 10
 	var b strings.Builder
 	header := padRight("STATUS", colStatus) + " " +
 		padRight("FEED", colFeed) + " " +
 		padRight("RULE", colRule) + " " +
 		padRight("EPISODE", colEp) + " " +
-		padRight("GID", colGID) + " " +
+		padRight("ID", colID) + " " +
 		padLeft("SIZE", colSize) + "  TITLE"
 	b.WriteString(styler.Bold(header) + "\n")
 	for _, item := range page.Items {
-		gid := "-"
-		if item.TaskGID != "" {
-			gid = ShortGID(sanitizeAutomationDisplayText(item.TaskGID))
+		taskID := "-"
+		if item.TaskID != "" {
+			taskID = ShortTaskID(sanitizeAutomationDisplayText(item.TaskID))
 		}
 		sizeStr := "-"
 		if item.SizeBytes > 0 {
@@ -401,7 +401,7 @@ func RenderRSSItems(w io.Writer, page RSSItemsPageDTO, styler termstyle.Styler) 
 			padRight(defaultDash(sanitizeAutomationDisplayText(item.FeedID)), colFeed) + " " +
 			padRight(defaultDash(sanitizeAutomationDisplayText(item.RuleID)), colRule) + " " +
 			padRight(defaultDash(sanitizeAutomationDisplayText(item.EpisodeKey)), colEp) + " " +
-			padRight(styler.Muted(gid), colGID) + " " +
+			padRight(styler.Muted(taskID), colID) + " " +
 			padLeft(sizeStr, colSize) + "  " +
 			defaultDash(sanitizeAutomationDisplayText(item.Title)) + "\n")
 		if errMsg := sanitizeAutomationDisplayText(item.ErrorMessage); errMsg != "" {

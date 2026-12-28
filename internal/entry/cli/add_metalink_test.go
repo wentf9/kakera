@@ -4,8 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -35,8 +36,9 @@ func TestAddMetalink_ParseArgsAndUsage(t *testing.T) {
 		"add-metalink",
 		"/tmp/release.meta4",
 		"-d", "/downloads/iso",
-		"--select-file", "1,3-4",
+		"--select-file", "0,2-3",
 		"--max-download-limit", "5M",
+		"--proxy-override", "direct",
 		"--position", "2",
 		"--paused",
 		"--category", "linux",
@@ -61,11 +63,14 @@ func TestAddMetalink_ParseArgsAndUsage(t *testing.T) {
 	if v, ok := f.Dir.Get(); !ok || v != "/downloads/iso" {
 		t.Fatalf("Dir = (%q, %v)", v, ok)
 	}
-	if sel, ok := f.SelectFile.Get(); !ok || sel.String() != "1,3-4" {
+	if sel, ok := f.SelectFile.Get(); !ok || sel.String() != "0,2-3" {
 		t.Fatalf("SelectFile = (%v, %v)", sel, ok)
 	}
 	if dl, ok := f.MaxDownloadLimit.Get(); !ok || dl.BytesPerSec() != 5*1024*1024 {
 		t.Fatalf("MaxDownloadLimit = (%v, %v)", dl, ok)
+	}
+	if po, ok := f.ProxyOverride.Get(); !ok || !po.IsDirect() {
+		t.Fatalf("ProxyOverride = (%v, %v)", po, ok)
 	}
 	if pos, ok := f.Position.Get(); !ok || pos != 2 {
 		t.Fatalf("Position = (%v, %v)", pos, ok)
@@ -90,7 +95,7 @@ func TestAddMetalink_ParseArgsAndUsage(t *testing.T) {
 	usage := helpCmd.Usage("kakera")
 	for _, want := range []string{
 		"kakera add-metalink [flags] <metalink-file>",
-		"-d, --dir", "--select-file", "--max-download-limit",
+		"-d, --dir", "--select-file", "0-based", "--max-download-limit", "--proxy-override",
 		"--position", "--paused", "--category", "--tag", "--json",
 	} {
 		if !strings.Contains(usage, want) {
@@ -111,7 +116,7 @@ func TestAddMetalink_ParseErrors(t *testing.T) {
 		{"extra positional arg", []string{"add-metalink", "a.meta4", "b.meta4"}, ErrInvalidArgs},
 		{"empty path", []string{"add-metalink", "   "}, ErrInvalidArgs},
 		{"control char path", []string{"add-metalink", "a\nb.meta4"}, ErrInvalidArgs},
-		{"invalid select-file", []string{"add-metalink", "--select-file", "0", "a.meta4"}, ErrInvalidFlag},
+		{"invalid select-file negative", []string{"add-metalink", "--select-file", "-1", "a.meta4"}, ErrInvalidFlag},
 		{"negative position", []string{"add-metalink", "--position", "-1", "a.meta4"}, ErrInvalidFlag},
 		{"invalid max-download-limit", []string{"add-metalink", "--max-download-limit", "bad", "a.meta4"}, ErrInvalidFlag},
 	}
@@ -128,22 +133,23 @@ func TestAddMetalink_RunCommandHTTPAndPrevalidation(t *testing.T) {
 	var gotReq map[string]any
 	var gotAuth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/api/v2/tasks/metalink" {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/tasks/metalink" {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
 		gotAuth = r.Header.Get("Authorization")
-		if err := json.NewDecoder(r.Body).Decode(&gotReq); err != nil {
+		raw, _ := io.ReadAll(r.Body)
+		if err := jsonv2.Unmarshal(raw, &gotReq); err != nil {
 			t.Errorf("decode body: %v", err)
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
 		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(AddMetalinkResponse{
+		_ = jsonv2.MarshalWrite(w, AddMetalinkResponse{
 			Items: []TaskDTO{
-				{GID: "0000000000000001", State: "pending", Name: "release-1.0.iso"},
-				{GID: "0000000000000002", State: "pending", Name: "checksums.txt"},
+				{ID: "0000000000000001", State: "pending", Name: "release-1.0.iso"},
+				{ID: "0000000000000002", State: "pending", Name: "checksums.txt"},
 			},
 		})
 	}))
@@ -156,7 +162,8 @@ func TestAddMetalink_RunCommandHTTPAndPrevalidation(t *testing.T) {
 		"--api-url", srv.URL,
 		"--token", "tok-meta",
 		"--dir", "/dl",
-		"--select-file", "1-2",
+		"--select-file", "0-1",
+		"--proxy-override", "direct",
 		"--category", "iso",
 		"--tag", "m4",
 		"--position", "0",
@@ -185,9 +192,10 @@ func TestAddMetalink_RunCommandHTTPAndPrevalidation(t *testing.T) {
 		t.Fatalf("Authorization = %q, want Bearer tok-meta", gotAuth)
 	}
 	wantB64 := base64.StdEncoding.EncodeToString([]byte(sampleMetalinkV4XML))
-	if gotReq["metalink_base64"] != wantB64 || gotReq["dir"] != "/dl" ||
-		gotReq["select_file"] != "1-2" || gotReq["category"] != "iso" ||
-		gotReq["paused"] != true || gotReq["max_download_limit"] != "1048576" {
+	optsMap, _ := gotReq["options"].(map[string]any)
+	if gotReq["metalink_base64"] != wantB64 || gotReq["category"] != "iso" || gotReq["paused"] != true ||
+		optsMap == nil || optsMap["dir"] != "/dl" || optsMap["select_file"] != "0-1" ||
+		optsMap["max_download_limit"] != "1048576" || optsMap["proxy_override"] != "direct" {
 		t.Fatalf("unexpected JSON request body: %+v", gotReq)
 	}
 	if !strings.Contains(out.String(), "0000000000000001") || !strings.Contains(out.String(), "0000000000000002") {
@@ -209,7 +217,7 @@ func TestAddMetalink_RunCommandHTTPAndPrevalidation(t *testing.T) {
 		t.Fatalf("RunClientCommandWithOptions(json): %v", err)
 	}
 	var decoded AddMetalinkResponse
-	if err := json.Unmarshal(jsonOut.Bytes(), &decoded); err != nil || len(decoded.Items) != 2 {
+	if err := jsonv2.Unmarshal(jsonOut.Bytes(), &decoded); err != nil || len(decoded.Items) != 2 {
 		t.Fatalf("unexpected JSON output: %s (err=%v)", jsonOut.String(), err)
 	}
 

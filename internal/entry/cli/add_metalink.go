@@ -31,22 +31,20 @@ type AddMetalinkFlags struct {
 	Position         algebraic.Option[int]
 	Paused           algebraic.Option[bool]
 	MaxDownloadLimit algebraic.Option[option.ByteRate]
+	ProxyOverride    algebraic.Option[option.ProxyOverride]
 }
 
-// AddMetalinkRequest 对应 Native API v2 POST /api/v2/tasks/metalink 请求体。
+// AddMetalinkRequest 对应 Native API v1 POST /api/v1/tasks/metalink 请求体。
 type AddMetalinkRequest struct {
-	MetalinkBase64   string         `json:"metalink_base64"`
-	Dir              string         `json:"dir,omitempty"`
-	Category         string         `json:"category,omitempty"`
-	Tags             []string       `json:"tags,omitempty"`
-	SelectFile       string         `json:"select_file,omitempty"`
-	MaxDownloadLimit string         `json:"max_download_limit,omitempty"`
-	Position         *int           `json:"position,omitempty"`
-	Paused           *bool          `json:"paused,omitempty"`
-	Options          map[string]any `json:"options,omitempty"`
+	MetalinkBase64 string              `json:"metalink_base64"`
+	Category       string              `json:"category,omitempty"`
+	Tags           []string            `json:"tags,omitempty"`
+	Position       *int                `json:"position,omitzero"`
+	Paused         bool                `json:"paused,omitzero"`
+	Options        *option.TaskOptions `json:"options,omitzero"`
 }
 
-// AddMetalinkResponse 对应 Native API v2 POST /api/v2/tasks/metalink 响应体。
+// AddMetalinkResponse 对应 Native API v1 POST /api/v1/tasks/metalink 响应体。
 type AddMetalinkResponse struct {
 	Items []TaskDTO `json:"items"`
 }
@@ -58,8 +56,9 @@ func FormatAddMetalinkUsage(progName string) string {
 	fmt.Fprintf(&b, "Usage:\n  %s add-metalink [flags] <metalink-file>\n\n", prog)
 	b.WriteString("Flags:\n")
 	b.WriteString("  -d, --dir <path>                 Download target directory\n")
-	b.WriteString("      --select-file <spec>         1-based file index selection (e.g. 1-3,5)\n")
+	b.WriteString("      --select-file <spec>         0-based file index selection (e.g. 0-2,4)\n")
 	b.WriteString("      --max-download-limit <rate>  Per-task download speed limit (e.g. 10M, 500K, 0)\n")
+	b.WriteString("      --proxy-override <spec>      Per-task proxy override (\"direct\" or proxy URL)\n")
 	b.WriteString("      --position <n>               Zero-based queue insertion position\n")
 	b.WriteString("      --paused                     Add created tasks in paused state\n")
 	b.WriteString("      --category <name>            Assign tasks to a category\n")
@@ -68,7 +67,7 @@ func FormatAddMetalinkUsage(progName string) string {
 	return b.String()
 }
 
-// AddMetalink 调用 POST /api/v2/tasks/metalink 提交 Metalink 文档并拆单创建下载任务。
+// AddMetalink 调用 POST /api/v1/tasks/metalink 提交 Metalink 文档并拆单创建下载任务。
 func (c *APIClient) AddMetalink(ctx context.Context, req AddMetalinkRequest) (AddMetalinkResponse, error) {
 	if !c.IsValid() {
 		return AddMetalinkResponse{}, ErrInvalidAPIConfig
@@ -77,7 +76,7 @@ func (c *APIClient) AddMetalink(ctx context.Context, req AddMetalinkRequest) (Ad
 		return AddMetalinkResponse{}, fmt.Errorf("%w: metalink_base64 must not be empty", ErrInvalidArgs)
 	}
 	var out AddMetalinkResponse
-	if err := c.doJSON(ctx, http.MethodPost, "/api/v2/tasks/metalink", nil, req, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/tasks/metalink", nil, req, &out); err != nil {
 		return AddMetalinkResponse{}, err
 	}
 	return out, nil
@@ -93,8 +92,9 @@ func parseAddMetalinkArgs(args []string) (ParsedCommand, error) {
 	dirFlag := &optStringFlag{dst: &flags.Dir}
 	fs.Var(dirFlag, "dir", "download target directory")
 	fs.Var(dirFlag, "d", "shorthand for --dir")
-	fs.Var(&optFileSelectionFlag{dst: &flags.SelectFile}, "select-file", "1-based file index selection")
+	fs.Var(&optFileSelectionFlag{dst: &flags.SelectFile}, "select-file", "0-based file index selection")
 	fs.Var(&optByteRateFlag{dst: &flags.MaxDownloadLimit}, "max-download-limit", "per-task download speed limit")
+	fs.Var(&optProxyOverrideFlag{dst: &flags.ProxyOverride, deferredErr: &deferred.proxyErr}, "proxy-override", "per-task proxy override (direct or proxy URL)")
 	fs.Var(&optIntFlag{dst: &flags.Position, min: 0, max: math.MaxInt}, "position", "queue insertion position (>= 0)")
 	fs.Var(&optBoolFlag{dst: &flags.Paused}, "paused", "add tasks in paused state")
 	fs.Var(&optCategoryFlag{dst: &flags.Category}, "category", "task category name")
@@ -182,24 +182,22 @@ func buildAddMetalinkRequest(blob []byte, flags AddMetalinkFlags) AddMetalinkReq
 	req := AddMetalinkRequest{
 		MetalinkBase64: base64.StdEncoding.EncodeToString(blob),
 		Tags:           flags.Tags,
+		Paused:         flags.Paused.OrElse(false),
 	}
 	if cat, ok := flags.Category.Get(); ok {
 		req.Category = cat
 	}
-	if dir, ok := flags.Dir.Get(); ok {
-		req.Dir = dir
-	}
-	if sel, ok := flags.SelectFile.Get(); ok {
-		req.SelectFile = sel.String()
-	}
 	if pos, ok := flags.Position.Get(); ok {
 		req.Position = &pos
 	}
-	if paused, ok := flags.Paused.Get(); ok {
-		req.Paused = &paused
+	opts := option.TaskOptions{
+		Dir:              flags.Dir,
+		SelectFile:       flags.SelectFile,
+		MaxDownloadLimit: flags.MaxDownloadLimit,
+		ProxyOverride:    flags.ProxyOverride,
 	}
-	if rate, ok := flags.MaxDownloadLimit.Get(); ok {
-		req.MaxDownloadLimit = rate.String()
+	if !opts.IsEmpty() {
+		req.Options = &opts
 	}
 	return req
 }

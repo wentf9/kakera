@@ -23,7 +23,7 @@ const (
 )
 
 type DirectProgressSnapshot struct {
-	GID             string
+	ID              string
 	Name            string
 	Protocol        string
 	State           string
@@ -104,7 +104,7 @@ func (r *DirectProgressRenderer) formatLine(snap DirectProgressSnapshot) string 
 	speedPart := r.formatSpeedPart(snap, state)
 	connPart := formatDirectConnPart(snap, state)
 	etaPart := formatDirectETAPart(snap, state, doneBytes)
-	namePart := formatDirectName(snap.Name, snap.GID)
+	namePart := formatDirectName(snap.Name, snap.ID)
 
 	parts := []string{badge, progressPart, speedPart, connPart, etaPart}
 	if namePart != "" {
@@ -187,10 +187,10 @@ func directSpinnerFrame(index int) string {
 	return frames[index%len(frames)]
 }
 
-func formatDirectName(name, gid string) string {
+func formatDirectName(name, id string) string {
 	trimmed := strings.TrimSpace(name)
 	if trimmed == "" {
-		return ShortGID(strings.TrimSpace(gid))
+		return ShortTaskID(strings.TrimSpace(id))
 	}
 	cleaned := redact.Text(trimmed)
 	if hasDirectURIScheme(cleaned) {
@@ -280,9 +280,9 @@ func RenderDirectCompleted(w io.Writer, task TaskDTO, elapsed time.Duration, sty
 	if w == nil {
 		return nil
 	}
-	sizeBytes := task.TotalLength
+	sizeBytes := task.Progress.TotalLength
 	if sizeBytes < 0 {
-		sizeBytes = max(task.CompletedLength, int64(0))
+		sizeBytes = max(task.Progress.CompletedLength, int64(0))
 	}
 	avgSpeed := calcAverageSpeed(sizeBytes, elapsed)
 
@@ -297,8 +297,8 @@ func RenderDirectCompleted(w io.Writer, task TaskDTO, elapsed time.Duration, sty
 		FormatElapsed(elapsed),
 		styler.Accent(FormatSpeed(avgSpeed)),
 	)
-	if task.UploadedLength > 0 {
-		fmt.Fprintf(&b, ", uploaded %s", FormatBytes(task.UploadedLength))
+	if task.Progress.UploadedLength > 0 {
+		fmt.Fprintf(&b, ", uploaded %s", FormatBytes(task.Progress.UploadedLength))
 	}
 	b.WriteString(")\n")
 

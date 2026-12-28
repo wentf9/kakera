@@ -14,14 +14,14 @@ import (
 // FinishFlags 保存 kakera finish 子命令解析后的参数。
 type FinishFlags struct {
 	Client ClientFlags
-	GID    string
+	ID     string
 }
 
 // FormatFinishUsage 返回 finish 子命令的帮助文本。
 func FormatFinishUsage(progName string) string {
 	prog := normalizeProgName(progName)
 	var b strings.Builder
-	fmt.Fprintf(&b, "Usage:\n  %s finish [flags] <gid>\n\n", prog)
+	fmt.Fprintf(&b, "Usage:\n  %s finish [flags] <id>\n\n", prog)
 	b.WriteString("Description:\n")
 	b.WriteString("  Gracefully stop a live HLS recording task and finalize recorded files.\n\n")
 	b.WriteString("Flags:\n")
@@ -29,14 +29,14 @@ func FormatFinishUsage(progName string) string {
 	return b.String()
 }
 
-// FinishTask 调用 POST /api/v2/tasks/{gid}/finish 触发直播录制任务优雅收尾并交付已录数据。
-func (c *APIClient) FinishTask(ctx context.Context, gid string) error {
-	cleanGID, err := parseCLIValidGID(gid)
+// FinishTask 调用 POST /api/v1/tasks/{id}/finish 触发直播录制任务优雅收尾并交付已录数据。
+func (c *APIClient) FinishTask(ctx context.Context, id string) error {
+	cleanID, err := parseCLIValidTaskID(id)
 	if err != nil {
 		return err
 	}
 	var ack StatusResponse
-	return c.doJSON(ctx, http.MethodPost, "/api/v2/tasks/"+cleanGID+"/finish", nil, nil, &ack)
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/tasks/"+cleanID+"/finish", nil, nil, &ack)
 }
 
 func parseFinishArgs(args []string) (ParsedCommand, error) {
@@ -53,11 +53,11 @@ func parseFinishArgs(args []string) (ParsedCommand, error) {
 	if helpRequested {
 		return ParsedCommand{Kind: CommandHelp, HelpTopic: "finish"}, nil
 	}
-	gid, err := validateSingleGIDArg("finish", posArgs)
+	id, err := validateSingleTaskIDArg("finish", posArgs)
 	if err != nil {
 		return ParsedCommand{Kind: CommandInvalid}, err
 	}
-	flags.GID = gid
+	flags.ID = id
 	return ParsedCommand{Kind: CommandFinish, Finish: flags}, nil
 }
 
@@ -69,11 +69,11 @@ func runFinishCommand(
 	out io.Writer,
 	styler termstyle.Styler,
 ) error {
-	if err := client.FinishTask(ctx, flags.GID); err != nil {
+	if err := client.FinishTask(ctx, flags.ID); err != nil {
 		return err
 	}
 	if jsonMode {
 		return RenderJSON(out, StatusResponse{Status: "ok"})
 	}
-	return RenderActionStatus(out, "Finishing", flags.GID, styler)
+	return RenderActionStatus(out, "Finishing", flags.ID, styler)
 }

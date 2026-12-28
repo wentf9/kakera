@@ -26,34 +26,34 @@ type TaskPeerDTO struct {
 }
 
 type TaskPeersDTO struct {
-	GID   string        `json:"gid"`
-	Peers []TaskPeerDTO `json:"peers"`
+	TaskID string        `json:"task_id"`
+	Peers  []TaskPeerDTO `json:"peers"`
 }
 
 type PatchTaskFileItem struct {
 	Index    int   `json:"index"`
-	Selected *bool `json:"selected,omitempty"`
-	Priority *int  `json:"priority,omitempty"`
+	Selected *bool `json:"selected,omitzero"`
+	Priority *int  `json:"priority,omitzero"`
 }
 
 type PatchTaskFilesRequest struct {
 	Files []PatchTaskFileItem `json:"files"`
 }
 
-func (c *APIClient) GetTaskPeers(ctx context.Context, gid string) (TaskPeersDTO, error) {
+func (c *APIClient) GetTaskPeers(ctx context.Context, id string) (TaskPeersDTO, error) {
 	if !c.IsValid() {
 		return TaskPeersDTO{}, ErrInvalidAPIConfig
 	}
-	cleanGID, err := parseCLIValidGID(gid)
+	cleanID, err := parseCLIValidTaskID(id)
 	if err != nil {
 		return TaskPeersDTO{}, err
 	}
 	var out TaskPeersDTO
-	if err := c.doJSON(ctx, http.MethodGet, "/api/v2/tasks/"+cleanGID+"/peers", nil, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/tasks/"+cleanID+"/peers", nil, nil, &out); err != nil {
 		return TaskPeersDTO{}, err
 	}
-	if out.GID == "" {
-		out.GID = cleanGID
+	if out.TaskID == "" {
+		out.TaskID = cleanID
 	}
 	if out.Peers == nil {
 		out.Peers = []TaskPeerDTO{}
@@ -61,11 +61,11 @@ func (c *APIClient) GetTaskPeers(ctx context.Context, gid string) (TaskPeersDTO,
 	return out, nil
 }
 
-func (c *APIClient) PatchTaskFiles(ctx context.Context, gid string, req PatchTaskFilesRequest) (TaskDTO, error) {
+func (c *APIClient) PatchTaskFiles(ctx context.Context, id string, req PatchTaskFilesRequest) (TaskDTO, error) {
 	if !c.IsValid() {
 		return TaskDTO{}, ErrInvalidAPIConfig
 	}
-	cleanGID, err := parseCLIValidGID(gid)
+	cleanID, err := parseCLIValidTaskID(id)
 	if err != nil {
 		return TaskDTO{}, err
 	}
@@ -74,8 +74,8 @@ func (c *APIClient) PatchTaskFiles(ctx context.Context, gid string, req PatchTas
 	}
 	seen := make(map[int]struct{}, len(req.Files))
 	for _, item := range req.Files {
-		if item.Index < 1 {
-			return TaskDTO{}, fmt.Errorf("%w: file index %d must be >= 1", ErrInvalidArgs, item.Index)
+		if item.Index < 0 {
+			return TaskDTO{}, fmt.Errorf("%w: file index %d must be >= 0", ErrInvalidArgs, item.Index)
 		}
 		if _, dup := seen[item.Index]; dup {
 			return TaskDTO{}, fmt.Errorf("%w: duplicate file index %d", ErrInvalidArgs, item.Index)
@@ -86,14 +86,14 @@ func (c *APIClient) PatchTaskFiles(ctx context.Context, gid string, req PatchTas
 		}
 		if item.Priority != nil {
 			p := *item.Priority
-			if p < task.FilePriorityLow || p > task.FilePriorityHighest {
+			if p < task.FilePriorityMinAllowed || p > task.FilePriorityMaxAllowed {
 				return TaskDTO{}, fmt.Errorf("%w: file %d priority %d out of range [%d, %d]",
-					ErrInvalidArgs, item.Index, p, task.FilePriorityLow, task.FilePriorityHighest)
+					ErrInvalidArgs, item.Index, p, task.FilePriorityMinAllowed, task.FilePriorityMaxAllowed)
 			}
 		}
 	}
 	var out TaskDTO
-	if err := c.doJSON(ctx, http.MethodPatch, "/api/v2/tasks/"+cleanGID+"/files", nil, req, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPatch, "/api/v1/tasks/"+cleanID+"/files", nil, req, &out); err != nil {
 		return TaskDTO{}, err
 	}
 	return out, nil

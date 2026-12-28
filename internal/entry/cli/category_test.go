@@ -3,7 +3,7 @@ package cli_test
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
 	"net/http"
@@ -76,37 +76,40 @@ func assertParseCategoryValidCases(t *testing.T) {
 		"category", "add", "movies/4k",
 		"--dir", "movies/4k",
 		"--temp-dir", "/ssd/tmp",
+		"--proxy-override", "direct",
 		"--max-download-limit", "5M",
 		"--max-upload-limit", "0",
 		"--seed-ratio", "0",
-		"--seed-time", "0s",
+		"--seed-time", "unlimited",
 		"--bt-sequential=false",
 		"--option", "header=Authorization: Bearer Tok1",
 		"--option", "header=X-Trace: 1",
-		"--option", "user-agent=cat-ua",
+		"--option", "user_agent=cat-ua",
 	})
 	if err != nil || addCmd.Category.Action != cli.CategoryActionAdd || addCmd.Category.Name != "movies/4k" {
 		t.Fatalf("ParseArgs(category add) = (%+v, %v)", addCmd, err)
 	}
-	hdrs, _ := addCmd.Category.Options["header"].([]string)
-	if len(hdrs) != 2 || addCmd.Category.Options["user-agent"] != "cat-ua" || addCmd.Category.BTSequential.OrElse(true) {
+	hdrs, _ := addCmd.Category.Options.Header.Get()
+	st, ok := addCmd.Category.SeedTime.Get()
+	if len(hdrs) != 2 || addCmd.Category.Options.UserAgent.OrElse("") != "cat-ua" ||
+		addCmd.Category.BTSequential.OrElse(true) || !ok || !st.IsUnlimited() {
 		t.Fatalf("category add options mismatch: %+v", addCmd.Category)
 	}
 
 	setCmd, err := cli.ParseArgs([]string{
-		"category", "set", "movies/4k", "--max-download-limit", "0", "--clear", "seed_ratio,save_dir",
+		"category", "set", "movies/4k", "--max-download-limit", "0", "--clear", "seed_ratio,dir",
 	})
 	if err != nil || setCmd.Category.Action != cli.CategoryActionSet ||
-		!slices.Equal(setCmd.Category.ClearKeys, []string{"seed-ratio", "dir"}) {
+		!slices.Equal(setCmd.Category.ClearKeys, []string{"seed_ratio", "dir"}) {
 		t.Fatalf("ParseArgs(category set) = (%+v, %v)", setCmd, err)
 	}
 
 	assignCmd, err := cli.ParseArgs([]string{"category", "assign", "0123456789abcdef", "movies/4k"})
-	if err != nil || assignCmd.Category.Action != cli.CategoryActionAssign || assignCmd.Category.GID != "0123456789abcdef" || assignCmd.Category.Name != "movies/4k" {
+	if err != nil || assignCmd.Category.Action != cli.CategoryActionAssign || assignCmd.Category.ID != "0123456789abcdef" || assignCmd.Category.Name != "movies/4k" {
 		t.Fatalf("ParseArgs(category assign) = (%+v, %v)", assignCmd, err)
 	}
 	clearCmd, err := cli.ParseArgs([]string{"category", "clear", "0123456789abcdef"})
-	if err != nil || clearCmd.Category.Action != cli.CategoryActionClear || clearCmd.Category.GID != "0123456789abcdef" {
+	if err != nil || clearCmd.Category.Action != cli.CategoryActionClear || clearCmd.Category.ID != "0123456789abcdef" {
 		t.Fatalf("ParseArgs(category clear) = (%+v, %v)", clearCmd, err)
 	}
 }
@@ -122,10 +125,12 @@ func assertParseCategoryInvalidCases(t *testing.T) {
 		{"category", "set", "movies", "--dir", "a", "--clear", "dir"},
 		{"category", "set", "movies", "--dir", "a", "--option", "dir=b"},
 		{"category", "set", "movies", "--clear", "out"},
+		{"category", "set", "movies", "--clear", "unknown_key"},
 		{"category", "add", "movies", "--option", "out=x.bin"},
-		{"category", "add", "movies", "--option", "max-concurrent-downloads=2"},
+		{"category", "add", "movies", "--option", "max_concurrent_downloads=2"},
 		{"category", "add", "movies", "--option", "split=4", "--option", "split=8"},
-		{"category", "assign", "bad-gid", "movies"},
+		{"category", "assign", "bad-id", "movies"},
+		{"category", "assign", "8000000000000000", "movies"},
 		{"category", "assign", "0123456789abcdef"},
 		{"category", "clear"},
 	}
@@ -139,7 +144,7 @@ func assertParseCategoryInvalidCases(t *testing.T) {
 	if !errors.Is(err, cli.ErrInvalidFlag) || strings.Contains(err.Error(), "SuperSecretCat99") {
 		t.Fatalf("malformed --option leaked secret or wrong err: %v", err)
 	}
-	_, err = cli.ParseArgs([]string{"category", "add", "movies", "--option", "all-proxy=http://u:SuperSecretPw88@h:8080\n"})
+	_, err = cli.ParseArgs([]string{"category", "add", "movies", "--option", "proxy_override=http://u:SuperSecretPw88@h:8080\n"})
 	if !errors.Is(err, cli.ErrInvalidFlag) || strings.Contains(err.Error(), "SuperSecretPw88") {
 		t.Fatalf("control-char --option leaked secret or wrong err: %v", err)
 	}
@@ -149,20 +154,22 @@ func TestRunCategoryCommand_AllSevenActionsAndRendering(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	var (
-		mu      sync.Mutex
-		methods []string
-		lastPut cli.UpsertCategoryRequest
-		lastPat cli.PatchCategoryRequest
+		mu         sync.Mutex
+		methods    []string
+		lastPut    cli.UpsertCategoryRequest
+		lastPat    cli.PatchCategoryRequest
+		lastPatRaw string
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		mu.Lock()
 		methods = append(methods, r.Method+" "+r.URL.EscapedPath())
-		if r.Method == http.MethodPost && r.URL.Path == "/api/v2/categories" {
-			_ = json.Unmarshal(body, &lastPut)
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/categories" {
+			_ = jsonv2.Unmarshal(body, &lastPut)
 		}
 		if r.Method == http.MethodPatch {
-			_ = json.Unmarshal(body, &lastPat)
+			lastPatRaw = string(body)
+			_ = jsonv2.Unmarshal(body, &lastPat)
 		}
 		mu.Unlock()
 		serveMockCategoryCmdAPI(w, r)
@@ -188,7 +195,7 @@ func TestRunCategoryCommand_AllSevenActionsAndRendering(t *testing.T) {
 	}
 
 	outLS := run("ls")
-	if !strings.Contains(outLS, "NAME") || !strings.Contains(outLS, "movies/4k") || !strings.Contains(outLS, "5242880") {
+	if !strings.Contains(outLS, "NAME") || !strings.Contains(outLS, "DIR") || !strings.Contains(outLS, "movies/4k") || !strings.Contains(outLS, "5242880") {
 		t.Fatalf("category ls output:\n%s", outLS)
 	}
 	if outJSON := run("ls", "--json"); !strings.Contains(outJSON, `"movies/4k"`) {
@@ -215,11 +222,13 @@ func TestRunCategoryCommand_AllSevenActionsAndRendering(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	if lastPut.SaveDir == nil || *lastPut.SaveDir != "movies/4k" || lastPut.BTSequential == nil || *lastPut.BTSequential {
+	if lastPut.Options.Dir.OrElse("") != "movies/4k" || lastPut.Options.SequentialDownload.OrElse(true) {
 		t.Fatalf("POST payload mismatch: %+v", lastPut)
 	}
-	if lastPat.MaxDownloadLimit == nil || *lastPat.MaxDownloadLimit != "0" || !slices.Equal(lastPat.ClearKeys, []string{"seed-ratio"}) {
-		t.Fatalf("PATCH payload mismatch: %+v", lastPat)
+	rate, hasRate := lastPat.Options.MaxDownloadLimit.Get()
+	if !hasRate || rate.String() != "0" || !lastPat.Options.SeedRatio.IsClear() ||
+		!strings.Contains(lastPatRaw, `"seed_ratio":null`) {
+		t.Fatalf("PATCH payload mismatch: %+v raw=%s", lastPat, lastPatRaw)
 	}
 
 	var emptyBuf bytes.Buffer
@@ -233,19 +242,22 @@ func TestRunCategoryCommand_AllSevenActionsAndRendering(t *testing.T) {
 
 func serveMockCategoryCmdAPI(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	catJSON := `{"name":"movies/4k","save_dir":"movies/4k","max_download_limit":"5242880","seed_ratio":0,"bt_sequential":false,"options":{"all-proxy":"http://u:SecretProxyPw77@p:8080","dir":"movies/4k"},"task_count":1}`
+	catJSON := `{"name":"movies/4k","options":{"dir":"movies/4k","max_download_limit":"5242880","seed_ratio":0,"bt_sequential":false,"proxy_override":"http://u:SecretProxyPw77@p:8080","user_agent":"ua-test"},"task_count":1}`
 	switch {
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v2/categories":
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/categories":
 		_, _ = w.Write([]byte(`{"items":[` + catJSON + `]}`))
-	case r.Method == http.MethodPost && r.URL.Path == "/api/v2/categories":
+	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/categories":
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(catJSON))
-	case strings.HasPrefix(r.URL.Path, "/api/v2/categories/") && r.Method == http.MethodDelete:
+	case strings.HasPrefix(r.URL.Path, "/api/v1/categories/") && r.Method == http.MethodDelete:
 		_, _ = w.Write([]byte(`{"status":"ok","affected_tasks":2}`))
-	case strings.HasPrefix(r.URL.Path, "/api/v2/categories/"):
+	case strings.HasPrefix(r.URL.Path, "/api/v1/categories/"):
 		_, _ = w.Write([]byte(catJSON))
 	case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/category"):
-		_, _ = w.Write([]byte(`{"gid":"0123456789abcdef","protocol":"http","state":"paused","name":"f.mkv","category":"movies/4k","tags":[],"uris":[],"files":[]}`))
+		_, _ = w.Write([]byte(`{"id":"0123456789abcdef","protocol":"http","state":"paused","name":"f.mkv",` +
+			`"category":"movies/4k","tags":[],"uris":[],` +
+			`"progress":{"total_length":0,"completed_length":0,"uploaded_length":0},` +
+			`"metrics":{"download_speed":0,"upload_speed":0,"connections":0,"num_seeders":0},"files":[]}`))
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}

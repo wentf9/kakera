@@ -3,8 +3,9 @@ package cli
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -112,17 +113,18 @@ func TestCookies_StatusImportClearHTTPAndNoPlaintextLeak(t *testing.T) {
 	var gotClearDomain string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/http/cookies":
-			_ = json.NewEncoder(w).Encode(sampleSummary)
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/http/cookies/import":
-			if err := json.NewDecoder(r.Body).Decode(&gotImport); err != nil {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/http/cookies":
+			_ = jsonv2.MarshalWrite(w, sampleSummary)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/http/cookies/import":
+			raw, _ := io.ReadAll(r.Body)
+			if err := jsonv2.Unmarshal(raw, &gotImport); err != nil {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(ImportHTTPCookiesResponse{Imported: 2, Summary: sampleSummary})
-		case r.Method == http.MethodDelete && r.URL.Path == "/api/v2/http/cookies":
+			_ = jsonv2.MarshalWrite(w, ImportHTTPCookiesResponse{Imported: 2, Summary: sampleSummary})
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/http/cookies":
 			gotClearDomain = r.URL.Query().Get("domain")
-			_ = json.NewEncoder(w).Encode(ClearHTTPCookiesResponse{Cleared: 2, Summary: CookieStoreSummaryDTO{FileCount: 1, TotalCount: 1}})
+			_ = jsonv2.MarshalWrite(w, ClearHTTPCookiesResponse{Cleared: 2, Summary: CookieStoreSummaryDTO{FileCount: 1, TotalCount: 1}})
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -184,7 +186,7 @@ func TestCookies_StatusImportClearHTTPAndNoPlaintextLeak(t *testing.T) {
 		t.Fatalf("clear query domain = %q, want example.com", gotClearDomain)
 	}
 	var clrResp ClearHTTPCookiesResponse
-	if err := json.Unmarshal(clrOut.Bytes(), &clrResp); err != nil || clrResp.Cleared != 2 {
+	if err := jsonv2.Unmarshal(clrOut.Bytes(), &clrResp); err != nil || clrResp.Cleared != 2 {
 		t.Fatalf("unexpected clear JSON output: %s (err=%v)", clrOut.String(), err)
 	}
 
@@ -209,16 +211,17 @@ func TestAdd_LoadCookiesMergeAndFailClosed(t *testing.T) {
 
 	var lastReq AddTaskRequest
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/api/v2/tasks" {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/tasks" {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		if err := json.NewDecoder(r.Body).Decode(&lastReq); err != nil {
+		raw, _ := io.ReadAll(r.Body)
+		if err := jsonv2.Unmarshal(raw, &lastReq); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
 		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(TaskDTO{GID: "00000000000000aa", State: "pending", Name: "f.bin"})
+		_ = jsonv2.MarshalWrite(w, TaskDTO{ID: "00000000000000aa", State: "pending", Name: "f.bin"})
 	}))
 	defer srv.Close()
 
@@ -248,8 +251,12 @@ func TestAdd_LoadCookiesMergeAndFailClosed(t *testing.T) {
 		t.Fatalf("RunClientCommandWithOptions: %v", err)
 	}
 	wantHeaders := []string{"X-Test: 1", "Cookie: sid=explicit; keep=yes; theme=dark"}
-	if !slices.Equal(lastReq.Headers, wantHeaders) {
-		t.Fatalf("Headers = %v, want %v", lastReq.Headers, wantHeaders)
+	gotHeaders := []string(nil)
+	if lastReq.Options != nil {
+		gotHeaders, _ = lastReq.Options.Header.Get()
+	}
+	if !slices.Equal(gotHeaders, wantHeaders) {
+		t.Fatalf("Options.Header = %v, want %v", gotHeaders, wantHeaders)
 	}
 
 	// 2. 未配置 MatchCookies 回调时 fail-closed 返回 ErrInvalidAPIConfig。

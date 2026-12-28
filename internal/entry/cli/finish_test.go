@@ -3,7 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -16,12 +16,12 @@ import (
 func TestFinish_ParseArgsAndHTTP(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
-	const gid = "00000000000000ff"
-	cmd, err := ParseArgs([]string{"finish", gid, "--json"})
+	const id = "00000000000000ff"
+	cmd, err := ParseArgs([]string{"finish", id, "--json"})
 	if err != nil {
 		t.Fatalf("ParseArgs(finish): %v", err)
 	}
-	if cmd.Kind != CommandFinish || cmd.Finish.GID != gid || !cmd.Finish.Client.JSON {
+	if cmd.Kind != CommandFinish || cmd.Finish.ID != id || !cmd.Finish.Client.JSON {
 		t.Fatalf("unexpected parsed finish cmd: %+v", cmd)
 	}
 
@@ -29,11 +29,11 @@ func TestFinish_ParseArgsAndHTTP(t *testing.T) {
 	if err != nil || helpCmd.Kind != CommandHelp || helpCmd.HelpTopic != "finish" {
 		t.Fatalf("finish --help = (%+v, %v)", helpCmd, err)
 	}
-	if !strings.Contains(helpCmd.Usage("kakera"), "kakera finish [flags] <gid>") {
+	if !strings.Contains(helpCmd.Usage("kakera"), "kakera finish [flags] <id>") {
 		t.Fatalf("unexpected finish usage:\n%s", helpCmd.Usage("kakera"))
 	}
 
-	for _, bad := range [][]string{{"finish"}, {"finish", "bad-gid"}, {"finish", gid, "extra"}} {
+	for _, bad := range [][]string{{"finish"}, {"finish", "bad-id"}, {"finish", id, "extra"}} {
 		if _, err := ParseArgs(bad); !errors.Is(err, ErrInvalidArgs) {
 			t.Errorf("ParseArgs(%v) err = %v, want ErrInvalidArgs", bad, err)
 		}
@@ -49,15 +49,15 @@ func TestFinish_ParseArgsAndHTTP(t *testing.T) {
 		calledPath = r.URL.Path
 		w.WriteHeader(statusToReturn)
 		if statusToReturn == http.StatusOK {
-			_ = json.NewEncoder(w).Encode(StatusResponse{Status: "ok"})
+			_ = jsonv2.MarshalWrite(w, StatusResponse{Status: "ok"})
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]string{"code": "illegal_state", "message": "not live"})
+		_ = jsonv2.MarshalWrite(w, map[string]string{"code": "illegal_state", "message": "not live"})
 	}))
 	defer srv.Close()
 
 	// 成功文本输出。
-	textCmd, err := ParseArgs([]string{"finish", gid, "--api-url", srv.URL, "--color", "never"})
+	textCmd, err := ParseArgs([]string{"finish", id, "--api-url", srv.URL, "--color", "never"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,15 +68,15 @@ func TestFinish_ParseArgsAndHTTP(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("finish text: %v", err)
 	}
-	if calledPath != "/api/v2/tasks/"+gid+"/finish" {
+	if calledPath != "/api/v1/tasks/"+id+"/finish" {
 		t.Fatalf("calledPath = %q", calledPath)
 	}
-	if !strings.Contains(out.String(), "Finishing") || !strings.Contains(out.String(), gid) {
+	if !strings.Contains(out.String(), "Finishing") || !strings.Contains(out.String(), id) {
 		t.Fatalf("unexpected finish output: %q", out.String())
 	}
 
 	// JSON 输出。
-	jsonCmd, err := ParseArgs([]string{"finish", gid, "--api-url", srv.URL, "--json"})
+	jsonCmd, err := ParseArgs([]string{"finish", id, "--api-url", srv.URL, "--json"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"fmt"
 	"io"
@@ -10,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/domain/redact"
 	"github.com/wentf9/kakera/internal/termstyle"
 )
@@ -25,22 +23,20 @@ func FormatConfigUsage(progName string) string {
 	fmt.Fprintf(&b, "  %s config set [flags] <key=value>...\n", prog)
 	fmt.Fprintf(&b, "  %s config set [flags] <key> <value>\n", prog)
 	fmt.Fprintf(&b, "  %s config reset [flags] <key-or-pattern...>\n", prog)
-	fmt.Fprintf(&b, "  %s config reload [flags]\n", prog)
-	fmt.Fprintf(&b, "  %s config options [get] [flags] [key...]\n", prog)
-	fmt.Fprintf(&b, "  %s config options set [flags] <key=value>...\n", prog)
-	fmt.Fprintf(&b, "  %s config options set [flags] <key> <value>\n\n", prog)
+	fmt.Fprintf(&b, "  %s config reload [flags]\n\n", prog)
 	b.WriteString("Actions:\n")
 	b.WriteString("  get                  Inspect runtime configuration (default when omitted)\n")
 	b.WriteString("  set                  Patch one or more runtime configuration keys\n")
 	b.WriteString("  reset                Clear persisted DB and/or ephemeral runtime overrides\n")
-	b.WriteString("  reload               Reload configuration from the YAML file on disk\n")
-	b.WriteString("  options [get|set]    Inspect or patch global download options (/api/v2/options)\n\n")
+	b.WriteString("  reload               Reload configuration from the YAML file on disk\n\n")
 	b.WriteString("Action Flags:\n")
 	b.WriteString("      --overrides-only       (get) Show only non-default or overridden keys\n")
 	b.WriteString("      --temporary            (set) Apply only in memory without persisting to SQLite\n")
-	b.WriteString("      --raw-json             (set / options set) Parse values as raw JSON literals\n")
+	b.WriteString("      --raw-json             (set) Parse values as raw JSON literals\n")
 	b.WriteString("      --scope <scope>        (reset) Override layer to clear: all, db, runtime (default all)\n")
 	b.WriteString("  -f, --force                (reload) Clear ephemeral runtime overrides before reloading YAML\n\n")
+	b.WriteString("Notes:\n")
+	b.WriteString("  download.header preserves commas and may be repeated in `config set` (or cleared with `download.header=`).\n\n")
 	b.WriteString("Client Flags:\n")
 	appendClientFlagsUsage(&b, "config")
 	return b.String()
@@ -168,35 +164,69 @@ func isConfigKeyOverridden(key string, snap RuntimeConfigSnapshotDTO) bool {
 }
 
 func filterConfigSnapshotDTO(snap RuntimeConfigSnapshotDTO, filters []string, overridesOnly bool) (RuntimeConfigSnapshotDTO, error) {
-	flat := flattenConfigMap(snap.Config)
+	flat := flattenConfigMap(snap.Values)
 	allKeys := slices.Sorted(maps.Keys(flat))
 	matchedKeys, err := selectFilteredConfigKeys(allKeys, filters, snap, overridesOnly)
 	if err != nil {
 		return RuntimeConfigSnapshotDTO{}, err
 	}
 	matchedSet := make(map[string]struct{}, len(matchedKeys))
-	nestedCfg := make(map[string]any)
+	nestedVals := make(map[string]any)
 	sources := make(map[string]string, len(matchedKeys))
 	for _, k := range matchedKeys {
 		matchedSet[k] = struct{}{}
-		insertNestedConfigValue(nestedCfg, k, flat[k])
+		insertNestedConfigValue(nestedVals, k, flat[k])
 		if src, ok := snap.Sources[k]; ok {
 			sources[k] = src
 		}
 	}
 	return RuntimeConfigSnapshotDTO{
-		Config:           nestedCfg,
+		Values:           nestedVals,
 		Sources:          sources,
+		Schema:           filterConfigSchemaDTO(snap.Schema, matchedSet),
 		DBOverrides:      filterStringListBySet(snap.DBOverrides, matchedSet),
 		RuntimeOverrides: filterStringListBySet(snap.RuntimeOverrides, matchedSet),
 		PendingFields:    filterStringListBySet(snap.PendingFields, matchedSet),
 		BoundAddr:        snap.BoundAddr,
 		ConfigFile:       snap.ConfigFile,
-		HasRPCSecret:     snap.HasRPCSecret,
-		Tier1Fields:      filterStringListBySet(snap.Tier1Fields, matchedSet),
-		ReadOnlyFields:   filterStringListBySet(snap.ReadOnlyFields, matchedSet),
-		PrivilegedFields: filterStringListBySet(snap.PrivilegedFields, matchedSet),
+		HasSecret:        snap.HasSecret,
 	}, nil
+}
+
+func filterConfigSchemaDTO(schema ConfigSchemaDTO, keep map[string]struct{}) ConfigSchemaDTO {
+	fields := make([]ConfigFieldSchemaDTO, 0, len(keep))
+	sectionSet := make(map[string]struct{})
+	for _, f := range schema.Fields {
+		if _, ok := keep[f.Key]; !ok {
+			continue
+		}
+		fields = append(fields, f)
+		if f.Section != "" {
+			sectionSet[f.Section] = struct{}{}
+		}
+	}
+	sections := make([]string, 0, len(sectionSet))
+	for _, sec := range schema.Sections {
+		if _, ok := sectionSet[sec]; ok {
+			sections = append(sections, sec)
+		}
+	}
+	return ConfigSchemaDTO{
+		Version:  schema.Version,
+		Sections: sections,
+		Fields:   fields,
+	}
+}
+
+func indexConfigFieldSchema(fields []ConfigFieldSchemaDTO) map[string]ConfigFieldSchemaDTO {
+	if len(fields) == 0 {
+		return nil
+	}
+	out := make(map[string]ConfigFieldSchemaDTO, len(fields))
+	for _, f := range fields {
+		out[f.Key] = f
+	}
+	return out
 }
 
 func insertNestedConfigValue(root map[string]any, dottedKey string, val any) {
@@ -234,7 +264,7 @@ func RenderConfigSnapshot(
 	if w == nil {
 		return nil
 	}
-	flat := flattenConfigMap(snap.Config)
+	flat := flattenConfigMap(snap.Values)
 	allKeys := slices.Sorted(maps.Keys(flat))
 	keys, err := selectFilteredConfigKeys(allKeys, filters, snap, overridesOnly)
 	if err != nil {
@@ -254,6 +284,7 @@ func RenderConfigSnapshot(
 		return writeErr
 	}
 
+	schemaByKey := indexConfigFieldSchema(snap.Schema.Fields)
 	type row struct {
 		key    string
 		value  string
@@ -270,7 +301,7 @@ func RenderConfigSnapshot(
 		if srcText == "" {
 			srcText = "-"
 		}
-		flagText := formatConfigKeyFlags(k, snap)
+		flagText := formatConfigKeyFlags(k, snap, schemaByKey)
 		rows = append(rows, row{key: termstyle.StripANSI(k), value: valText, source: srcText, flags: flagText})
 		if n := visibleWidth(rows[len(rows)-1].key); n > keyWidth {
 			keyWidth = n
@@ -320,10 +351,10 @@ func writeConfigSnapshotHeader(b *strings.Builder, snap RuntimeConfigSnapshotDTO
 		fmt.Fprintf(b, "%s  %s\n", styler.Muted("Bound addr: "), termstyle.StripANSI(redact.Text(addr)))
 	}
 	secretStatus := styler.Muted("disabled")
-	if snap.HasRPCSecret {
+	if snap.HasSecret {
 		secretStatus = styler.Success("configured")
 	}
-	fmt.Fprintf(b, "%s  %s\n", styler.Muted("RPC secret: "), secretStatus)
+	fmt.Fprintf(b, "%s  %s\n", styler.Muted("Secret:     "), secretStatus)
 	overridesSummary := fmt.Sprintf("%d db, %d runtime", len(snap.DBOverrides), len(snap.RuntimeOverrides))
 	if len(snap.PendingFields) > 0 {
 		overridesSummary += fmt.Sprintf(", %d pending", len(snap.PendingFields))
@@ -348,7 +379,7 @@ func styleConfigSource(src string, styler termstyle.Styler) string {
 	}
 }
 
-func formatConfigKeyFlags(key string, snap RuntimeConfigSnapshotDTO) string {
+func formatConfigKeyFlags(key string, snap RuntimeConfigSnapshotDTO, schemaByKey map[string]ConfigFieldSchemaDTO) string {
 	var flags []string
 	if slices.Contains(snap.DBOverrides, key) {
 		flags = append(flags, "db-override")
@@ -359,14 +390,16 @@ func formatConfigKeyFlags(key string, snap RuntimeConfigSnapshotDTO) string {
 	if slices.Contains(snap.PendingFields, key) {
 		flags = append(flags, "pending")
 	}
-	if slices.Contains(snap.ReadOnlyFields, key) {
-		flags = append(flags, "read-only")
-	}
-	if slices.Contains(snap.Tier1Fields, key) {
-		flags = append(flags, "tier1")
-	}
-	if slices.Contains(snap.PrivilegedFields, key) {
-		flags = append(flags, "privileged")
+	if field, ok := schemaByKey[key]; ok {
+		if field.ReadOnly {
+			flags = append(flags, "read-only")
+		}
+		if field.Tier == "tier1" {
+			flags = append(flags, "tier1")
+		}
+		if field.Privileged {
+			flags = append(flags, "privileged")
+		}
 	}
 	if len(flags) == 0 {
 		return "-"
@@ -406,94 +439,20 @@ func renderConfigMutationResult(w io.Writer, actionVerb string, res ReloadResult
 	return err
 }
 
-func filterGlobalOptionsMap(opts map[string]any, filters []string) (map[string]any, error) {
-	if len(filters) == 0 {
-		out := make(map[string]any, len(opts))
-		maps.Copy(out, opts)
-		return out, nil
-	}
-	out := make(map[string]any, len(filters))
-	for _, f := range filters {
-		norm := normalizeGlobalOptionKey(f)
-		matchedAny := false
-		for k, v := range opts {
-			if k == f || k == norm || normalizeGlobalOptionKey(k) == norm {
-				out[k] = v
-				matchedAny = true
-			}
-		}
-		if !matchedAny {
-			return nil, fmt.Errorf("%w: no global option matched %q", ErrInvalidArgs, redactConfigArgError(f))
-		}
-	}
-	return out, nil
-}
-
-func RenderGlobalOptions(w io.Writer, opts map[string]any, filters []string, styler termstyle.Styler) error {
-	if w == nil {
-		return nil
-	}
-	filtered, err := filterGlobalOptionsMap(opts, filters)
-	if err != nil {
-		return err
-	}
-	if len(filtered) == 0 {
-		_, writeErr := fmt.Fprintln(w, styler.Muted("No global options configured."))
-		return writeErr
-	}
-	keys := slices.Sorted(maps.Keys(filtered))
-	optWidth := len("OPTION")
-	cleanKeys := make([]string, len(keys))
-	for i, k := range keys {
-		cleanKeys[i] = termstyle.StripANSI(k)
-		if n := visibleWidth(cleanKeys[i]); n > optWidth {
-			optWidth = n
-		}
-	}
-	var b strings.Builder
-	b.WriteString(styler.Bold(padRight("OPTION", optWidth) + "  VALUE"))
-	b.WriteByte('\n')
-	for i, k := range keys {
-		b.WriteString(padRight(cleanKeys[i], optWidth))
-		b.WriteString("  ")
-		b.WriteString(termstyle.StripANSI(formatGlobalOptionDisplayValue(k, filtered[k])))
-		b.WriteByte('\n')
-	}
-	_, writeErr := io.WriteString(w, b.String())
-	return writeErr
-}
-
-func renderGlobalOptionsUpdated(w io.Writer, updated map[string]any, setKeys []string, styler termstyle.Styler) error {
-	if w == nil {
-		return nil
-	}
-	subset := make(map[string]any, len(setKeys))
-	for _, k := range setKeys {
-		norm := normalizeGlobalOptionKey(k)
-		if v, ok := updated[norm]; ok {
-			subset[norm] = v
-		} else if v, ok := updated[k]; ok {
-			subset[k] = v
-		}
-	}
-	if _, err := fmt.Fprintf(w, "%s\n", styler.Success("Updated global options")); err != nil {
-		return err
-	}
-	if len(subset) == 0 {
-		return nil
-	}
-	return RenderGlobalOptions(w, subset, nil, styler)
-}
-
 func formatConfigDisplayValue(key string, val any) string {
-	if isScalarRuntimeSecretKey(key) {
+	if meta, ok := LookupRuntimeConfigFieldMeta(key); ok && meta.SecretKind == ConfigSecretScalar {
 		return formatRedactedStringVal(val, func(string) string { return redact.Placeholder })
 	}
 	switch key {
 	case "proxy.all_proxy":
 		return formatRedactedStringVal(val, redact.ProxyURL)
-	case "network.doh_url":
+	case "download.referer", "network.doh_url":
 		return formatRedactedStringVal(val, redact.URL)
+	case downloadHeaderConfigKey:
+		if lines, ok := extractStringSlice(val); ok {
+			return marshalCompactDisplay(redact.HeaderSlice(lines))
+		}
+		return formatGenericDisplayValue(val)
 	case "bt.tracker_subscribe_urls", "bt.anti_leech.rule_subscribe_urls":
 		return formatRedactedURLSliceVal(val)
 	case "proxy.rules":
@@ -586,38 +545,6 @@ func redactWebhooksForDisplay(val any) any {
 	return out
 }
 
-func formatGlobalOptionDisplayValue(key string, val any) string {
-	norm := normalizeGlobalOptionKey(key)
-	switch norm {
-	case option.KeyAllProxy:
-		if s, ok := val.(string); ok {
-			if s == "" {
-				return `""`
-			}
-			return redact.ProxyURL(s)
-		}
-	case option.KeyReferer:
-		if s, ok := val.(string); ok {
-			if s == "" {
-				return `""`
-			}
-			return redact.URL(s)
-		}
-	case option.KeyHeader:
-		if lines, ok := extractStringSlice(val); ok {
-			return marshalCompactDisplay(redact.HeaderSlice(lines))
-		}
-	default:
-		if isSensitiveGlobalOptionKey(norm) {
-			if s, ok := val.(string); ok && s == "" {
-				return `""`
-			}
-			return redact.Placeholder
-		}
-	}
-	return formatGenericDisplayValue(val)
-}
-
 func formatGenericDisplayValue(val any) string {
 	switch v := val.(type) {
 	case nil:
@@ -635,8 +562,6 @@ func formatGenericDisplayValue(val any) string {
 		return strconv.Itoa(v)
 	case int64:
 		return strconv.FormatInt(v, 10)
-	case json.Number:
-		return v.String()
 	default:
 		return redact.Text(marshalCompactDisplay(v))
 	}

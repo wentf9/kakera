@@ -3,7 +3,7 @@ package cli_test
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -274,9 +274,9 @@ func TestBTBansAPIClientFailClosedAndValidation(t *testing.T) {
 	nullSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/bt/bans":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/bt/bans":
 			_, _ = w.Write([]byte(`{"bt_enabled":false,"anti_leech_enabled":false,"mode":"","bans":null,"rule_subscriptions":null}`))
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/bt/rules/refresh":
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/bt/rules/refresh":
 			_, _ = w.Write([]byte(`{"rule_subscriptions":null}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -360,11 +360,11 @@ func (m *mockBTBansAPI) dispatch(
 	refreshResp cli.RefreshBTRulesResponse,
 ) {
 	switch {
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v2/bt/bans":
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/bt/bans":
 		writeMockJSON(w, http.StatusOK, bansResp)
-	case r.Method == http.MethodPost && r.URL.Path == "/api/v2/bt/bans":
+	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/bt/bans":
 		var req cli.ManualBTBanRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := jsonv2.UnmarshalRead(r.Body, &req); err != nil {
 			writeMockJSON(w, http.StatusBadRequest, map[string]string{"code": "bad_request", "message": err.Error()})
 			return
 		}
@@ -372,7 +372,7 @@ func (m *mockBTBansAPI) dispatch(
 		m.lastBanReq = req
 		m.mu.Unlock()
 		writeMockJSON(w, http.StatusOK, addResp)
-	case r.Method == http.MethodDelete && r.URL.Path == "/api/v2/bt/bans":
+	case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/bt/bans":
 		if r.URL.RawQuery == "all=true" {
 			writeMockJSON(w, http.StatusOK, clearResp)
 			return
@@ -382,7 +382,7 @@ func (m *mockBTBansAPI) dispatch(
 			return
 		}
 		writeMockJSON(w, http.StatusBadRequest, map[string]string{"code": "bad_request", "message": "missing query"})
-	case r.Method == http.MethodPost && r.URL.Path == "/api/v2/bt/rules/refresh":
+	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/bt/rules/refresh":
 		writeMockJSON(w, http.StatusOK, refreshResp)
 	default:
 		writeMockJSON(w, http.StatusNotFound, map[string]string{"code": "not_found", "message": "not found"})
@@ -467,7 +467,7 @@ func TestRunClientCommandBTBansListAndRedaction(t *testing.T) {
 		switch k {
 		case cli.EnvAPIURL:
 			return ts.URL, true
-		case cli.EnvRPCSecret:
+		case cli.EnvSecret:
 			return secretToken, true
 		default:
 			return "", false
@@ -517,7 +517,7 @@ func TestRunClientCommandBTBansListAndRedaction(t *testing.T) {
 		}
 	}
 	var decoded cli.BTAntiLeechBansDTO
-	if err := json.Unmarshal(out.Bytes(), &decoded); err != nil {
+	if err := jsonv2.Unmarshal(out.Bytes(), &decoded); err != nil {
 		t.Fatalf("unmarshal bt-bans json: %v\n%s", err, jsonText)
 	}
 	if !decoded.BTEnabled || !decoded.AntiLeechEnabled || decoded.Mode != "ban" || len(decoded.Bans) != 1 || len(decoded.RuleSubscriptions) != 1 {
@@ -536,7 +536,7 @@ func TestRunClientCommandBTBansMutationsAndRefresh(t *testing.T) {
 		switch k {
 		case cli.EnvAPIURL:
 			return ts.URL, true
-		case cli.EnvRPCSecret:
+		case cli.EnvSecret:
 			return secretToken, true
 		default:
 			return "", false
@@ -582,7 +582,7 @@ func assertBTBansAddFlow(t *testing.T, ctx context.Context, mock *mockBTBansAPI,
 		t.Fatalf("RunClientCommand(bt-bans ban --json): %v", err)
 	}
 	var entry cli.BTBanEntryDTO
-	if err := json.Unmarshal(out.Bytes(), &entry); err != nil || entry.Prefix != "203.0.113.10/32" {
+	if err := jsonv2.Unmarshal(out.Bytes(), &entry); err != nil || entry.Prefix != "203.0.113.10/32" {
 		t.Fatalf("unexpected add JSON: %q err=%v", out.String(), err)
 	}
 }
@@ -604,7 +604,7 @@ func assertBTBansRemoveAndClearFlow(t *testing.T, ctx context.Context, mock *moc
 	gotMethod, gotPath, gotQuery := mock.lastMethod, mock.lastPath, mock.lastRawQuery
 	mock.unbanResp = cli.UnbanBTResponse{Removed: false}
 	mock.mu.Unlock()
-	if gotMethod != http.MethodDelete || gotPath != "/api/v2/bt/bans" || gotQuery != "prefix=2001%3Adb8%3A%3A%2F64" {
+	if gotMethod != http.MethodDelete || gotPath != "/api/v1/bt/bans" || gotQuery != "prefix=2001%3Adb8%3A%3A%2F64" {
 		t.Fatalf("rm request = %s %s?%s", gotMethod, gotPath, gotQuery)
 	}
 
@@ -624,7 +624,7 @@ func assertBTBansRemoveAndClearFlow(t *testing.T, ctx context.Context, mock *moc
 		t.Fatal(err)
 	}
 	var unbanResp cli.UnbanBTResponse
-	if err := json.Unmarshal(out.Bytes(), &unbanResp); err != nil || unbanResp.Removed {
+	if err := jsonv2.Unmarshal(out.Bytes(), &unbanResp); err != nil || unbanResp.Removed {
 		t.Fatalf("unexpected rm JSON: %q err=%v", out.String(), err)
 	}
 
@@ -643,7 +643,7 @@ func assertBTBansRemoveAndClearFlow(t *testing.T, ctx context.Context, mock *moc
 	gotMethod, gotPath, gotQuery = mock.lastMethod, mock.lastPath, mock.lastRawQuery
 	mock.clearResp = cli.ClearBTBansResponse{Cleared: 0}
 	mock.mu.Unlock()
-	if gotMethod != http.MethodDelete || gotPath != "/api/v2/bt/bans" || gotQuery != "all=true" {
+	if gotMethod != http.MethodDelete || gotPath != "/api/v1/bt/bans" || gotQuery != "all=true" {
 		t.Fatalf("clear request = %s %s?%s", gotMethod, gotPath, gotQuery)
 	}
 	out.Reset()
@@ -662,7 +662,7 @@ func assertBTBansRemoveAndClearFlow(t *testing.T, ctx context.Context, mock *moc
 		t.Fatal(err)
 	}
 	var clearResp cli.ClearBTBansResponse
-	if err := json.Unmarshal(out.Bytes(), &clearResp); err != nil || clearResp.Cleared != 0 {
+	if err := jsonv2.Unmarshal(out.Bytes(), &clearResp); err != nil || clearResp.Cleared != 0 {
 		t.Fatalf("unexpected clear JSON: %q err=%v", out.String(), err)
 	}
 }
@@ -705,7 +705,7 @@ func assertBTBansRefreshAndErrorFlow(
 		t.Fatalf("refresh --json leaked credentials: %s", out.String())
 	}
 	var refResp cli.RefreshBTRulesResponse
-	if err := json.Unmarshal(out.Bytes(), &refResp); err != nil || refResp.SubscribedCIDRCount != 15 || !refResp.RuleSubscriptions[0].NotModified {
+	if err := jsonv2.Unmarshal(out.Bytes(), &refResp); err != nil || refResp.SubscribedCIDRCount != 15 || !refResp.RuleSubscriptions[0].NotModified {
 		t.Fatalf("unexpected refresh JSON: %q err=%v", out.String(), err)
 	}
 

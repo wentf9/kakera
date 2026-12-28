@@ -12,13 +12,13 @@ import (
 
 type RecheckFlags struct {
 	Client ClientFlags
-	GID    string
+	ID     string
 }
 
 func FormatRecheckUsage(progName string) string {
 	prog := normalizeProgName(progName)
 	var b strings.Builder
-	fmt.Fprintf(&b, "Usage:\n  %s recheck [flags] <gid>\n\n", prog)
+	fmt.Fprintf(&b, "Usage:\n  %s recheck [flags] <id>\n\n", prog)
 	b.WriteString("Flags:\n")
 	appendClientFlagsUsage(&b, "recheck")
 	return b.String()
@@ -38,11 +38,11 @@ func parseRecheckArgs(args []string) (ParsedCommand, error) {
 	if helpRequested {
 		return ParsedCommand{Kind: CommandHelp, HelpTopic: "recheck"}, nil
 	}
-	gid, err := validateSingleGIDArg("recheck", posArgs)
+	id, err := validateSingleTaskIDArg("recheck", posArgs)
 	if err != nil {
 		return ParsedCommand{Kind: CommandInvalid}, err
 	}
-	flags.GID = gid
+	flags.ID = id
 	return ParsedCommand{Kind: CommandRecheck, Recheck: flags}, nil
 }
 
@@ -54,11 +54,11 @@ func runRecheckCommand(
 	out io.Writer,
 	styler termstyle.Styler,
 ) error {
-	if err := client.RecheckTask(ctx, flags.GID); err != nil {
+	if err := client.RecheckTask(ctx, flags.ID); err != nil {
 		return err
 	}
 	if jsonMode {
 		return RenderJSON(out, StatusResponse{Status: "ok"})
 	}
-	return RenderActionStatus(out, "Rechecking", flags.GID, styler)
+	return RenderActionStatus(out, "Rechecking", flags.ID, styler)
 }

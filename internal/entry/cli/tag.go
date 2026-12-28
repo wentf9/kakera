@@ -41,7 +41,7 @@ func (k TagActionKind) String() string {
 type TagFlags struct {
 	Client ClientFlags
 	Action TagActionKind
-	GID    string
+	ID     string
 	Name   string
 	Tags   []string
 	Clear  bool
@@ -51,7 +51,7 @@ func FormatTagUsage(progName string) string {
 	p := normalizeProgName(progName)
 	var b strings.Builder
 	fmt.Fprintf(&b, "Usage:\n  %s tag [ls] [flags]\n  %s tag create [flags] <tag>...\n  %s tag rm [flags] <tag>\n", p, p, p)
-	fmt.Fprintf(&b, "  %s tag add|del [flags] <gid> <tag>...\n  %s tag set [flags] <gid> [<tag>... | --clear]\n\n", p, p)
+	fmt.Fprintf(&b, "  %s tag add|del [flags] <id> <tag>...\n  %s tag set [flags] <id> [<tag>... | --clear]\n\n", p, p)
 	b.WriteString("Flags:\n" +
 		"      --clear                Remove all tags from the task (tag set only)\n")
 	appendClientFlagsUsage(&b, "tag")
@@ -129,9 +129,9 @@ func validateTagActionPosArgs(flags *TagFlags, posArgs []string) error {
 		flags.Name = tg.String()
 	case TagActionTaskAdd, TagActionTaskDel:
 		if len(posArgs) < 2 {
-			return fmt.Errorf("%w: tag %s requires <gid> and at least one <tag>", ErrInvalidArgs, flags.Action.String())
+			return fmt.Errorf("%w: tag %s requires <id> and at least one <tag>", ErrInvalidArgs, flags.Action.String())
 		}
-		gid, err := parseCLIValidGID(posArgs[0])
+		id, err := parseCLIValidTaskID(posArgs[0])
 		if err != nil {
 			return err
 		}
@@ -139,7 +139,7 @@ func validateTagActionPosArgs(flags *TagFlags, posArgs []string) error {
 		if err != nil {
 			return err
 		}
-		flags.GID, flags.Tags = gid, norm
+		flags.ID, flags.Tags = id, norm
 	case TagActionTaskSet:
 		return validateTagSetPosArgs(flags, posArgs)
 	default:
@@ -150,9 +150,9 @@ func validateTagActionPosArgs(flags *TagFlags, posArgs []string) error {
 
 func validateTagSetPosArgs(flags *TagFlags, posArgs []string) error {
 	if len(posArgs) == 0 {
-		return fmt.Errorf("%w: tag set requires <gid> [<tag>... | --clear]", ErrInvalidArgs)
+		return fmt.Errorf("%w: tag set requires <id> [<tag>... | --clear]", ErrInvalidArgs)
 	}
-	gid, err := parseCLIValidGID(posArgs[0])
+	id, err := parseCLIValidTaskID(posArgs[0])
 	if err != nil {
 		return err
 	}
@@ -167,7 +167,7 @@ func validateTagSetPosArgs(flags *TagFlags, posArgs []string) error {
 	if err != nil {
 		return err
 	}
-	flags.GID, flags.Tags = gid, norm
+	flags.ID, flags.Tags = id, norm
 	return nil
 }
 
@@ -208,25 +208,25 @@ func runTagTaskMutation(ctx context.Context, client *APIClient, flags TagFlags, 
 	)
 	switch flags.Action {
 	case TagActionTaskAdd:
-		updated, err = client.AddTaskTags(ctx, flags.GID, flags.Tags)
+		updated, err = client.AddTaskTags(ctx, flags.ID, flags.Tags)
 	case TagActionTaskDel:
-		updated, err = client.RemoveTaskTags(ctx, flags.GID, flags.Tags)
+		updated, err = client.RemoveTaskTags(ctx, flags.ID, flags.Tags)
 	case TagActionTaskSet:
 		var tags []string
 		if !flags.Clear {
 			tags = slices.Clone(flags.Tags)
 		}
-		updated, err = client.SetTaskTags(ctx, flags.GID, tags)
+		updated, err = client.SetTaskTags(ctx, flags.ID, tags)
 	}
 	if err != nil {
 		return err
 	}
 	return renderJSONOr(out, jsonMode, updated, func() error {
 		if len(updated.Tags) == 0 {
-			_, err := fmt.Fprintf(out, "%s tags on %s\n", styler.Success("Cleared"), styler.Bold(flags.GID))
+			_, err := fmt.Fprintf(out, "%s tags on %s\n", styler.Success("Cleared"), styler.Bold(flags.ID))
 			return err
 		}
-		_, err := fmt.Fprintf(out, "%s tags on %s: %s\n", styler.Success("Updated"), styler.Bold(flags.GID), redact.Text(strings.Join(updated.Tags, ", ")))
+		_, err := fmt.Fprintf(out, "%s tags on %s: %s\n", styler.Success("Updated"), styler.Bold(flags.ID), redact.Text(strings.Join(updated.Tags, ", ")))
 		return err
 	})
 }

@@ -15,7 +15,7 @@ import (
 	"github.com/wentf9/kakera/internal/termstyle"
 )
 
-// MaxAPICookieFileBytes 限制本地读取的 Cookie 导入文件体积，留出 JSON 包装余量以符合 Native API v2 4 MiB 请求上限。
+// MaxAPICookieFileBytes 限制本地读取的 Cookie 导入文件体积，留出 JSON 包装余量以符合 Native API v1 4 MiB 请求上限。
 const MaxAPICookieFileBytes = 3_000_000
 
 // CookiesAction 标识 kakera cookies 子命令的具体操作类型。
@@ -63,7 +63,7 @@ type CookiesFlags struct {
 	Domain   algebraic.Option[string]
 }
 
-// CookieDomainSummaryDTO 对应 GET /api/v2/http/cookies 中按域名聚合的脱敏统计项（不含明文 Value）。
+// CookieDomainSummaryDTO 对应 GET /api/v1/http/cookies 中按域名聚合的脱敏统计项（不含明文 Value）。
 type CookieDomainSummaryDTO struct {
 	Domain        string   `json:"domain"`
 	Count         int      `json:"count"`
@@ -75,7 +75,7 @@ type CookieDomainSummaryDTO struct {
 	Names         []string `json:"names"`
 }
 
-// CookieStoreSummaryDTO 对应 GET /api/v2/http/cookies 返回的双层 Cookie 存储脱敏摘要。
+// CookieStoreSummaryDTO 对应 GET /api/v1/http/cookies 返回的双层 Cookie 存储脱敏摘要。
 type CookieStoreSummaryDTO struct {
 	FileCount    int                      `json:"file_count"`
 	RuntimeCount int                      `json:"runtime_count"`
@@ -83,19 +83,19 @@ type CookieStoreSummaryDTO struct {
 	Domains      []CookieDomainSummaryDTO `json:"domains"`
 }
 
-// ImportHTTPCookiesRequest 对应 POST /api/v2/http/cookies/import 请求体。
+// ImportHTTPCookiesRequest 对应 POST /api/v1/http/cookies/import 请求体。
 type ImportHTTPCookiesRequest struct {
 	Content string `json:"content"`
 	Mode    string `json:"mode,omitempty"`
 }
 
-// ImportHTTPCookiesResponse 对应 POST /api/v2/http/cookies/import 响应体。
+// ImportHTTPCookiesResponse 对应 POST /api/v1/http/cookies/import 响应体。
 type ImportHTTPCookiesResponse struct {
 	Imported int                   `json:"imported"`
 	Summary  CookieStoreSummaryDTO `json:"summary"`
 }
 
-// ClearHTTPCookiesResponse 对应 DELETE /api/v2/http/cookies 响应体。
+// ClearHTTPCookiesResponse 对应 DELETE /api/v1/http/cookies 响应体。
 type ClearHTTPCookiesResponse struct {
 	Cleared int                   `json:"cleared"`
 	Summary CookieStoreSummaryDTO `json:"summary"`
@@ -120,19 +120,19 @@ func FormatCookiesUsage(progName string) string {
 	return b.String()
 }
 
-// GetHTTPCookies 调用 GET /api/v2/http/cookies 获取脱敏的 Cookie 域名统计摘要。
+// GetHTTPCookies 调用 GET /api/v1/http/cookies 获取脱敏的 Cookie 域名统计摘要。
 func (c *APIClient) GetHTTPCookies(ctx context.Context) (CookieStoreSummaryDTO, error) {
 	if !c.IsValid() {
 		return CookieStoreSummaryDTO{}, ErrInvalidAPIConfig
 	}
 	var out CookieStoreSummaryDTO
-	if err := c.doJSON(ctx, http.MethodGet, "/api/v2/http/cookies", nil, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/http/cookies", nil, nil, &out); err != nil {
 		return CookieStoreSummaryDTO{}, err
 	}
 	return out, nil
 }
 
-// ImportHTTPCookies 调用 POST /api/v2/http/cookies/import 将 Cookie 内容导入服务端运行时内存层。
+// ImportHTTPCookies 调用 POST /api/v1/http/cookies/import 将 Cookie 内容导入服务端运行时内存层。
 func (c *APIClient) ImportHTTPCookies(ctx context.Context, req ImportHTTPCookiesRequest) (ImportHTTPCookiesResponse, error) {
 	if !c.IsValid() {
 		return ImportHTTPCookiesResponse{}, ErrInvalidAPIConfig
@@ -141,13 +141,13 @@ func (c *APIClient) ImportHTTPCookies(ctx context.Context, req ImportHTTPCookies
 		return ImportHTTPCookiesResponse{}, fmt.Errorf("%w: cookie content must not be empty", ErrInvalidArgs)
 	}
 	var out ImportHTTPCookiesResponse
-	if err := c.doJSON(ctx, http.MethodPost, "/api/v2/http/cookies/import", nil, req, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/http/cookies/import", nil, req, &out); err != nil {
 		return ImportHTTPCookiesResponse{}, err
 	}
 	return out, nil
 }
 
-// ClearHTTPCookies 调用 DELETE /api/v2/http/cookies 清空全部或指定域名的运行时内存 Cookie。
+// ClearHTTPCookies 调用 DELETE /api/v1/http/cookies 清空全部或指定域名的运行时内存 Cookie。
 func (c *APIClient) ClearHTTPCookies(ctx context.Context, domain string) (ClearHTTPCookiesResponse, error) {
 	if !c.IsValid() {
 		return ClearHTTPCookiesResponse{}, ErrInvalidAPIConfig
@@ -161,7 +161,7 @@ func (c *APIClient) ClearHTTPCookies(ctx context.Context, domain string) (ClearH
 		q = url.Values{"domain": []string{cleanDomain}}
 	}
 	var out ClearHTTPCookiesResponse
-	if err := c.doJSON(ctx, http.MethodDelete, "/api/v2/http/cookies", q, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodDelete, "/api/v1/http/cookies", q, nil, &out); err != nil {
 		return ClearHTTPCookiesResponse{}, err
 	}
 	return out, nil

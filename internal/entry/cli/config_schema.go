@@ -3,7 +3,6 @@ package cli
 import (
 	"bytes"
 	"cmp"
-	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"fmt"
@@ -12,9 +11,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/domain/redact"
 )
+
+const downloadHeaderConfigKey = "download.header"
 
 //kakera:failclosed
 type ConfigValueKind uint8
@@ -62,10 +62,36 @@ func (k ConfigValueKind) String() string {
 	}
 }
 
+type ConfigSecretKind uint8
+
+const (
+	ConfigSecretNone ConfigSecretKind = iota
+	ConfigSecretScalar
+	ConfigSecretComposite
+)
+
+func (k ConfigSecretKind) IsValid() bool {
+	return k >= ConfigSecretNone && k <= ConfigSecretComposite
+}
+
+func (k ConfigSecretKind) String() string {
+	switch k {
+	case ConfigSecretNone:
+		return "none"
+	case ConfigSecretScalar:
+		return "scalar"
+	case ConfigSecretComposite:
+		return "composite"
+	default:
+		return "invalid"
+	}
+}
+
 type RuntimeConfigFieldMeta struct {
-	Key       string
-	Kind      ConfigValueKind
-	HasSecret bool
+	Key        string
+	Kind       ConfigValueKind
+	HasSecret  bool
+	SecretKind ConfigSecretKind
 }
 
 func AllRuntimeConfigFieldMeta() []RuntimeConfigFieldMeta {
@@ -125,25 +151,53 @@ func AllRuntimeConfigFieldMeta() []RuntimeConfigFieldMeta {
 		{Key: "bt.tracker_subscribe_urls", Kind: ConfigValueStringSlice},
 		{Key: "bt.user_agent", Kind: ConfigValueString},
 
+		{Key: "compat.aria2.allow_shutdown", Kind: ConfigValueBool},
+		{Key: "compat.aria2.enabled", Kind: ConfigValueBool},
+		{Key: "compat.aria2.path_prefix", Kind: ConfigValueString},
+		{Key: "compat.aria2.secret", Kind: ConfigValueString, HasSecret: true, SecretKind: ConfigSecretScalar},
 		{Key: "compat.qbittorrent.enabled", Kind: ConfigValueBool},
-		{Key: "compat.qbittorrent.password", Kind: ConfigValueString, HasSecret: true},
+		{Key: "compat.qbittorrent.password", Kind: ConfigValueString, HasSecret: true, SecretKind: ConfigSecretScalar},
 		{Key: "compat.qbittorrent.path_prefix", Kind: ConfigValueString},
 		{Key: "compat.qbittorrent.username", Kind: ConfigValueString},
 		{Key: "compat.transmission.enabled", Kind: ConfigValueBool},
-		{Key: "compat.transmission.password", Kind: ConfigValueString, HasSecret: true},
+		{Key: "compat.transmission.password", Kind: ConfigValueString, HasSecret: true, SecretKind: ConfigSecretScalar},
 		{Key: "compat.transmission.path_prefix", Kind: ConfigValueString},
 		{Key: "compat.transmission.username", Kind: ConfigValueString},
+
+		{Key: "download.allow_overwrite", Kind: ConfigValueBool},
+		{Key: "download.auto_file_renaming", Kind: ConfigValueBool},
+		{Key: "download.bt_sequential", Kind: ConfigValueBool},
+		{Key: "download.check_certificate", Kind: ConfigValueBool},
+		{Key: "download.connect_timeout", Kind: ConfigValueString},
+		{Key: "download.continue", Kind: ConfigValueBool},
+		{Key: "download.header", Kind: ConfigValueStringSlice, HasSecret: true, SecretKind: ConfigSecretComposite},
+		{Key: "download.lowest_speed_limit", Kind: ConfigValueString},
+		{Key: "download.max_concurrent_downloads", Kind: ConfigValueInt},
+		{Key: "download.max_connection_per_server", Kind: ConfigValueInt},
+		{Key: "download.max_download_limit", Kind: ConfigValueString},
+		{Key: "download.max_overall_download_limit", Kind: ConfigValueString},
+		{Key: "download.max_overall_upload_limit", Kind: ConfigValueString},
+		{Key: "download.max_tries", Kind: ConfigValueInt},
+		{Key: "download.max_upload_limit", Kind: ConfigValueString},
+		{Key: "download.min_split_size", Kind: ConfigValueString},
+		{Key: "download.referer", Kind: ConfigValueString, HasSecret: true, SecretKind: ConfigSecretComposite},
+		{Key: "download.retry_wait", Kind: ConfigValueString},
+		{Key: "download.seed_ratio", Kind: ConfigValueFloat},
+		{Key: "download.seed_time", Kind: ConfigValueString},
+		{Key: "download.split", Kind: ConfigValueInt},
+		{Key: "download.timeout", Kind: ConfigValueString},
+		{Key: "download.user_agent", Kind: ConfigValueString},
 
 		{Key: "extproto.s3.access_key_id", Kind: ConfigValueString},
 		{Key: "extproto.s3.endpoint", Kind: ConfigValueString},
 		{Key: "extproto.s3.region", Kind: ConfigValueString},
-		{Key: "extproto.s3.secret_access_key", Kind: ConfigValueString, HasSecret: true},
+		{Key: "extproto.s3.secret_access_key", Kind: ConfigValueString, HasSecret: true, SecretKind: ConfigSecretScalar},
 		{Key: "extproto.s3.skip_verify_tls", Kind: ConfigValueBool},
 		{Key: "extproto.s3.use_path_style", Kind: ConfigValueBool},
 
 		{Key: "extproto.sftp.known_hosts_file", Kind: ConfigValueString},
-		{Key: "extproto.sftp.passphrase", Kind: ConfigValueString, HasSecret: true},
-		{Key: "extproto.sftp.password", Kind: ConfigValueString, HasSecret: true},
+		{Key: "extproto.sftp.passphrase", Kind: ConfigValueString, HasSecret: true, SecretKind: ConfigSecretScalar},
+		{Key: "extproto.sftp.password", Kind: ConfigValueString, HasSecret: true, SecretKind: ConfigSecretScalar},
 		{Key: "extproto.sftp.private_key_file", Kind: ConfigValueString},
 		{Key: "extproto.sftp.username", Kind: ConfigValueString},
 
@@ -154,7 +208,7 @@ func AllRuntimeConfigFieldMeta() []RuntimeConfigFieldMeta {
 		{Key: "hooks.on_download_start", Kind: ConfigValueString},
 		{Key: "hooks.on_download_stop", Kind: ConfigValueString},
 		{Key: "hooks.shell_timeout", Kind: ConfigValueString},
-		{Key: "hooks.webhooks", Kind: ConfigValueJSON, HasSecret: true},
+		{Key: "hooks.webhooks", Kind: ConfigValueJSON, HasSecret: true, SecretKind: ConfigSecretComposite},
 
 		{Key: "log.file", Kind: ConfigValueString},
 		{Key: "log.format", Kind: ConfigValueString},
@@ -170,19 +224,18 @@ func AllRuntimeConfigFieldMeta() []RuntimeConfigFieldMeta {
 		{Key: "network.netrc_enabled", Kind: ConfigValueBool},
 		{Key: "network.netrc_path", Kind: ConfigValueString},
 
-		{Key: "proxy.all_proxy", Kind: ConfigValueString, HasSecret: true},
+		{Key: "proxy.all_proxy", Kind: ConfigValueString, HasSecret: true, SecretKind: ConfigSecretComposite},
 		{Key: "proxy.no_proxy", Kind: ConfigValueStringSlice},
-		{Key: "proxy.rules", Kind: ConfigValueJSON, HasSecret: true},
+		{Key: "proxy.rules", Kind: ConfigValueJSON, HasSecret: true, SecretKind: ConfigSecretComposite},
 
 		{Key: "schedule.default_limit", Kind: ConfigValueString},
 		{Key: "schedule.enabled", Kind: ConfigValueBool},
 		{Key: "schedule.windows", Kind: ConfigValueJSON},
 
-		{Key: "server.allow_origin_all", Kind: ConfigValueBool},
 		{Key: "server.cors_allow_origin", Kind: ConfigValueString},
 		{Key: "server.listen_addr", Kind: ConfigValueString},
 		{Key: "server.listen_port", Kind: ConfigValueInt},
-		{Key: "server.rpc_secret", Kind: ConfigValueString, HasSecret: true},
+		{Key: "server.secret", Kind: ConfigValueString, HasSecret: true, SecretKind: ConfigSecretScalar},
 		{Key: "server.tls_cert", Kind: ConfigValueString},
 		{Key: "server.tls_key", Kind: ConfigValueString},
 
@@ -227,21 +280,66 @@ func LookupRuntimeConfigFieldMeta(key string) (RuntimeConfigFieldMeta, bool) {
 	return fields[idx], true
 }
 
-func isScalarRuntimeSecretKey(key string) bool {
-	switch key {
-	case "server.rpc_secret",
-		"compat.qbittorrent.password",
-		"compat.transmission.password",
-		"extproto.s3.secret_access_key",
-		"extproto.sftp.password",
-		"extproto.sftp.passphrase":
-		return true
-	default:
-		return false
+func applyRuntimeConfigPatchEntry(dst map[string]jsontext.Value, key, raw string, rawJSON bool) error {
+	cleanKey := strings.TrimSpace(key)
+	if !rawJSON && cleanKey == downloadHeaderConfigKey {
+		return applyDownloadHeaderPatchEntry(dst, raw)
 	}
+	encoded, err := encodeRuntimeConfigPatchValue(key, raw, rawJSON)
+	if err != nil {
+		return err
+	}
+	dst[cleanKey] = encoded
+	return nil
 }
 
-func encodeRuntimeConfigPatchValue(key, raw string, rawJSON bool) (json.RawMessage, error) {
+func applyDownloadHeaderPatchEntry(dst map[string]jsontext.Value, raw string) error {
+	items, err := parseDownloadHeaderPatchLines(raw)
+	if err != nil {
+		return err
+	}
+	if prevRaw, exists := dst[downloadHeaderConfigKey]; exists && len(items) > 0 {
+		var prev []string
+		if jsonv2.Unmarshal(prevRaw, &prev) == nil {
+			items = append(prev, items...)
+		}
+	}
+	encoded, err := jsonv2.Marshal(items)
+	if err != nil {
+		return fmt.Errorf("%w: encode %s: invalid header list", ErrInvalidArgs, downloadHeaderConfigKey)
+	}
+	dst[downloadHeaderConfigKey] = jsontext.Value(encoded)
+	return nil
+}
+
+func parseDownloadHeaderPatchLines(raw string) ([]string, error) {
+	if strings.ContainsAny(raw, "\x00\r\n") {
+		return nil, fmt.Errorf("%w: %s must not contain control characters", ErrInvalidArgs, downloadHeaderConfigKey)
+	}
+	if raw == "" {
+		return []string{}, nil
+	}
+	trimmed := strings.TrimSpace(raw)
+	if strings.HasPrefix(trimmed, "[") {
+		val := jsontext.Value(trimmed)
+		var items []string
+		if !val.IsValid() || val.Kind() != '[' || jsonv2.Unmarshal([]byte(trimmed), &items) != nil {
+			return nil, fmt.Errorf("%w: %s expects a header string or JSON string array", ErrInvalidArgs, downloadHeaderConfigKey)
+		}
+		if len(items) == 0 {
+			return []string{}, nil
+		}
+		for _, line := range items {
+			if strings.ContainsAny(line, "\x00\r\n") {
+				return nil, fmt.Errorf("%w: %s must not contain control characters", ErrInvalidArgs, downloadHeaderConfigKey)
+			}
+		}
+		return items, nil
+	}
+	return []string{raw}, nil
+}
+
+func encodeRuntimeConfigPatchValue(key, raw string, rawJSON bool) (jsontext.Value, error) {
 	if strings.ContainsAny(key, "\x00\r\n") {
 		return nil, fmt.Errorf("%w: config key must not contain control characters", ErrInvalidArgs)
 	}
@@ -259,7 +357,7 @@ func encodeRuntimeConfigPatchValue(key, raw string, rawJSON bool) (json.RawMessa
 	return encodeTypedRuntimeValue(meta, raw)
 }
 
-func validateRawJSONValue(key, raw string) (json.RawMessage, error) {
+func validateRawJSONValue(key, raw string) (jsontext.Value, error) {
 	trimmed := bytes.TrimSpace([]byte(raw))
 	val := jsontext.Value(trimmed)
 	if len(trimmed) == 0 || !val.IsValid() {
@@ -268,63 +366,94 @@ func validateRawJSONValue(key, raw string) (json.RawMessage, error) {
 	if val.Kind() == 'n' {
 		return nil, fmt.Errorf("%w: %s value must not be null", ErrInvalidArgs, key)
 	}
-	return json.RawMessage(slices.Clone(trimmed)), nil
+	return jsontext.Value(slices.Clone(trimmed)), nil
 }
 
-func encodeTypedRuntimeValue(meta RuntimeConfigFieldMeta, raw string) (json.RawMessage, error) {
+func encodeTypedRuntimeValue(meta RuntimeConfigFieldMeta, raw string) (jsontext.Value, error) {
 	switch meta.Kind {
 	case ConfigValueString:
 		encoded, err := jsonv2.Marshal(raw)
 		if err != nil {
 			return nil, fmt.Errorf("%w: encode %s: invalid string value", ErrInvalidArgs, meta.Key)
 		}
-		return json.RawMessage(encoded), nil
+		return jsontext.Value(encoded), nil
 	case ConfigValueBool:
-		b, err := strconv.ParseBool(strings.TrimSpace(raw))
-		if err != nil {
-			return nil, fmt.Errorf("%w: %s expects a boolean value (true or false)", ErrInvalidArgs, meta.Key)
-		}
-		if b {
-			return json.RawMessage("true"), nil
-		}
-		return json.RawMessage("false"), nil
+		return encodeBoolPatchValue(meta.Key, raw)
 	case ConfigValueInt:
-		n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
-		if err != nil || n < math.MinInt || n > math.MaxInt {
-			return nil, fmt.Errorf("%w: %s expects an integer value", ErrInvalidArgs, meta.Key)
-		}
-		return json.RawMessage(strconv.AppendInt(nil, n, 10)), nil
+		return encodeIntPatchValue(meta.Key, raw)
 	case ConfigValueFloat:
-		f, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
-		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
-			return nil, fmt.Errorf("%w: %s expects a finite number", ErrInvalidArgs, meta.Key)
-		}
-		if f == 0 {
-			f = 0
-		}
-		encoded, err := jsonv2.Marshal(f)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %s expects a finite number", ErrInvalidArgs, meta.Key)
-		}
-		return json.RawMessage(encoded), nil
+		return encodeFloatPatchValue(meta.Key, raw)
 	case ConfigValueStringSlice:
+		if meta.Key == downloadHeaderConfigKey {
+			return encodeDownloadHeaderPatchValue(meta.Key, raw)
+		}
 		return encodeStringSlicePatchValue(meta.Key, raw)
 	case ConfigValueJSON:
-		trimmed := bytes.TrimSpace([]byte(raw))
-		val := jsontext.Value(trimmed)
-		if len(trimmed) == 0 || !val.IsValid() || val.Kind() == 'n' || (val.Kind() != '[' && val.Kind() != '{') {
-			return nil, fmt.Errorf("%w: %s requires a valid non-null JSON array or object", ErrInvalidArgs, meta.Key)
-		}
-		return json.RawMessage(slices.Clone(trimmed)), nil
+		return encodeJSONPatchValue(meta.Key, raw)
 	default:
 		return nil, fmt.Errorf("%w: unsupported config value kind for %s", ErrInvalidArgs, meta.Key)
 	}
 }
 
-func encodeStringSlicePatchValue(key, raw string) (json.RawMessage, error) {
+func encodeBoolPatchValue(key, raw string) (jsontext.Value, error) {
+	b, err := strconv.ParseBool(strings.TrimSpace(raw))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s expects a boolean value (true or false)", ErrInvalidArgs, key)
+	}
+	if b {
+		return jsontext.Value("true"), nil
+	}
+	return jsontext.Value("false"), nil
+}
+
+func encodeIntPatchValue(key, raw string) (jsontext.Value, error) {
+	n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if err != nil || n < math.MinInt || n > math.MaxInt {
+		return nil, fmt.Errorf("%w: %s expects an integer value", ErrInvalidArgs, key)
+	}
+	return jsontext.Value(strconv.AppendInt(nil, n, 10)), nil
+}
+
+func encodeFloatPatchValue(key, raw string) (jsontext.Value, error) {
+	f, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+		return nil, fmt.Errorf("%w: %s expects a finite number", ErrInvalidArgs, key)
+	}
+	if f == 0 {
+		f = 0
+	}
+	encoded, err := jsonv2.Marshal(f)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s expects a finite number", ErrInvalidArgs, key)
+	}
+	return jsontext.Value(encoded), nil
+}
+
+func encodeDownloadHeaderPatchValue(key, raw string) (jsontext.Value, error) {
+	items, err := parseDownloadHeaderPatchLines(raw)
+	if err != nil {
+		return nil, err
+	}
+	encoded, err := jsonv2.Marshal(items)
+	if err != nil {
+		return nil, fmt.Errorf("%w: encode %s: invalid header list", ErrInvalidArgs, key)
+	}
+	return jsontext.Value(encoded), nil
+}
+
+func encodeJSONPatchValue(key, raw string) (jsontext.Value, error) {
+	trimmed := bytes.TrimSpace([]byte(raw))
+	val := jsontext.Value(trimmed)
+	if len(trimmed) == 0 || !val.IsValid() || val.Kind() == 'n' || (val.Kind() != '[' && val.Kind() != '{') {
+		return nil, fmt.Errorf("%w: %s requires a valid non-null JSON array or object", ErrInvalidArgs, key)
+	}
+	return jsontext.Value(slices.Clone(trimmed)), nil
+}
+
+func encodeStringSlicePatchValue(key, raw string) (jsontext.Value, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return json.RawMessage("[]"), nil
+		return jsontext.Value("[]"), nil
 	}
 	if strings.HasPrefix(trimmed, "[") {
 		val := jsontext.Value(trimmed)
@@ -339,7 +468,7 @@ func encodeStringSlicePatchValue(key, raw string) (json.RawMessage, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%w: encode %s: invalid string array", ErrInvalidArgs, key)
 		}
-		return json.RawMessage(encoded), nil
+		return jsontext.Value(encoded), nil
 	}
 	parts := strings.Split(raw, ",")
 	items := make([]string, 0, len(parts))
@@ -352,128 +481,7 @@ func encodeStringSlicePatchValue(key, raw string) (json.RawMessage, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: encode %s: invalid string list", ErrInvalidArgs, key)
 	}
-	return json.RawMessage(encoded), nil
-}
-
-func normalizeGlobalOptionKey(key string) string {
-	return option.NormalizeKey(key)
-}
-
-func isSensitiveGlobalOptionKey(key string) bool {
-	k := strings.ToLower(strings.TrimSpace(key))
-	switch k {
-	case "all-proxy", "all_proxy", "header", "headers", "referer":
-		return true
-	}
-	if k == "rpc" || strings.HasPrefix(k, "rpc-") || strings.HasPrefix(k, "rpc_") {
-		return true
-	}
-	for _, marker := range []string{
-		"passwd", "password", "secret", "token", "passkey", "credential", "cookie", "authorization",
-	} {
-		if strings.Contains(k, marker) {
-			return true
-		}
-	}
-	return false
-}
-
-func encodeGlobalOptionPatchValue(key, raw string, rawJSON bool) (any, error) {
-	if strings.ContainsAny(key, "\x00\r\n") {
-		return nil, fmt.Errorf("%w: option key must not contain control characters", ErrInvalidArgs)
-	}
-	normKey := normalizeGlobalOptionKey(key)
-	if normKey == "" {
-		return nil, fmt.Errorf("%w: option key must not be empty", ErrInvalidArgs)
-	}
-	if normKey == option.KeyHeader {
-		return encodeGlobalHeaderOptionValue(raw, rawJSON)
-	}
-	if rawJSON {
-		return validateRawJSONValue(redactFlagError(normKey), raw)
-	}
-	if strings.ContainsAny(raw, "\x00\r\n") {
-		return nil, fmt.Errorf("%w: option %q must not contain control characters", ErrInvalidArgs, redactFlagError(normKey))
-	}
-	return raw, nil
-}
-
-func encodeGlobalHeaderOptionValue(raw string, rawJSON bool) ([]string, error) {
-	if rawJSON {
-		trimmed := bytes.TrimSpace([]byte(raw))
-		val := jsontext.Value(trimmed)
-		if len(trimmed) == 0 || !val.IsValid() || val.Kind() == 'n' {
-			return nil, fmt.Errorf("%w: invalid JSON value for option %q", ErrInvalidArgs, option.KeyHeader)
-		}
-		switch val.Kind() {
-		case '[':
-			var items []string
-			if jsonv2.Unmarshal(trimmed, &items) != nil {
-				return nil, fmt.Errorf("%w: option %q expects a JSON string array", ErrInvalidArgs, option.KeyHeader)
-			}
-			return validateGlobalHeaderLines(items)
-		case '"':
-			var line string
-			if jsonv2.Unmarshal(trimmed, &line) != nil {
-				return nil, fmt.Errorf("%w: invalid JSON string for option %q", ErrInvalidArgs, option.KeyHeader)
-			}
-			if line == "" {
-				return []string{}, nil
-			}
-			return validateGlobalHeaderLines([]string{line})
-		default:
-			return nil, fmt.Errorf("%w: option %q expects a JSON string or string array", ErrInvalidArgs, option.KeyHeader)
-		}
-	}
-	if strings.ContainsAny(raw, "\x00\r\n") {
-		return nil, fmt.Errorf("%w: option %q must not contain control characters", ErrInvalidArgs, option.KeyHeader)
-	}
-	if raw == "" {
-		return []string{}, nil
-	}
-	trimmed := strings.TrimSpace(raw)
-	if strings.HasPrefix(trimmed, "[") {
-		val := jsontext.Value(trimmed)
-		var items []string
-		if !val.IsValid() || val.Kind() != '[' || jsonv2.Unmarshal([]byte(trimmed), &items) != nil {
-			return nil, fmt.Errorf("%w: option %q has invalid JSON string array", ErrInvalidArgs, option.KeyHeader)
-		}
-		return validateGlobalHeaderLines(items)
-	}
-	return []string{raw}, nil
-}
-
-func validateGlobalHeaderLines(items []string) ([]string, error) {
-	if len(items) == 0 {
-		return []string{}, nil
-	}
-	out := make([]string, 0, len(items))
-	for _, line := range items {
-		if strings.ContainsAny(line, "\x00\r\n") {
-			return nil, fmt.Errorf("%w: option %q must not contain control characters", ErrInvalidArgs, option.KeyHeader)
-		}
-		out = append(out, line)
-	}
-	return out, nil
-}
-
-func applyGlobalOptionPatchEntry(dst map[string]any, key, raw string, rawJSON bool) error {
-	val, err := encodeGlobalOptionPatchValue(key, raw, rawJSON)
-	if err != nil {
-		return err
-	}
-	normKey := normalizeGlobalOptionKey(key)
-	if normKey == option.KeyHeader {
-		headers, _ := val.([]string)
-		if existing, ok := dst[normKey].([]string); ok && len(headers) > 0 {
-			dst[normKey] = append(existing, headers...)
-			return nil
-		}
-		dst[normKey] = headers
-		return nil
-	}
-	dst[normKey] = val
-	return nil
+	return jsontext.Value(encoded), nil
 }
 
 func redactConfigArgError(tok string) string {
@@ -481,9 +489,6 @@ func redactConfigArgError(tok string) string {
 		cleanKey := strings.TrimSpace(k)
 		if meta, ok := LookupRuntimeConfigFieldMeta(cleanKey); ok && meta.HasSecret {
 			return cleanKey + "=" + redact.Placeholder
-		}
-		if isSensitiveGlobalOptionKey(cleanKey) {
-			return redactFlagError(cleanKey) + "=" + redact.Placeholder
 		}
 		return redactFlagError(cleanKey) + "=" + redactFlagError(tok[len(k)+1:])
 	}

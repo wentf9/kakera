@@ -3,7 +3,7 @@ package cli_test
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
 	"net/http"
@@ -16,6 +16,7 @@ import (
 	"go.uber.org/goleak"
 
 	"github.com/wentf9/kakera/core/domain/algebraic"
+	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/internal/entry/cli"
 	"github.com/wentf9/kakera/internal/termstyle"
 )
@@ -83,26 +84,32 @@ func TestAPIClient_TaxonomyMethodsAndListFilters(t *testing.T) {
 func serveMockTaxonomyAPI(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	switch {
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v2/categories":
-		_, _ = w.Write([]byte(`{"items":[{"name":"movies/4k","save_dir":"movies/4k","options":{"dir":"movies/4k"},"task_count":1}]}`))
-	case r.Method == http.MethodPost && r.URL.Path == "/api/v2/categories":
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/categories":
+		_, _ = w.Write([]byte(`{"items":[{"name":"movies/4k","options":{"dir":"movies/4k","proxy_override":"http://[REDACTED]@proxy.local:8080"},"task_count":1}]}`))
+	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/categories":
 		w.WriteHeader(http.StatusCreated)
-		_, _ = w.Write([]byte(`{"name":"movies/sci fi","save_dir":"movies/sci fi","options":{},"task_count":0}`))
-	case strings.HasPrefix(r.URL.Path, "/api/v2/categories/") && r.Method == http.MethodDelete:
+		_, _ = w.Write([]byte(`{"name":"movies/sci fi","options":{"dir":"movies/sci fi","proxy_override":"http://[REDACTED]@proxy.local:8080"},"task_count":0}`))
+	case strings.HasPrefix(r.URL.Path, "/api/v1/categories/") && r.Method == http.MethodDelete:
 		_, _ = w.Write([]byte(`{"status":"ok","affected_tasks":2}`))
-	case strings.HasPrefix(r.URL.Path, "/api/v2/categories/"):
-		_, _ = w.Write([]byte(`{"name":"movies/4k","save_dir":"movies/4k","options":{},"task_count":1}`))
-	case r.URL.Path == "/api/v2/tags":
+	case strings.HasPrefix(r.URL.Path, "/api/v1/categories/"):
+		_, _ = w.Write([]byte(`{"name":"movies/4k","options":{"dir":"movies/4k","proxy_override":"http://[REDACTED]@proxy.local:8080"},"task_count":1}`))
+	case r.URL.Path == "/api/v1/tags":
 		if r.Method == http.MethodPost {
 			w.WriteHeader(http.StatusCreated)
 		}
 		_, _ = w.Write([]byte(`{"items":[{"name":"4k","task_count":1}]}`))
-	case strings.HasPrefix(r.URL.Path, "/api/v2/tags/") && r.Method == http.MethodDelete:
+	case strings.HasPrefix(r.URL.Path, "/api/v1/tags/") && r.Method == http.MethodDelete:
 		_, _ = w.Write([]byte(`{"status":"ok","affected_tasks":3}`))
-	case r.URL.Path == "/api/v2/tasks":
-		_, _ = w.Write([]byte(`{"total":1,"items":[{"gid":"0123456789abcdef","protocol":"http","state":"active","name":"film.mkv","category":"movies/4k","tags":["4k","hdr"],"uris":["https://cdn.example/film.mkv"],"files":[]}]}`))
-	case strings.HasPrefix(r.URL.Path, "/api/v2/tasks/"):
-		_, _ = w.Write([]byte(`{"gid":"0123456789abcdef","protocol":"http","state":"paused","name":"film.mkv","category":"movies/4k","tags":["4k"],"uris":[],"files":[]}`))
+	case r.URL.Path == "/api/v1/tasks":
+		_, _ = w.Write([]byte(`{"total":1,"items":[{"id":"0123456789abcdef","protocol":"http","state":"active",` +
+			`"name":"film.mkv","category":"movies/4k","tags":["4k","hdr"],"uris":["https://cdn.example/film.mkv"],` +
+			`"progress":{"total_length":1024,"completed_length":512,"uploaded_length":0},` +
+			`"metrics":{"download_speed":0,"upload_speed":0,"connections":0,"num_seeders":0},"files":[]}]}`))
+	case strings.HasPrefix(r.URL.Path, "/api/v1/tasks/"):
+		_, _ = w.Write([]byte(`{"id":"0123456789abcdef","protocol":"http","state":"paused","name":"film.mkv",` +
+			`"category":"movies/4k","tags":["4k"],"uris":[],` +
+			`"progress":{"total_length":0,"completed_length":0,"uploaded_length":0},` +
+			`"metrics":{"download_speed":0,"upload_speed":0,"connections":0,"num_seeders":0},"files":[]}`))
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
@@ -111,13 +118,25 @@ func serveMockTaxonomyAPI(w http.ResponseWriter, r *http.Request) {
 func assertClientCategoriesWire(t *testing.T, ctx context.Context, client *cli.APIClient) {
 	t.Helper()
 	list, err := client.ListCategories(ctx)
-	if err != nil || len(list.Items) != 1 || list.Items[0].Name != "movies/4k" {
+	if err != nil || len(list.Items) != 1 || list.Items[0].Name != "movies/4k" || list.Items[0].Options.Dir.OrElse("") != "movies/4k" {
 		t.Fatalf("ListCategories = (%+v, %v)", list, err)
 	}
-	dir := "movies/sci fi"
+	if got := list.Items[0].Options.ProxyOverride.OrElse(""); got != "http://[REDACTED]@proxy.local:8080" {
+		t.Fatalf("ListCategories ProxyOverride = %q, want redacted proxy URL", got)
+	}
+	var detailBuf bytes.Buffer
+	if err := cli.RenderCategoryDetail(&detailBuf, list.Items[0], termstyle.NewStyler(false)); err != nil {
+		t.Fatalf("RenderCategoryDetail(redacted proxy): %v", err)
+	}
+	if !strings.Contains(detailBuf.String(), "http://[REDACTED]@proxy.local:8080") {
+		t.Fatalf("RenderCategoryDetail missing redacted proxy: %q", detailBuf.String())
+	}
+	if _, err := cli.ParseArgs([]string{"category", "add", "movies", "--proxy-override", "http://[REDACTED]@proxy.local:8080"}); !errors.Is(err, cli.ErrInvalidFlag) {
+		t.Fatalf("category add --proxy-override [REDACTED] err = %v, want ErrInvalidFlag", err)
+	}
 	created, err := client.CreateCategory(ctx, cli.UpsertCategoryRequest{
 		Name:    "movies/sci fi",
-		SaveDir: &dir,
+		Options: option.CategoryOptions{Dir: algebraic.Some("movies/sci fi")},
 	})
 	if err != nil || created.Name != "movies/sci fi" {
 		t.Fatalf("CreateCategory = (%+v, %v)", created, err)
@@ -125,10 +144,17 @@ func assertClientCategoriesWire(t *testing.T, ctx context.Context, client *cli.A
 	if _, err := client.GetCategory(ctx, "movies/sci fi"); err != nil {
 		t.Fatalf("GetCategory: %v", err)
 	}
-	if _, err := client.UpdateCategory(ctx, "movies/4k", cli.UpsertCategoryRequest{SaveDir: &dir}); err != nil {
+	if _, err := client.UpdateCategory(ctx, "movies/4k", cli.UpsertCategoryRequest{
+		Options: option.CategoryOptions{Dir: algebraic.Some("movies/sci fi")},
+	}); err != nil {
 		t.Fatalf("UpdateCategory: %v", err)
 	}
-	if _, err := client.PatchCategory(ctx, "movies/4k", cli.PatchCategoryRequest{ClearKeys: []string{"save_dir"}}); err != nil {
+	if _, err := client.UpdateCategory(ctx, "movies/4k", cli.UpsertCategoryRequest{}); err != nil {
+		t.Fatalf("UpdateCategory(empty options): %v", err)
+	}
+	if _, err := client.PatchCategory(ctx, "movies/4k", cli.PatchCategoryRequest{
+		Options: option.CategoryOptionsPatch{Dir: algebraic.ClearPatch[string]()},
+	}); err != nil {
 		t.Fatalf("PatchCategory: %v", err)
 	}
 	del, err := client.DeleteCategory(ctx, "movies/4k")
@@ -139,7 +165,7 @@ func assertClientCategoriesWire(t *testing.T, ctx context.Context, client *cli.A
 
 func assertClientTagsAndTaskMutationsWire(t *testing.T, ctx context.Context, client *cli.APIClient) {
 	t.Helper()
-	const gid = "0123456789abcdef"
+	const taskID = "0123456789abcdef"
 	if tags, err := client.ListTags(ctx); err != nil || len(tags.Items) != 1 {
 		t.Fatalf("ListTags = (%+v, %v)", tags, err)
 	}
@@ -149,19 +175,19 @@ func assertClientTagsAndTaskMutationsWire(t *testing.T, ctx context.Context, cli
 	if del, err := client.DeleteTag(ctx, "lang/en"); err != nil || del.AffectedTasks != 3 {
 		t.Fatalf("DeleteTag = (%+v, %v)", del, err)
 	}
-	if _, err := client.SetTaskCategory(ctx, gid, algebraic.Some("movies/4k")); err != nil {
+	if _, err := client.SetTaskCategory(ctx, taskID, algebraic.Some("movies/4k")); err != nil {
 		t.Fatalf("SetTaskCategory(assign): %v", err)
 	}
-	if _, err := client.SetTaskCategory(ctx, gid, algebraic.None[string]()); err != nil {
+	if _, err := client.SetTaskCategory(ctx, taskID, algebraic.None[string]()); err != nil {
 		t.Fatalf("SetTaskCategory(clear): %v", err)
 	}
-	if _, err := client.SetTaskTags(ctx, gid, nil); err != nil {
+	if _, err := client.SetTaskTags(ctx, taskID, nil); err != nil {
 		t.Fatalf("SetTaskTags(clear): %v", err)
 	}
-	if _, err := client.AddTaskTags(ctx, gid, []string{"4k", "hdr"}); err != nil {
+	if _, err := client.AddTaskTags(ctx, taskID, []string{"4k", "hdr"}); err != nil {
 		t.Fatalf("AddTaskTags: %v", err)
 	}
-	if _, err := client.RemoveTaskTags(ctx, gid, []string{"hdr"}); err != nil {
+	if _, err := client.RemoveTaskTags(ctx, taskID, []string{"hdr"}); err != nil {
 		t.Fatalf("RemoveTaskTags: %v", err)
 	}
 }
@@ -183,33 +209,45 @@ func assertRecordedPaths(t *testing.T, reqs []recordedTaxonomyReq) {
 			return r.Method == method && r.RawPath == rawPath
 		})
 	}
-	if !hasPath(http.MethodGet, "/api/v2/categories/movies/sci%20fi") {
-		t.Fatalf("expected segment-escaped category path /api/v2/categories/movies/sci%%20fi in %+v", reqs)
+	if !hasPath(http.MethodGet, "/api/v1/categories/movies/sci%20fi") {
+		t.Fatalf("expected segment-escaped category path /api/v1/categories/movies/sci%%20fi in %+v", reqs)
 	}
-	if !hasPath(http.MethodDelete, "/api/v2/tags/lang%2Fen") {
-		t.Fatalf("expected escaped tag path /api/v2/tags/lang%%2Fen in %+v", reqs)
+	if !hasPath(http.MethodDelete, "/api/v1/tags/lang%2Fen") {
+		t.Fatalf("expected escaped tag path /api/v1/tags/lang%%2Fen in %+v", reqs)
+	}
+	hasEmptyPutOptions := slices.ContainsFunc(reqs, func(r recordedTaxonomyReq) bool {
+		return r.Method == http.MethodPut && r.Path == "/api/v1/categories/movies/4k" && r.Body == `{"options":{}}`
+	})
+	if !hasEmptyPutOptions {
+		t.Fatalf("expected UpdateCategory(empty) to send {\"options\":{}}, got %+v", reqs)
+	}
+	hasPatchNullClear := slices.ContainsFunc(reqs, func(r recordedTaxonomyReq) bool {
+		return r.Method == http.MethodPatch && r.Path == "/api/v1/categories/movies/4k" && r.Body == `{"options":{"dir":null}}`
+	})
+	if !hasPatchNullClear {
+		t.Fatalf("expected PatchCategory clear to send {\"options\":{\"dir\":null}}, got %+v", reqs)
 	}
 	hasClearTags := slices.ContainsFunc(reqs, func(r recordedTaxonomyReq) bool {
-		return r.Method == http.MethodPut && r.Path == "/api/v2/tasks/0123456789abcdef/tags" && r.Body == `{"tags":[]}`
+		return r.Method == http.MethodPut && r.Path == "/api/v1/tasks/0123456789abcdef/tags" && r.Body == `{"tags":[]}`
 	})
 	if !hasClearTags {
 		t.Fatalf("expected SetTaskTags(nil) to send {\"tags\":[]}, got %+v", reqs)
 	}
 	hasClearCat := slices.ContainsFunc(reqs, func(r recordedTaxonomyReq) bool {
-		return r.Method == http.MethodPut && r.Path == "/api/v2/tasks/0123456789abcdef/category" && r.Body == `{"category":""}`
+		return r.Method == http.MethodPut && r.Path == "/api/v1/tasks/0123456789abcdef/category" && r.Body == `{"category":null}`
 	})
 	if !hasClearCat {
-		t.Fatalf("expected SetTaskCategory(\"\") to send {\"category\":\"\"}, got %+v", reqs)
+		t.Fatalf("expected SetTaskCategory(None) to send {\"category\":null}, got %+v", reqs)
 	}
 	hasCatTagQuery := slices.ContainsFunc(reqs, func(r recordedTaxonomyReq) bool {
-		return r.Path == "/api/v2/tasks" && strings.Contains(r.Query, "category=movies%2F4k") &&
+		return r.Path == "/api/v1/tasks" && strings.Contains(r.Query, "category=movies%2F4k") &&
 			strings.Contains(r.Query, "tag=4k") && strings.Contains(r.Query, "tag=hdr")
 	})
 	if !hasCatTagQuery {
 		t.Fatalf("expected ListTasks category+tag query in %+v", reqs)
 	}
 	hasUncatUntagged := slices.ContainsFunc(reqs, func(r recordedTaxonomyReq) bool {
-		return r.Path == "/api/v2/tasks" && strings.Contains(r.Query, "uncategorized=true") && strings.Contains(r.Query, "untagged=true")
+		return r.Path == "/api/v1/tasks" && strings.Contains(r.Query, "uncategorized=true") && strings.Contains(r.Query, "untagged=true")
 	})
 	if !hasUncatUntagged {
 		t.Fatalf("expected ListTasks uncategorized+untagged query in %+v", reqs)
@@ -252,14 +290,17 @@ func TestAPIClient_TaxonomyFailClosedValidation(t *testing.T) {
 	}
 	defer client.Close()
 
-	const gid = "0123456789abcdef"
-	assertClientTaxonomyArgErrors(t, ctx, client, gid)
+	const taskID = "0123456789abcdef"
+	assertClientTaxonomyArgErrors(t, ctx, client, taskID)
 }
 
-func assertClientTaxonomyArgErrors(t *testing.T, ctx context.Context, client *cli.APIClient, gid string) {
+func assertClientTaxonomyArgErrors(t *testing.T, ctx context.Context, client *cli.APIClient, taskID string) {
 	t.Helper()
 	if _, err := client.GetCategory(ctx, "../bad"); !errors.Is(err, cli.ErrInvalidArgs) {
 		t.Fatalf("GetCategory(../bad) = %v", err)
+	}
+	if _, err := client.PatchCategory(ctx, "movies", cli.PatchCategoryRequest{}); !errors.Is(err, cli.ErrInvalidArgs) {
+		t.Fatalf("PatchCategory(empty) = %v, want ErrInvalidArgs", err)
 	}
 	if _, err := client.CreateTags(ctx, nil); !errors.Is(err, cli.ErrInvalidArgs) {
 		t.Fatalf("CreateTags(nil) = %v", err)
@@ -267,19 +308,19 @@ func assertClientTaxonomyArgErrors(t *testing.T, ctx context.Context, client *cl
 	if _, err := client.DeleteTag(ctx, "bad,tag"); !errors.Is(err, cli.ErrInvalidArgs) {
 		t.Fatalf("DeleteTag(bad,tag) = %v", err)
 	}
-	if _, err := client.SetTaskCategory(ctx, "bad-gid", algebraic.Some("movies")); !errors.Is(err, cli.ErrInvalidArgs) {
-		t.Fatalf("SetTaskCategory(bad-gid) = %v", err)
+	if _, err := client.SetTaskCategory(ctx, "bad-id", algebraic.Some("movies")); !errors.Is(err, cli.ErrInvalidArgs) {
+		t.Fatalf("SetTaskCategory(bad-id) = %v", err)
 	}
-	if _, err := client.SetTaskCategory(ctx, gid, algebraic.Some("../bad")); !errors.Is(err, cli.ErrInvalidArgs) {
+	if _, err := client.SetTaskCategory(ctx, taskID, algebraic.Some("../bad")); !errors.Is(err, cli.ErrInvalidArgs) {
 		t.Fatalf("SetTaskCategory(../bad) = %v", err)
 	}
-	if _, err := client.SetTaskCategory(ctx, gid, algebraic.Some("")); !errors.Is(err, cli.ErrInvalidArgs) {
+	if _, err := client.SetTaskCategory(ctx, taskID, algebraic.Some("")); !errors.Is(err, cli.ErrInvalidArgs) {
 		t.Fatalf("SetTaskCategory(Some(\"\")) = %v, want ErrInvalidArgs", err)
 	}
-	if _, err := client.AddTaskTags(ctx, gid, nil); !errors.Is(err, cli.ErrInvalidArgs) {
+	if _, err := client.AddTaskTags(ctx, taskID, nil); !errors.Is(err, cli.ErrInvalidArgs) {
 		t.Fatalf("AddTaskTags(nil) = %v", err)
 	}
-	if _, err := client.RemoveTaskTags(ctx, gid, nil); !errors.Is(err, cli.ErrInvalidArgs) {
+	if _, err := client.RemoveTaskTags(ctx, taskID, nil); !errors.Is(err, cli.ErrInvalidArgs) {
 		t.Fatalf("RemoveTaskTags(nil) = %v", err)
 	}
 	if _, err := client.ListTasks(ctx, cli.ListTasksFilter{Category: "movies", Uncategorized: true}); !errors.Is(err, cli.ErrInvalidArgs) {
@@ -359,19 +400,20 @@ func assertRunAddAndLSAndRenderTaxonomy(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/tasks":
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/tasks":
+			raw, _ := io.ReadAll(r.Body)
 			var req cli.AddTaskRequest
-			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = jsonv2.Unmarshal(raw, &req)
 			mu.Lock()
 			addBody = req
 			mu.Unlock()
 			w.WriteHeader(http.StatusCreated)
-			_, _ = w.Write([]byte(`{"gid":"0123456789abcdef","protocol":"http","state":"pending","name":"film.mkv","category":"movies/4k","tags":["4k","hdr"],"uris":["https://cdn.example/film.mkv"],"files":[]}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/tasks":
+			_, _ = w.Write([]byte(`{"id":"0123456789abcdef","protocol":"http","state":"pending","name":"film.mkv","category":"movies/4k","tags":["4k","hdr"],"uris":["https://cdn.example/film.mkv"],"progress":{"total_length":0,"completed_length":0,"uploaded_length":0},"metrics":{"download_speed":0,"upload_speed":0,"connections":0,"num_seeders":0},"files":[]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tasks":
 			mu.Lock()
 			lsQuery = r.URL.RawQuery
 			mu.Unlock()
-			_, _ = w.Write([]byte(`{"total":1,"items":[{"gid":"0123456789abcdef","protocol":"http","state":"active","name":"film.mkv","category":"movies/4k","tags":["4k","hdr"],"uris":["https://cdn.example/film.mkv"],"total_length":1024,"completed_length":512,"files":[]}]}`))
+			_, _ = w.Write([]byte(`{"total":1,"items":[{"id":"0123456789abcdef","protocol":"http","state":"active","name":"film.mkv","category":"movies/4k","tags":["4k","hdr"],"uris":["https://cdn.example/film.mkv"],"progress":{"total_length":1024,"completed_length":512,"uploaded_length":0},"metrics":{"download_speed":0,"upload_speed":0,"connections":0,"num_seeders":0},"files":[]}]}`))
 		}
 	}))
 	defer srv.Close()
@@ -412,7 +454,7 @@ func assertRunAddAndLSAndRenderTaxonomy(t *testing.T) {
 	var detOut bytes.Buffer
 	styler := termstyle.NewStyler(false)
 	dto := cli.TaskDTO{
-		GID:      "0123456789abcdef",
+		ID:       "0123456789abcdef",
 		Protocol: "http",
 		State:    "completed",
 		Name:     "film.mkv",

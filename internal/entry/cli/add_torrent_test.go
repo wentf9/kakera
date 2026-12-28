@@ -4,8 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -67,13 +68,15 @@ func TestAddTorrent_ParseArgsAndUsage(t *testing.T) {
 		"https://seed1.example/ubuntu.iso",
 		"https://seed2.example/ubuntu.iso",
 		"-d", "/downloads/bt",
-		"--select-file", "1-3,5",
+		"--select-file", "0-2,4",
 		"--bt-sequential",
 		"--max-download-limit", "10M",
 		"--max-upload-limit", "2M",
+		"--proxy-override", "direct",
 		"--seed-ratio", "1.5",
 		"--seed-time", "30m",
 		"--position", "0",
+		"--paused",
 		"--api-url", "http://127.0.0.1:6802/",
 		"--token", "bt-secret",
 		"--json",
@@ -105,7 +108,7 @@ func assertFullAddTorrentFlags(t *testing.T, f AddTorrentFlags) {
 	if v, ok := f.Dir.Get(); !ok || v != "/downloads/bt" {
 		t.Fatalf("Dir = (%q, %v)", v, ok)
 	}
-	if sel, ok := f.SelectFile.Get(); !ok || sel.String() != "1-3,5" {
+	if sel, ok := f.SelectFile.Get(); !ok || sel.String() != "0-2,4" {
 		t.Fatalf("SelectFile = (%v, %v)", sel, ok)
 	}
 	if seq, ok := f.BTSequential.Get(); !ok || !seq {
@@ -117,14 +120,22 @@ func assertFullAddTorrentFlags(t *testing.T, f AddTorrentFlags) {
 	if ul, ok := f.MaxUploadLimit.Get(); !ok || ul.BytesPerSec() != 2*1024*1024 {
 		t.Fatalf("MaxUploadLimit = (%v, %v)", ul, ok)
 	}
+	if po, ok := f.ProxyOverride.Get(); !ok || !po.IsDirect() {
+		t.Fatalf("ProxyOverride = (%v, %v)", po, ok)
+	}
 	if ratio, ok := f.SeedRatio.Get(); !ok || ratio != 1.5 {
 		t.Fatalf("SeedRatio = (%v, %v)", ratio, ok)
 	}
-	if st, ok := f.SeedTime.Get(); !ok || st.Std() != 30*time.Minute {
+	if st, ok := f.SeedTime.Get(); !ok {
 		t.Fatalf("SeedTime = (%v, %v)", st, ok)
+	} else if dur, hasDur := st.Duration(); !hasDur || dur.Std() != 30*time.Minute {
+		t.Fatalf("SeedTime.Duration = (%v, %v)", dur, hasDur)
 	}
 	if pos, ok := f.Position.Get(); !ok || pos != 0 {
 		t.Fatalf("Position = (%v, %v)", pos, ok)
+	}
+	if paused, ok := f.Paused.Get(); !ok || !paused {
+		t.Fatalf("Paused = (%v, %v)", paused, ok)
 	}
 	if !f.Client.JSON || f.Client.Color != termstyle.ColorModeNever || f.Client.ResolveTimeout() != 20*time.Second {
 		t.Fatalf("unexpected client flags: %+v", f.Client)
@@ -186,7 +197,7 @@ func TestAddTorrent_ParseErrorsAndSecretRedaction(t *testing.T) {
 		{name: "nul char torrent file", args: []string{"add-torrent", "a\x00b.torrent"}, wantErr: ErrInvalidArgs},
 		{name: "control char webseed", args: []string{"add-torrent", "a.torrent", "https://example.com/a\nb"}, wantErr: ErrInvalidArgs},
 		{name: "empty webseed", args: []string{"add-torrent", "a.torrent", "   "}, wantErr: ErrInvalidArgs},
-		{name: "invalid select-file zero", args: []string{"add-torrent", "--select-file", "0", "a.torrent"}, wantErr: ErrInvalidFlag},
+		{name: "invalid select-file negative", args: []string{"add-torrent", "--select-file", "-1", "a.torrent"}, wantErr: ErrInvalidFlag},
 		{name: "invalid select-file descending", args: []string{"add-torrent", "--select-file", "5-2", "a.torrent"}, wantErr: ErrInvalidFlag},
 		{name: "invalid select-file control char", args: []string{"add-torrent", "--select-file", "1\n", "a.torrent"}, wantErr: ErrInvalidFlag},
 		{name: "invalid bt-sequential", args: []string{"add-torrent", "--bt-sequential=maybe", "a.torrent"}, wantErr: ErrInvalidFlag},
@@ -230,7 +241,7 @@ func TestAddTorrent_ExecutionAndPayloadVerification(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	const (
-		gid    = "0123456789abcdef"
+		taskID = "0123456789abcdef"
 		secret = "AddTorrentBearerSecret-99"
 	)
 	torrentBlob := buildValidTestTorrent(t, "debian-12.iso")
@@ -243,21 +254,22 @@ func TestAddTorrent_ExecutionAndPayloadVerification(t *testing.T) {
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hitCount.Add(1)
-		if r.Method != http.MethodPost || r.URL.Path != "/api/v2/tasks/torrent" {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/tasks/torrent" {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
 		gotAuth = r.Header.Get("Authorization")
+		rawBytes, _ := io.ReadAll(r.Body)
 		var raw map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+		if err := jsonv2.Unmarshal(rawBytes, &raw); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
 		gotRawBody = raw
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(TaskDTO{
-			GID:      gid,
+		_ = jsonv2.MarshalWrite(w, TaskDTO{
+			ID:       taskID,
 			Protocol: "bt",
 			State:    "pending",
 			Name:     "debian-12.iso",
@@ -271,13 +283,15 @@ func TestAddTorrent_ExecutionAndPayloadVerification(t *testing.T) {
 		"--token", secret,
 		"--color", "never",
 		"-d", "/srv/dl",
-		"--select-file", "1,3-4",
+		"--select-file", "0,2-3",
 		"--bt-sequential=false",
 		"--max-download-limit", "0",
 		"--max-upload-limit", "0",
+		"--proxy-override", "direct",
 		"--seed-ratio", "0",
-		"--seed-time", "0s",
+		"--seed-time", "unlimited",
 		"--position", "0",
+		"--paused",
 		"/local/debian.torrent",
 		"https://mirror.example/debian-12.iso",
 	})
@@ -307,7 +321,7 @@ func TestAddTorrent_ExecutionAndPayloadVerification(t *testing.T) {
 		t.Fatalf("Authorization = %q, want Bearer token", gotAuth)
 	}
 	assertFullAddTorrentPayload(t, gotRawBody, wantB64)
-	if !strings.Contains(out.String(), "Added") || !strings.Contains(out.String(), gid) || !strings.Contains(out.String(), "debian-12.iso") {
+	if !strings.Contains(out.String(), "Added") || !strings.Contains(out.String(), taskID) || !strings.Contains(out.String(), "debian-12.iso") {
 		t.Fatalf("unexpected text output: %q", out.String())
 	}
 
@@ -333,16 +347,16 @@ func TestAddTorrent_ExecutionAndPayloadVerification(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunClientCommandWithOptions(add-torrent --json): %v", err)
 	}
-	for _, omitted := range []string{"uris", "dir", "select_file", "bt_sequential", "max_upload_limit", "position", "options"} {
+	for _, omitted := range []string{"uris", "category", "tags", "position", "paused", "options"} {
 		if _, exists := gotRawBody[omitted]; exists {
 			t.Errorf("unset field %q should be omitted from JSON body: %#v", omitted, gotRawBody)
 		}
 	}
 	var decoded TaskDTO
-	if err := json.Unmarshal(out.Bytes(), &decoded); err != nil {
+	if err := jsonv2.Unmarshal(out.Bytes(), &decoded); err != nil {
 		t.Fatalf("json decode stdout %q: %v", out.String(), err)
 	}
-	if decoded.GID != gid || decoded.Protocol != "bt" || decoded.Name != "debian-12.iso" {
+	if decoded.ID != taskID || decoded.Protocol != "bt" || decoded.Name != "debian-12.iso" {
 		t.Fatalf("decoded TaskDTO = %+v", decoded)
 	}
 }
@@ -352,21 +366,24 @@ func assertFullAddTorrentPayload(t *testing.T, body map[string]any, wantB64 stri
 	if body["torrent_base64"] != wantB64 {
 		t.Fatalf("torrent_base64 mismatch")
 	}
-	if body["dir"] != "/srv/dl" || body["select_file"] != "1,3-4" || body["max_upload_limit"] != "0" {
-		t.Fatalf("unexpected top-level fields: %#v", body)
-	}
-	if seq, ok := body["bt_sequential"].(bool); !ok || seq {
-		t.Fatalf("bt_sequential = %#v, want explicit false", body["bt_sequential"])
-	}
 	if pos, ok := body["position"].(float64); !ok || pos != 0 {
 		t.Fatalf("position = %#v, want explicit 0", body["position"])
+	}
+	if paused, ok := body["paused"].(bool); !ok || !paused {
+		t.Fatalf("paused = %#v, want true", body["paused"])
 	}
 	optsMap, ok := body["options"].(map[string]any)
 	if !ok {
 		t.Fatalf("options missing or wrong type: %#v", body["options"])
 	}
-	if optsMap["max_download_limit"] != "0" || optsMap["seed_ratio"] != float64(0) || optsMap["seed_time"] != "0s" {
+	if optsMap["dir"] != "/srv/dl" || optsMap["select_file"] != "0,2-3" ||
+		optsMap["max_download_limit"] != "0" || optsMap["max_upload_limit"] != "0" ||
+		optsMap["proxy_override"] != "direct" ||
+		optsMap["seed_ratio"] != float64(0) || optsMap["seed_time"] != "unlimited" {
 		t.Fatalf("unexpected options map: %#v", optsMap)
+	}
+	if seq, ok := optsMap["bt_sequential"].(bool); !ok || seq {
+		t.Fatalf("options.bt_sequential = %#v, want explicit false", optsMap["bt_sequential"])
 	}
 	urisRaw, ok := body["uris"].([]any)
 	if !ok || len(urisRaw) != 1 || urisRaw[0] != "https://mirror.example/debian-12.iso" {
@@ -468,14 +485,18 @@ func TestRunAddTorrentCommandWithTaxonomy(t *testing.T) {
 	blob := buildValidTestTorrent(t, "release.mkv")
 	var got AddTorrentRequest
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/api/v2/tasks/torrent" {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/tasks/torrent" {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		_ = json.NewDecoder(r.Body).Decode(&got)
+		raw, _ := io.ReadAll(r.Body)
+		_ = jsonv2.Unmarshal(raw, &got)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
-		_, _ = w.Write([]byte(`{"gid":"0123456789abcdef","protocol":"bt","state":"pending","name":"release.mkv","category":"movies/4k","tags":["4k","hdr"],"uris":[],"files":[]}`))
+		_, _ = w.Write([]byte(`{"id":"0123456789abcdef","protocol":"bt","state":"pending","name":"release.mkv",` +
+			`"category":"movies/4k","tags":["4k","hdr"],"uris":[],` +
+			`"progress":{"total_length":0,"completed_length":0,"uploaded_length":0},` +
+			`"metrics":{"download_speed":0,"upload_speed":0,"connections":0,"num_seeders":0},"files":[]}`))
 	}))
 	defer srv.Close()
 
@@ -494,6 +515,6 @@ func TestRunAddTorrentCommandWithTaxonomy(t *testing.T) {
 		t.Fatalf("RunClientCommandWithOptions: %v", err)
 	}
 	if got.Category != "movies/4k" || !slices.Equal(got.Tags, []string{"4k", "hdr"}) {
-		t.Fatalf("POST /api/v2/tasks/torrent taxonomy = (cat=%q tags=%v), want (movies/4k, [4k hdr])", got.Category, got.Tags)
+		t.Fatalf("POST /api/v1/tasks/torrent taxonomy = (cat=%q tags=%v), want (movies/4k, [4k hdr])", got.Category, got.Tags)
 	}
 }

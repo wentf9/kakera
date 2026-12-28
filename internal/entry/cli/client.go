@@ -4,7 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/domain/redact"
 	"github.com/wentf9/kakera/core/domain/task"
 )
@@ -34,34 +35,42 @@ type TaskFileDTO struct {
 	Priority        int    `json:"priority"`
 }
 
-type TaskDTO struct {
-	GID             string           `json:"gid"`
-	Protocol        string           `json:"protocol"`
-	State           string           `json:"state"`
-	Name            string           `json:"name"`
-	Category        string           `json:"category,omitempty"`
-	Tags            []string         `json:"tags"`
-	URIs            []string         `json:"uris"`
-	Dir             string           `json:"dir"`
-	InfoHash        string           `json:"info_hash,omitempty"`
+type TaskProgressDTO struct {
 	TotalLength     int64            `json:"total_length"`
 	CompletedLength int64            `json:"completed_length"`
-	VerifiedLength  int64            `json:"verified_length,omitempty"`
 	UploadedLength  int64            `json:"uploaded_length"`
-	DownloadSpeed   int64            `json:"download_speed"`
-	UploadSpeed     int64            `json:"upload_speed"`
-	Connections     int              `json:"connections"`
-	NumSeeders      int              `json:"num_seeders"`
-	ErrorCode       int              `json:"error_code"`
-	ErrorMessage    string           `json:"error_message"`
-	CreatedAt       string           `json:"created_at"`
-	UpdatedAt       string           `json:"updated_at"`
-	CompletedAt     string           `json:"completed_at,omitempty"`
-	Files           []TaskFileDTO    `json:"files"`
 	Bitfield        string           `json:"bitfield,omitempty"`
 	PieceLength     int64            `json:"piece_length,omitzero"`
 	NumPieces       int              `json:"num_pieces,omitzero"`
 	Segments        []TaskSegmentDTO `json:"segments,omitempty"`
+}
+
+type TaskMetricsDTO struct {
+	DownloadSpeed  int64 `json:"download_speed"`
+	UploadSpeed    int64 `json:"upload_speed"`
+	Connections    int   `json:"connections"`
+	NumSeeders     int   `json:"num_seeders"`
+	VerifiedLength int64 `json:"verified_length,omitzero"`
+}
+
+type TaskDTO struct {
+	ID           string          `json:"id"`
+	Protocol     string          `json:"protocol"`
+	State        string          `json:"state"`
+	Name         string          `json:"name"`
+	Category     string          `json:"category,omitempty"`
+	Tags         []string        `json:"tags"`
+	URIs         []string        `json:"uris"`
+	Dir          string          `json:"dir"`
+	InfoHash     string          `json:"info_hash,omitempty"`
+	Progress     TaskProgressDTO `json:"progress"`
+	Metrics      TaskMetricsDTO  `json:"metrics"`
+	ErrorKind    string          `json:"error_kind,omitempty"`
+	ErrorMessage string          `json:"error_message,omitempty"`
+	CreatedAt    string          `json:"created_at"`
+	UpdatedAt    string          `json:"updated_at"`
+	CompletedAt  string          `json:"completed_at,omitempty"`
+	Files        []TaskFileDTO   `json:"files"`
 }
 
 type TaskListDTO struct {
@@ -70,32 +79,35 @@ type TaskListDTO struct {
 }
 
 type StatsDTO struct {
-	DownloadSpeed     int64          `json:"download_speed"`
-	UploadSpeed       int64          `json:"upload_speed"`
-	ActiveConnections int            `json:"active_connections"`
-	NumActive         int            `json:"num_active"`
-	NumWaiting        int            `json:"num_waiting"`
-	NumStopped        int            `json:"num_stopped"`
-	NumStoppedTotal   int            `json:"num_stopped_total"`
-	Counts            map[string]int `json:"counts"`
+	DownloadSpeed          int64          `json:"download_speed"`
+	UploadSpeed            int64          `json:"upload_speed"`
+	EffectiveDownloadLimit int64          `json:"effective_download_limit"`
+	EffectiveUploadLimit   int64          `json:"effective_upload_limit"`
+	ActiveConnections      int            `json:"active_connections"`
+	NumActive              int            `json:"num_active"`
+	NumWaiting             int            `json:"num_waiting"`
+	NumStopped             int            `json:"num_stopped"`
+	NumStoppedTotal        int            `json:"num_stopped_total"`
+	Counts                 map[string]int `json:"counts"`
+}
+
+type TaskOptionsResponse struct {
+	Effective EffectiveTaskOptionsViewDTO `json:"effective"`
+	Overrides TaskOptionsViewDTO          `json:"overrides"`
 }
 
 type AddTaskRequest struct {
-	URIs             []string `json:"uris"`
-	Category         string   `json:"category,omitempty"`
-	Tags             []string `json:"tags,omitempty"`
-	Dir              string   `json:"dir,omitempty"`
-	Out              string   `json:"out,omitempty"`
-	Headers          []string `json:"headers,omitempty"`
-	Split            int      `json:"split,omitempty"`
-	MaxDownloadLimit string   `json:"max_download_limit,omitempty"`
-	BTSequential     *bool    `json:"bt_sequential,omitempty"`
-	CheckCertificate *bool    `json:"check_certificate,omitempty"`
+	URIs     []string            `json:"uris"`
+	Category string              `json:"category,omitempty"`
+	Tags     []string            `json:"tags,omitempty"`
+	Position *int                `json:"position,omitzero"`
+	Paused   bool                `json:"paused,omitzero"`
+	Options  *option.TaskOptions `json:"options,omitzero"`
 }
 
 type HotSwapRequest struct {
-	URIs    []string `json:"uris"`
-	Headers []string `json:"headers,omitempty"`
+	URIs   []string  `json:"uris"`
+	Header *[]string `json:"header,omitzero"`
 }
 
 type ListTasksFilter struct {
@@ -233,7 +245,7 @@ func (c *APIClient) Close() {
 
 func (c *APIClient) GetStats(ctx context.Context) (StatsDTO, error) {
 	var out StatsDTO
-	if err := c.doJSON(ctx, http.MethodGet, "/api/v2/stats", nil, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/stats", nil, nil, &out); err != nil {
 		return StatsDTO{}, err
 	}
 	return out, nil
@@ -263,7 +275,7 @@ func (c *APIClient) ListTasks(ctx context.Context, filter ListTasksFilter) (Task
 		q.Set("limit", strconv.Itoa(filter.Limit))
 	}
 	var out TaskListDTO
-	if err := c.doJSON(ctx, http.MethodGet, "/api/v2/tasks", q, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/tasks", q, nil, &out); err != nil {
 		return TaskListDTO{}, err
 	}
 	return out, nil
@@ -304,26 +316,53 @@ func (c *APIClient) AddTask(ctx context.Context, req AddTaskRequest) (TaskDTO, e
 		return TaskDTO{}, fmt.Errorf("%w: at least one URI is required", ErrInvalidArgs)
 	}
 	var out TaskDTO
-	if err := c.doJSON(ctx, http.MethodPost, "/api/v2/tasks", nil, req, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/tasks", nil, req, &out); err != nil {
 		return TaskDTO{}, err
 	}
 	return out, nil
 }
 
-func (c *APIClient) GetTask(ctx context.Context, gid string) (TaskDTO, error) {
-	cleanGID, err := parseCLIValidGID(gid)
+func (c *APIClient) GetTask(ctx context.Context, id string) (TaskDTO, error) {
+	cleanID, err := parseCLIValidTaskID(id)
 	if err != nil {
 		return TaskDTO{}, err
 	}
 	var out TaskDTO
-	if err := c.doJSON(ctx, http.MethodGet, "/api/v2/tasks/"+cleanGID, nil, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/tasks/"+cleanID, nil, nil, &out); err != nil {
 		return TaskDTO{}, err
 	}
 	return out, nil
 }
 
-func (c *APIClient) PauseTask(ctx context.Context, gid string, force bool) error {
-	cleanGID, err := parseCLIValidGID(gid)
+func (c *APIClient) GetTaskOptions(ctx context.Context, id string) (TaskOptionsResponse, error) {
+	cleanID, err := parseCLIValidTaskID(id)
+	if err != nil {
+		return TaskOptionsResponse{}, err
+	}
+	var out TaskOptionsResponse
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/tasks/"+cleanID+"/options", nil, nil, &out); err != nil {
+		return TaskOptionsResponse{}, err
+	}
+	return out, nil
+}
+
+func (c *APIClient) PatchTaskOptions(ctx context.Context, id string, patch option.TaskOptionsPatch) (TaskOptionsResponse, error) {
+	cleanID, err := parseCLIValidTaskID(id)
+	if err != nil {
+		return TaskOptionsResponse{}, err
+	}
+	if patch.IsEmpty() {
+		return TaskOptionsResponse{}, fmt.Errorf("%w: task options patch must not be empty", ErrInvalidArgs)
+	}
+	var out TaskOptionsResponse
+	if err := c.doJSON(ctx, http.MethodPatch, "/api/v1/tasks/"+cleanID+"/options", nil, patch, &out); err != nil {
+		return TaskOptionsResponse{}, err
+	}
+	return out, nil
+}
+
+func (c *APIClient) PauseTask(ctx context.Context, id string, force bool) error {
+	cleanID, err := parseCLIValidTaskID(id)
 	if err != nil {
 		return err
 	}
@@ -332,29 +371,29 @@ func (c *APIClient) PauseTask(ctx context.Context, gid string, force bool) error
 		q = url.Values{"force": []string{"true"}}
 	}
 	var ack StatusResponse
-	return c.doJSON(ctx, http.MethodPost, "/api/v2/tasks/"+cleanGID+"/pause", q, nil, &ack)
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/tasks/"+cleanID+"/pause", q, nil, &ack)
 }
 
-func (c *APIClient) ResumeTask(ctx context.Context, gid string) error {
-	cleanGID, err := parseCLIValidGID(gid)
+func (c *APIClient) ResumeTask(ctx context.Context, id string) error {
+	cleanID, err := parseCLIValidTaskID(id)
 	if err != nil {
 		return err
 	}
 	var ack StatusResponse
-	return c.doJSON(ctx, http.MethodPost, "/api/v2/tasks/"+cleanGID+"/resume", nil, nil, &ack)
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/tasks/"+cleanID+"/resume", nil, nil, &ack)
 }
 
-func (c *APIClient) RecheckTask(ctx context.Context, gid string) error {
-	cleanGID, err := parseCLIValidGID(gid)
+func (c *APIClient) RecheckTask(ctx context.Context, id string) error {
+	cleanID, err := parseCLIValidTaskID(id)
 	if err != nil {
 		return err
 	}
 	var ack StatusResponse
-	return c.doJSON(ctx, http.MethodPost, "/api/v2/tasks/"+cleanGID+"/recheck", nil, nil, &ack)
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/tasks/"+cleanID+"/recheck", nil, nil, &ack)
 }
 
-func (c *APIClient) HotSwapTask(ctx context.Context, gid string, req HotSwapRequest) (TaskDTO, error) {
-	cleanGID, err := parseCLIValidGID(gid)
+func (c *APIClient) HotSwapTask(ctx context.Context, id string, req HotSwapRequest) (TaskDTO, error) {
+	cleanID, err := parseCLIValidTaskID(id)
 	if err != nil {
 		return TaskDTO{}, err
 	}
@@ -362,19 +401,19 @@ func (c *APIClient) HotSwapTask(ctx context.Context, gid string, req HotSwapRequ
 		return TaskDTO{}, fmt.Errorf("%w: at least one URI is required", ErrInvalidArgs)
 	}
 	var out TaskDTO
-	if err := c.doJSON(ctx, http.MethodPost, "/api/v2/tasks/"+cleanGID+"/hotswap", nil, req, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/tasks/"+cleanID+"/hotswap", nil, req, &out); err != nil {
 		return TaskDTO{}, err
 	}
 	return out, nil
 }
 
-func (c *APIClient) DeleteTask(ctx context.Context, gid string, force, purge bool) error {
-	_, err := c.DeleteTaskWithOptions(ctx, gid, DeleteTaskOptions{Force: force, Purge: purge})
+func (c *APIClient) DeleteTask(ctx context.Context, id string, force, purge bool) error {
+	_, err := c.DeleteTaskWithOptions(ctx, id, DeleteTaskOptions{Force: force, Purge: purge})
 	return err
 }
 
-func (c *APIClient) DeleteTaskWithOptions(ctx context.Context, gid string, opts DeleteTaskOptions) (DeleteTaskResponse, error) {
-	cleanGID, err := parseCLIValidGID(gid)
+func (c *APIClient) DeleteTaskWithOptions(ctx context.Context, id string, opts DeleteTaskOptions) (DeleteTaskResponse, error) {
+	cleanID, err := parseCLIValidTaskID(id)
 	if err != nil {
 		return DeleteTaskResponse{}, err
 	}
@@ -389,7 +428,7 @@ func (c *APIClient) DeleteTaskWithOptions(ctx context.Context, gid string, opts 
 		q.Set("delete_files", "true")
 	}
 	var out DeleteTaskResponse
-	if err := c.doJSON(ctx, http.MethodDelete, "/api/v2/tasks/"+cleanGID, q, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodDelete, "/api/v1/tasks/"+cleanID, q, nil, &out); err != nil {
 		return DeleteTaskResponse{}, err
 	}
 	for i, w := range out.Warnings {
@@ -408,7 +447,7 @@ func (c *APIClient) StreamEvents(ctx context.Context, onEvent func(SSEEvent) err
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	req, err := c.newRequest(ctx, http.MethodGet, "/api/v2/events", nil, nil)
+	req, err := c.newRequest(ctx, http.MethodGet, "/api/v1/events", nil, nil)
 	if err != nil {
 		return err
 	}
@@ -451,7 +490,7 @@ func (c *APIClient) doJSON(
 
 	var bodyReader io.Reader
 	if reqPayload != nil {
-		encoded, err := json.Marshal(reqPayload)
+		encoded, err := jsonv2.Marshal(reqPayload)
 		if err != nil {
 			return fmt.Errorf("%w: encode request: %s", ErrAPIRequest, c.redactString(err.Error()))
 		}
@@ -487,7 +526,7 @@ func (c *APIClient) doJSON(
 	if respTarget == nil || len(bytes.TrimSpace(body)) == 0 {
 		return nil
 	}
-	if err := json.Unmarshal(body, respTarget); err != nil {
+	if err := jsonv2.Unmarshal(body, respTarget); err != nil {
 		return fmt.Errorf("%w: decode response: %s", ErrAPIRequest, c.redactString(err.Error()))
 	}
 	return nil
@@ -515,7 +554,7 @@ func (c *APIClient) newRequest(
 
 func (c *APIClient) parseAPIError(statusCode int, body []byte) error {
 	var parsed apiErrorBody
-	if len(body) > 0 && json.Unmarshal(body, &parsed) == nil && (parsed.Code != "" || parsed.Message != "") {
+	if len(body) > 0 && jsonv2.Unmarshal(body, &parsed) == nil && (parsed.Code != "" || parsed.Message != "") {
 		return &APIError{
 			StatusCode: statusCode,
 			Code:       c.redactString(strings.TrimSpace(parsed.Code)),

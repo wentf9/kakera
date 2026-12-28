@@ -42,14 +42,14 @@ type DirectFlags struct {
 	MaxConnectionPerServer algebraic.Option[int]
 	MaxDownloadLimit       algebraic.Option[option.ByteRate]
 	MaxUploadLimit         algebraic.Option[option.ByteRate]
-	AllProxy               algebraic.Option[string]
+	ProxyOverride          algebraic.Option[option.ProxyOverride]
 	UserAgent              algebraic.Option[string]
 	Referer                algebraic.Option[string]
 	Checksum               algebraic.Option[option.Checksum]
 	SelectFile             algebraic.Option[option.FileSelection]
 	BTSequential           algebraic.Option[bool]
 	SeedRatio              algebraic.Option[float64]
-	SeedTime               algebraic.Option[algebraic.Duration]
+	SeedTime               algebraic.Option[option.SeedTime]
 	CheckCertificate       algebraic.Option[bool]
 	AllowOverwrite         algebraic.Option[bool]
 	AutoFileRenaming       algebraic.Option[bool]
@@ -114,14 +114,14 @@ func FormatDirectUsage(progName string) string {
 	b.WriteString("  -x, --max-connection-per-server <n>     Max connections per server (1-256)\n")
 	b.WriteString("      --max-download-limit <rate>         Per-task download speed limit (e.g. 10M, 500K, 0)\n")
 	b.WriteString("      --max-upload-limit <rate>           Per-task upload speed limit (e.g. 2M, 0)\n")
-	b.WriteString("      --all-proxy <url>                   Proxy URL for all protocols (empty disables)\n")
+	b.WriteString("      --proxy-override <spec>             Proxy override (\"direct\" or proxy URL)\n")
 	b.WriteString("  -U, --user-agent <agent>                Custom HTTP User-Agent string\n")
 	b.WriteString("      --referer <url>                     Custom HTTP Referer header\n")
 	b.WriteString("      --checksum <type=hex>               Expected digest (md5, sha-1, sha-224, sha-256, sha-384, sha-512)\n")
-	b.WriteString("      --select-file <spec>                1-based file index selection for torrents (e.g. 1-3,5)\n")
+	b.WriteString("      --select-file <spec>                0-based file index selection for torrents (e.g. 0-2,4)\n")
 	b.WriteString("      --bt-sequential                     Download BitTorrent pieces sequentially\n")
 	b.WriteString("      --seed-ratio <ratio>                BitTorrent share ratio target (>= 0; enables seeding)\n")
-	b.WriteString("      --seed-time <duration>              BitTorrent seeding duration (>= 0, e.g. 5m, 1h; default 0s)\n")
+	b.WriteString("      --seed-time <duration>              BitTorrent seeding duration (duration or unlimited; default 0s)\n")
 	b.WriteString("      --check-certificate                 Verify TLS certificates (pass --check-certificate=false to skip)\n")
 	b.WriteString("      --allow-overwrite                   Overwrite existing destination file\n")
 	b.WriteString("      --auto-file-renaming                Auto-rename colliding destination files\n")
@@ -139,17 +139,17 @@ func FormatDirectUsage(progName string) string {
 }
 
 type directDeferredErrs struct {
-	headerErr   error
-	allProxyErr error
-	refererErr  error
+	headerErr  error
+	proxyErr   error
+	refererErr error
 }
 
 func (d *directDeferredErrs) first() error {
 	if d.headerErr != nil {
 		return d.headerErr
 	}
-	if d.allProxyErr != nil {
-		return d.allProxyErr
+	if d.proxyErr != nil {
+		return d.proxyErr
 	}
 	return d.refererErr
 }
@@ -267,7 +267,7 @@ func isKnownDirectFlag(tok string) bool {
 		"x", "max-connection-per-server",
 		"max-download-limit",
 		"max-upload-limit",
-		"all-proxy",
+		"proxy-override",
 		"U", "user-agent",
 		"referer",
 		"checksum",
@@ -395,12 +395,10 @@ func registerDirectFlags(
 	fs.Var(&optByteRateFlag{dst: &f.MaxDownloadLimit}, "max-download-limit", "per-task download speed limit")
 	fs.Var(&optByteRateFlag{dst: &f.MaxUploadLimit}, "max-upload-limit", "per-task upload speed limit")
 
-	fs.Var(&optRedactedStringFlag{
-		dst:         &f.AllProxy,
-		flagName:    "--all-proxy",
-		allowEmpty:  true,
-		deferredErr: &deferred.allProxyErr,
-	}, "all-proxy", "proxy URL for all protocols")
+	fs.Var(&optProxyOverrideFlag{
+		dst:         &f.ProxyOverride,
+		deferredErr: &deferred.proxyErr,
+	}, "proxy-override", "proxy override (direct or proxy URL)")
 
 	uaFlag := &optStringFlag{dst: &f.UserAgent, allowEmpty: true}
 	fs.Var(uaFlag, "user-agent", "custom HTTP User-Agent string")
@@ -414,10 +412,10 @@ func registerDirectFlags(
 	}, "referer", "custom HTTP Referer header")
 
 	fs.Var(&optChecksumFlag{dst: &f.Checksum}, "checksum", "expected file checksum")
-	fs.Var(&optFileSelectionFlag{dst: &f.SelectFile}, "select-file", "1-based torrent file selection")
+	fs.Var(&optFileSelectionFlag{dst: &f.SelectFile}, "select-file", "0-based torrent file selection")
 	fs.Var(&optBoolFlag{dst: &f.BTSequential}, "bt-sequential", "download BitTorrent pieces sequentially")
 	fs.Var(&optNonNegFloatFlag{dst: &f.SeedRatio}, "seed-ratio", "BitTorrent share ratio target")
-	fs.Var(&optNonNegDurationFlag{dst: &f.SeedTime}, "seed-time", "BitTorrent seeding duration")
+	fs.Var(&optSeedTimeFlag{dst: &f.SeedTime}, "seed-time", "BitTorrent seeding duration (duration or unlimited)")
 
 	fs.Var(&optBoolFlag{dst: &f.CheckCertificate}, "check-certificate", "verify TLS certificates")
 	fs.Var(&optBoolFlag{dst: &f.AllowOverwrite}, "allow-overwrite", "overwrite existing destination file")
@@ -570,32 +568,6 @@ func (f *langListFlag) Set(raw string) error {
 	return nil
 }
 
-type optOptionByteSizeFlag struct {
-	dst *algebraic.Option[option.ByteSize]
-}
-
-func (f *optOptionByteSizeFlag) String() string {
-	if f == nil || f.dst == nil {
-		return ""
-	}
-	if v, ok := f.dst.Get(); ok {
-		return v.String()
-	}
-	return ""
-}
-
-func (f *optOptionByteSizeFlag) Set(raw string) error {
-	if strings.ContainsAny(raw, "\x00\r\n") {
-		return errors.New("must not contain control characters")
-	}
-	sz, err := option.ParseByteSize(strings.TrimSpace(raw))
-	if err != nil {
-		return err
-	}
-	*f.dst = algebraic.Some(sz)
-	return nil
-}
-
 type optRedactedStringFlag struct {
 	dst         *algebraic.Option[string]
 	flagName    string
@@ -634,31 +606,5 @@ func (f *optRedactedStringFlag) Set(raw string) error {
 		return nil
 	}
 	*f.dst = algebraic.Some(raw)
-	return nil
-}
-
-type optChecksumFlag struct {
-	dst *algebraic.Option[option.Checksum]
-}
-
-func (f *optChecksumFlag) String() string {
-	if f == nil || f.dst == nil {
-		return ""
-	}
-	if v, ok := f.dst.Get(); ok {
-		return v.String()
-	}
-	return ""
-}
-
-func (f *optChecksumFlag) Set(raw string) error {
-	if strings.ContainsAny(raw, "\x00\r\n") {
-		return errors.New("must not contain control characters")
-	}
-	cs, err := option.ParseChecksum(strings.TrimSpace(raw))
-	if err != nil {
-		return err
-	}
-	*f.dst = algebraic.Some(cs)
 	return nil
 }

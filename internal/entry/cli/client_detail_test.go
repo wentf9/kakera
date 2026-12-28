@@ -2,7 +2,7 @@ package cli_test
 
 import (
 	"context"
-	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
 	"net/http"
@@ -45,29 +45,38 @@ func TestAPIClientGetTaskDecodesDetailFields(t *testing.T) {
 			})
 			return
 		}
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/tasks/"+testGID {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/tasks/"+testTaskID {
 			writeMockJSON(w, http.StatusNotFound, map[string]string{"code": "not_found", "message": "not found"})
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{
-			"gid":"`+testGID+`",
+			"id":"`+testTaskID+`",
 			"protocol":"http",
 			"state":"active",
 			"name":"ubuntu.iso",
 			"uris":["https://example.com/ubuntu.iso"],
 			"dir":"/downloads",
-			"total_length":4194304,
-			"completed_length":2097152,
-			"bitfield":"f0a0",
-			"piece_length":262144,
-			"num_pieces":16,
-			"segments":[
-				{"start":0,"end":1048576},
-				{"start":2097152,"end":3145728}
-			],
+			"progress":{
+				"total_length":4194304,
+				"completed_length":2097152,
+				"uploaded_length":0,
+				"bitfield":"f0a0",
+				"piece_length":262144,
+				"num_pieces":16,
+				"segments":[
+					{"start":0,"end":1048576},
+					{"start":2097152,"end":3145728}
+				]
+			},
+			"metrics":{
+				"download_speed":1048576,
+				"upload_speed":0,
+				"connections":4,
+				"num_seeders":0
+			},
 			"files":[
-				{"index":1,"path":"ubuntu.iso","length":4194304,"completed_length":2097152,"selected":true,"priority":0}
+				{"index":0,"path":"ubuntu.iso","length":4194304,"completed_length":2097152,"selected":true,"priority":0}
 			]
 		}`)
 	}))
@@ -76,25 +85,25 @@ func TestAPIClientGetTaskDecodesDetailFields(t *testing.T) {
 	client := newDetailTestClient(t, srv, secretToken)
 	defer client.Close()
 
-	got, err := client.GetTask(context.Background(), strings.ToUpper(testGID))
+	got, err := client.GetTask(context.Background(), strings.ToUpper(testTaskID))
 	if err != nil {
 		t.Fatalf("GetTask: %v", err)
 	}
-	if got.Bitfield != "f0a0" || got.PieceLength != 262144 || got.NumPieces != 16 {
+	if got.Progress.Bitfield != "f0a0" || got.Progress.PieceLength != 262144 || got.Progress.NumPieces != 16 {
 		t.Fatalf("detail bitfield fields mismatch: bitfield=%q piece_length=%d num_pieces=%d",
-			got.Bitfield, got.PieceLength, got.NumPieces)
+			got.Progress.Bitfield, got.Progress.PieceLength, got.Progress.NumPieces)
 	}
 	wantSegments := []cli.TaskSegmentDTO{
 		{Start: 0, End: 1048576},
 		{Start: 2097152, End: 3145728},
 	}
-	if len(got.Segments) != len(wantSegments) || got.Segments[0] != wantSegments[0] || got.Segments[1] != wantSegments[1] {
-		t.Fatalf("Segments = %+v, want %+v", got.Segments, wantSegments)
+	if len(got.Progress.Segments) != len(wantSegments) || got.Progress.Segments[0] != wantSegments[0] || got.Progress.Segments[1] != wantSegments[1] {
+		t.Fatalf("Segments = %+v, want %+v", got.Progress.Segments, wantSegments)
 	}
 
-	encoded, err := json.Marshal(sampleTaskDTO())
+	encoded, err := jsonv2.Marshal(sampleTaskDTO())
 	if err != nil {
-		t.Fatalf("json.Marshal(sampleTaskDTO): %v", err)
+		t.Fatalf("jsonv2.Marshal(sampleTaskDTO): %v", err)
 	}
 	for _, field := range []string{`"bitfield"`, `"piece_length"`, `"num_pieces"`, `"segments"`} {
 		if strings.Contains(string(encoded), field) {
@@ -115,7 +124,7 @@ func TestAPIClientGetTaskPeersPopulated(t *testing.T) {
 		gotAuth = r.Header.Get("Authorization")
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{
-			"gid":"`+testGID+`",
+			"task_id":"`+testTaskID+`",
 			"peers":[
 				{
 					"peer_id":"-qB4520-1234567890ab",
@@ -145,17 +154,17 @@ func TestAPIClientGetTaskPeersPopulated(t *testing.T) {
 
 	client := newDetailTestClient(t, srv, secretToken)
 	defer client.Close()
-	got, err := client.GetTaskPeers(context.Background(), " "+strings.ToUpper(testGID)+" ")
+	got, err := client.GetTaskPeers(context.Background(), " "+strings.ToUpper(testTaskID)+" ")
 	if err != nil {
 		t.Fatalf("GetTaskPeers: %v", err)
 	}
-	if gotMethod != http.MethodGet || gotPath != "/api/v2/tasks/"+testGID+"/peers" {
-		t.Fatalf("request = %s %s, want GET /api/v2/tasks/%s/peers", gotMethod, gotPath, testGID)
+	if gotMethod != http.MethodGet || gotPath != "/api/v1/tasks/"+testTaskID+"/peers" {
+		t.Fatalf("request = %s %s, want GET /api/v1/tasks/%s/peers", gotMethod, gotPath, testTaskID)
 	}
 	if gotAuth != "Bearer "+secretToken {
 		t.Fatalf("Authorization = %q, want Bearer token", gotAuth)
 	}
-	if got.GID != testGID || len(got.Peers) != 2 {
+	if got.TaskID != testTaskID || len(got.Peers) != 2 {
 		t.Fatalf("unexpected peers response: %+v", got)
 	}
 	want0 := cli.TaskPeerDTO{
@@ -195,8 +204,8 @@ func TestAPIClientGetTaskPeersNormalizesEmptyAndNull(t *testing.T) {
 		name string
 		body string
 	}{
-		{name: "empty array", body: `{"gid":"` + testGID + `","peers":[]}`},
-		{name: "null peers and empty gid", body: `{"peers":null}`},
+		{name: "empty array", body: `{"task_id":"` + testTaskID + `","peers":[]}`},
+		{name: "null peers and empty task_id", body: `{"peers":null}`},
 		{name: "omitted fields", body: `{}`},
 	}
 
@@ -210,12 +219,12 @@ func TestAPIClientGetTaskPeersNormalizesEmptyAndNull(t *testing.T) {
 
 			client := newDetailTestClient(t, srv, "")
 			defer client.Close()
-			got, err := client.GetTaskPeers(context.Background(), strings.ToUpper(testGID))
+			got, err := client.GetTaskPeers(context.Background(), strings.ToUpper(testTaskID))
 			if err != nil {
 				t.Fatalf("GetTaskPeers: %v", err)
 			}
-			if got.GID != testGID {
-				t.Fatalf("GID = %q, want %q", got.GID, testGID)
+			if got.TaskID != testTaskID {
+				t.Fatalf("TaskID = %q, want %q", got.TaskID, testTaskID)
 			}
 			if got.Peers == nil || len(got.Peers) != 0 {
 				t.Fatalf("Peers = %#v, want non-nil empty slice", got.Peers)
@@ -224,18 +233,18 @@ func TestAPIClientGetTaskPeersNormalizesEmptyAndNull(t *testing.T) {
 	}
 }
 
-func TestAPIClientGetTaskPeersInvalidGIDAndFailClosed(t *testing.T) {
+func TestAPIClientGetTaskPeersInvalidIDAndFailClosed(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	var zero cli.APIClient
-	if _, err := zero.GetTaskPeers(context.Background(), testGID); !errors.Is(err, cli.ErrInvalidAPIConfig) {
+	if _, err := zero.GetTaskPeers(context.Background(), testTaskID); !errors.Is(err, cli.ErrInvalidAPIConfig) {
 		t.Fatalf("zero.GetTaskPeers err = %v, want ErrInvalidAPIConfig", err)
 	}
 	if _, err := zero.GetTaskPeers(context.Background(), "bad"); !errors.Is(err, cli.ErrInvalidAPIConfig) {
 		t.Fatalf("zero.GetTaskPeers(bad) err = %v, want ErrInvalidAPIConfig", err)
 	}
 	var nilClient *cli.APIClient
-	if _, err := nilClient.GetTaskPeers(context.Background(), testGID); !errors.Is(err, cli.ErrInvalidAPIConfig) {
+	if _, err := nilClient.GetTaskPeers(context.Background(), testTaskID); !errors.Is(err, cli.ErrInvalidAPIConfig) {
 		t.Fatalf("nil.GetTaskPeers err = %v, want ErrInvalidAPIConfig", err)
 	}
 
@@ -248,13 +257,13 @@ func TestAPIClientGetTaskPeersInvalidGIDAndFailClosed(t *testing.T) {
 
 	client := newDetailTestClient(t, srv, "")
 	defer client.Close()
-	for _, badGID := range []string{"", "not-hex", "../stats", testGID + "\n"} {
-		if _, err := client.GetTaskPeers(context.Background(), badGID); !errors.Is(err, cli.ErrInvalidArgs) {
-			t.Fatalf("GetTaskPeers(%q) err = %v, want ErrInvalidArgs", badGID, err)
+	for _, badID := range []string{"", "not-hex", "../stats", "8000000000000000", "0000000000000000", testTaskID + "\n"} {
+		if _, err := client.GetTaskPeers(context.Background(), badID); !errors.Is(err, cli.ErrInvalidArgs) {
+			t.Fatalf("GetTaskPeers(%q) err = %v, want ErrInvalidArgs", badID, err)
 		}
 	}
 	if hits.Load() != 0 {
-		t.Fatalf("expected 0 HTTP hits for invalid GIDs, got %d", hits.Load())
+		t.Fatalf("expected 0 HTTP hits for invalid task IDs, got %d", hits.Load())
 	}
 }
 
@@ -272,7 +281,7 @@ func TestAPIClientGetTaskPeersHTTPErrorRedactsToken(t *testing.T) {
 
 	client := newDetailTestClient(t, srv, secretToken)
 	defer client.Close()
-	_, err := client.GetTaskPeers(context.Background(), testGID)
+	_, err := client.GetTaskPeers(context.Background(), testTaskID)
 	if !errors.Is(err, cli.ErrAPIStatus) {
 		t.Fatalf("GetTaskPeers err = %v, want ErrAPIStatus", err)
 	}
@@ -290,7 +299,7 @@ func assertPatchFilesBody(t *testing.T, gotBody []byte, wantRawFiles []map[strin
 	var decodedBody struct {
 		Files []map[string]any `json:"files"`
 	}
-	if err := json.Unmarshal(gotBody, &decodedBody); err != nil {
+	if err := jsonv2.Unmarshal(gotBody, &decodedBody); err != nil {
 		t.Fatalf("unmarshal request body %q: %v", string(gotBody), err)
 	}
 	if len(decodedBody.Files) != len(wantRawFiles) {
@@ -316,48 +325,48 @@ func TestAPIClientPatchTaskFilesPayloads(t *testing.T) {
 
 	cases := []struct {
 		name         string
-		gid          string
+		id           string
 		req          cli.PatchTaskFilesRequest
 		wantRawFiles []map[string]any
 	}{
 		{
-			name: "selected only false",
-			gid:  testGID,
+			name: "selected only false on index 0",
+			id:   testTaskID,
 			req: cli.PatchTaskFilesRequest{
 				Files: []cli.PatchTaskFileItem{
-					{Index: 2, Selected: boolPtr(false)},
+					{Index: 0, Selected: boolPtr(false)},
 				},
 			},
 			wantRawFiles: []map[string]any{
-				{"index": float64(2), "selected": false},
+				{"index": float64(0), "selected": false},
 			},
 		},
 		{
 			name: "priority only zero",
-			gid:  testGID,
+			id:   testTaskID,
 			req: cli.PatchTaskFilesRequest{
 				Files: []cli.PatchTaskFileItem{
-					{Index: 1, Priority: intPtr(0)},
+					{Index: 0, Priority: intPtr(0)},
 				},
 			},
 			wantRawFiles: []map[string]any{
-				{"index": float64(1), "priority": float64(0)},
+				{"index": float64(0), "priority": float64(0)},
 			},
 		},
 		{
-			name: "combined with uppercase gid",
-			gid:  strings.ToUpper(testGID),
+			name: "combined with uppercase id",
+			id:   strings.ToUpper(testTaskID),
 			req: cli.PatchTaskFilesRequest{
 				Files: []cli.PatchTaskFileItem{
-					{Index: 1, Selected: boolPtr(true), Priority: intPtr(2)},
-					{Index: 3, Selected: boolPtr(false)},
-					{Index: 4, Priority: intPtr(-1)},
+					{Index: 0, Selected: boolPtr(true), Priority: intPtr(2)},
+					{Index: 2, Selected: boolPtr(false)},
+					{Index: 3, Priority: intPtr(-1)},
 				},
 			},
 			wantRawFiles: []map[string]any{
-				{"index": float64(1), "selected": true, "priority": float64(2)},
-				{"index": float64(3), "selected": false},
-				{"index": float64(4), "priority": float64(-1)},
+				{"index": float64(0), "selected": true, "priority": float64(2)},
+				{"index": float64(2), "selected": false},
+				{"index": float64(3), "priority": float64(-1)},
 			},
 		},
 	}
@@ -375,12 +384,12 @@ func TestAPIClientPatchTaskFilesPayloads(t *testing.T) {
 
 				respTask := sampleTaskDTO()
 				respTask.Protocol = "bt"
-				respTask.Bitfield = "ff00"
-				respTask.PieceLength = 524288
-				respTask.NumPieces = 16
+				respTask.Progress.Bitfield = "ff00"
+				respTask.Progress.PieceLength = 524288
+				respTask.Progress.NumPieces = 16
 				respTask.Files = []cli.TaskFileDTO{
-					{Index: 1, Path: "a.bin", Length: 1024, Selected: true, Priority: 2},
-					{Index: 2, Path: "b.bin", Length: 2048, Selected: false, Priority: 0},
+					{Index: 0, Path: "a.bin", Length: 1024, Selected: true, Priority: 2},
+					{Index: 1, Path: "b.bin", Length: 2048, Selected: false, Priority: 0},
 				}
 				writeMockJSON(w, http.StatusOK, respTask)
 			}))
@@ -388,18 +397,18 @@ func TestAPIClientPatchTaskFilesPayloads(t *testing.T) {
 
 			client := newDetailTestClient(t, srv, secretToken)
 			defer client.Close()
-			updated, err := client.PatchTaskFiles(context.Background(), tc.gid, tc.req)
+			updated, err := client.PatchTaskFiles(context.Background(), tc.id, tc.req)
 			if err != nil {
 				t.Fatalf("PatchTaskFiles: %v", err)
 			}
-			if gotMethod != http.MethodPatch || gotPath != "/api/v2/tasks/"+testGID+"/files" {
-				t.Fatalf("request = %s %s, want PATCH /api/v2/tasks/%s/files", gotMethod, gotPath, testGID)
+			if gotMethod != http.MethodPatch || gotPath != "/api/v1/tasks/"+testTaskID+"/files" {
+				t.Fatalf("request = %s %s, want PATCH /api/v1/tasks/%s/files", gotMethod, gotPath, testTaskID)
 			}
 			if gotAuth != "Bearer "+secretToken || gotContentType != "application/json" {
 				t.Fatalf("headers mismatch: auth=%q content-type=%q", gotAuth, gotContentType)
 			}
 			assertPatchFilesBody(t, gotBody, tc.wantRawFiles)
-			if updated.GID != testGID || updated.Bitfield != "ff00" || updated.PieceLength != 524288 || updated.NumPieces != 16 {
+			if updated.ID != testTaskID || updated.Progress.Bitfield != "ff00" || updated.Progress.PieceLength != 524288 || updated.Progress.NumPieces != 16 {
 				t.Fatalf("unexpected updated task detail fields: %+v", updated)
 			}
 			if len(updated.Files) != 2 || updated.Files[0].Priority != 2 || updated.Files[1].Selected {
@@ -424,84 +433,84 @@ func TestAPIClientPatchTaskFilesValidationFailClosed(t *testing.T) {
 
 	cases := []struct {
 		name string
-		gid  string
+		id   string
 		req  cli.PatchTaskFilesRequest
 	}{
 		{
-			name: "bad gid",
-			gid:  "../evil",
-			req:  cli.PatchTaskFilesRequest{Files: []cli.PatchTaskFileItem{{Index: 1, Selected: boolPtr(true)}}},
+			name: "bad id",
+			id:   "../evil",
+			req:  cli.PatchTaskFilesRequest{Files: []cli.PatchTaskFileItem{{Index: 0, Selected: boolPtr(true)}}},
 		},
 		{
-			name: "empty gid",
-			gid:  "",
-			req:  cli.PatchTaskFilesRequest{Files: []cli.PatchTaskFileItem{{Index: 1, Selected: boolPtr(true)}}},
+			name: "empty id",
+			id:   "",
+			req:  cli.PatchTaskFilesRequest{Files: []cli.PatchTaskFileItem{{Index: 0, Selected: boolPtr(true)}}},
 		},
 		{
 			name: "nil files slice",
-			gid:  testGID,
+			id:   testTaskID,
 			req:  cli.PatchTaskFilesRequest{},
 		},
 		{
 			name: "empty files slice",
-			gid:  testGID,
+			id:   testTaskID,
 			req:  cli.PatchTaskFilesRequest{Files: []cli.PatchTaskFileItem{}},
 		},
 		{
-			name: "zero index",
-			gid:  testGID,
-			req:  cli.PatchTaskFilesRequest{Files: []cli.PatchTaskFileItem{{Index: 0, Selected: boolPtr(true)}}},
+			name: "negative index",
+			id:   testTaskID,
+			req:  cli.PatchTaskFilesRequest{Files: []cli.PatchTaskFileItem{{Index: -1, Selected: boolPtr(true)}}},
 		},
 		{
 			name: "negative index on second item",
-			gid:  testGID,
+			id:   testTaskID,
 			req: cli.PatchTaskFilesRequest{
 				Files: []cli.PatchTaskFileItem{
-					{Index: 1, Selected: boolPtr(true)},
+					{Index: 0, Selected: boolPtr(true)},
 					{Index: -2, Priority: intPtr(1)},
 				},
 			},
 		},
 		{
 			name: "no selected or priority fields",
-			gid:  testGID,
-			req:  cli.PatchTaskFilesRequest{Files: []cli.PatchTaskFileItem{{Index: 1}}},
+			id:   testTaskID,
+			req:  cli.PatchTaskFilesRequest{Files: []cli.PatchTaskFileItem{{Index: 0}}},
 		},
 		{
 			name: "second item missing fields",
-			gid:  testGID,
+			id:   testTaskID,
 			req: cli.PatchTaskFilesRequest{
 				Files: []cli.PatchTaskFileItem{
-					{Index: 1, Selected: boolPtr(true)},
-					{Index: 2},
+					{Index: 0, Selected: boolPtr(true)},
+					{Index: 1},
 				},
 			},
 		},
 		{
 			name: "duplicate file index",
-			gid:  testGID,
+			id:   testTaskID,
 			req: cli.PatchTaskFilesRequest{
 				Files: []cli.PatchTaskFileItem{
-					{Index: 1, Selected: boolPtr(true)},
-					{Index: 1, Priority: intPtr(1)},
+					{Index: 0, Selected: boolPtr(true)},
+					{Index: 0, Priority: intPtr(1)},
 				},
 			},
 		},
 		{
 			name: "priority below minimum",
-			gid:  testGID,
+			id:   testTaskID,
 			req: cli.PatchTaskFilesRequest{
 				Files: []cli.PatchTaskFileItem{
-					{Index: 1, Priority: intPtr(-2)},
+					{Index: 0, Priority: intPtr(-2)},
 				},
 			},
 		},
 		{
 			name: "priority above maximum",
-			gid:  testGID,
+			id:   testTaskID,
 			req: cli.PatchTaskFilesRequest{
 				Files: []cli.PatchTaskFileItem{
-					{Index: 1, Priority: intPtr(3)},
+					{Index: 0, Priority: intPtr(3)},
 				},
 			},
 		},
@@ -509,7 +518,7 @@ func TestAPIClientPatchTaskFilesValidationFailClosed(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := client.PatchTaskFiles(context.Background(), tc.gid, tc.req); !errors.Is(err, cli.ErrInvalidArgs) {
+			if _, err := client.PatchTaskFiles(context.Background(), tc.id, tc.req); !errors.Is(err, cli.ErrInvalidArgs) {
 				t.Fatalf("PatchTaskFiles(%s) err = %v, want ErrInvalidArgs", tc.name, err)
 			}
 		})
@@ -523,17 +532,17 @@ func TestAPIClientPatchTaskFilesConflictAndZeroClient(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	req := cli.PatchTaskFilesRequest{
-		Files: []cli.PatchTaskFileItem{{Index: 1, Selected: boolPtr(false)}},
+		Files: []cli.PatchTaskFileItem{{Index: 0, Selected: boolPtr(false)}},
 	}
 	var zero cli.APIClient
-	if _, err := zero.PatchTaskFiles(context.Background(), testGID, req); !errors.Is(err, cli.ErrInvalidAPIConfig) {
+	if _, err := zero.PatchTaskFiles(context.Background(), testTaskID, req); !errors.Is(err, cli.ErrInvalidAPIConfig) {
 		t.Fatalf("zero.PatchTaskFiles err = %v, want ErrInvalidAPIConfig", err)
 	}
 	if _, err := zero.PatchTaskFiles(context.Background(), "bad", cli.PatchTaskFilesRequest{}); !errors.Is(err, cli.ErrInvalidAPIConfig) {
 		t.Fatalf("zero.PatchTaskFiles(bad) err = %v, want ErrInvalidAPIConfig", err)
 	}
 	var nilClient *cli.APIClient
-	if _, err := nilClient.PatchTaskFiles(context.Background(), testGID, req); !errors.Is(err, cli.ErrInvalidAPIConfig) {
+	if _, err := nilClient.PatchTaskFiles(context.Background(), testTaskID, req); !errors.Is(err, cli.ErrInvalidAPIConfig) {
 		t.Fatalf("nil.PatchTaskFiles err = %v, want ErrInvalidAPIConfig", err)
 	}
 
@@ -548,7 +557,7 @@ func TestAPIClientPatchTaskFilesConflictAndZeroClient(t *testing.T) {
 
 	client := newDetailTestClient(t, srv, secretToken)
 	defer client.Close()
-	_, err := client.PatchTaskFiles(context.Background(), testGID, req)
+	_, err := client.PatchTaskFiles(context.Background(), testTaskID, req)
 	if !errors.Is(err, cli.ErrAPIStatus) {
 		t.Fatalf("PatchTaskFiles err = %v, want ErrAPIStatus", err)
 	}

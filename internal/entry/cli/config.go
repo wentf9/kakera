@@ -2,13 +2,11 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
 	"flag"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/wentf9/kakera/internal/termstyle"
@@ -23,7 +21,6 @@ const (
 	ConfigActionSet
 	ConfigActionReset
 	ConfigActionReload
-	ConfigActionOptions
 )
 
 func (a ConfigActionKind) IsValid() bool {
@@ -31,8 +28,7 @@ func (a ConfigActionKind) IsValid() bool {
 	case ConfigActionGet,
 		ConfigActionSet,
 		ConfigActionReset,
-		ConfigActionReload,
-		ConfigActionOptions:
+		ConfigActionReload:
 		return true
 	default:
 		return false
@@ -49,37 +45,6 @@ func (a ConfigActionKind) String() string {
 		return "reset"
 	case ConfigActionReload:
 		return "reload"
-	case ConfigActionOptions:
-		return "options"
-	default:
-		return "invalid"
-	}
-}
-
-//kakera:failclosed
-type ConfigOptionsActionKind uint8
-
-const (
-	ConfigOptionsActionInvalid ConfigOptionsActionKind = iota
-	ConfigOptionsActionGet
-	ConfigOptionsActionSet
-)
-
-func (a ConfigOptionsActionKind) IsValid() bool {
-	switch a {
-	case ConfigOptionsActionGet, ConfigOptionsActionSet:
-		return true
-	default:
-		return false
-	}
-}
-
-func (a ConfigOptionsActionKind) String() string {
-	switch a {
-	case ConfigOptionsActionGet:
-		return "get"
-	case ConfigOptionsActionSet:
-		return "set"
 	default:
 		return "invalid"
 	}
@@ -131,8 +96,8 @@ func ParseConfigResetScope(raw string) (ConfigResetScope, error) {
 }
 
 type PatchConfigRequest struct {
-	Patch     map[string]json.RawMessage `json:"patch"`
-	Temporary bool                       `json:"temporary,omitempty"`
+	Patch     map[string]jsontext.Value `json:"patch"`
+	Temporary bool                      `json:"temporary,omitzero"`
 }
 
 type ResetConfigRequest struct {
@@ -141,7 +106,7 @@ type ResetConfigRequest struct {
 }
 
 type ReloadConfigRequest struct {
-	Force bool `json:"force,omitempty"`
+	Force bool `json:"force,omitzero"`
 }
 
 type ReloadResultDTO struct {
@@ -152,18 +117,38 @@ type ReloadResultDTO struct {
 	RequiresRestart   []string `json:"requires_restart"`
 }
 
+type ConfigFieldSchemaDTO struct {
+	Key                  string         `json:"key"`
+	Section              string         `json:"section"`
+	Tier                 string         `json:"tier"`
+	ValueKind            string         `json:"value_kind"`
+	Default              jsontext.Value `json:"default,omitzero"`
+	EnvVar               string         `json:"env_var,omitempty"`
+	ReadOnly             bool           `json:"read_only,omitzero"`
+	StartupOnly          bool           `json:"startup_only,omitzero"`
+	Privileged           bool           `json:"privileged,omitzero"`
+	DeferredWhenBTActive bool           `json:"deferred_when_bt_active,omitzero"`
+	HasSecret            bool           `json:"has_secret,omitzero"`
+	SecretKind           string         `json:"secret_kind,omitempty"`
+	EnumValues           []string       `json:"enum_values,omitempty"`
+}
+
+type ConfigSchemaDTO struct {
+	Version  int                    `json:"version"`
+	Sections []string               `json:"sections"`
+	Fields   []ConfigFieldSchemaDTO `json:"fields"`
+}
+
 type RuntimeConfigSnapshotDTO struct {
-	Config           map[string]any    `json:"config"`
+	Values           map[string]any    `json:"values"`
 	Sources          map[string]string `json:"sources"`
+	Schema           ConfigSchemaDTO   `json:"schema"`
 	DBOverrides      []string          `json:"db_overrides"`
 	RuntimeOverrides []string          `json:"runtime_overrides"`
 	PendingFields    []string          `json:"pending_fields"`
 	BoundAddr        string            `json:"bound_addr"`
 	ConfigFile       string            `json:"config_file"`
-	HasRPCSecret     bool              `json:"has_rpc_secret"`
-	Tier1Fields      []string          `json:"tier1_fields"`
-	ReadOnlyFields   []string          `json:"read_only_fields"`
-	PrivilegedFields []string          `json:"privileged_fields"`
+	HasSecret        bool              `json:"has_secret"`
 }
 
 type RuntimeConfigMutationDTO struct {
@@ -174,20 +159,18 @@ type RuntimeConfigMutationDTO struct {
 type ConfigFlags struct {
 	Client        ClientFlags
 	Action        ConfigActionKind
-	OptionsAction ConfigOptionsActionKind
 	Keys          []string
 	OverridesOnly bool
 	Temporary     bool
 	RawJSON       bool
 	Force         bool
 	ResetScope    ConfigResetScope
-	Patch         map[string]json.RawMessage
-	OptionPatch   map[string]any
+	Patch         map[string]jsontext.Value
 }
 
 func (c *APIClient) GetConfig(ctx context.Context) (RuntimeConfigSnapshotDTO, error) {
 	var out RuntimeConfigSnapshotDTO
-	if err := c.doJSON(ctx, http.MethodGet, "/api/v2/config", nil, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/config", nil, nil, &out); err != nil {
 		return RuntimeConfigSnapshotDTO{}, err
 	}
 	return out, nil
@@ -198,7 +181,7 @@ func (c *APIClient) PatchConfig(ctx context.Context, req PatchConfigRequest) (Ru
 		return RuntimeConfigMutationDTO{}, fmt.Errorf("%w: config patch must not be empty", ErrInvalidArgs)
 	}
 	var out RuntimeConfigMutationDTO
-	if err := c.doJSON(ctx, http.MethodPatch, "/api/v2/config", nil, req, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPatch, "/api/v1/config", nil, req, &out); err != nil {
 		return RuntimeConfigMutationDTO{}, err
 	}
 	return out, nil
@@ -209,7 +192,7 @@ func (c *APIClient) ResetConfig(ctx context.Context, req ResetConfigRequest) (Ru
 		return RuntimeConfigMutationDTO{}, fmt.Errorf("%w: reset requires at least one key or pattern", ErrInvalidArgs)
 	}
 	var out RuntimeConfigMutationDTO
-	if err := c.doJSON(ctx, http.MethodPost, "/api/v2/config/reset", nil, req, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/config/reset", nil, req, &out); err != nil {
 		return RuntimeConfigMutationDTO{}, err
 	}
 	return out, nil
@@ -217,33 +200,8 @@ func (c *APIClient) ResetConfig(ctx context.Context, req ResetConfigRequest) (Ru
 
 func (c *APIClient) ReloadConfig(ctx context.Context, force bool) (ReloadResultDTO, error) {
 	var out ReloadResultDTO
-	if err := c.doJSON(ctx, http.MethodPost, "/api/v2/config/reload", nil, ReloadConfigRequest{Force: force}, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/config/reload", nil, ReloadConfigRequest{Force: force}, &out); err != nil {
 		return ReloadResultDTO{}, err
-	}
-	return out, nil
-}
-
-func (c *APIClient) GetGlobalOptions(ctx context.Context) (map[string]any, error) {
-	var out map[string]any
-	if err := c.doJSON(ctx, http.MethodGet, "/api/v2/options", nil, nil, &out); err != nil {
-		return nil, err
-	}
-	if out == nil {
-		out = make(map[string]any)
-	}
-	return out, nil
-}
-
-func (c *APIClient) PatchGlobalOptions(ctx context.Context, patch map[string]any) (map[string]any, error) {
-	if len(patch) == 0 {
-		return nil, fmt.Errorf("%w: global options patch must not be empty", ErrInvalidArgs)
-	}
-	var out map[string]any
-	if err := c.doJSON(ctx, http.MethodPatch, "/api/v2/options", nil, patch, &out); err != nil {
-		return nil, err
-	}
-	if out == nil {
-		out = make(map[string]any)
 	}
 	return out, nil
 }
@@ -264,14 +222,12 @@ func parseConfigArgs(args []string) (ParsedCommand, error) {
 		return parseConfigResetArgs(args[1:])
 	case "reload":
 		return parseConfigReloadArgs(args[1:])
-	case "options":
-		return parseConfigOptionsArgs(args[1:])
 	default:
 		if strings.HasPrefix(args[0], "-") || matchesAnyKnownRuntimeConfigFilter(args[0]) {
 			return parseConfigGetArgs(args)
 		}
 		return ParsedCommand{Kind: CommandInvalid}, fmt.Errorf(
-			"%w: unknown config action or key %q (expected get, set, reset, reload, options, or a config key/section)",
+			"%w: unknown config action or key %q (expected get, set, reset, reload, or a config key/section)",
 			ErrInvalidArgs,
 			redactConfigArgError(args[0]),
 		)
@@ -321,13 +277,11 @@ func parseConfigSetArgs(args []string) (ParsedCommand, error) {
 	if err != nil {
 		return ParsedCommand{Kind: CommandInvalid}, err
 	}
-	patch := make(map[string]json.RawMessage, len(pairs))
+	patch := make(map[string]jsontext.Value, len(pairs))
 	for _, pair := range pairs {
-		encoded, encErr := encodeRuntimeConfigPatchValue(pair.key, pair.val, flags.RawJSON)
-		if encErr != nil {
-			return ParsedCommand{Kind: CommandInvalid}, encErr
+		if applyErr := applyRuntimeConfigPatchEntry(patch, pair.key, pair.val, flags.RawJSON); applyErr != nil {
+			return ParsedCommand{Kind: CommandInvalid}, applyErr
 		}
-		patch[strings.TrimSpace(pair.key)] = encoded
 	}
 	flags.Patch = patch
 	return ParsedCommand{Kind: CommandConfig, Config: flags}, nil
@@ -385,89 +339,6 @@ func parseConfigReloadArgs(args []string) (ParsedCommand, error) {
 			redactConfigArgError(posArgs[0]),
 		)
 	}
-	return ParsedCommand{Kind: CommandConfig, Config: flags}, nil
-}
-
-func parseConfigOptionsArgs(args []string) (ParsedCommand, error) {
-	if len(args) == 0 {
-		return parseConfigOptionsGetArgs(nil)
-	}
-	if isHelpFlag(args[0]) {
-		return ParsedCommand{Kind: CommandHelp, HelpTopic: "config"}, nil
-	}
-	switch args[0] {
-	case "get":
-		return parseConfigOptionsGetArgs(args[1:])
-	case "set":
-		return parseConfigOptionsSetArgs(args[1:])
-	default:
-		return parseConfigOptionsGetArgs(args)
-	}
-}
-
-func parseConfigOptionsGetArgs(args []string) (ParsedCommand, error) {
-	flags := ConfigFlags{
-		Action:        ConfigActionOptions,
-		OptionsAction: ConfigOptionsActionGet,
-	}
-	var deferred clientDeferredErrs
-	fs := flag.NewFlagSet("config options get", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	registerClientFlags(fs, &flags.Client, &deferred)
-
-	posArgs, helpRequested, err := parseClientFlagSet(fs, args, &deferred)
-	if err != nil {
-		return ParsedCommand{Kind: CommandInvalid}, err
-	}
-	if helpRequested {
-		return ParsedCommand{Kind: CommandHelp, HelpTopic: "config"}, nil
-	}
-	keys, err := validateConfigFilterArgs("config options get", posArgs)
-	if err != nil {
-		return ParsedCommand{Kind: CommandInvalid}, err
-	}
-	for _, k := range keys {
-		if strings.ContainsRune(k, '=') {
-			return ParsedCommand{Kind: CommandInvalid}, fmt.Errorf(
-				"%w: unexpected assignment %q for config options get (use \"kakera config options set\" to modify options)",
-				ErrInvalidArgs,
-				redactConfigArgError(k),
-			)
-		}
-	}
-	flags.Keys = keys
-	return ParsedCommand{Kind: CommandConfig, Config: flags}, nil
-}
-
-func parseConfigOptionsSetArgs(args []string) (ParsedCommand, error) {
-	flags := ConfigFlags{
-		Action:        ConfigActionOptions,
-		OptionsAction: ConfigOptionsActionSet,
-	}
-	var deferred clientDeferredErrs
-	fs := flag.NewFlagSet("config options set", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	registerClientFlags(fs, &flags.Client, &deferred)
-	fs.BoolVar(&flags.RawJSON, "raw-json", false, "interpret values as raw JSON literals")
-
-	posArgs, helpRequested, err := parseClientFlagSet(fs, args, &deferred)
-	if err != nil {
-		return ParsedCommand{Kind: CommandInvalid}, err
-	}
-	if helpRequested {
-		return ParsedCommand{Kind: CommandHelp, HelpTopic: "config"}, nil
-	}
-	pairs, err := parseConfigAssignmentPairs("config options set", posArgs)
-	if err != nil {
-		return ParsedCommand{Kind: CommandInvalid}, err
-	}
-	patch := make(map[string]any, len(pairs))
-	for _, pair := range pairs {
-		if applyErr := applyGlobalOptionPatchEntry(patch, pair.key, pair.val, flags.RawJSON); applyErr != nil {
-			return ParsedCommand{Kind: CommandInvalid}, applyErr
-		}
-	}
-	flags.OptionPatch = patch
 	return ParsedCommand{Kind: CommandConfig, Config: flags}, nil
 }
 
@@ -563,8 +434,6 @@ func runConfigCommand(
 		return runConfigResetCommand(ctx, client, flags, jsonMode, out, styler)
 	case ConfigActionReload:
 		return runConfigReloadCommand(ctx, client, flags, jsonMode, out, styler)
-	case ConfigActionOptions:
-		return runConfigOptionsCommand(ctx, client, flags, jsonMode, out, styler)
 	default:
 		return fmt.Errorf("%w: invalid config action %q", ErrInvalidArgs, flags.Action.String())
 	}
@@ -656,41 +525,4 @@ func runConfigReloadCommand(
 		return RenderJSON(out, res)
 	}
 	return RenderConfigReloadResult(out, res, styler)
-}
-
-func runConfigOptionsCommand(
-	ctx context.Context,
-	client *APIClient,
-	flags ConfigFlags,
-	jsonMode bool,
-	out io.Writer,
-	styler termstyle.Styler,
-) error {
-	switch flags.OptionsAction {
-	case ConfigOptionsActionGet:
-		opts, err := client.GetGlobalOptions(ctx)
-		if err != nil {
-			return err
-		}
-		if jsonMode {
-			filtered, filterErr := filterGlobalOptionsMap(opts, flags.Keys)
-			if filterErr != nil {
-				return filterErr
-			}
-			return RenderJSON(out, filtered)
-		}
-		return RenderGlobalOptions(out, opts, flags.Keys, styler)
-	case ConfigOptionsActionSet:
-		updated, err := client.PatchGlobalOptions(ctx, flags.OptionPatch)
-		if err != nil {
-			return err
-		}
-		if jsonMode {
-			return RenderJSON(out, updated)
-		}
-		setKeys := slices.Sorted(maps.Keys(flags.OptionPatch))
-		return renderGlobalOptionsUpdated(out, updated, setKeys, styler)
-	default:
-		return fmt.Errorf("%w: invalid config options action %q", ErrInvalidArgs, flags.OptionsAction.String())
-	}
 }

@@ -24,7 +24,7 @@ const (
 
 func (c *APIClient) GetWatchStatus(ctx context.Context) (WatchStatusDTO, error) {
 	var out WatchStatusDTO
-	if err := c.doJSON(ctx, http.MethodGet, "/api/v2/watch/status", nil, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/watch/status", nil, nil, &out); err != nil {
 		return WatchStatusDTO{}, err
 	}
 	return c.sanitizeWatchStatus(out), nil
@@ -42,7 +42,7 @@ func (c *APIClient) ScanWatch(ctx context.Context, watchID string) (WatchScanRes
 		reqBody = WatchScanRequest{WatchID: watchID}
 	}
 	var out WatchScanResultDTO
-	if err := c.doJSON(ctx, http.MethodPost, "/api/v2/watch/scan", nil, reqBody, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/watch/scan", nil, reqBody, &out); err != nil {
 		return WatchScanResultDTO{}, err
 	}
 	return c.sanitizeWatchScanResult(out), nil
@@ -57,7 +57,7 @@ func (c *APIClient) ListWatchHistory(ctx context.Context, query WatchHistoryQuer
 		return WatchHistoryPageDTO{}, err
 	}
 	var out WatchHistoryPageDTO
-	if err := c.doJSON(ctx, http.MethodGet, "/api/v2/watch/history", q, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/watch/history", q, nil, &out); err != nil {
 		return WatchHistoryPageDTO{}, err
 	}
 	return c.sanitizeWatchHistoryPage(out), nil
@@ -65,7 +65,7 @@ func (c *APIClient) ListWatchHistory(ctx context.Context, query WatchHistoryQuer
 
 func (c *APIClient) ListRSSFeeds(ctx context.Context) (RSSFeedListResponse, error) {
 	var out RSSFeedListResponse
-	if err := c.doJSON(ctx, http.MethodGet, "/api/v2/rss/feeds", nil, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/rss/feeds", nil, nil, &out); err != nil {
 		return RSSFeedListResponse{}, err
 	}
 	items := make([]RSSFeedDTO, len(out.Items))
@@ -84,7 +84,7 @@ func (c *APIClient) CreateRSSFeed(ctx context.Context, req CreateRSSFeedRequest)
 		return RSSFeedDTO{}, err
 	}
 	var out RSSFeedDTO
-	if err := c.doJSON(ctx, http.MethodPost, "/api/v2/rss/feeds", nil, req, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/rss/feeds", nil, req, &out); err != nil {
 		return RSSFeedDTO{}, scrubErrorSecrets(err, req.Cookie, req.Headers)
 	}
 	return c.sanitizeRSSFeed(out), nil
@@ -98,7 +98,7 @@ func (c *APIClient) GetRSSFeed(ctx context.Context, id string) (RSSFeedDTO, erro
 		return RSSFeedDTO{}, err
 	}
 	var out RSSFeedDTO
-	if err := c.doJSON(ctx, http.MethodGet, "/api/v2/rss/feeds/"+url.PathEscape(id), nil, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/rss/feeds/"+url.PathEscape(id), nil, nil, &out); err != nil {
 		return RSSFeedDTO{}, err
 	}
 	return c.sanitizeRSSFeed(out), nil
@@ -115,7 +115,7 @@ func (c *APIClient) PatchRSSFeed(ctx context.Context, id string, req PatchRSSFee
 		return RSSFeedDTO{}, err
 	}
 	var out RSSFeedDTO
-	if err := c.doJSON(ctx, http.MethodPatch, "/api/v2/rss/feeds/"+url.PathEscape(id), nil, req, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPatch, "/api/v1/rss/feeds/"+url.PathEscape(id), nil, req, &out); err != nil {
 		cookie := ""
 		if req.Cookie != nil {
 			cookie = *req.Cookie
@@ -136,7 +136,7 @@ func (c *APIClient) DeleteRSSFeed(ctx context.Context, id string) (StatusRespons
 	if err := validateCLIAutomationIdent(id, "id"); err != nil {
 		return StatusResponse{}, err
 	}
-	return doAPIJSON[StatusResponse](ctx, c, http.MethodDelete, "/api/v2/rss/feeds/"+url.PathEscape(id), nil)
+	return doAPIJSON[StatusResponse](ctx, c, http.MethodDelete, "/api/v1/rss/feeds/"+url.PathEscape(id), nil)
 }
 
 func (c *APIClient) RefreshRSSFeed(ctx context.Context, id string) (RSSRefreshSummaryDTO, error) {
@@ -147,7 +147,7 @@ func (c *APIClient) RefreshRSSFeed(ctx context.Context, id string) (RSSRefreshSu
 		return RSSRefreshSummaryDTO{}, err
 	}
 	var out RSSRefreshSummaryDTO
-	if err := c.doJSON(ctx, http.MethodPost, "/api/v2/rss/feeds/"+url.PathEscape(id)+"/refresh", nil, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/rss/feeds/"+url.PathEscape(id)+"/refresh", nil, nil, &out); err != nil {
 		return RSSRefreshSummaryDTO{}, err
 	}
 	return c.sanitizeRSSRefreshSummary(out), nil
@@ -155,7 +155,7 @@ func (c *APIClient) RefreshRSSFeed(ctx context.Context, id string) (RSSRefreshSu
 
 func (c *APIClient) RefreshAllRSSFeeds(ctx context.Context) (RSSRefreshAllDTO, error) {
 	var out RSSRefreshAllDTO
-	if err := c.doJSON(ctx, http.MethodPost, "/api/v2/rss/refresh", nil, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/rss/refresh", nil, nil, &out); err != nil {
 		return RSSRefreshAllDTO{}, err
 	}
 	results := make([]RSSRefreshSummaryDTO, len(out.Results))
@@ -168,7 +168,7 @@ func (c *APIClient) RefreshAllRSSFeeds(ctx context.Context) (RSSRefreshAllDTO, e
 
 func (c *APIClient) ListRSSRules(ctx context.Context) (RSSRuleListResponse, error) {
 	var out RSSRuleListResponse
-	if err := c.doJSON(ctx, http.MethodGet, "/api/v2/rss/rules", nil, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/rss/rules", nil, nil, &out); err != nil {
 		return RSSRuleListResponse{}, err
 	}
 	items := make([]RSSRuleDTO, len(out.Items))
@@ -187,7 +187,7 @@ func (c *APIClient) CreateRSSRule(ctx context.Context, req CreateRSSRuleRequest)
 		return RSSRuleDTO{}, err
 	}
 	var out RSSRuleDTO
-	if err := c.doJSON(ctx, http.MethodPost, "/api/v2/rss/rules", nil, req, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/rss/rules", nil, req, &out); err != nil {
 		return RSSRuleDTO{}, err
 	}
 	return c.sanitizeRSSRule(out), nil
@@ -201,7 +201,7 @@ func (c *APIClient) GetRSSRule(ctx context.Context, id string) (RSSRuleDTO, erro
 		return RSSRuleDTO{}, err
 	}
 	var out RSSRuleDTO
-	if err := c.doJSON(ctx, http.MethodGet, "/api/v2/rss/rules/"+url.PathEscape(id), nil, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/rss/rules/"+url.PathEscape(id), nil, nil, &out); err != nil {
 		return RSSRuleDTO{}, err
 	}
 	return c.sanitizeRSSRule(out), nil
@@ -218,7 +218,7 @@ func (c *APIClient) PatchRSSRule(ctx context.Context, id string, req PatchRSSRul
 		return RSSRuleDTO{}, err
 	}
 	var out RSSRuleDTO
-	if err := c.doJSON(ctx, http.MethodPatch, "/api/v2/rss/rules/"+url.PathEscape(id), nil, req, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPatch, "/api/v1/rss/rules/"+url.PathEscape(id), nil, req, &out); err != nil {
 		return RSSRuleDTO{}, err
 	}
 	return c.sanitizeRSSRule(out), nil
@@ -231,7 +231,7 @@ func (c *APIClient) DeleteRSSRule(ctx context.Context, id string) (StatusRespons
 	if err := validateCLIAutomationIdent(id, "id"); err != nil {
 		return StatusResponse{}, err
 	}
-	return doAPIJSON[StatusResponse](ctx, c, http.MethodDelete, "/api/v2/rss/rules/"+url.PathEscape(id), nil)
+	return doAPIJSON[StatusResponse](ctx, c, http.MethodDelete, "/api/v1/rss/rules/"+url.PathEscape(id), nil)
 }
 
 func (c *APIClient) TestRSSRule(ctx context.Context, req TestRSSRuleRequest) (TestRSSRuleResponse, error) {
@@ -242,7 +242,7 @@ func (c *APIClient) TestRSSRule(ctx context.Context, req TestRSSRuleRequest) (Te
 		return TestRSSRuleResponse{}, err
 	}
 	var out TestRSSRuleResponse
-	if err := c.doJSON(ctx, http.MethodPost, "/api/v2/rss/rules/test", nil, req, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/rss/rules/test", nil, req, &out); err != nil {
 		return TestRSSRuleResponse{}, err
 	}
 	return c.sanitizeTestRSSRuleResponse(out), nil
@@ -255,7 +255,7 @@ func (c *APIClient) ResetRSSRuleEpisodes(ctx context.Context, id string) (ResetR
 	if err := validateCLIAutomationIdent(id, "id"); err != nil {
 		return ResetRSSEpisodesResponse{}, err
 	}
-	return doAPIJSON[ResetRSSEpisodesResponse](ctx, c, http.MethodDelete, "/api/v2/rss/rules/"+url.PathEscape(id)+"/episodes", nil)
+	return doAPIJSON[ResetRSSEpisodesResponse](ctx, c, http.MethodDelete, "/api/v1/rss/rules/"+url.PathEscape(id)+"/episodes", nil)
 }
 
 func (c *APIClient) ListRSSItems(ctx context.Context, query RSSItemsQuery) (RSSItemsPageDTO, error) {
@@ -267,7 +267,7 @@ func (c *APIClient) ListRSSItems(ctx context.Context, query RSSItemsQuery) (RSSI
 		return RSSItemsPageDTO{}, err
 	}
 	var out RSSItemsPageDTO
-	if err := c.doJSON(ctx, http.MethodGet, "/api/v2/rss/items", q, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/rss/items", q, nil, &out); err != nil {
 		return RSSItemsPageDTO{}, err
 	}
 	return c.sanitizeRSSItemsPage(out), nil
@@ -407,7 +407,7 @@ func (c *APIClient) sanitizeWatchStatus(in WatchStatusDTO) WatchStatusDTO {
 }
 
 func (c *APIClient) sanitizeWatchScanResult(in WatchScanResultDTO) WatchScanResultDTO {
-	in.TaskGIDs = nonNilStringSlice(in.TaskGIDs)
+	in.TaskIDs = nonNilStringSlice(in.TaskIDs)
 	errs := make([]string, len(in.Errors))
 	for i, e := range in.Errors {
 		errs[i] = c.redactString(e)
@@ -419,7 +419,7 @@ func (c *APIClient) sanitizeWatchScanResult(in WatchScanResultDTO) WatchScanResu
 func (c *APIClient) sanitizeWatchHistoryPage(in WatchHistoryPageDTO) WatchHistoryPageDTO {
 	items := make([]WatchHistoryItemDTO, len(in.Items))
 	for i, item := range in.Items {
-		item.TaskGIDs = nonNilStringSlice(item.TaskGIDs)
+		item.TaskIDs = nonNilStringSlice(item.TaskIDs)
 		item.ErrorMessage = c.redactString(item.ErrorMessage)
 		items[i] = item
 	}
@@ -440,7 +440,7 @@ func (c *APIClient) sanitizeRSSFeed(in RSSFeedDTO) RSSFeedDTO {
 }
 
 func (c *APIClient) sanitizeRSSRefreshSummary(in RSSRefreshSummaryDTO) RSSRefreshSummaryDTO {
-	in.TaskGIDs = nonNilStringSlice(in.TaskGIDs)
+	in.TaskIDs = nonNilStringSlice(in.TaskIDs)
 	in.Error = c.redactString(in.Error)
 	return in
 }

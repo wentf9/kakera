@@ -234,7 +234,9 @@ func isSensitiveAttrKey(key string) bool {
 
 func isProxyAttrKey(key string) bool {
 	switch strings.ToLower(strings.TrimSpace(key)) {
-	case "proxy", "all_proxy", "all-proxy", "proxy_url", "proxy-url":
+	case "proxy", "proxy_override", "proxy-override", "proxy_url", "proxy-url",
+		// Defensive log redaction for legacy or config proxy attribute names.
+		"all_proxy", "all-proxy":
 		return true
 	default:
 		return false

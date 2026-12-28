@@ -3,9 +3,10 @@ package cli_test
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,11 +16,13 @@ import (
 
 	"go.uber.org/goleak"
 
+	"github.com/wentf9/kakera/core/domain/algebraic"
+	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/internal/entry/cli"
 	"github.com/wentf9/kakera/internal/termstyle"
 )
 
-const testGID = "0123456789abcdef"
+const testTaskID = "0123456789abcdef"
 
 func TestParseArgsAddCommand(t *testing.T) {
 	defer goleak.VerifyNone(t)
@@ -34,8 +37,11 @@ func TestParseArgsAddCommand(t *testing.T) {
 		"-H", "User-Agent: kakeraTest/1.0",
 		"--split", "16",
 		"--max-download-limit", "10M",
+		"--proxy-override", "direct",
 		"--bt-sequential",
 		"--check-certificate=false",
+		"--position", "0",
+		"--paused",
 		"--api-url", "http://127.0.0.1:6801/",
 		"--token", "my-token",
 		"--json",
@@ -57,6 +63,12 @@ func TestParseArgsAddCommand(t *testing.T) {
 	assertOptionEqual(t, "Split", addCmd.Add.Split, 16)
 	assertOptionEqual(t, "BTSequential", addCmd.Add.BTSequential, true)
 	assertOptionEqual(t, "CheckCertificate", addCmd.Add.CheckCertificate, false)
+	assertOptionEqual(t, "Position", addCmd.Add.Position, 0)
+	assertOptionEqual(t, "Paused", addCmd.Add.Paused, true)
+	po, ok := addCmd.Add.ProxyOverride.Get()
+	if !ok || !po.IsDirect() {
+		t.Fatalf("ProxyOverride = (%v, %v), want direct", po, ok)
+	}
 	rate, ok := addCmd.Add.MaxDownloadLimit.Get()
 	if !ok || rate.BytesPerSec() != 10*1024*1024 {
 		t.Fatalf("MaxDownloadLimit = (%v, %v), want 10MiB/s", rate, ok)
@@ -92,36 +104,36 @@ func TestParseArgsLSStatusControlAndTUI(t *testing.T) {
 		t.Fatalf("LS Color = %v, want never", lsCmd.LS.Client.Color)
 	}
 
-	stCmd, err := cli.ParseArgs([]string{"status", strings.ToUpper(testGID), "--rpc-secret", "sec-1"})
+	stCmd, err := cli.ParseArgs([]string{"status", strings.ToUpper(testTaskID), "--secret", "sec-1"})
 	if err != nil {
 		t.Fatalf("ParseArgs(status) error: %v", err)
 	}
-	if stCmd.Kind != cli.CommandStatus || stCmd.Status.GID != testGID {
+	if stCmd.Kind != cli.CommandStatus || stCmd.Status.ID != testTaskID {
 		t.Fatalf("unexpected Status: %+v", stCmd.Status)
 	}
 	assertOptionEqual(t, "Status Token", stCmd.Status.Client.Token, "sec-1")
 
-	pauseCmd, err := cli.ParseArgs([]string{"pause", testGID, "--force"})
+	pauseCmd, err := cli.ParseArgs([]string{"pause", testTaskID, "--force"})
 	if err != nil {
 		t.Fatalf("ParseArgs(pause) error: %v", err)
 	}
-	if pauseCmd.Kind != cli.CommandPause || pauseCmd.Pause.GID != testGID || !pauseCmd.Pause.Force {
+	if pauseCmd.Kind != cli.CommandPause || pauseCmd.Pause.ID != testTaskID || !pauseCmd.Pause.Force {
 		t.Fatalf("unexpected Pause: %+v", pauseCmd.Pause)
 	}
 
-	resumeCmd, err := cli.ParseArgs([]string{"resume", testGID})
+	resumeCmd, err := cli.ParseArgs([]string{"resume", testTaskID})
 	if err != nil {
 		t.Fatalf("ParseArgs(resume) error: %v", err)
 	}
-	if resumeCmd.Kind != cli.CommandResume || resumeCmd.Resume.GID != testGID {
+	if resumeCmd.Kind != cli.CommandResume || resumeCmd.Resume.ID != testTaskID {
 		t.Fatalf("unexpected Resume: %+v", resumeCmd.Resume)
 	}
 
-	hsCmd, err := cli.ParseArgs([]string{"hotswap", testGID, "https://fresh.example.com/a.iso", "-H", "Referer: https://fresh.example.com"})
+	hsCmd, err := cli.ParseArgs([]string{"hotswap", testTaskID, "https://fresh.example.com/a.iso", "-H", "Referer: https://fresh.example.com"})
 	if err != nil {
 		t.Fatalf("ParseArgs(hotswap) error: %v", err)
 	}
-	if hsCmd.Kind != cli.CommandHotSwap || hsCmd.HotSwap.GID != testGID || len(hsCmd.HotSwap.URIs) != 1 || len(hsCmd.HotSwap.Headers) != 1 {
+	if hsCmd.Kind != cli.CommandHotSwap || hsCmd.HotSwap.ID != testTaskID || len(hsCmd.HotSwap.URIs) != 1 || len(hsCmd.HotSwap.Headers) != 1 {
 		t.Fatalf("unexpected HotSwap: %+v", hsCmd.HotSwap)
 	}
 
@@ -147,7 +159,10 @@ func TestParseArgsClientErrorsAndSecretRedaction(t *testing.T) {
 		{name: "add invalid split", args: []string{"add", "--split", "0", "https://example.com/a"}, wantErr: cli.ErrInvalidFlag},
 		{name: "add invalid rate", args: []string{"add", "--max-download-limit", "bad", "https://example.com/a"}, wantErr: cli.ErrInvalidFlag},
 		{name: "add invalid header redacts secret", args: []string{"add", "--header", "Authorization Bearer " + canary, "https://example.com/a"}, wantErr: cli.ErrInvalidFlag},
+		{name: "add invalid proxy-override redacts secret", args: []string{"add", "--proxy-override", "ftp://user:" + canary + "@proxy:8080", "https://example.com/a"}, wantErr: cli.ErrInvalidFlag},
 		{name: "add control char token redacts secret", args: []string{"add", "--token", canary + "\nbad", "https://example.com/a"}, wantErr: cli.ErrInvalidFlag},
+		{name: "add control char secret redacts secret", args: []string{"add", "--secret", canary + "\nbad", "https://example.com/a"}, wantErr: cli.ErrInvalidFlag},
+		{name: "add removed rpc-secret rejected and redacted", args: []string{"add", "--rpc-secret=" + canary, "https://example.com/a"}, wantErr: cli.ErrInvalidFlag},
 		{name: "add dashed token flag error redacts secret", args: []string{"add", "---token=" + canary, "https://example.com/a"}, wantErr: cli.ErrInvalidFlag},
 		{name: "add invalid api-url redacts creds", args: []string{"add", "--api-url", "ftp://user:" + canary + "@host:6800", "https://example.com/a"}, wantErr: cli.ErrInvalidFlag},
 		{name: "add invalid color", args: []string{"add", "--color", "rainbow", "https://example.com/a"}, wantErr: cli.ErrInvalidFlag},
@@ -157,13 +172,15 @@ func TestParseArgsClientErrorsAndSecretRedaction(t *testing.T) {
 		{name: "ls invalid protocol", args: []string{"ls", "--protocol", "gopher"}, wantErr: cli.ErrInvalidFlag},
 		{name: "ls invalid limit", args: []string{"ls", "--limit", "0"}, wantErr: cli.ErrInvalidFlag},
 		{name: "ls negative offset", args: []string{"ls", "--offset", "-1"}, wantErr: cli.ErrInvalidFlag},
-		{name: "status missing gid", args: []string{"status"}, wantErr: cli.ErrInvalidArgs},
-		{name: "status bad gid traversal", args: []string{"status", "../stats"}, wantErr: cli.ErrInvalidArgs},
-		{name: "status extra arg", args: []string{"status", testGID, "extra"}, wantErr: cli.ErrInvalidArgs},
-		{name: "pause missing gid", args: []string{"pause"}, wantErr: cli.ErrInvalidArgs},
-		{name: "resume missing gid", args: []string{"resume"}, wantErr: cli.ErrInvalidArgs},
-		{name: "hotswap missing uri", args: []string{"hotswap", testGID}, wantErr: cli.ErrInvalidArgs},
-		{name: "hotswap bad gid", args: []string{"hotswap", "bad", "https://example.com/a"}, wantErr: cli.ErrInvalidArgs},
+		{name: "status missing id", args: []string{"status"}, wantErr: cli.ErrInvalidArgs},
+		{name: "status bad id traversal", args: []string{"status", "../stats"}, wantErr: cli.ErrInvalidArgs},
+		{name: "status bad id leading high nibble", args: []string{"status", "8000000000000000"}, wantErr: cli.ErrInvalidArgs},
+		{name: "status bad id all zero", args: []string{"status", "0000000000000000"}, wantErr: cli.ErrInvalidArgs},
+		{name: "status extra arg", args: []string{"status", testTaskID, "extra"}, wantErr: cli.ErrInvalidArgs},
+		{name: "pause missing id", args: []string{"pause"}, wantErr: cli.ErrInvalidArgs},
+		{name: "resume missing id", args: []string{"resume"}, wantErr: cli.ErrInvalidArgs},
+		{name: "hotswap missing uri", args: []string{"hotswap", testTaskID}, wantErr: cli.ErrInvalidArgs},
+		{name: "hotswap bad id", args: []string{"hotswap", "bad", "https://example.com/a"}, wantErr: cli.ErrInvalidArgs},
 		{name: "tui unexpected arg", args: []string{"tui", "extra"}, wantErr: cli.ErrInvalidArgs},
 		{name: "tui refresh too small", args: []string{"tui", "--refresh", "5ms"}, wantErr: cli.ErrInvalidFlag},
 	}
@@ -218,10 +235,12 @@ type mockAPIState struct {
 	lastPath    string
 	lastQuery   string
 	lastAuth    string
+	lastBodyRaw string
 	lastAddReq  cli.AddTaskRequest
 	lastSwapReq cli.HotSwapRequest
 	task        cli.TaskDTO
 	stats       cli.StatsDTO
+	taskOptions cli.TaskOptionsResponse
 }
 
 func (s *mockAPIState) handleRequest(w http.ResponseWriter, r *http.Request) {
@@ -233,6 +252,7 @@ func (s *mockAPIState) handleRequest(w http.ResponseWriter, r *http.Request) {
 	wantToken := s.wantToken
 	taskSnap := s.task
 	statsSnap := s.stats
+	optsSnap := s.taskOptions
 	s.mu.Unlock()
 
 	if wantToken != "" && r.Header.Get("Authorization") != "Bearer "+wantToken {
@@ -243,26 +263,40 @@ func (s *mockAPIState) handleRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.dispatchAuthedRequest(w, r, taskSnap, statsSnap)
+	s.dispatchAuthedRequest(w, r, taskSnap, statsSnap, optsSnap)
 }
 
-func (s *mockAPIState) dispatchAuthedRequest(w http.ResponseWriter, r *http.Request, taskSnap cli.TaskDTO, statsSnap cli.StatsDTO) {
+func (s *mockAPIState) dispatchAuthedRequest(
+	w http.ResponseWriter,
+	r *http.Request,
+	taskSnap cli.TaskDTO,
+	statsSnap cli.StatsDTO,
+	optsSnap cli.TaskOptionsResponse,
+) {
 	switch {
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v2/stats":
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/stats":
 		writeMockJSON(w, http.StatusOK, statsSnap)
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v2/tasks":
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tasks":
 		writeMockJSON(w, http.StatusOK, cli.TaskListDTO{Total: 1, Items: []cli.TaskDTO{taskSnap}})
-	case r.Method == http.MethodPost && r.URL.Path == "/api/v2/tasks":
+	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/tasks":
 		s.handleAddTask(w, r, taskSnap)
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v2/tasks/"+testGID:
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tasks/"+testTaskID:
 		writeMockJSON(w, http.StatusOK, taskSnap)
-	case r.Method == http.MethodPost && r.URL.Path == "/api/v2/tasks/"+testGID+"/pause":
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tasks/"+testTaskID+"/options":
+		writeMockJSON(w, http.StatusOK, optsSnap)
+	case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/tasks/"+testTaskID+"/options":
+		raw, _ := io.ReadAll(r.Body)
+		s.mu.Lock()
+		s.lastBodyRaw = string(raw)
+		s.mu.Unlock()
+		writeMockJSON(w, http.StatusOK, optsSnap)
+	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/tasks/"+testTaskID+"/pause":
 		writeMockJSON(w, http.StatusOK, cli.StatusResponse{Status: "ok"})
-	case r.Method == http.MethodPost && r.URL.Path == "/api/v2/tasks/"+testGID+"/resume":
+	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/tasks/"+testTaskID+"/resume":
 		writeMockJSON(w, http.StatusOK, cli.StatusResponse{Status: "ok"})
-	case r.Method == http.MethodPost && r.URL.Path == "/api/v2/tasks/"+testGID+"/hotswap":
+	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/tasks/"+testTaskID+"/hotswap":
 		s.handleHotSwap(w, r, taskSnap)
-	case r.Method == http.MethodDelete && r.URL.Path == "/api/v2/tasks/"+testGID:
+	case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/tasks/"+testTaskID:
 		writeMockJSON(w, http.StatusOK, cli.StatusResponse{Status: "ok"})
 	default:
 		writeMockJSON(w, http.StatusNotFound, map[string]string{"code": "not_found", "message": "not found"})
@@ -270,21 +304,25 @@ func (s *mockAPIState) dispatchAuthedRequest(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *mockAPIState) handleAddTask(w http.ResponseWriter, r *http.Request, taskSnap cli.TaskDTO) {
+	raw, _ := io.ReadAll(r.Body)
 	var req cli.AddTaskRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := jsonv2.Unmarshal(raw, &req); err != nil {
 		writeMockJSON(w, http.StatusBadRequest, map[string]string{"code": "invalid_json", "message": err.Error()})
 		return
 	}
 	s.mu.Lock()
+	s.lastBodyRaw = string(raw)
 	s.lastAddReq = req
 	s.mu.Unlock()
 	writeMockJSON(w, http.StatusCreated, taskSnap)
 }
 
 func (s *mockAPIState) handleHotSwap(w http.ResponseWriter, r *http.Request, taskSnap cli.TaskDTO) {
+	raw, _ := io.ReadAll(r.Body)
 	var req cli.HotSwapRequest
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	_ = jsonv2.Unmarshal(raw, &req)
 	s.mu.Lock()
+	s.lastBodyRaw = string(raw)
 	s.lastSwapReq = req
 	s.mu.Unlock()
 	taskSnap.URIs = req.URIs
@@ -294,7 +332,7 @@ func (s *mockAPIState) handleHotSwap(w http.ResponseWriter, r *http.Request, tas
 func writeMockJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(v)
+	_ = jsonv2.MarshalWrite(w, v)
 }
 
 func newMockAPIServer(t *testing.T, state *mockAPIState) *httptest.Server {
@@ -304,41 +342,72 @@ func newMockAPIServer(t *testing.T, state *mockAPIState) *httptest.Server {
 
 func sampleTaskDTO() cli.TaskDTO {
 	return cli.TaskDTO{
-		GID:             testGID,
-		Protocol:        "http",
-		State:           "active",
-		Name:            "ubuntu-24.04.iso",
-		URIs:            []string{"https://user:secretpass@mirror.example.com/ubuntu.iso?token=secretquery"},
-		Dir:             "/downloads",
-		TotalLength:     1024 * 1024 * 100,
-		CompletedLength: 1024 * 1024 * 50,
-		DownloadSpeed:   1024 * 1024 * 12,
-		UploadSpeed:     0,
-		Connections:     8,
-		CreatedAt:       "2026-12-13T10:00:00Z",
-		UpdatedAt:       "2026-12-13T10:01:00Z",
+		ID:       testTaskID,
+		Protocol: "http",
+		State:    "active",
+		Name:     "ubuntu-24.04.iso",
+		URIs:     []string{"https://user:secretpass@mirror.example.com/ubuntu.iso?token=secretquery"},
+		Dir:      "/downloads",
+		Progress: cli.TaskProgressDTO{
+			TotalLength:     1024 * 1024 * 100,
+			CompletedLength: 1024 * 1024 * 50,
+		},
+		Metrics: cli.TaskMetricsDTO{
+			DownloadSpeed: 1024 * 1024 * 12,
+			UploadSpeed:   0,
+			Connections:   8,
+		},
+		CreatedAt: "2026-12-13T10:00:00Z",
+		UpdatedAt: "2026-12-13T10:01:00Z",
 		Files: []cli.TaskFileDTO{
-			{Index: 1, Path: "ubuntu-24.04.iso", Length: 1024 * 1024 * 100, CompletedLength: 1024 * 1024 * 50, Selected: true},
+			{Index: 0, Path: "ubuntu-24.04.iso", Length: 1024 * 1024 * 100, CompletedLength: 1024 * 1024 * 50, Selected: true},
 		},
 	}
 }
 
 func setupClientHarness(t *testing.T, secretToken string) (*mockAPIState, *httptest.Server, func(string) (string, bool)) {
 	t.Helper()
+	g := option.DefaultGlobalOptions()
 	state := &mockAPIState{
 		wantToken: secretToken,
 		task:      sampleTaskDTO(),
 		stats: cli.StatsDTO{
-			DownloadSpeed:     12 * 1024 * 1024,
-			ActiveConnections: 8,
-			NumActive:         1,
+			DownloadSpeed:          12 * 1024 * 1024,
+			EffectiveDownloadLimit: 20 * 1024 * 1024,
+			EffectiveUploadLimit:   5 * 1024 * 1024,
+			ActiveConnections:      8,
+			NumActive:              1,
+		},
+		taskOptions: cli.TaskOptionsResponse{
+			Effective: cli.EffectiveTaskOptionsViewDTO{
+				ProxyOverride:          algebraic.Some("http://[REDACTED]@proxy.local:8080"),
+				MaxConnectionPerServer: g.MaxConnectionPerServer,
+				Split:                  g.Split,
+				MinSplitSize:           g.MinSplitSize,
+				MaxDownloadLimit:       g.MaxDownloadLimit,
+				MaxUploadLimit:         g.MaxUploadLimit,
+				Header:                 []string{},
+				SeedTime:               g.SeedTime,
+				MaxTries:               g.MaxTries,
+				RetryWait:              g.RetryWait,
+				Timeout:                g.Timeout,
+				ConnectTimeout:         g.ConnectTimeout,
+				LowestSpeedLimit:       g.LowestSpeedLimit,
+				AutoFileRenaming:       g.AutoFileRenaming,
+				Continue:               g.Continue,
+				CheckCertificate:       g.CheckCertificate,
+			},
+			Overrides: cli.TaskOptionsViewDTO{
+				Split:         algebraic.Some(8),
+				ProxyOverride: algebraic.Some("http://[REDACTED]@proxy.local:8080"),
+			},
 		},
 	}
 	ts := newMockAPIServer(t, state)
 
 	envMap := map[string]string{
-		cli.EnvAPIURL:    ts.URL,
-		cli.EnvRPCSecret: secretToken,
+		cli.EnvAPIURL: ts.URL,
+		cli.EnvSecret: secretToken,
 	}
 	return state, ts, func(k string) (string, bool) {
 		v, ok := envMap[k]
@@ -357,7 +426,9 @@ func TestRunClientCommandAddAndLS(t *testing.T) {
 	addCmd, err := cli.ParseArgs([]string{
 		"add", "https://example.com/ubuntu.iso",
 		"--dir", "/downloads", "--out", "ubuntu.iso", "--split", "8",
-		"--max-download-limit", "5M", "--bt-sequential", "--check-certificate=false",
+		"--max-download-limit", "5M", "--proxy-override", "direct",
+		"--bt-sequential", "--check-certificate=false",
+		"--position", "1", "--paused",
 		"-H", "Referer: https://example.com",
 		"--color", "always",
 	})
@@ -389,10 +460,10 @@ func TestRunClientCommandAddAndLS(t *testing.T) {
 		t.Fatalf("RunClientCommand(ls --json): %v", err)
 	}
 	var decoded cli.TaskListDTO
-	if err := json.Unmarshal(out.Bytes(), &decoded); err != nil {
+	if err := jsonv2.Unmarshal(out.Bytes(), &decoded); err != nil {
 		t.Fatalf("unmarshal ls json: %v\n%s", err, out.String())
 	}
-	if decoded.Total != 1 || len(decoded.Items) != 1 || decoded.Items[0].GID != testGID {
+	if decoded.Total != 1 || len(decoded.Items) != 1 || decoded.Items[0].ID != testTaskID {
 		t.Fatalf("unexpected decoded ls json: %+v", decoded)
 	}
 }
@@ -403,7 +474,7 @@ func assertStyledAddOutput(t *testing.T, got string, state *mockAPIState, secret
 		t.Fatalf("expected ANSI color sequences with --color=always, got %q", got)
 	}
 	plain := termstyle.StripANSI(got)
-	if !strings.Contains(plain, testGID) || !strings.Contains(plain, "ubuntu-24.04.iso") {
+	if !strings.Contains(plain, testTaskID) || !strings.Contains(plain, "ubuntu-24.04.iso") {
 		t.Fatalf("unexpected add output: %q", plain)
 	}
 	state.mu.Lock()
@@ -413,11 +484,16 @@ func assertStyledAddOutput(t *testing.T, got string, state *mockAPIState, secret
 	if auth != "Bearer "+secretToken {
 		t.Fatalf("Authorization = %q", auth)
 	}
-	if addReq.Split != 8 || addReq.Dir != "/downloads" || addReq.Out != "ubuntu.iso" ||
-		addReq.MaxDownloadLimit != fmt.Sprintf("%d", 5*1024*1024) ||
-		addReq.BTSequential == nil || !*addReq.BTSequential ||
-		addReq.CheckCertificate == nil || *addReq.CheckCertificate {
-		t.Fatalf("unexpected addReq: %+v", addReq)
+	if addReq.Options == nil || !addReq.Paused || addReq.Position == nil || *addReq.Position != 1 {
+		t.Fatalf("unexpected top-level addReq: %+v", addReq)
+	}
+	opts := addReq.Options
+	rate, hasRate := opts.MaxDownloadLimit.Get()
+	po, hasPO := opts.ProxyOverride.Get()
+	if opts.Split.OrElse(0) != 8 || opts.Dir.OrElse("") != "/downloads" || opts.Out.OrElse("") != "ubuntu.iso" ||
+		!hasRate || rate.BytesPerSec() != 5*1024*1024 || !hasPO || !po.IsDirect() ||
+		!opts.SequentialDownload.OrElse(false) || opts.CheckCertificate.OrElse(true) {
+		t.Fatalf("unexpected addReq.Options: %+v", opts)
 	}
 }
 
@@ -426,7 +502,7 @@ func assertPlainLSOutput(t *testing.T, got string, state *mockAPIState) {
 	if strings.Contains(got, "\x1b[") {
 		t.Fatalf("expected no ANSI with --color=never, got %q", got)
 	}
-	if !strings.Contains(got, "01234567") || !strings.Contains(got, "50.0%") || !strings.Contains(got, "ubuntu-24.04.iso") {
+	if !strings.Contains(got, "ID") || !strings.Contains(got, "01234567") || !strings.Contains(got, "50.0%") || !strings.Contains(got, "ubuntu-24.04.iso") {
 		t.Fatalf("unexpected ls output:\n%s", got)
 	}
 	state.mu.Lock()
@@ -447,7 +523,7 @@ func TestRunClientCommandStatusPauseResumeHotSwapAndAuth(t *testing.T) {
 	defer ts.Close()
 	ctx := context.Background()
 
-	stCmd, err := cli.ParseArgs([]string{"status", testGID, "--color", "never"})
+	stCmd, err := cli.ParseArgs([]string{"status", testTaskID, "--color", "never"})
 	if err != nil {
 		t.Fatalf("ParseArgs(status): %v", err)
 	}
@@ -459,11 +535,11 @@ func TestRunClientCommandStatusPauseResumeHotSwapAndAuth(t *testing.T) {
 	if strings.Contains(got, "secretpass") || strings.Contains(got, "secretquery") {
 		t.Fatalf("status output leaked URI credentials:\n%s", got)
 	}
-	if !strings.Contains(got, testGID) || !strings.Contains(got, "50.0%") || !strings.Contains(got, "#1 ubuntu-24.04.iso") {
+	if !strings.Contains(got, "ID:") || !strings.Contains(got, testTaskID) || !strings.Contains(got, "50.0%") || !strings.Contains(got, "#0 ubuntu-24.04.iso") {
 		t.Fatalf("unexpected status output:\n%s", got)
 	}
 
-	pauseCmd, err := cli.ParseArgs([]string{"pause", testGID, "--force", "--color", "never"})
+	pauseCmd, err := cli.ParseArgs([]string{"pause", testTaskID, "--force", "--color", "never"})
 	if err != nil {
 		t.Fatalf("ParseArgs(pause): %v", err)
 	}
@@ -471,7 +547,7 @@ func TestRunClientCommandStatusPauseResumeHotSwapAndAuth(t *testing.T) {
 	if err := cli.RunClientCommand(ctx, pauseCmd, &out, nil, false, lookupEnv); err != nil {
 		t.Fatalf("RunClientCommand(pause): %v", err)
 	}
-	if !strings.Contains(out.String(), "Force-paused "+testGID) {
+	if !strings.Contains(out.String(), "Force-paused "+testTaskID) {
 		t.Fatalf("unexpected pause output: %q", out.String())
 	}
 	state.mu.Lock()
@@ -481,7 +557,7 @@ func TestRunClientCommandStatusPauseResumeHotSwapAndAuth(t *testing.T) {
 		t.Fatalf("pause query = %q, want force=true", pauseQuery)
 	}
 
-	resumeCmd, err := cli.ParseArgs([]string{"resume", testGID, "--json"})
+	resumeCmd, err := cli.ParseArgs([]string{"resume", testTaskID, "--json"})
 	if err != nil {
 		t.Fatalf("ParseArgs(resume): %v", err)
 	}
@@ -490,12 +566,12 @@ func TestRunClientCommandStatusPauseResumeHotSwapAndAuth(t *testing.T) {
 		t.Fatalf("RunClientCommand(resume): %v", err)
 	}
 	var ack cli.StatusResponse
-	if err := json.Unmarshal(out.Bytes(), &ack); err != nil || ack.Status != "ok" {
+	if err := jsonv2.Unmarshal(out.Bytes(), &ack); err != nil || ack.Status != "ok" {
 		t.Fatalf("unexpected resume json: %q err=%v", out.String(), err)
 	}
 
 	hsCmd, err := cli.ParseArgs([]string{
-		"hotswap", testGID, "https://fresh.example.com/ubuntu.iso",
+		"hotswap", testTaskID, "https://fresh.example.com/ubuntu.iso",
 		"-H", "Referer: https://fresh.example.com", "--color", "never",
 	})
 	if err != nil {
@@ -505,17 +581,19 @@ func TestRunClientCommandStatusPauseResumeHotSwapAndAuth(t *testing.T) {
 	if err := cli.RunClientCommand(ctx, hsCmd, &out, nil, false, lookupEnv); err != nil {
 		t.Fatalf("RunClientCommand(hotswap): %v", err)
 	}
-	if !strings.Contains(out.String(), "Hot-swapped "+testGID) {
+	if !strings.Contains(out.String(), "Hot-swapped "+testTaskID) {
 		t.Fatalf("unexpected hotswap output: %q", out.String())
 	}
 	state.mu.Lock()
 	swapReq := state.lastSwapReq
+	swapRaw := state.lastBodyRaw
 	state.mu.Unlock()
-	if len(swapReq.URIs) != 1 || swapReq.URIs[0] != "https://fresh.example.com/ubuntu.iso" || len(swapReq.Headers) != 1 {
-		t.Fatalf("unexpected swapReq: %+v", swapReq)
+	if len(swapReq.URIs) != 1 || swapReq.URIs[0] != "https://fresh.example.com/ubuntu.iso" ||
+		swapReq.Header == nil || len(*swapReq.Header) != 1 || !strings.Contains(swapRaw, `"header"`) {
+		t.Fatalf("unexpected swapReq: %+v raw=%s", swapReq, swapRaw)
 	}
 
-	badAuthCmd, err := cli.ParseArgs([]string{"status", testGID, "--api-url", ts.URL, "--token", "wrong-secret-token"})
+	badAuthCmd, err := cli.ParseArgs([]string{"status", testTaskID, "--api-url", ts.URL, "--token", "wrong-secret-token"})
 	if err != nil {
 		t.Fatalf("ParseArgs(bad auth): %v", err)
 	}
@@ -533,31 +611,125 @@ func TestRunClientCommandStatusPauseResumeHotSwapAndAuth(t *testing.T) {
 	}
 }
 
+func TestAPIClientTaskOptionsAndHotSwapClearHeader(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	const secretToken = "OptsSecret77"
+	state, ts, _ := setupClientHarness(t, secretToken)
+	defer ts.Close()
+
+	client, err := cli.NewAPIClient(cli.APIClientConfig{
+		BaseURL:    ts.URL,
+		Token:      secretToken,
+		HTTPClient: ts.Client(),
+	})
+	if err != nil {
+		t.Fatalf("NewAPIClient: %v", err)
+	}
+	defer client.Close()
+
+	ctx := context.Background()
+	opts, err := client.GetTaskOptions(ctx, testTaskID)
+	if err != nil {
+		t.Fatalf("GetTaskOptions: %v", err)
+	}
+	if opts.Overrides.Split.OrElse(0) != 8 || opts.Effective.Split != option.DefaultSplit {
+		t.Fatalf("unexpected task options: %+v", opts)
+	}
+	if got := opts.Effective.ProxyOverride.OrElse(""); got != "http://[REDACTED]@proxy.local:8080" {
+		t.Fatalf("Effective.ProxyOverride = %q, want redacted proxy URL", got)
+	}
+	if got := opts.Overrides.ProxyOverride.OrElse(""); got != "http://[REDACTED]@proxy.local:8080" {
+		t.Fatalf("Overrides.ProxyOverride = %q, want redacted proxy URL", got)
+	}
+	// Write-side parsing must remain fail-closed against literal [REDACTED].
+	if _, err := cli.ParseArgs([]string{"add", "https://example.com/a.bin", "--proxy-override", "http://[REDACTED]@proxy.local:8080"}); !errors.Is(err, cli.ErrInvalidFlag) {
+		t.Fatalf("add --proxy-override [REDACTED] err = %v, want ErrInvalidFlag", err)
+	}
+	redView := cli.TaskOptionsViewDTO{
+		ProxyOverride: algebraic.Some("http://alice:TopSecretProxy99@proxy.local:8080"),
+		Header:        algebraic.Some([]string{"Authorization: Bearer SecretHdr88"}),
+		Referer:       algebraic.Some("https://ref.example/?token=RefTok77"),
+	}.Redacted()
+	if got := redView.ProxyOverride.OrElse(""); strings.Contains(got, "TopSecretProxy99") || got != "http://[REDACTED]@proxy.local:8080" {
+		t.Fatalf("TaskOptionsViewDTO.Redacted().ProxyOverride = %q", got)
+	}
+	directView := cli.EffectiveTaskOptionsViewDTO{ProxyOverride: algebraic.Some("direct")}.Redacted()
+	if got := directView.ProxyOverride.OrElse(""); got != "direct" {
+		t.Fatalf("EffectiveTaskOptionsViewDTO.Redacted() changed direct to %q", got)
+	}
+
+	if _, err := client.PatchTaskOptions(ctx, testTaskID, option.TaskOptionsPatch{}); !errors.Is(err, cli.ErrInvalidArgs) {
+		t.Fatalf("empty PatchTaskOptions err = %v, want ErrInvalidArgs", err)
+	}
+	patch := option.TaskOptionsPatch{
+		Split:    algebraic.SetPatch(12),
+		SeedTime: algebraic.ClearPatch[option.SeedTime](),
+	}
+	if _, err := client.PatchTaskOptions(ctx, testTaskID, patch); err != nil {
+		t.Fatalf("PatchTaskOptions: %v", err)
+	}
+	state.mu.Lock()
+	patchBody := state.lastBodyRaw
+	state.mu.Unlock()
+	if !strings.Contains(patchBody, `"split":12`) || !strings.Contains(patchBody, `"seed_time":null`) {
+		t.Fatalf("PatchTaskOptions body = %s, want split=12 and seed_time=null", patchBody)
+	}
+
+	emptyHdrs := []string{}
+	if _, err := client.HotSwapTask(ctx, testTaskID, cli.HotSwapRequest{
+		URIs:   []string{"https://example.com/a.bin"},
+		Header: &emptyHdrs,
+	}); err != nil {
+		t.Fatalf("HotSwapTask(clear header): %v", err)
+	}
+	state.mu.Lock()
+	clearBody := state.lastBodyRaw
+	state.mu.Unlock()
+	if !strings.Contains(clearBody, `"header":[]`) {
+		t.Fatalf("HotSwapTask(empty slice ptr) body = %s, want \"header\":[]", clearBody)
+	}
+
+	if _, err := client.HotSwapTask(ctx, testTaskID, cli.HotSwapRequest{
+		URIs: []string{"https://example.com/a.bin"},
+	}); err != nil {
+		t.Fatalf("HotSwapTask(preserve header): %v", err)
+	}
+	state.mu.Lock()
+	keepBody := state.lastBodyRaw
+	state.mu.Unlock()
+	if strings.Contains(keepBody, `"header"`) {
+		t.Fatalf("HotSwapTask(nil header) body = %s, want omitted header", keepBody)
+	}
+}
+
 func TestAPIClientStatsDeleteAndStreamEvents(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	sseServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/stats":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/stats":
 			writeMockJSON(w, http.StatusOK, cli.StatsDTO{
-				DownloadSpeed:     4096,
-				UploadSpeed:       1024,
-				ActiveConnections: 3,
-				NumActive:         1,
-				NumWaiting:        2,
-				NumStopped:        4,
+				DownloadSpeed:          4096,
+				UploadSpeed:            1024,
+				EffectiveDownloadLimit: 8192,
+				EffectiveUploadLimit:   2048,
+				ActiveConnections:      3,
+				NumActive:              1,
+				NumWaiting:             2,
+				NumStopped:             4,
 			})
-		case r.Method == http.MethodDelete && r.URL.Path == "/api/v2/tasks/"+testGID:
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/tasks/"+testTaskID:
 			if r.URL.Query().Get("force") != "true" || r.URL.Query().Get("purge") != "true" {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
 			writeMockJSON(w, http.StatusOK, cli.StatusResponse{Status: "ok"})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/events":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/events":
 			w.Header().Set("Content-Type", "text/event-stream")
 			flusher, _ := w.(http.Flusher)
 			_, _ = fmt.Fprint(w, ": keepalive\n\n")
-			_, _ = fmt.Fprint(w, "id: 1\nevent: task_added\ndata: {\"gid\":\""+testGID+"\"}\n\n")
+			_, _ = fmt.Fprint(w, "id: 1\nevent: task_added\ndata: {\"task_id\":\""+testTaskID+"\"}\n\n")
 			_, _ = fmt.Fprint(w, "event: task_completed\ndata: line1\ndata: line2\n\n")
 			if flusher != nil {
 				flusher.Flush()
@@ -581,11 +753,12 @@ func TestAPIClientStatsDeleteAndStreamEvents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetStats: %v", err)
 	}
-	if stats.DownloadSpeed != 4096 || stats.NumActive != 1 || stats.NumWaiting != 2 || stats.NumStopped != 4 {
+	if stats.DownloadSpeed != 4096 || stats.EffectiveDownloadLimit != 8192 || stats.EffectiveUploadLimit != 2048 ||
+		stats.NumActive != 1 || stats.NumWaiting != 2 || stats.NumStopped != 4 {
 		t.Fatalf("unexpected stats: %+v", stats)
 	}
 
-	if err := client.DeleteTask(context.Background(), testGID, true, true); err != nil {
+	if err := client.DeleteTask(context.Background(), testTaskID, true, true); err != nil {
 		t.Fatalf("DeleteTask: %v", err)
 	}
 
@@ -599,7 +772,7 @@ func TestAPIClientStatsDeleteAndStreamEvents(t *testing.T) {
 	if len(received) != 2 {
 		t.Fatalf("received %d events, want 2: %+v", len(received), received)
 	}
-	if received[0].Event != "task_added" || received[0].ID != "1" || !strings.Contains(received[0].Data, testGID) {
+	if received[0].Event != "task_added" || received[0].ID != "1" || !strings.Contains(received[0].Data, testTaskID) {
 		t.Fatalf("unexpected event[0]: %+v", received[0])
 	}
 	if received[1].Event != "task_completed" || received[1].Data != "line1\nline2" {
@@ -631,12 +804,12 @@ func TestRenderEdgeCasesAndNonClientFailClosed(t *testing.T) {
 	buf.Reset()
 	errTask := sampleTaskDTO()
 	errTask.State = "error"
-	errTask.ErrorCode = 22
+	errTask.ErrorKind = "http_status"
 	errTask.ErrorMessage = "upstream rejected Authorization: Bearer TopSecret999"
 	if err := cli.RenderTaskDetail(&buf, errTask, styler); err != nil {
 		t.Fatalf("RenderTaskDetail error: %v", err)
 	}
-	if strings.Contains(buf.String(), "TopSecret999") || !strings.Contains(buf.String(), "[22]") {
+	if strings.Contains(buf.String(), "TopSecret999") || !strings.Contains(buf.String(), "[http_status]") {
 		t.Fatalf("unexpected error detail:\n%s", buf.String())
 	}
 
@@ -652,7 +825,7 @@ func TestStreamEventsEarlyStopOnPersistentServer(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/event-stream")
 			flusher, _ := w.(http.Flusher)
-			_, _ = fmt.Fprint(w, "event: task_added\ndata: {\"gid\":\""+testGID+"\"}\n\n")
+			_, _ = fmt.Fprint(w, "event: task_added\ndata: {\"task_id\":\""+testTaskID+"\"}\n\n")
 			if flusher != nil {
 				flusher.Flush()
 			}
@@ -737,7 +910,7 @@ func TestTaskDTOPreservesInfoHashAndCompletedAtJSON(t *testing.T) {
 	ts := newMockAPIServer(t, state)
 	defer ts.Close()
 
-	cmd, err := cli.ParseArgs([]string{"status", testGID, "--api-url", ts.URL, "--json"})
+	cmd, err := cli.ParseArgs([]string{"status", testTaskID, "--api-url", ts.URL, "--json"})
 	if err != nil {
 		t.Fatalf("ParseArgs(status --json): %v", err)
 	}
@@ -746,7 +919,7 @@ func TestTaskDTOPreservesInfoHashAndCompletedAtJSON(t *testing.T) {
 		t.Fatalf("RunClientCommand(status --json): %v", err)
 	}
 	var rawMap map[string]any
-	if err := json.Unmarshal(out.Bytes(), &rawMap); err != nil {
+	if err := jsonv2.Unmarshal(out.Bytes(), &rawMap); err != nil {
 		t.Fatalf("unmarshal raw status JSON: %v", err)
 	}
 	if rawMap["info_hash"] != wantInfoHash || rawMap["completed_at"] != wantCompletedAt {
@@ -762,16 +935,16 @@ func TestTaskDTOPreservesInfoHashAndCompletedAtJSON(t *testing.T) {
 		t.Fatalf("RunClientCommand(ls --json): %v", err)
 	}
 	var decoded cli.TaskListDTO
-	if err := json.Unmarshal(out.Bytes(), &decoded); err != nil {
+	if err := jsonv2.Unmarshal(out.Bytes(), &decoded); err != nil {
 		t.Fatalf("unmarshal ls --json: %v", err)
 	}
 	if len(decoded.Items) != 1 || decoded.Items[0].InfoHash != wantInfoHash || decoded.Items[0].CompletedAt != wantCompletedAt {
 		t.Fatalf("ls --json lost fields: %+v", decoded.Items)
 	}
 
-	emptyJSON, err := json.Marshal(sampleTaskDTO())
+	emptyJSON, err := jsonv2.Marshal(sampleTaskDTO())
 	if err != nil {
-		t.Fatalf("json.Marshal: %v", err)
+		t.Fatalf("jsonv2.Marshal: %v", err)
 	}
 	if strings.Contains(string(emptyJSON), `"info_hash"`) || strings.Contains(string(emptyJSON), `"completed_at"`) {
 		t.Fatalf("empty info_hash/completed_at should be omitted: %s", emptyJSON)

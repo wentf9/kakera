@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	minRPCListenPort = 0
-	maxRPCListenPort = 65535
+	minListenPort = 0
+	maxListenPort = 65535
 )
 
 //kakera:failclosed
@@ -146,28 +146,17 @@ type ServeFlags struct {
 	Dir                    algebraic.Option[string]
 	TempDir                algebraic.Option[string]
 	StateDir               algebraic.Option[string]
-	RPCListenAddr          algebraic.Option[string]
-	RPCListenPort          algebraic.Option[int]
-	RPCSecret              secret.Box
-	RPCSecretSet           bool
+	ListenAddr             algebraic.Option[string]
+	ListenPort             algebraic.Option[int]
+	Secret                 secret.Box
+	SecretSet              bool
+	CORSAllowOrigin        algebraic.Option[string]
 	LogLevel               algebraic.Option[string]
 	LogFormat              algebraic.Option[string]
 	LogFile                algebraic.Option[string]
 	MaxConcurrentDownloads algebraic.Option[int]
-	AllowOriginAll         algebraic.Option[bool]
 	WebUI                  algebraic.Option[bool]
 	WebUIDir               algebraic.Option[string]
-}
-
-type ImportSessionFlags struct {
-	SessionPath string
-	ConfigPath  algebraic.Option[string]
-	Dir         algebraic.Option[string]
-	TempDir     algebraic.Option[string]
-	StateDir    algebraic.Option[string]
-	LogLevel    algebraic.Option[string]
-	LogFormat   algebraic.Option[string]
-	DryRun      bool
 }
 
 type ParsedCommand struct {
@@ -371,7 +360,7 @@ func parseServeArgs(args []string) (ParsedCommand, error) {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 
-	secretVal := &secretFlagValue{box: &flags.RPCSecret, set: &flags.RPCSecretSet}
+	secretVal := &secretFlagValue{box: &flags.Secret, set: &flags.SecretSet}
 	registerServeFlags(fs, &flags, secretVal)
 
 	if err := fs.Parse(args); err != nil {
@@ -407,90 +396,16 @@ func registerServeFlags(fs *flag.FlagSet, f *ServeFlags, secretVal *secretFlagVa
 
 	fs.Var(&optStringFlag{dst: &f.TempDir}, "temp-dir", "temporary directory for in-progress downloads")
 	fs.Var(&optStringFlag{dst: &f.StateDir}, "state-dir", "directory for SQLite state database")
-	fs.Var(&optStringFlag{dst: &f.RPCListenAddr, trim: true}, "rpc-listen-addr", "RPC server bind address")
-	fs.Var(&optIntFlag{dst: &f.RPCListenPort, min: minRPCListenPort, max: maxRPCListenPort}, "rpc-listen-port", "RPC server bind port (0-65535)")
-	fs.Var(secretVal, "rpc-secret", "RPC authentication secret token (empty string disables)")
+	fs.Var(&optStringFlag{dst: &f.ListenAddr, trim: true}, "listen-addr", "HTTP/API server bind address")
+	fs.Var(&optIntFlag{dst: &f.ListenPort, min: minListenPort, max: maxListenPort}, "listen-port", "HTTP/API server bind port (0-65535)")
+	fs.Var(secretVal, "secret", "API authentication secret token (empty string disables)")
+	fs.Var(&optStringFlag{dst: &f.CORSAllowOrigin, trim: true, allowEmpty: true}, "cors-allow-origin", "CORS Access-Control-Allow-Origin value (empty disables CORS)")
 	fs.Var(&optLogLevelFlag{dst: &f.LogLevel}, "log-level", "log level (debug, info, warn, error)")
 	fs.Var(&optLogFormatFlag{dst: &f.LogFormat}, "log-format", "log output format (text, json)")
 	fs.Var(&optStringFlag{dst: &f.LogFile, allowEmpty: true}, "log-file", "log output file path (empty for stderr)")
 	fs.Var(&optIntFlag{dst: &f.MaxConcurrentDownloads, min: 1, max: option.MaxConcurrentDownloadsCap}, "max-concurrent-downloads", "maximum concurrent active downloads")
-	fs.Var(&optBoolFlag{dst: &f.AllowOriginAll}, "rpc-allow-origin-all", "allow all CORS origins for RPC requests")
-	fs.Var(&optBoolFlag{dst: &f.WebUI}, "web-ui", "serve embedded or external AriaNg WebUI on the RPC port")
-	fs.Var(&optStringFlag{dst: &f.WebUIDir}, "web-ui-dir", "external AriaNg WebUI directory path (implies --web-ui)")
-}
-
-func parseImportSessionArgs(args []string) (ParsedCommand, error) {
-	var flags ImportSessionFlags
-	var inputOpt algebraic.Option[string]
-
-	fs := flag.NewFlagSet("import-session", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	registerImportSessionFlags(fs, &flags, &inputOpt)
-
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return ParsedCommand{Kind: CommandHelp, HelpTopic: "import-session"}, nil
-		}
-		return ParsedCommand{Kind: CommandInvalid}, fmt.Errorf("%w: %s", ErrInvalidFlag, redactFlagError(err.Error()))
-	}
-
-	sessionPath, err := resolveImportSessionPath(inputOpt, fs.Args())
-	if err != nil {
-		return ParsedCommand{Kind: CommandInvalid}, err
-	}
-	flags.SessionPath = sessionPath
-	return ParsedCommand{Kind: CommandImportSession, ImportSession: flags}, nil
-}
-
-func registerImportSessionFlags(fs *flag.FlagSet, f *ImportSessionFlags, inputOpt *algebraic.Option[string]) {
-	inputFlag := &optStringFlag{dst: inputOpt}
-	fs.Var(inputFlag, "input", "path to aria2.session file")
-	fs.Var(inputFlag, "i", "shorthand for --input")
-
-	cfgFlag := &optStringFlag{dst: &f.ConfigPath}
-	fs.Var(cfgFlag, "config", "path to YAML configuration file")
-	fs.Var(cfgFlag, "c", "shorthand for --config")
-
-	dirFlag := &optStringFlag{dst: &f.Dir}
-	fs.Var(dirFlag, "dir", "default download target directory")
-	fs.Var(dirFlag, "d", "shorthand for --dir")
-
-	fs.Var(&optStringFlag{dst: &f.TempDir}, "temp-dir", "temporary directory for in-progress downloads")
-	fs.Var(&optStringFlag{dst: &f.StateDir}, "state-dir", "directory for SQLite state database")
-	fs.Var(&optLogLevelFlag{dst: &f.LogLevel}, "log-level", "log level (debug, info, warn, error)")
-	fs.Var(&optLogFormatFlag{dst: &f.LogFormat}, "log-format", "log output format (text, json)")
-	fs.BoolVar(&f.DryRun, "dry-run", false, "validate and preview session entries without importing")
-}
-
-func resolveImportSessionPath(inputOpt algebraic.Option[string], posArgs []string) (string, error) {
-	if inputPath, ok := inputOpt.Get(); ok {
-		if len(posArgs) > 0 {
-			return "", fmt.Errorf(
-				"%w: session path specified both via --input and positional argument %q",
-				ErrInvalidArgs,
-				redactFlagError(posArgs[0]),
-			)
-		}
-		return inputPath, nil
-	}
-	if len(posArgs) == 0 {
-		return "", fmt.Errorf("%w: missing aria2 session file path (pass <session-file> or --input <path>)", ErrInvalidArgs)
-	}
-	if len(posArgs) > 1 {
-		return "", fmt.Errorf(
-			"%w: unexpected positional argument %q for import-session",
-			ErrInvalidArgs,
-			redactFlagError(posArgs[1]),
-		)
-	}
-	pos := posArgs[0]
-	if strings.ContainsAny(pos, "\x00\r\n") {
-		return "", fmt.Errorf("%w: session path must not contain control characters", ErrInvalidArgs)
-	}
-	if strings.TrimSpace(pos) == "" {
-		return "", fmt.Errorf("%w: session path must not be empty", ErrInvalidArgs)
-	}
-	return pos, nil
+	fs.Var(&optBoolFlag{dst: &f.WebUI}, "web-ui", "serve embedded or external Kakera WebUI on the HTTP port")
+	fs.Var(&optStringFlag{dst: &f.WebUIDir}, "web-ui-dir", "external Kakera WebUI directory path (implies --web-ui)")
 }
 
 func isHelpFlag(arg string) bool {
@@ -646,7 +561,7 @@ func (f *secretFlagValue) Set(raw string) error {
 	if strings.ContainsAny(raw, "\x00\r\n") {
 		// Defer instead of returning to flag.FlagSet, whose "invalid value %q" error would echo the raw secret.
 		if f.err == nil {
-			f.err = fmt.Errorf("%w: --rpc-secret must not contain control characters", ErrInvalidFlag)
+			f.err = fmt.Errorf("%w: --secret must not contain control characters", ErrInvalidFlag)
 		}
 		return nil
 	}
@@ -662,7 +577,7 @@ func (f *secretFlagValue) Set(raw string) error {
 	return nil
 }
 
-// redactFlagError scrubs flag.FlagSet's verbatim dashed-flag errors (e.g. "---rpc-secret=...") missed by redact.Text before applying redact.Text.
+// redactFlagError scrubs flag.FlagSet's verbatim dashed-flag errors (e.g. "---secret=...") missed by redact.Text before applying redact.Text.
 func redactFlagError(msg string) string {
 	if msg == "" {
 		return ""
@@ -715,11 +630,10 @@ func matchSecretFlagKeyEq(s string, start int) (int, bool) {
 		return start + 1, true
 	}
 	keys := []string{
-		"rpc-secret",
-		"rpc_secret",
+		"secret",
 		"token",
-		"all-proxy",
-		"all_proxy",
+		"proxy-override",
+		"proxy_override",
 		"header",
 		"headers",
 		"cookie",
@@ -729,6 +643,11 @@ func matchSecretFlagKeyEq(s string, start int) (int, bool) {
 		"passphrase",
 		"secret-access-key",
 		"secret_access_key",
+		// Defensive redaction when users mistype removed legacy flags.
+		"rpc-secret",
+		"rpc_secret",
+		"all-proxy",
+		"all_proxy",
 	}
 	for _, k := range keys {
 		end := start + len(k)

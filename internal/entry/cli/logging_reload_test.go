@@ -3,7 +3,7 @@ package cli_test
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -62,7 +62,7 @@ func parseJSONLines(t *testing.T, raw string) []map[string]any {
 	out := make([]map[string]any, 0, len(lines))
 	for i, line := range lines {
 		var rec map[string]any
-		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+		if err := jsonv2.Unmarshal([]byte(line), &rec); err != nil {
 			t.Fatalf("line %d is invalid JSON: %v (%s)", i, err, line)
 		}
 		out = append(out, rec)
@@ -660,8 +660,8 @@ func readSlogtestResult(t *testing.T, bufs *sync.Map) map[string]any {
 		t.Fatalf("unexpected buffer type %T", v)
 	}
 	var out map[string]any
-	if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
-		t.Fatalf("json.Unmarshal(%q): %v", buf.String(), err)
+	if err := jsonv2.Unmarshal(buf.Bytes(), &out); err != nil {
+		t.Fatalf("jsonv2.Unmarshal(%q): %v", buf.String(), err)
 	}
 	return out
 }

@@ -3,7 +3,8 @@ package cli
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -13,9 +14,7 @@ import (
 
 	"go.uber.org/goleak"
 
-	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/domain/redact"
-	"github.com/wentf9/kakera/internal/entry/api"
 	"github.com/wentf9/kakera/internal/termstyle"
 )
 
@@ -35,17 +34,28 @@ func TestConfigValueAndActionEnumsFailClosed(t *testing.T) {
 		{ConfigActionSet, "set"},
 		{ConfigActionReset, "reset"},
 		{ConfigActionReload, "reload"},
-		{ConfigActionOptions, "options"},
-	})
-	assertEnumFailClosed(t, ConfigOptionsActionKind(0), ConfigOptionsActionKind(99), []enumCase[ConfigOptionsActionKind]{
-		{ConfigOptionsActionGet, "get"},
-		{ConfigOptionsActionSet, "set"},
 	})
 	assertEnumFailClosed(t, ConfigResetScope(0), ConfigResetScope(99), []enumCase[ConfigResetScope]{
 		{ConfigResetScopeAll, "all"},
 		{ConfigResetScopeDB, "db"},
 		{ConfigResetScopeRuntime, "runtime"},
 	})
+
+	for _, tc := range []struct {
+		kind ConfigSecretKind
+		want string
+	}{
+		{ConfigSecretNone, "none"},
+		{ConfigSecretScalar, "scalar"},
+		{ConfigSecretComposite, "composite"},
+	} {
+		if !tc.kind.IsValid() || tc.kind.String() != tc.want {
+			t.Fatalf("ConfigSecretKind(%v) = (valid=%v, str=%q), want (true, %q)", tc.kind, tc.kind.IsValid(), tc.kind.String(), tc.want)
+		}
+	}
+	if ConfigSecretKind(99).IsValid() || ConfigSecretKind(99).String() != "invalid" {
+		t.Fatalf("out-of-range ConfigSecretKind must be invalid")
+	}
 
 	for _, tc := range []struct {
 		raw  string
@@ -105,8 +115,10 @@ func TestConfigSchema_EncodeRuntimeConfigPatchValue(t *testing.T) {
 		{name: "byte size suffix stays string", key: "storage.disk_buffer_budget", raw: "64M", want: `"64M"`},
 		{name: "byte rate stays string", key: "schedule.default_limit", raw: "10M", want: `"10M"`},
 		{name: "duration stays string", key: "bt.anti_leech.ban_ttl", raw: "30m", want: `"30m"`},
-		{name: "numeric rpc secret stays string", key: "server.rpc_secret", raw: "123456", want: `"123456"`},
-		{name: "empty rpc secret stays empty string", key: "server.rpc_secret", raw: "", want: `""`},
+		{name: "seed time unlimited stays string", key: "download.seed_time", raw: "unlimited", want: `"unlimited"`},
+		{name: "numeric server secret stays string", key: "server.secret", raw: "123456", want: `"123456"`},
+		{name: "empty server secret stays empty string", key: "server.secret", raw: "", want: `""`},
+		{name: "compat aria2 secret stays string", key: "compat.aria2.secret", raw: "654321", want: `"654321"`},
 		{name: "url string does not html escape ampersand", key: "network.doh_url", raw: "https://dns.example/query?a=1&b=2", want: `"https://dns.example/query?a=1&b=2"`},
 		{name: "bool true", key: "bt.enabled", raw: "true", want: `true`},
 		{name: "bool false from 0", key: "api.enable_metrics", raw: "0", want: `false`},
@@ -118,6 +130,9 @@ func TestConfigSchema_EncodeRuntimeConfigPatchValue(t *testing.T) {
 		{name: "string slice empty clears", key: "proxy.no_proxy", raw: "", want: `[]`},
 		{name: "string slice whitespace clears", key: "proxy.no_proxy", raw: "   ", want: `[]`},
 		{name: "string slice json array", key: "bt.anti_leech.allowed_client_names", raw: `["qBittorrent","Transmission,v4"]`, want: `["qBittorrent","Transmission,v4"]`},
+		{name: "download header preserves embedded comma", key: "download.header", raw: "Accept: text/html, application/xml", want: `["Accept: text/html, application/xml"]`},
+		{name: "download header empty clears", key: "download.header", raw: "", want: `[]`},
+		{name: "download header json array", key: "download.header", raw: `["A: 1, 2","B: 3"]`, want: `["A: 1, 2","B: 3"]`},
 		{name: "json rules array", key: "proxy.rules", raw: `[{"kind":"default","action":"direct"}]`, want: `[{"kind":"default","action":"direct"}]`},
 		{name: "raw json override", key: "log.level", raw: ` "debug" `, rawJSON: true, want: `"debug"`},
 	}
@@ -148,6 +163,8 @@ func TestConfigSchema_EncodeErrorsAndSecretRedaction(t *testing.T) {
 		{name: "empty key", key: "", raw: canary},
 		{name: "control char key", key: "log.level\n", raw: canary},
 		{name: "unknown key", key: "does.not.exist", raw: canary},
+		{name: "removed server.rpc_secret key", key: "server.rpc_secret", raw: canary},
+		{name: "removed server.allow_origin_all key", key: "server.allow_origin_all", raw: "true"},
 		{name: "bad bool", key: "bt.enabled", raw: "maybe-" + canary},
 		{name: "bad int", key: "bt.listen_port", raw: "abc-" + canary},
 		{name: "float for int", key: "bt.listen_port", raw: "6881.5"},
@@ -155,17 +172,21 @@ func TestConfigSchema_EncodeErrorsAndSecretRedaction(t *testing.T) {
 		{name: "nan float", key: "bt.anti_leech.max_upload_ratio", raw: "NaN"},
 		{name: "inf float", key: "bt.anti_leech.max_upload_ratio", raw: "+Inf"},
 		{name: "bad json slice", key: "network.dns_servers", raw: `["` + canary + `", 123]`},
+		{name: "download header ctrl char", key: "download.header", raw: "Authorization: Bearer " + canary + "\n"},
+		{name: "download header bad json array", key: "download.header", raw: `["` + canary + `", 123]`},
 		{name: "non-array json field", key: "proxy.rules", raw: canary},
 		{name: "null json field", key: "hooks.webhooks", raw: "null"},
 		{name: "malformed webhook json", key: "hooks.webhooks", raw: `[{"secret":"` + canary + `"`},
-		{name: "raw json malformed on rpc_secret", key: "server.rpc_secret", raw: canary, rawJSON: true},
-		{name: "raw json null on rpc_secret", key: "server.rpc_secret", raw: "null", rawJSON: true},
+		{name: "raw json malformed on server.secret", key: "server.secret", raw: canary, rawJSON: true},
+		{name: "raw json null on server.secret", key: "server.secret", raw: "null", rawJSON: true},
+		{name: "raw json malformed on compat aria2 secret", key: "compat.aria2.secret", raw: canary, rawJSON: true},
 		{name: "raw json malformed on compat qb password", key: "compat.qbittorrent.password", raw: canary, rawJSON: true},
 		{name: "raw json malformed on compat tr password", key: "compat.transmission.password", raw: canary, rawJSON: true},
 		{name: "raw json malformed on s3 secret", key: "extproto.s3.secret_access_key", raw: canary, rawJSON: true},
 		{name: "raw json malformed on sftp password", key: "extproto.sftp.password", raw: canary, rawJSON: true},
 		{name: "raw json malformed on sftp passphrase", key: "extproto.sftp.passphrase", raw: canary, rawJSON: true},
 		{name: "raw json malformed on proxy.all_proxy", key: "proxy.all_proxy", raw: "http://u:" + canary + "@p:8080", rawJSON: true},
+		{name: "raw json malformed on download.referer", key: "download.referer", raw: "https://example.com/?token=" + canary, rawJSON: true},
 	}
 
 	for _, tc := range badCases {
@@ -181,68 +202,36 @@ func TestConfigSchema_EncodeErrorsAndSecretRedaction(t *testing.T) {
 	}
 }
 
-func TestConfigSchema_EncodeGlobalOptionsAndRedaction(t *testing.T) {
+func TestConfigSchema_DownloadHeaderRepeatableAndDisplayRedaction(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
-	patch := make(map[string]any)
-	if err := applyGlobalOptionPatchEntry(patch, "max_download_limit", "10M", false); err != nil {
-		t.Fatalf("max_download_limit: %v", err)
+	patch := make(map[string]jsontext.Value)
+	if err := applyRuntimeConfigPatchEntry(patch, "download.header", "Accept: text/html, application/xml", false); err != nil {
+		t.Fatalf("download.header 1: %v", err)
 	}
-	if err := applyGlobalOptionPatchEntry(patch, "header", "X-One: 1", false); err != nil {
-		t.Fatalf("header 1: %v", err)
+	if err := applyRuntimeConfigPatchEntry(patch, "download.header", "Authorization: Bearer tok-1", false); err != nil {
+		t.Fatalf("download.header 2: %v", err)
 	}
-	if err := applyGlobalOptionPatchEntry(patch, "headers", "Authorization: Bearer tok", false); err != nil {
-		t.Fatalf("headers 2: %v", err)
-	}
-	if err := applyGlobalOptionPatchEntry(patch, "split", "8", true); err != nil {
-		t.Fatalf("split raw-json: %v", err)
-	}
-	if patch["max-download-limit"] != "10M" {
-		t.Fatalf("max-download-limit = %#v, want 10M", patch["max-download-limit"])
-	}
-	gotHeaders, ok := patch["header"].([]string)
-	if !ok || !slices.Equal(gotHeaders, []string{"X-One: 1", "Authorization: Bearer tok"}) {
-		t.Fatalf("accumulated headers = %#v", patch["header"])
-	}
-	if rawSplit, ok := patch["split"].(json.RawMessage); !ok || string(rawSplit) != "8" {
-		t.Fatalf("raw-json split = %#v", patch["split"])
-	}
+	assertPatchJSON(t, patch, "download.header", `["Accept: text/html, application/xml","Authorization: Bearer tok-1"]`)
 
-	arrPatch := make(map[string]any)
-	if err := applyGlobalOptionPatchEntry(arrPatch, "headers", `["A: 1","B: 2"]`, false); err != nil {
-		t.Fatalf("json array headers: %v", err)
+	// Empty clears previously accumulated headers.
+	if err := applyRuntimeConfigPatchEntry(patch, "download.header", "", false); err != nil {
+		t.Fatalf("download.header clear: %v", err)
 	}
-	if hdrs, ok := arrPatch["header"].([]string); !ok || !slices.Equal(hdrs, []string{"A: 1", "B: 2"}) {
-		t.Fatalf("json array headers = %#v", arrPatch["header"])
-	}
-	if err := applyGlobalOptionPatchEntry(arrPatch, "header", "", false); err != nil {
-		t.Fatalf("clear headers: %v", err)
-	}
-	if hdrs, ok := arrPatch["header"].([]string); !ok || len(hdrs) != 0 {
-		t.Fatalf("cleared headers = %#v, want empty slice", arrPatch["header"])
-	}
+	assertPatchJSON(t, patch, "download.header", `[]`)
 
-	const canary = "OptionSecretCanary777"
-	for _, tc := range []struct {
-		key     string
-		raw     string
-		rawJSON bool
-	}{
-		{"all-proxy", "http://u:" + canary + "@p:8080", true},
-		{"all_proxy", "http://u:" + canary + "@p:8080\n", false},
-		{"header", "[bad" + canary + "]", false},
-		{"headers", "Authorization: Bearer " + canary + "\n", false},
-		{"header", "123", true},
-		{"referer", "https://example.com/?token=" + canary, true},
-		{"referer", "https://example.com/?token=" + canary + "\r", false},
-	} {
-		_, err := encodeGlobalOptionPatchValue(tc.key, tc.raw, tc.rawJSON)
-		if !errors.Is(err, ErrInvalidArgs) {
-			t.Fatalf("encodeGlobalOptionPatchValue(%q, ...) err = %v, want ErrInvalidArgs", tc.key, err)
-		}
-		if strings.Contains(err.Error(), canary) {
-			t.Fatalf("error leaked secret canary for %q: %q", tc.key, err.Error())
-		}
+	// Display redaction for download.header, download.referer, and scalar secrets.
+	gotHdr := formatConfigDisplayValue("download.header", []any{"Authorization: Bearer SecretHdr99", "X-App: Kakera"})
+	if strings.Contains(gotHdr, "SecretHdr99") || !strings.Contains(gotHdr, "X-App: Kakera") {
+		t.Fatalf("formatConfigDisplayValue(download.header) = %q", gotHdr)
+	}
+	gotRef := formatConfigDisplayValue("download.referer", "https://ref.example/?token=SecretRef88")
+	if strings.Contains(gotRef, "SecretRef88") || !strings.Contains(gotRef, redact.Placeholder) {
+		t.Fatalf("formatConfigDisplayValue(download.referer) = %q", gotRef)
+	}
+	gotAria := formatConfigDisplayValue("compat.aria2.secret", "AriaSecret77")
+	if gotAria != redact.Placeholder {
+		t.Fatalf("formatConfigDisplayValue(compat.aria2.secret) = %q, want %q", gotAria, redact.Placeholder)
 	}
 }
 
@@ -275,16 +264,19 @@ func TestConfig_ParseArgsGetAndSetForms(t *testing.T) {
 		"log.level=debug",
 		"bt.listen_port=6881",
 		"storage.disk_space_min_free=0",
-		"server.rpc_secret=123456",
+		"server.secret=123456",
 		"network.dns_servers=1.1.1.1,8.8.8.8",
+		"download.header=Accept: text/html, application/xml",
+		"download.header=X-App: Kakera",
 	})
-	if setMulti.Action != ConfigActionSet || !setMulti.Temporary || len(setMulti.Patch) != 5 {
+	if setMulti.Action != ConfigActionSet || !setMulti.Temporary || len(setMulti.Patch) != 6 {
 		t.Fatalf("setMulti = %+v", setMulti)
 	}
 	assertPatchJSON(t, setMulti.Patch, "storage.disk_space_min_free", `"0"`)
 	assertPatchJSON(t, setMulti.Patch, "bt.listen_port", `6881`)
-	assertPatchJSON(t, setMulti.Patch, "server.rpc_secret", `"123456"`)
+	assertPatchJSON(t, setMulti.Patch, "server.secret", `"123456"`)
 	assertPatchJSON(t, setMulti.Patch, "network.dns_servers", `["1.1.1.1","8.8.8.8"]`)
+	assertPatchJSON(t, setMulti.Patch, "download.header", `["Accept: text/html, application/xml","X-App: Kakera"]`)
 
 	setSingle := mustParseConfigArgs(t, []string{"config", "set", "proxy.all_proxy", "http://proxy.local:8080/?k=v"})
 	assertPatchJSON(t, setSingle.Patch, "proxy.all_proxy", `"http://proxy.local:8080/?k=v"`)
@@ -298,7 +290,7 @@ func TestConfig_ParseArgsGetAndSetForms(t *testing.T) {
 	}
 }
 
-func TestConfig_ParseArgsResetReloadOptionsAndErrors(t *testing.T) {
+func TestConfig_ParseArgsResetReloadAndErrors(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	resetDef := mustParseConfigArgs(t, []string{"config", "reset", "log.level", "bt.*"})
@@ -313,23 +305,6 @@ func TestConfig_ParseArgsResetReloadOptionsAndErrors(t *testing.T) {
 	reloadForce := mustParseConfigArgs(t, []string{"config", "reload", "-f", "--json"})
 	if reloadForce.Action != ConfigActionReload || !reloadForce.Force || !reloadForce.Client.JSON {
 		t.Fatalf("reloadForce = %+v", reloadForce)
-	}
-
-	optBare := mustParseConfigArgs(t, []string{"config", "options", "--json"})
-	if optBare.Action != ConfigActionOptions || optBare.OptionsAction != ConfigOptionsActionGet || !optBare.Client.JSON {
-		t.Fatalf("optBare = %+v", optBare)
-	}
-	optKey := mustParseConfigArgs(t, []string{"config", "options", "max-download-limit", "split"})
-	if optKey.OptionsAction != ConfigOptionsActionGet || !slices.Equal(optKey.Keys, []string{"max-download-limit", "split"}) {
-		t.Fatalf("optKey = %+v", optKey)
-	}
-	optSet := mustParseConfigArgs(t, []string{"config", "options", "set", "header=X-A: 1", "headers=X-B: 2", "max_download_limit=5M"})
-	if hdrs, ok := optSet.OptionPatch["header"].([]string); !ok || !slices.Equal(hdrs, []string{"X-A: 1", "X-B: 2"}) {
-		t.Fatalf("optSet header = %#v", optSet.OptionPatch["header"])
-	}
-	optSingle := mustParseConfigArgs(t, []string{"config", "options", "set", "user-agent", "Kakera/2.0"})
-	if optSingle.OptionPatch["user-agent"] != "Kakera/2.0" {
-		t.Fatalf("optSingle = %+v", optSingle)
 	}
 
 	assertConfigParseErrorsAndRedaction(t)
@@ -347,7 +322,7 @@ func mustParseConfigArgs(t *testing.T, args []string) ConfigFlags {
 	return cmd.Config
 }
 
-func assertPatchJSON(t *testing.T, patch map[string]json.RawMessage, key, want string) {
+func assertPatchJSON(t *testing.T, patch map[string]jsontext.Value, key, want string) {
 	t.Helper()
 	if got := string(patch[key]); got != want {
 		t.Fatalf("patch[%q] = %s, want %s", key, got, want)
@@ -363,19 +338,21 @@ func assertConfigParseErrorsAndRedaction(t *testing.T) {
 		wantErr error
 	}{
 		{name: "unknown action", args: []string{"config", "bogus"}, wantErr: ErrInvalidArgs},
-		{name: "forgot set with rpc secret redacts", args: []string{"config", "server.rpc_secret=" + canary}, wantErr: ErrInvalidArgs},
-		{name: "forgot set with all-proxy redacts", args: []string{"config", "proxy.all_proxy=http://u:" + canary + "@h:8080"}, wantErr: ErrInvalidArgs},
+		{name: "removed config options subcommand", args: []string{"config", "options"}, wantErr: ErrInvalidArgs},
+		{name: "removed config options set", args: []string{"config", "options", "set", "split=8"}, wantErr: ErrInvalidArgs},
+		{name: "forgot set with server.secret redacts", args: []string{"config", "server.secret=" + canary}, wantErr: ErrInvalidArgs},
+		{name: "forgot set with compat.aria2.secret redacts", args: []string{"config", "compat.aria2.secret=" + canary}, wantErr: ErrInvalidArgs},
+		{name: "forgot set with proxy.all_proxy redacts", args: []string{"config", "proxy.all_proxy=http://u:" + canary + "@h:8080"}, wantErr: ErrInvalidArgs},
 		{name: "set missing args", args: []string{"config", "set"}, wantErr: ErrInvalidArgs},
 		{name: "set single arg no equals", args: []string{"config", "set", "log.level"}, wantErr: ErrInvalidArgs},
-		{name: "set three args no equals", args: []string{"config", "set", "server.rpc_secret", canary, "extra"}, wantErr: ErrInvalidArgs},
+		{name: "set three args no equals", args: []string{"config", "set", "server.secret", canary, "extra"}, wantErr: ErrInvalidArgs},
 		{name: "set empty key", args: []string{"config", "set", "=" + canary}, wantErr: ErrInvalidArgs},
-		{name: "set bad raw json redacts secret", args: []string{"config", "set", "--raw-json", "server.rpc_secret=" + canary}, wantErr: ErrInvalidArgs},
+		{name: "set bad raw json redacts secret", args: []string{"config", "set", "--raw-json", "server.secret=" + canary}, wantErr: ErrInvalidArgs},
 		{name: "reset missing args", args: []string{"config", "reset"}, wantErr: ErrInvalidArgs},
 		{name: "reset invalid scope", args: []string{"config", "reset", "--scope", "env", "log.*"}, wantErr: ErrInvalidFlag},
-		{name: "reload unexpected positional", args: []string{"config", "reload", "server.rpc_secret=" + canary}, wantErr: ErrInvalidArgs},
-		{name: "options set missing args", args: []string{"config", "options", "set"}, wantErr: ErrInvalidArgs},
-		{name: "options set bad raw json redacts proxy", args: []string{"config", "options", "set", "--raw-json", "all_proxy=http://u:" + canary + "@p:8080"}, wantErr: ErrInvalidArgs},
-		{name: "dashed secret flag error redacts", args: []string{"config", "---all-proxy=http://u:" + canary + "@p:8080"}, wantErr: ErrInvalidFlag},
+		{name: "reload unexpected positional", args: []string{"config", "reload", "server.secret=" + canary}, wantErr: ErrInvalidArgs},
+		{name: "dashed secret flag error redacts", args: []string{"config", "---secret=" + canary}, wantErr: ErrInvalidFlag},
+		{name: "dashed proxy-override flag error redacts", args: []string{"config", "---proxy-override=http://u:" + canary + "@p:8080"}, wantErr: ErrInvalidFlag},
 	}
 	for _, tc := range errCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -395,13 +372,18 @@ func assertConfigParseErrorsAndRedaction(t *testing.T) {
 
 func sampleConfigSnapshotDTO() RuntimeConfigSnapshotDTO {
 	return RuntimeConfigSnapshotDTO{
-		Config: map[string]any{
+		Values: map[string]any{
 			"log": map[string]any{
 				"level":       "debug",
 				"format":      "text",
 				"file":        "",
 				"max_size":    "10485760",
 				"max_backups": float64(5),
+			},
+			"download": map[string]any{
+				"split":   float64(16),
+				"header":  []any{"Authorization: Bearer dlhdrsecret", "X-App: Kakera"},
+				"referer": "https://ref.example/?token=dlrefsecret",
 			},
 			"bt": map[string]any{
 				"enabled":     true,
@@ -410,6 +392,12 @@ func sampleConfigSnapshotDTO() RuntimeConfigSnapshotDTO {
 					"enabled":          true,
 					"max_upload_ratio": float64(2.5),
 					"allowed_cidrs":    []any{"10.0.0.0/8"},
+				},
+			},
+			"compat": map[string]any{
+				"aria2": map[string]any{
+					"enabled": true,
+					"secret":  "raw-aria2-secret",
 				},
 			},
 			"proxy": map[string]any{
@@ -437,7 +425,7 @@ func sampleConfigSnapshotDTO() RuntimeConfigSnapshotDTO {
 			"server": map[string]any{
 				"listen_addr": "127.0.0.1",
 				"listen_port": float64(6800),
-				"rpc_secret":  redact.Placeholder,
+				"secret":      redact.Placeholder,
 			},
 			"extproto": map[string]any{
 				"s3": map[string]any{
@@ -452,11 +440,16 @@ func sampleConfigSnapshotDTO() RuntimeConfigSnapshotDTO {
 			"log.file":                       "default",
 			"log.max_size":                   "default",
 			"log.max_backups":                "default",
+			"download.split":                 "db",
+			"download.header":                "db",
+			"download.referer":               "db",
 			"bt.enabled":                     "runtime",
 			"bt.listen_port":                 "default",
 			"bt.anti_leech.enabled":          "yaml",
 			"bt.anti_leech.max_upload_ratio": "default",
 			"bt.anti_leech.allowed_cidrs":    "default",
+			"compat.aria2.enabled":           "yaml",
+			"compat.aria2.secret":            "db",
 			"proxy.all_proxy":                "env",
 			"proxy.no_proxy":                 "default",
 			"proxy.rules":                    "default",
@@ -464,19 +457,32 @@ func sampleConfigSnapshotDTO() RuntimeConfigSnapshotDTO {
 			"hooks.webhooks":                 "default",
 			"server.listen_addr":             "cli",
 			"server.listen_port":             "default",
-			"server.rpc_secret":              "cli",
+			"server.secret":                  "cli",
 			"extproto.s3.region":             "default",
 			"extproto.s3.secret_access_key":  "db",
 		},
-		DBOverrides:      []string{"log.level", "extproto.s3.secret_access_key"},
+		Schema: ConfigSchemaDTO{
+			Version:  1,
+			Sections: []string{"bt", "compat", "download", "extproto", "hooks", "log", "proxy", "server"},
+			Fields: []ConfigFieldSchemaDTO{
+				{Key: "bt.enabled", Section: "bt", Tier: "tier2", ValueKind: "bool"},
+				{Key: "compat.aria2.secret", Section: "compat", Tier: "tier1", ValueKind: "string", Privileged: true, HasSecret: true, SecretKind: "scalar"},
+				{Key: "download.header", Section: "download", Tier: "tier2", ValueKind: "string_slice", HasSecret: true, SecretKind: "composite"},
+				{Key: "download.referer", Section: "download", Tier: "tier2", ValueKind: "string", HasSecret: true, SecretKind: "composite"},
+				{Key: "extproto.s3.region", Section: "extproto", Tier: "tier2", ValueKind: "string", Default: jsontext.Value(`""`)},
+				{Key: "extproto.s3.secret_access_key", Section: "extproto", Tier: "tier2", ValueKind: "string", Default: jsontext.Value(`""`), HasSecret: true, SecretKind: "scalar"},
+				{Key: "log.level", Section: "log", Tier: "tier2", ValueKind: "enum", EnumValues: []string{"debug", "info", "warn", "error"}},
+				{Key: "server.listen_addr", Section: "server", Tier: "tier1", ValueKind: "string", Privileged: true, ReadOnly: true},
+				{Key: "server.listen_port", Section: "server", Tier: "tier1", ValueKind: "int"},
+				{Key: "server.secret", Section: "server", Tier: "tier1", ValueKind: "string", Privileged: true, HasSecret: true, SecretKind: "scalar"},
+			},
+		},
+		DBOverrides:      []string{"log.level", "download.split", "extproto.s3.secret_access_key"},
 		RuntimeOverrides: []string{"bt.enabled"},
 		PendingFields:    []string{"bt.enabled"},
 		BoundAddr:        "127.0.0.1:6800",
 		ConfigFile:       "/etc/kakera/config.yaml",
-		HasRPCSecret:     true,
-		Tier1Fields:      []string{"server.listen_addr", "server.listen_port", "server.rpc_secret"},
-		ReadOnlyFields:   []string{},
-		PrivilegedFields: []string{"server.listen_addr", "server.rpc_secret"},
+		HasSecret:        true,
 	}
 }
 
@@ -485,7 +491,6 @@ type configMockServer struct {
 	gotPatchReq  PatchConfigRequest
 	gotResetReq  ResetConfigRequest
 	gotReloadReq ReloadConfigRequest
-	gotOptPatch  map[string]any
 }
 
 func newConfigMockServer(t *testing.T) *configMockServer {
@@ -495,11 +500,11 @@ func newConfigMockServer(t *testing.T) *configMockServer {
 	m.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/config":
-			_ = json.NewEncoder(w).Encode(snap)
-		case r.Method == http.MethodPatch && r.URL.Path == "/api/v2/config":
-			_ = json.NewDecoder(r.Body).Decode(&m.gotPatchReq)
-			_ = json.NewEncoder(w).Encode(RuntimeConfigMutationDTO{
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/config":
+			_ = jsonv2.MarshalWrite(w, snap)
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/config":
+			_ = jsonv2.UnmarshalRead(r.Body, &m.gotPatchReq)
+			_ = jsonv2.MarshalWrite(w, RuntimeConfigMutationDTO{
 				Result: ReloadResultDTO{
 					Reloaded:          true,
 					Applied:           []string{"log.level"},
@@ -507,37 +512,21 @@ func newConfigMockServer(t *testing.T) *configMockServer {
 				},
 				Snapshot: snap,
 			})
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/config/reset":
-			_ = json.NewDecoder(r.Body).Decode(&m.gotResetReq)
-			_ = json.NewEncoder(w).Encode(RuntimeConfigMutationDTO{
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/config/reset":
+			_ = jsonv2.UnmarshalRead(r.Body, &m.gotResetReq)
+			_ = jsonv2.MarshalWrite(w, RuntimeConfigMutationDTO{
 				Result: ReloadResultDTO{
 					Reloaded: true,
 					Applied:  []string{"log.level"},
 				},
 				Snapshot: snap,
 			})
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/config/reload":
-			_ = json.NewDecoder(r.Body).Decode(&m.gotReloadReq)
-			_ = json.NewEncoder(w).Encode(ReloadResultDTO{
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/config/reload":
+			_ = jsonv2.UnmarshalRead(r.Body, &m.gotReloadReq)
+			_ = jsonv2.MarshalWrite(w, ReloadResultDTO{
 				Reloaded:        true,
 				Applied:         []string{"log.level"},
 				RequiresRestart: []string{"storage.state_dir"},
-			})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/options":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"dir":                "/downloads",
-				"split":              float64(16),
-				"max-download-limit": "10485760",
-				"all-proxy":          "http://u:optsecret@proxy.local:8080",
-				"header":             []any{"Authorization: Bearer opttok", "X-App: Kakera"},
-			})
-		case r.Method == http.MethodPatch && r.URL.Path == "/api/v2/options":
-			_ = json.NewDecoder(r.Body).Decode(&m.gotOptPatch)
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"dir":                "/downloads",
-				"split":              float64(8),
-				"max-download-limit": "5242880",
-				"header":             []any{"X-One: 1", "X-Two: 2"},
 			})
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -569,7 +558,10 @@ func TestConfig_RunGetHTTPAndRendering(t *testing.T) {
 	if strings.Contains(text, "\x1b[") {
 		t.Fatalf("plain output contains ANSI: %q", text)
 	}
-	for _, secretCanary := range []string{"secretpass", "rulepass", "hooktok", "plain-webhook-secret", "hdrsecret", "raw-s3-secret"} {
+	for _, secretCanary := range []string{
+		"secretpass", "rulepass", "hooktok", "plain-webhook-secret", "hdrsecret",
+		"raw-s3-secret", "raw-aria2-secret", "dlhdrsecret", "dlrefsecret",
+	} {
 		if strings.Contains(text, secretCanary) {
 			t.Fatalf("config get output leaked %q:\n%s", secretCanary, text)
 		}
@@ -577,11 +569,16 @@ func TestConfig_RunGetHTTPAndRendering(t *testing.T) {
 	wantTokens := []string{
 		"/etc/kakera/config.yaml",
 		"127.0.0.1:6800",
+		"Secret:",
 		"configured",
 		"log.level",
+		"download.header",
 		"bt.anti_leech.enabled",
 		"proxy.rules",
 		"hooks.webhooks",
+		"tier1",
+		"privileged",
+		"read-only",
 		"db-override",
 		"runtime-override",
 		"pending",
@@ -606,11 +603,17 @@ func TestConfig_RunGetHTTPAndRendering(t *testing.T) {
 
 	jsonOut := runConfigCLI(t, []string{"config", "get", "--api-url", mock.server.URL, "--json", "extproto.s3"}, false)
 	var filteredSnap RuntimeConfigSnapshotDTO
-	if err := json.Unmarshal([]byte(jsonOut), &filteredSnap); err != nil {
+	if err := jsonv2.Unmarshal([]byte(jsonOut), &filteredSnap); err != nil {
 		t.Fatalf("decode filtered json: %v", err)
 	}
 	if len(filteredSnap.Sources) != 2 || filteredSnap.Sources["extproto.s3.region"] != "default" {
 		t.Fatalf("unexpected filtered snapshot sources: %+v", filteredSnap.Sources)
+	}
+	if len(filteredSnap.Schema.Fields) != 2 || !slices.Equal(filteredSnap.Schema.Sections, []string{"extproto"}) {
+		t.Fatalf("filtered schema mismatch: %+v", filteredSnap.Schema)
+	}
+	if string(filteredSnap.Schema.Fields[0].Default) != `""` {
+		t.Fatalf("filtered schema Default = %q, want empty JSON string preserved", string(filteredSnap.Schema.Fields[0].Default))
 	}
 
 	cmd, err := ParseArgs([]string{"config", "get", "--api-url", mock.server.URL, "nonexistent.section"})
@@ -649,7 +652,7 @@ func TestConfig_RunSetResetReloadHTTP(t *testing.T) {
 		t.Fatalf("unexpected ResetConfigRequest: %+v", mock.gotResetReq)
 	}
 	var resetResp RuntimeConfigMutationDTO
-	if err := json.Unmarshal([]byte(resetJSON), &resetResp); err != nil || !resetResp.Result.Reloaded {
+	if err := jsonv2.Unmarshal([]byte(resetJSON), &resetResp); err != nil || !resetResp.Result.Reloaded {
 		t.Fatalf("unexpected config reset JSON: %q err=%v", resetJSON, err)
 	}
 
@@ -662,47 +665,6 @@ func TestConfig_RunSetResetReloadHTTP(t *testing.T) {
 	}
 }
 
-func TestConfig_RunOptionsHTTP(t *testing.T) {
-	defer goleak.VerifyNone(t)
-
-	mock := newConfigMockServer(t)
-	defer mock.server.Close()
-
-	optOut := runConfigCLI(t, []string{"config", "options", "--api-url", mock.server.URL, "--color", "never"}, false)
-	if strings.Contains(optOut, "optsecret") || strings.Contains(optOut, "opttok") {
-		t.Fatalf("config options get leaked secret:\n%s", optOut)
-	}
-	if !strings.Contains(optOut, "max-download-limit") || !strings.Contains(optOut, "16") {
-		t.Fatalf("unexpected config options get output:\n%s", optOut)
-	}
-
-	jsonOut := runConfigCLI(t, []string{"config", "options", "get", "--api-url", mock.server.URL, "--json", "max_download_limit"}, false)
-	var filteredOpts map[string]any
-	if err := json.Unmarshal([]byte(jsonOut), &filteredOpts); err != nil || len(filteredOpts) != 1 || filteredOpts["max-download-limit"] != "10485760" {
-		t.Fatalf("unexpected filtered options JSON: %+v err=%v", filteredOpts, err)
-	}
-
-	cmd, err := ParseArgs([]string{"config", "options", "get", "--api-url", mock.server.URL, "does-not-exist"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var out bytes.Buffer
-	if err := RunClientCommand(context.Background(), cmd, &out, nil, false, nil); !errors.Is(err, ErrInvalidArgs) {
-		t.Fatalf("unmatched global option err = %v, want ErrInvalidArgs", err)
-	}
-
-	setOut := runConfigCLI(t, []string{
-		"config", "options", "set", "--api-url", mock.server.URL, "--color", "never",
-		"max_download_limit=5M", "header=X-One: 1", "headers=X-Two: 2",
-	}, false)
-	if mock.gotOptPatch["max-download-limit"] != "5M" {
-		t.Fatalf("gotOptPatch = %#v", mock.gotOptPatch)
-	}
-	if !strings.Contains(setOut, "Updated global options") || !strings.Contains(setOut, "max-download-limit") {
-		t.Fatalf("unexpected config options set output:\n%s", setOut)
-	}
-}
-
 func TestConfig_UsageAndFailClosedClientGuards(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
@@ -712,16 +674,19 @@ func TestConfig_UsageAndFailClosedClientGuards(t *testing.T) {
 		"kakera config set",
 		"kakera config reset",
 		"kakera config reload",
-		"kakera config options",
 		"--overrides-only",
 		"--temporary",
 		"--raw-json",
 		"--scope",
 		"--force",
+		"download.header",
 	} {
 		if !strings.Contains(usage, want) {
 			t.Errorf("FormatConfigUsage missing %q:\n%s", want, usage)
 		}
+	}
+	if strings.Contains(usage, "config options") {
+		t.Errorf("FormatConfigUsage must not mention removed config options:\n%s", usage)
 	}
 	if strings.Contains(usage, "\x1b[") {
 		t.Fatalf("FormatConfigUsage must not emit ANSI escapes: %q", usage)
@@ -738,9 +703,6 @@ func TestConfig_UsageAndFailClosedClientGuards(t *testing.T) {
 	if _, err := zeroClient.ResetConfig(ctx, ResetConfigRequest{}); !errors.Is(err, ErrInvalidArgs) {
 		t.Fatalf("empty ResetConfig err = %v, want ErrInvalidArgs", err)
 	}
-	if _, err := zeroClient.PatchGlobalOptions(ctx, nil); !errors.Is(err, ErrInvalidArgs) {
-		t.Fatalf("empty PatchGlobalOptions err = %v, want ErrInvalidArgs", err)
-	}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -756,62 +718,86 @@ func TestConfig_UsageAndFailClosedClientGuards(t *testing.T) {
 	if err := runConfigCommand(ctx, c, ConfigFlags{}, false, &buf, termstyle.NewStyler(false)); !errors.Is(err, ErrInvalidArgs) {
 		t.Fatalf("zero ConfigActionKind err = %v, want ErrInvalidArgs", err)
 	}
-	if err := runConfigCommand(ctx, c, ConfigFlags{Action: ConfigActionOptions}, false, &buf, termstyle.NewStyler(false)); !errors.Is(err, ErrInvalidArgs) {
-		t.Fatalf("zero ConfigOptionsActionKind err = %v, want ErrInvalidArgs", err)
-	}
 	if err := runConfigCommand(ctx, c, ConfigFlags{Action: ConfigActionReset, Keys: []string{"log.level"}}, false, &buf, termstyle.NewStyler(false)); !errors.Is(err, ErrInvalidArgs) {
 		t.Fatalf("zero ConfigResetScope err = %v, want ErrInvalidArgs", err)
 	}
 }
 
-func TestConfigSchema_All95FieldsEncodeAndSecretGuards(t *testing.T) {
+func TestConfigSchema_All155FieldsEncodeAndSecretGuards(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	fields := AllRuntimeConfigFieldMeta()
-	if len(fields) != 129 {
-		t.Fatalf("AllRuntimeConfigFieldMeta() count = %d, want 129", len(fields))
+	if len(fields) != 155 {
+		t.Fatalf("AllRuntimeConfigFieldMeta() count = %d, want 155", len(fields))
 	}
-	const secretCanary = "All95SecretCanaryXYZ"
-	for _, meta := range fields {
-		var sampleRaw, wantJSON string
-		switch meta.Kind {
-		case ConfigValueString:
-			sampleRaw = "val-123"
-			wantJSON = `"val-123"`
-		case ConfigValueBool:
-			sampleRaw = "true"
-			wantJSON = `true`
-		case ConfigValueInt:
-			sampleRaw = "42"
-			wantJSON = `42`
-		case ConfigValueFloat:
-			sampleRaw = "1.25"
-			wantJSON = `1.25`
-		case ConfigValueStringSlice:
-			sampleRaw = "a,b"
-			wantJSON = `["a","b"]`
-		case ConfigValueJSON:
-			sampleRaw = `[]`
-			wantJSON = `[]`
-		default:
-			t.Fatalf("unexpected kind %v for %s", meta.Kind, meta.Key)
+	var scalarSecrets, compositeSecrets int
+	for i, meta := range fields {
+		if i > 0 && fields[i-1].Key >= meta.Key {
+			t.Fatalf("AllRuntimeConfigFieldMeta() not strictly sorted at index %d: %q >= %q", i, fields[i-1].Key, meta.Key)
 		}
-		got, err := encodeRuntimeConfigPatchValue(meta.Key, sampleRaw, false)
-		if err != nil {
-			t.Fatalf("encode %s (%s): %v", meta.Key, meta.Kind, err)
+		if _, found := LookupRuntimeConfigFieldMeta(meta.Key); !found {
+			t.Fatalf("LookupRuntimeConfigFieldMeta(%q) returned false", meta.Key)
 		}
-		if string(got) != wantJSON {
-			t.Fatalf("encode %s = %s, want %s", meta.Key, string(got), wantJSON)
+		assertConfigFieldEncodeAndSecretGuard(t, meta)
+		switch meta.SecretKind {
+		case ConfigSecretScalar:
+			scalarSecrets++
+		case ConfigSecretComposite:
+			compositeSecrets++
 		}
-		if meta.HasSecret {
-			_, rawErr := encodeRuntimeConfigPatchValue(meta.Key, "{broken-"+secretCanary, true)
-			if !errors.Is(rawErr, ErrInvalidArgs) {
-				t.Fatalf("malformed raw-json for secret field %s err = %v, want ErrInvalidArgs", meta.Key, rawErr)
-			}
-			if strings.Contains(rawErr.Error(), secretCanary) {
-				t.Fatalf("secret field %s leaked canary in error: %q", meta.Key, rawErr.Error())
-			}
+	}
+	if scalarSecrets != 7 || compositeSecrets != 5 {
+		t.Fatalf("secret kind counts = (scalar=%d, composite=%d), want (7, 5)", scalarSecrets, compositeSecrets)
+	}
+}
+
+func assertConfigFieldEncodeAndSecretGuard(t *testing.T, meta RuntimeConfigFieldMeta) {
+	t.Helper()
+	if meta.HasSecret != (meta.SecretKind != ConfigSecretNone) {
+		t.Fatalf("field %s HasSecret=%v inconsistent with SecretKind=%s", meta.Key, meta.HasSecret, meta.SecretKind)
+	}
+	sampleRaw, wantJSON := sampleRawAndExpectedJSON(t, meta)
+	got, err := encodeRuntimeConfigPatchValue(meta.Key, sampleRaw, false)
+	if err != nil {
+		t.Fatalf("encode %s (%s): %v", meta.Key, meta.Kind, err)
+	}
+	if string(got) != wantJSON {
+		t.Fatalf("encode %s = %s, want %s", meta.Key, string(got), wantJSON)
+	}
+	if !meta.HasSecret {
+		return
+	}
+	const secretCanary = "All155SecretCanaryXYZ"
+	_, rawErr := encodeRuntimeConfigPatchValue(meta.Key, "{broken-"+secretCanary, true)
+	if !errors.Is(rawErr, ErrInvalidArgs) {
+		t.Fatalf("malformed raw-json for secret field %s err = %v, want ErrInvalidArgs", meta.Key, rawErr)
+	}
+	if strings.Contains(rawErr.Error(), secretCanary) {
+		t.Fatalf("secret field %s leaked canary in error: %q", meta.Key, rawErr.Error())
+	}
+}
+
+func sampleRawAndExpectedJSON(t *testing.T, meta RuntimeConfigFieldMeta) (string, string) {
+	t.Helper()
+	switch meta.Kind {
+	case ConfigValueString:
+		return "val-123", `"val-123"`
+	case ConfigValueBool:
+		return "true", `true`
+	case ConfigValueInt:
+		return "42", `42`
+	case ConfigValueFloat:
+		return "1.25", `1.25`
+	case ConfigValueStringSlice:
+		if meta.Key == downloadHeaderConfigKey {
+			return "a,b", `["a,b"]`
 		}
+		return "a,b", `["a","b"]`
+	case ConfigValueJSON:
+		return `[]`, `[]`
+	default:
+		t.Fatalf("unexpected kind %v for %s", meta.Kind, meta.Key)
+		return "", ""
 	}
 }
 
@@ -840,7 +826,7 @@ func TestConfig_EdgeCasesRenderingAndDoubleDash(t *testing.T) {
 	var buf bytes.Buffer
 
 	defaultSnap := RuntimeConfigSnapshotDTO{
-		Config:  map[string]any{"log": map[string]any{"level": "info"}},
+		Values:  map[string]any{"log": map[string]any{"level": "info"}},
 		Sources: map[string]string{"log.level": "default"},
 	}
 	if err := RenderConfigSnapshot(&buf, defaultSnap, []string{"log"}, true, styler); err != nil {
@@ -867,16 +853,8 @@ func TestConfig_EdgeCasesRenderingAndDoubleDash(t *testing.T) {
 	}
 
 	buf.Reset()
-	if err := RenderGlobalOptions(&buf, map[string]any{}, nil, styler); err != nil {
-		t.Fatalf("RenderGlobalOptions empty: %v", err)
-	}
-	if !strings.Contains(buf.String(), "No global options configured.") {
-		t.Fatalf("empty global options output = %q", buf.String())
-	}
-
-	buf.Reset()
 	ansiSnap := RuntimeConfigSnapshotDTO{
-		Config:     map[string]any{"bt": map[string]any{"user_agent": "\x1b[31mEvilUA\x1b[0m"}},
+		Values:     map[string]any{"bt": map[string]any{"user_agent": "\x1b[31mEvilUA\x1b[0m"}},
 		Sources:    map[string]string{"bt.user_agent": "db"},
 		ConfigFile: "\x1b[32m/etc/cfg.yaml\x1b[0m",
 	}
@@ -885,67 +863,5 @@ func TestConfig_EdgeCasesRenderingAndDoubleDash(t *testing.T) {
 	}
 	if strings.Contains(buf.String(), "\x1b[") || !strings.Contains(buf.String(), "EvilUA") {
 		t.Fatalf("expected stripped ANSI in config snapshot output:\n%q", buf.String())
-	}
-}
-
-func TestConfig_OptionsGetAssignmentAndFilterRedaction(t *testing.T) {
-	defer goleak.VerifyNone(t)
-
-	const optSecretCanary = "OptSecretCanary7744"
-	t.Run("options_get_rejects_assignment_and_redacts", func(t *testing.T) {
-		for _, args := range [][]string{
-			{"config", "options", "all-proxy=user:" + optSecretCanary + "@proxy:8080"},
-			{"config", "options", "get", "header=X-Custom: " + optSecretCanary},
-			{"config", "options", "referer=https://corp.example/" + optSecretCanary},
-			{"config", "options", "split=8"},
-		} {
-			cmd, parseErr := ParseArgs(args)
-			if !errors.Is(parseErr, ErrInvalidArgs) || cmd.Kind != CommandInvalid {
-				t.Fatalf("ParseArgs(%v) = (%+v, %v), want ErrInvalidArgs", args, cmd, parseErr)
-			}
-			if strings.Contains(parseErr.Error(), optSecretCanary) {
-				t.Fatalf("ParseArgs(%v) leaked secret canary: %q", args, parseErr.Error())
-			}
-			if !strings.Contains(parseErr.Error(), "config options set") {
-				t.Fatalf("ParseArgs(%v) error missing hint to use config options set: %q", args, parseErr.Error())
-			}
-		}
-	})
-
-	t.Run("render_global_options_redacts_unmatched_filter", func(t *testing.T) {
-		styler := termstyle.NewStyler(false)
-		var buf bytes.Buffer
-		for _, badFilter := range []string{
-			"all-proxy=user:" + optSecretCanary + "@proxy:8080",
-			"header=X-Custom: " + optSecretCanary,
-			"referer=https://corp.example/" + optSecretCanary,
-		} {
-			buf.Reset()
-			err := RenderGlobalOptions(&buf, map[string]any{"split": 8}, []string{badFilter}, styler)
-			if !errors.Is(err, ErrInvalidArgs) {
-				t.Fatalf("RenderGlobalOptions filter %q err = %v, want ErrInvalidArgs", badFilter, err)
-			}
-			if strings.Contains(err.Error(), optSecretCanary) {
-				t.Fatalf("RenderGlobalOptions filter %q leaked secret canary: %q", badFilter, err.Error())
-			}
-		}
-	})
-}
-
-func TestNormalizeGlobalOptionKey_ParityWithAPI(t *testing.T) {
-	defer goleak.VerifyNone(t)
-
-	candidates := []string{
-		"", "  ", "headers", " header ", "unknown_key", "custom-key",
-	}
-	for _, k := range option.FirstClassKeys() {
-		candidates = append(candidates, k, strings.ReplaceAll(k, "-", "_"), " "+strings.ReplaceAll(k, "-", "_")+" ")
-	}
-	for _, raw := range candidates {
-		gotCLI := normalizeGlobalOptionKey(raw)
-		gotAPI := api.NormalizeOptionKey(raw)
-		if gotCLI != gotAPI {
-			t.Errorf("normalize key mismatch for %q: cli=%q api=%q", raw, gotCLI, gotAPI)
-		}
 	}
 }

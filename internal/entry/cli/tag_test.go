@@ -3,7 +3,7 @@ package cli_test
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -73,7 +73,7 @@ func TestParseTagArgs_AllActionsAndValidation(t *testing.T) {
 		t.Fatalf("ParseArgs(tag rm) = (%+v, %v)", rmCmd, err)
 	}
 	addCmd, err := cli.ParseArgs([]string{"tag", "add", "0123456789abcdef", "hdr", "4k"})
-	if err != nil || addCmd.Tag.Action != cli.TagActionTaskAdd || addCmd.Tag.GID != "0123456789abcdef" ||
+	if err != nil || addCmd.Tag.Action != cli.TagActionTaskAdd || addCmd.Tag.ID != "0123456789abcdef" ||
 		!slices.Equal(addCmd.Tag.Tags, []string{"4k", "hdr"}) {
 		t.Fatalf("ParseArgs(tag add) = (%+v, %v)", addCmd, err)
 	}
@@ -98,7 +98,8 @@ func TestParseTagArgs_AllActionsAndValidation(t *testing.T) {
 		{"tag", "rm"},
 		{"tag", "rm", "a", "b"},
 		{"tag", "add", "0123456789abcdef"},
-		{"tag", "del", "bad-gid", "4k"},
+		{"tag", "del", "bad-id", "4k"},
+		{"tag", "del", "8000000000000000", "4k"},
 		{"tag", "set", "0123456789abcdef"},
 		{"tag", "set", "0123456789abcdef", "--clear", "4k"},
 	} {
@@ -184,26 +185,26 @@ func serveMockTagCmdAPI(w http.ResponseWriter, r *http.Request, mu *sync.Mutex, 
 	body, _ := io.ReadAll(r.Body)
 	w.Header().Set("Content-Type", "application/json")
 	switch {
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v2/tags":
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tags":
 		_, _ = w.Write([]byte(`{"items":[{"name":"4k","task_count":2,"created_at":"2026-12-14T12:00:00Z"}]}`))
-	case r.Method == http.MethodPost && r.URL.Path == "/api/v2/tags":
+	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/tags":
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"items":[{"name":"4k","task_count":2,"created_at":"2026-12-14T12:00:00Z"},{"name":"hdr","task_count":0,"created_at":"2026-12-14T12:00:00Z"}]}`))
-	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/v2/tags/"):
+	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/v1/tags/"):
 		_, _ = w.Write([]byte(`{"status":"ok","affected_tasks":2}`))
 	case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/tags"):
 		var m map[string][]string
-		_ = json.Unmarshal(body, &m)
+		_ = jsonv2.Unmarshal(body, &m)
 		mu.Lock()
 		*putBody = m
 		mu.Unlock()
 		if len(m["tags"]) == 0 {
-			_, _ = w.Write([]byte(`{"gid":"0123456789abcdef","protocol":"http","state":"paused","name":"f.mkv","tags":[],"uris":[],"files":[]}`))
+			_, _ = w.Write([]byte(`{"id":"0123456789abcdef","protocol":"http","state":"paused","name":"f.mkv","tags":[],"uris":[],"files":[]}`))
 			return
 		}
-		_, _ = w.Write([]byte(`{"gid":"0123456789abcdef","protocol":"http","state":"paused","name":"f.mkv","tags":["4k","pt"],"uris":[],"files":[]}`))
+		_, _ = w.Write([]byte(`{"id":"0123456789abcdef","protocol":"http","state":"paused","name":"f.mkv","tags":["4k","pt"],"uris":[],"files":[]}`))
 	case (r.Method == http.MethodPost || r.Method == http.MethodDelete) && strings.HasSuffix(r.URL.Path, "/tags"):
-		_, _ = w.Write([]byte(`{"gid":"0123456789abcdef","protocol":"http","state":"paused","name":"f.mkv","tags":["4k"],"uris":[],"files":[]}`))
+		_, _ = w.Write([]byte(`{"id":"0123456789abcdef","protocol":"http","state":"paused","name":"f.mkv","tags":["4k"],"uris":[],"files":[]}`))
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}

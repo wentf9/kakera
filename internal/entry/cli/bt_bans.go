@@ -74,7 +74,7 @@ type BTAntiLeechRuleSubscriptionDTO struct {
 	LastAttemptAt   string `json:"last_attempt_at,omitempty"`
 	LastSuccessAt   string `json:"last_success_at,omitempty"`
 	LastError       string `json:"last_error,omitempty"`
-	NotModified     bool   `json:"not_modified,omitempty"`
+	NotModified     bool   `json:"not_modified,omitzero"`
 }
 
 type BTBanEntryDTO struct {
@@ -149,7 +149,7 @@ func FormatBTBansUsage(progName string) string {
 
 func (c *APIClient) GetBTBans(ctx context.Context) (BTAntiLeechBansDTO, error) {
 	var out BTAntiLeechBansDTO
-	if err := c.doJSON(ctx, http.MethodGet, "/api/v2/bt/bans", nil, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/bt/bans", nil, nil, &out); err != nil {
 		return BTAntiLeechBansDTO{}, err
 	}
 	out.Mode = c.redactString(out.Mode)
@@ -182,7 +182,7 @@ func (c *APIClient) ManualBTBan(ctx context.Context, req ManualBTBanRequest) (BT
 		}
 	}
 	var out BTBanEntryDTO
-	if err := c.doJSON(ctx, http.MethodPost, "/api/v2/bt/bans", nil, req, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/bt/bans", nil, req, &out); err != nil {
 		return BTBanEntryDTO{}, err
 	}
 	return c.redactBTBanEntry(out), nil
@@ -196,7 +196,7 @@ func (c *APIClient) UnbanBT(ctx context.Context, prefix string) (UnbanBTResponse
 		return UnbanBTResponse{}, err
 	}
 	var out UnbanBTResponse
-	if err := c.doJSON(ctx, http.MethodDelete, "/api/v2/bt/bans", url.Values{"prefix": []string{prefix}}, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodDelete, "/api/v1/bt/bans", url.Values{"prefix": []string{prefix}}, nil, &out); err != nil {
 		return UnbanBTResponse{}, err
 	}
 	return out, nil
@@ -204,7 +204,7 @@ func (c *APIClient) UnbanBT(ctx context.Context, prefix string) (UnbanBTResponse
 
 func (c *APIClient) ClearBTBans(ctx context.Context) (ClearBTBansResponse, error) {
 	var out ClearBTBansResponse
-	if err := c.doJSON(ctx, http.MethodDelete, "/api/v2/bt/bans", url.Values{"all": []string{"true"}}, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodDelete, "/api/v1/bt/bans", url.Values{"all": []string{"true"}}, nil, &out); err != nil {
 		return ClearBTBansResponse{}, err
 	}
 	return out, nil
@@ -212,7 +212,7 @@ func (c *APIClient) ClearBTBans(ctx context.Context) (ClearBTBansResponse, error
 
 func (c *APIClient) RefreshBTRules(ctx context.Context) (RefreshBTRulesResponse, error) {
 	var out RefreshBTRulesResponse
-	if err := c.doJSON(ctx, http.MethodPost, "/api/v2/bt/rules/refresh", nil, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/bt/rules/refresh", nil, nil, &out); err != nil {
 		return RefreshBTRulesResponse{}, err
 	}
 	out.RuleSubscriptions = c.normalizeAndRedactRuleSubscriptions(out.RuleSubscriptions)

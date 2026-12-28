@@ -2,14 +2,18 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/wentf9/kakera/core/domain/algebraic"
+	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/domain/redact"
 	"github.com/wentf9/kakera/internal/termstyle"
 )
@@ -22,7 +26,7 @@ const (
 
 	tableProgressBarWidth  = 12
 	detailProgressBarWidth = 24
-	shortGIDLength         = 8
+	shortTaskIDLength      = 8
 )
 
 func FormatBytes(n int64) string {
@@ -62,20 +66,24 @@ func CalcPercent(completed, total int64) float64 {
 	return float64(completed) * 100.0 / float64(total)
 }
 
-func ShortGID(gid string) string {
-	if len(gid) <= shortGIDLength {
-		return gid
+func ShortTaskID(id string) string {
+	if len(id) <= shortTaskIDLength {
+		return id
 	}
-	return gid[:shortGIDLength]
+	return id[:shortTaskIDLength]
 }
 
 func RenderJSON(w io.Writer, v any) error {
 	if w == nil {
 		return nil
 	}
-	enc := json.NewEncoder(w)
-	enc.SetIndent("", "  ")
-	return enc.Encode(v)
+	raw, err := jsonv2.Marshal(v, jsontext.WithIndent("  "))
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	_, err = w.Write(raw)
+	return err
 }
 
 func RenderTaskList(w io.Writer, list TaskListDTO, styler termstyle.Styler) error {
@@ -88,7 +96,7 @@ func RenderTaskList(w io.Writer, list TaskListDTO, styler termstyle.Styler) erro
 	}
 
 	const (
-		colGID      = 10
+		colID       = 10
 		colProto    = 7
 		colState    = 13
 		colProgress = 20
@@ -98,7 +106,7 @@ func RenderTaskList(w io.Writer, list TaskListDTO, styler termstyle.Styler) erro
 	)
 
 	var b strings.Builder
-	header := padRight("GID", colGID) + " " +
+	header := padRight("ID", colID) + " " +
 		padRight("PROTO", colProto) + " " +
 		padRight("STATE", colState) + " " +
 		padRight("PROGRESS", colProgress) + " " +
@@ -109,21 +117,21 @@ func RenderTaskList(w io.Writer, list TaskListDTO, styler termstyle.Styler) erro
 	b.WriteByte('\n')
 
 	for _, item := range list.Items {
-		pct := CalcPercent(item.CompletedLength, item.TotalLength)
-		gidCell := styler.Muted(ShortGID(item.GID))
+		pct := CalcPercent(item.Progress.CompletedLength, item.Progress.TotalLength)
+		idCell := styler.Muted(ShortTaskID(item.ID))
 		protoCell := strings.ToLower(strings.TrimSpace(item.Protocol))
 		if protoCell == "" {
 			protoCell = "-"
 		}
 		stateCell := styler.StateBadge(item.State)
 		progCell := fmt.Sprintf("%s %5.1f%%", styler.ProgressBar(pct, tableProgressBarWidth), pct)
-		speedCell := FormatSpeed(item.DownloadSpeed)
-		if item.DownloadSpeed > 0 {
+		speedCell := FormatSpeed(item.Metrics.DownloadSpeed)
+		if item.Metrics.DownloadSpeed > 0 {
 			speedCell = styler.Accent(speedCell)
 		} else {
 			speedCell = styler.Muted(speedCell)
 		}
-		sizeCell := FormatBytes(item.TotalLength)
+		sizeCell := FormatBytes(item.Progress.TotalLength)
 		catCell := styler.Muted("-")
 		if item.Category != "" {
 			catCell = styler.Info(redact.Text(item.Category))
@@ -133,7 +141,7 @@ func RenderTaskList(w io.Writer, list TaskListDTO, styler termstyle.Styler) erro
 			name += " " + styler.Muted("["+redact.Text(strings.Join(item.Tags, ", "))+"]")
 		}
 
-		b.WriteString(padRight(gidCell, colGID))
+		b.WriteString(padRight(idCell, colID))
 		b.WriteByte(' ')
 		b.WriteString(padRight(protoCell, colProto))
 		b.WriteByte(' ')
@@ -162,11 +170,11 @@ func RenderTaskDetail(w io.Writer, task TaskDTO, styler termstyle.Styler) error 
 	if w == nil {
 		return nil
 	}
-	pct := CalcPercent(task.CompletedLength, task.TotalLength)
+	pct := CalcPercent(task.Progress.CompletedLength, task.Progress.TotalLength)
 	var b strings.Builder
 
 	fmt.Fprintf(&b, "%s  %s\n", styler.Bold("Task:"), displayTaskName(task))
-	fmt.Fprintf(&b, "%s  %s\n", styler.Muted("GID:         "), task.GID)
+	fmt.Fprintf(&b, "%s  %s\n", styler.Muted("ID:          "), task.ID)
 	fmt.Fprintf(&b, "%s  %s\n", styler.Muted("State:       "), styler.StateBadge(task.State))
 	fmt.Fprintf(&b, "%s  %s\n", styler.Muted("Protocol:    "), task.Protocol)
 	if task.Category != "" {
@@ -181,17 +189,17 @@ func RenderTaskDetail(w io.Writer, task TaskDTO, styler termstyle.Styler) error 
 		styler.Muted("Progress:    "),
 		styler.ProgressBar(pct, detailProgressBarWidth),
 		pct,
-		FormatBytes(task.CompletedLength),
-		FormatBytes(task.TotalLength),
+		FormatBytes(task.Progress.CompletedLength),
+		FormatBytes(task.Progress.TotalLength),
 	)
 	fmt.Fprintf(
 		&b,
 		"%s  down %s | up %s\n",
 		styler.Muted("Speed:       "),
-		styler.Accent(FormatSpeed(task.DownloadSpeed)),
-		styler.Info(FormatSpeed(task.UploadSpeed)),
+		styler.Accent(FormatSpeed(task.Metrics.DownloadSpeed)),
+		styler.Info(FormatSpeed(task.Metrics.UploadSpeed)),
 	)
-	fmt.Fprintf(&b, "%s  %d (seeders: %d)\n", styler.Muted("Connections: "), task.Connections, task.NumSeeders)
+	fmt.Fprintf(&b, "%s  %d (seeders: %d)\n", styler.Muted("Connections: "), task.Metrics.Connections, task.Metrics.NumSeeders)
 	if task.Dir != "" {
 		fmt.Fprintf(&b, "%s  %s\n", styler.Muted("Directory:   "), task.Dir)
 	}
@@ -201,11 +209,14 @@ func RenderTaskDetail(w io.Writer, task TaskDTO, styler termstyle.Styler) error 
 	if task.UpdatedAt != "" {
 		fmt.Fprintf(&b, "%s  %s\n", styler.Muted("Updated:     "), task.UpdatedAt)
 	}
-	if task.ErrorCode != 0 || task.ErrorMessage != "" {
+	if task.ErrorKind != "" || task.ErrorMessage != "" {
 		errMsg := redact.Text(task.ErrorMessage)
-		if task.ErrorCode != 0 {
-			fmt.Fprintf(&b, "%s  %s\n", styler.Muted("Error:       "), styler.Error(fmt.Sprintf("[%d] %s", task.ErrorCode, errMsg)))
-		} else {
+		switch {
+		case task.ErrorKind != "" && errMsg != "":
+			fmt.Fprintf(&b, "%s  %s\n", styler.Muted("Error:       "), styler.Error(fmt.Sprintf("[%s] %s", redact.Text(task.ErrorKind), errMsg)))
+		case task.ErrorKind != "":
+			fmt.Fprintf(&b, "%s  %s\n", styler.Muted("Error:       "), styler.Error(fmt.Sprintf("[%s]", redact.Text(task.ErrorKind))))
+		default:
 			fmt.Fprintf(&b, "%s  %s\n", styler.Muted("Error:       "), styler.Error(errMsg))
 		}
 	}
@@ -239,18 +250,18 @@ func RenderTaskAdded(w io.Writer, task TaskDTO, styler termstyle.Styler) error {
 		w,
 		"%s %s %s %s\n",
 		styler.Success("Added"),
-		styler.Bold(task.GID),
+		styler.Bold(task.ID),
 		styler.StateBadge(task.State),
 		displayTaskName(task),
 	)
 	return err
 }
 
-func RenderActionStatus(w io.Writer, action, gid string, styler termstyle.Styler) error {
+func RenderActionStatus(w io.Writer, action, id string, styler termstyle.Styler) error {
 	if w == nil {
 		return nil
 	}
-	_, err := fmt.Fprintf(w, "%s %s\n", styler.Success(action), styler.Bold(gid))
+	_, err := fmt.Fprintf(w, "%s %s\n", styler.Success(action), styler.Bold(id))
 	return err
 }
 
@@ -262,7 +273,7 @@ func RenderTaskHotSwapped(w io.Writer, task TaskDTO, styler termstyle.Styler) er
 		w,
 		"%s %s %s (%d URI(s))\n",
 		styler.Success("Hot-swapped"),
-		styler.Bold(task.GID),
+		styler.Bold(task.ID),
 		styler.StateBadge(task.State),
 		len(task.URIs),
 	)
@@ -447,30 +458,30 @@ func runAddCommand(
 		return err
 	}
 	req := AddTaskRequest{
-		URIs:    flags.URIs,
-		Tags:    flags.Tags,
-		Headers: headers,
+		URIs:   flags.URIs,
+		Tags:   flags.Tags,
+		Paused: flags.Paused.OrElse(false),
 	}
 	if cat, ok := flags.Category.Get(); ok {
 		req.Category = cat
 	}
-	if dir, ok := flags.Dir.Get(); ok {
-		req.Dir = dir
+	if pos, ok := flags.Position.Get(); ok {
+		req.Position = &pos
 	}
-	if outName, ok := flags.Out.Get(); ok {
-		req.Out = outName
+	opts := option.TaskOptions{
+		Dir:                flags.Dir,
+		Out:                flags.Out,
+		Split:              flags.Split,
+		MaxDownloadLimit:   flags.MaxDownloadLimit,
+		ProxyOverride:      flags.ProxyOverride,
+		SequentialDownload: flags.BTSequential,
+		CheckCertificate:   flags.CheckCertificate,
 	}
-	if split, ok := flags.Split.Get(); ok {
-		req.Split = split
+	if len(headers) > 0 {
+		opts.Header = algebraic.Some(headers)
 	}
-	if rate, ok := flags.MaxDownloadLimit.Get(); ok {
-		req.MaxDownloadLimit = rate.String()
-	}
-	if seq, ok := flags.BTSequential.Get(); ok {
-		req.BTSequential = &seq
-	}
-	if checkCert, ok := flags.CheckCertificate.Get(); ok {
-		req.CheckCertificate = &checkCert
+	if !opts.IsEmpty() {
+		req.Options = &opts
 	}
 	task, err := client.AddTask(ctx, req)
 	if err != nil {
@@ -592,7 +603,7 @@ func runStatusCommand(
 	out io.Writer,
 	styler termstyle.Styler,
 ) error {
-	task, err := client.GetTask(ctx, flags.GID)
+	task, err := client.GetTask(ctx, flags.ID)
 	if err != nil {
 		return err
 	}
@@ -610,7 +621,7 @@ func runPauseCommand(
 	out io.Writer,
 	styler termstyle.Styler,
 ) error {
-	if err := client.PauseTask(ctx, flags.GID, flags.Force); err != nil {
+	if err := client.PauseTask(ctx, flags.ID, flags.Force); err != nil {
 		return err
 	}
 	if jsonMode {
@@ -620,7 +631,7 @@ func runPauseCommand(
 	if flags.Force {
 		label = "Force-paused"
 	}
-	return RenderActionStatus(out, label, flags.GID, styler)
+	return RenderActionStatus(out, label, flags.ID, styler)
 }
 
 func runResumeCommand(
@@ -631,13 +642,13 @@ func runResumeCommand(
 	out io.Writer,
 	styler termstyle.Styler,
 ) error {
-	if err := client.ResumeTask(ctx, flags.GID); err != nil {
+	if err := client.ResumeTask(ctx, flags.ID); err != nil {
 		return err
 	}
 	if jsonMode {
 		return RenderJSON(out, StatusResponse{Status: "ok"})
 	}
-	return RenderActionStatus(out, "Resumed", flags.GID, styler)
+	return RenderActionStatus(out, "Resumed", flags.ID, styler)
 }
 
 func runHotSwapCommand(
@@ -648,10 +659,14 @@ func runHotSwapCommand(
 	out io.Writer,
 	styler termstyle.Styler,
 ) error {
-	task, err := client.HotSwapTask(ctx, flags.GID, HotSwapRequest{
-		URIs:    flags.URIs,
-		Headers: flags.Headers,
-	})
+	req := HotSwapRequest{
+		URIs: flags.URIs,
+	}
+	if len(flags.Headers) > 0 {
+		hdrs := slices.Clone(flags.Headers)
+		req.Header = &hdrs
+	}
+	task, err := client.HotSwapTask(ctx, flags.ID, req)
 	if err != nil {
 		return err
 	}
@@ -668,8 +683,8 @@ func displayTaskName(task TaskDTO) string {
 	if len(task.URIs) > 0 {
 		return redact.URL(task.URIs[0])
 	}
-	if task.GID != "" {
-		return task.GID
+	if task.ID != "" {
+		return task.ID
 	}
 	return "(unnamed)"
 }

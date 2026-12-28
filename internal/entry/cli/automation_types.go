@@ -51,7 +51,7 @@ type WatchScanResultDTO struct {
 	FilesPartial   int      `json:"files_partial"`
 	FilesError     int      `json:"files_error"`
 	TasksEnqueued  int      `json:"tasks_enqueued"`
-	TaskGIDs       []string `json:"task_gids"`
+	TaskIDs        []string `json:"task_ids"`
 	Errors         []string `json:"errors"`
 	ScannedAt      string   `json:"scanned_at,omitempty"`
 }
@@ -75,7 +75,7 @@ type WatchHistoryItemDTO struct {
 	EnqueuedCount  int      `json:"enqueued_count"`
 	DuplicateCount int      `json:"duplicate_count"`
 	ErrorCount     int      `json:"error_count"`
-	TaskGIDs       []string `json:"task_gids"`
+	TaskIDs        []string `json:"task_ids"`
 	Category       string   `json:"category,omitempty"`
 	ErrorMessage   string   `json:"error_message,omitempty"`
 	ProcessedAt    string   `json:"processed_at"`
@@ -120,29 +120,29 @@ type RSSFeedListResponse struct {
 type CreateRSSFeedRequest struct {
 	Name            string            `json:"name"`
 	URL             string            `json:"url"`
-	Enabled         *bool             `json:"enabled,omitempty"`
+	Enabled         *bool             `json:"enabled,omitzero"`
 	PollInterval    string            `json:"poll_interval,omitempty"`
 	Cookie          string            `json:"cookie,omitempty"`
 	Headers         map[string]string `json:"headers,omitempty"`
 	UserAgent       string            `json:"user_agent,omitempty"`
-	Backfill        bool              `json:"backfill,omitempty"`
+	Backfill        bool              `json:"backfill,omitzero"`
 	DefaultCategory string            `json:"default_category,omitempty"`
 	DefaultTags     []string          `json:"default_tags,omitempty"`
 }
 
 type PatchRSSFeedRequest struct {
-	Name            *string            `json:"name,omitempty"`
-	URL             *string            `json:"url,omitempty"`
-	Enabled         *bool              `json:"enabled,omitempty"`
-	PollInterval    *string            `json:"poll_interval,omitempty"`
-	Cookie          *string            `json:"cookie,omitempty"`
-	ClearCookie     bool               `json:"clear_cookie,omitempty"`
-	Headers         *map[string]string `json:"headers,omitempty"`
-	ClearHeaders    bool               `json:"clear_headers,omitempty"`
-	UserAgent       *string            `json:"user_agent,omitempty"`
-	Backfill        *bool              `json:"backfill,omitempty"`
-	DefaultCategory *string            `json:"default_category,omitempty"`
-	DefaultTags     *[]string          `json:"default_tags,omitempty"`
+	Name            *string            `json:"name,omitzero"`
+	URL             *string            `json:"url,omitzero"`
+	Enabled         *bool              `json:"enabled,omitzero"`
+	PollInterval    *string            `json:"poll_interval,omitzero"`
+	Cookie          *string            `json:"cookie,omitzero"`
+	ClearCookie     bool               `json:"clear_cookie,omitzero"`
+	Headers         *map[string]string `json:"headers,omitzero"`
+	ClearHeaders    bool               `json:"clear_headers,omitzero"`
+	UserAgent       *string            `json:"user_agent,omitzero"`
+	Backfill        *bool              `json:"backfill,omitzero"`
+	DefaultCategory *string            `json:"default_category,omitzero"`
+	DefaultTags     *[]string          `json:"default_tags,omitzero"`
 }
 
 type RSSRefreshSummaryDTO struct {
@@ -157,7 +157,7 @@ type RSSRefreshSummaryDTO struct {
 	ItemsEpisodeDup int      `json:"items_episode_dup"`
 	ItemsFiltered   int      `json:"items_filtered"`
 	ItemsError      int      `json:"items_error"`
-	TaskGIDs        []string `json:"task_gids"`
+	TaskIDs         []string `json:"task_ids"`
 	Error           string   `json:"error,omitempty"`
 	RefreshedAt     string   `json:"refreshed_at,omitempty"`
 }
@@ -205,46 +205,46 @@ type RSSRuleListResponse struct {
 
 type CreateRSSRuleRequest struct {
 	Name                string   `json:"name"`
-	Enabled             *bool    `json:"enabled,omitempty"`
-	Priority            *int     `json:"priority,omitempty"`
+	Enabled             *bool    `json:"enabled,omitzero"`
+	Priority            *int     `json:"priority,omitzero"`
 	FeedIDs             []string `json:"feed_ids,omitempty"`
 	IncludeRegex        string   `json:"include_regex,omitempty"`
 	ExcludeRegex        string   `json:"exclude_regex,omitempty"`
-	CaseSensitive       bool     `json:"case_sensitive,omitempty"`
+	CaseSensitive       bool     `json:"case_sensitive,omitzero"`
 	MatchFields         []string `json:"match_fields,omitempty"`
-	MinSizeBytes        int64    `json:"min_size_bytes,omitempty"`
-	MaxSizeBytes        int64    `json:"max_size_bytes,omitempty"`
+	MinSizeBytes        int64    `json:"min_size_bytes,omitzero"`
+	MaxSizeBytes        int64    `json:"max_size_bytes,omitzero"`
 	EpisodeFilter       string   `json:"episode_filter,omitempty"`
-	SmartEpisode        bool     `json:"smart_episode,omitempty"`
+	SmartEpisode        bool     `json:"smart_episode,omitzero"`
 	Category            string   `json:"category,omitempty"`
-	AutoCreateCategory  bool     `json:"auto_create_category,omitempty"`
+	AutoCreateCategory  bool     `json:"auto_create_category,omitzero"`
 	Tags                []string `json:"tags,omitempty"`
 	SaveDir             string   `json:"save_dir,omitempty"`
-	Paused              bool     `json:"paused,omitempty"`
-	StopOnMatch         *bool    `json:"stop_on_match,omitempty"`
-	MaxDownloadsPerPoll int      `json:"max_downloads_per_poll,omitempty"`
+	Paused              bool     `json:"paused,omitzero"`
+	StopOnMatch         *bool    `json:"stop_on_match,omitzero"`
+	MaxDownloadsPerPoll int      `json:"max_downloads_per_poll,omitzero"`
 }
 
 type PatchRSSRuleRequest struct {
-	Name                *string   `json:"name,omitempty"`
-	Enabled             *bool     `json:"enabled,omitempty"`
-	Priority            *int      `json:"priority,omitempty"`
-	FeedIDs             *[]string `json:"feed_ids,omitempty"`
-	IncludeRegex        *string   `json:"include_regex,omitempty"`
-	ExcludeRegex        *string   `json:"exclude_regex,omitempty"`
-	CaseSensitive       *bool     `json:"case_sensitive,omitempty"`
-	MatchFields         *[]string `json:"match_fields,omitempty"`
-	MinSizeBytes        *int64    `json:"min_size_bytes,omitempty"`
-	MaxSizeBytes        *int64    `json:"max_size_bytes,omitempty"`
-	EpisodeFilter       *string   `json:"episode_filter,omitempty"`
-	SmartEpisode        *bool     `json:"smart_episode,omitempty"`
-	Category            *string   `json:"category,omitempty"`
-	AutoCreateCategory  *bool     `json:"auto_create_category,omitempty"`
-	Tags                *[]string `json:"tags,omitempty"`
-	SaveDir             *string   `json:"save_dir,omitempty"`
-	Paused              *bool     `json:"paused,omitempty"`
-	StopOnMatch         *bool     `json:"stop_on_match,omitempty"`
-	MaxDownloadsPerPoll *int      `json:"max_downloads_per_poll,omitempty"`
+	Name                *string   `json:"name,omitzero"`
+	Enabled             *bool     `json:"enabled,omitzero"`
+	Priority            *int      `json:"priority,omitzero"`
+	FeedIDs             *[]string `json:"feed_ids,omitzero"`
+	IncludeRegex        *string   `json:"include_regex,omitzero"`
+	ExcludeRegex        *string   `json:"exclude_regex,omitzero"`
+	CaseSensitive       *bool     `json:"case_sensitive,omitzero"`
+	MatchFields         *[]string `json:"match_fields,omitzero"`
+	MinSizeBytes        *int64    `json:"min_size_bytes,omitzero"`
+	MaxSizeBytes        *int64    `json:"max_size_bytes,omitzero"`
+	EpisodeFilter       *string   `json:"episode_filter,omitzero"`
+	SmartEpisode        *bool     `json:"smart_episode,omitzero"`
+	Category            *string   `json:"category,omitzero"`
+	AutoCreateCategory  *bool     `json:"auto_create_category,omitzero"`
+	Tags                *[]string `json:"tags,omitzero"`
+	SaveDir             *string   `json:"save_dir,omitzero"`
+	Paused              *bool     `json:"paused,omitzero"`
+	StopOnMatch         *bool     `json:"stop_on_match,omitzero"`
+	MaxDownloadsPerPoll *int      `json:"max_downloads_per_poll,omitzero"`
 }
 
 type TestRSSRuleSampleItem struct {
@@ -254,14 +254,14 @@ type TestRSSRuleSampleItem struct {
 	Link        string   `json:"link,omitempty"`
 	DownloadURL string   `json:"download_url,omitempty"`
 	Categories  []string `json:"categories,omitempty"`
-	SizeBytes   int64    `json:"size_bytes,omitempty"`
+	SizeBytes   int64    `json:"size_bytes,omitzero"`
 	InfoHash    string   `json:"info_hash,omitempty"`
 	PublishedAt string   `json:"published_at,omitempty"`
 }
 
 type TestRSSRuleRequest struct {
 	RuleID      string                  `json:"rule_id,omitempty"`
-	Rule        *CreateRSSRuleRequest   `json:"rule,omitempty"`
+	Rule        *CreateRSSRuleRequest   `json:"rule,omitzero"`
 	FeedID      string                  `json:"feed_id,omitempty"`
 	SampleItems []TestRSSRuleSampleItem `json:"sample_items,omitempty"`
 }
@@ -315,7 +315,7 @@ type RSSSeenItemDTO struct {
 	PublishedAt         string `json:"published_at,omitempty"`
 	Status              string `json:"status"`
 	RuleID              string `json:"rule_id,omitempty"`
-	TaskGID             string `json:"task_gid,omitempty"`
+	TaskID              string `json:"task_id,omitempty"`
 	ErrorMessage        string `json:"error_message,omitempty"`
 	SeenAt              string `json:"seen_at"`
 }

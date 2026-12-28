@@ -157,7 +157,7 @@ func TestParseArgsDirectBareDefaults(t *testing.T) {
 	d := bare.Download
 	if d.ConfigPath.IsSome() || d.Dir.IsSome() || d.Out.IsSome() || d.TempDir.IsSome() ||
 		len(d.Headers) != 0 || d.Split.IsSome() || d.MaxConnectionPerServer.IsSome() ||
-		d.MaxDownloadLimit.IsSome() || d.MaxUploadLimit.IsSome() || d.AllProxy.IsSome() ||
+		d.MaxDownloadLimit.IsSome() || d.MaxUploadLimit.IsSome() || d.ProxyOverride.IsSome() ||
 		d.UserAgent.IsSome() || d.Referer.IsSome() || d.Checksum.IsSome() || d.SelectFile.IsSome() ||
 		d.BTSequential.IsSome() || d.SeedRatio.IsSome() || d.SeedTime.IsSome() ||
 		d.CheckCertificate.IsSome() || d.AllowOverwrite.IsSome() || d.AutoFileRenaming.IsSome() ||
@@ -184,11 +184,11 @@ func TestParseArgsDirectAllFlags(t *testing.T) {
 		"-x", "8",
 		"--max-download-limit", "10M",
 		"--max-upload-limit", "2M",
-		"--all-proxy", "http://127.0.0.1:8080",
+		"--proxy-override", "http://127.0.0.1:8080",
 		"-U", "kakeraDirect/1.0",
 		"--referer", "https://ref.example.com/",
 		"--checksum", "sha-256=" + digest,
-		"--select-file", "1-3,5",
+		"--select-file", "0-2,4",
 		"--bt-sequential",
 		"--seed-ratio", "1.5",
 		"--seed-time", "10m",
@@ -231,13 +231,15 @@ func assertDirectRateAndValueFlags(t *testing.T, d cli.DirectFlags, digest strin
 	if rate, ok := d.MaxUploadLimit.Get(); !ok || rate.BytesPerSec() != 2*1024*1024 {
 		t.Fatalf("MaxUploadLimit = (%v, %v)", rate, ok)
 	}
-	assertOptionEqual(t, "AllProxy", d.AllProxy, "http://127.0.0.1:8080")
+	if po, ok := d.ProxyOverride.Get(); !ok || po.String() != "http://127.0.0.1:8080" {
+		t.Fatalf("ProxyOverride = (%v, %v)", po, ok)
+	}
 	assertOptionEqual(t, "UserAgent", d.UserAgent, "kakeraDirect/1.0")
 	assertOptionEqual(t, "Referer", d.Referer, "https://ref.example.com/")
 	if cs, ok := d.Checksum.Get(); !ok || cs.String() != "sha-256="+digest {
 		t.Fatalf("Checksum = (%v, %v)", cs, ok)
 	}
-	if sel, ok := d.SelectFile.Get(); !ok || sel.String() != "1-3,5" {
+	if sel, ok := d.SelectFile.Get(); !ok || sel.String() != "0-2,4" {
 		t.Fatalf("SelectFile = (%v, %v)", sel, ok)
 	}
 }
@@ -246,8 +248,10 @@ func assertDirectBehaviorAndUXFlags(t *testing.T, d cli.DirectFlags) {
 	t.Helper()
 	assertOptionEqual(t, "BTSequential", d.BTSequential, true)
 	assertOptionEqual(t, "SeedRatio", d.SeedRatio, 1.5)
-	if st, ok := d.SeedTime.Get(); !ok || st.Std() != 10*time.Minute {
+	if st, ok := d.SeedTime.Get(); !ok || st.IsUnlimited() {
 		t.Fatalf("SeedTime = (%v, %v)", st, ok)
+	} else if dur, okDur := st.Duration(); !okDur || dur.Std() != 10*time.Minute {
+		t.Fatalf("SeedTime.Duration() = (%v, %v), want 10m", dur, okDur)
 	}
 	assertOptionEqual(t, "CheckCertificate", d.CheckCertificate, false)
 	assertOptionEqual(t, "AllowOverwrite", d.AllowOverwrite, true)
@@ -279,7 +283,7 @@ func TestParseArgsDirectZeroBounds(t *testing.T) {
 		"--retry-wait", "0s",
 		"--timeout", "1s",
 		"--connect-timeout", "1s",
-		"--all-proxy", "",
+		"--proxy-override", "direct",
 		"-U", "",
 		"--referer", "",
 		"--color", "never",
@@ -289,15 +293,27 @@ func TestParseArgsDirectZeroBounds(t *testing.T) {
 		t.Fatalf("ParseArgs(zero bounds) error: %v", err)
 	}
 	assertOptionEqual(t, "SeedRatio", zeroCmd.Download.SeedRatio, 0.0)
-	if st, ok := zeroCmd.Download.SeedTime.Get(); !ok || st.Std() != 0 {
+	if st, ok := zeroCmd.Download.SeedTime.Get(); !ok || st.IsUnlimited() {
 		t.Fatalf("SeedTime = (%v, %v), want Some(0s)", st, ok)
+	} else if dur, okDur := st.Duration(); !okDur || dur.Std() != 0 {
+		t.Fatalf("SeedTime.Duration() = (%v, %v), want 0s", dur, okDur)
 	}
 	assertOptionEqual(t, "MaxTries", zeroCmd.Download.MaxTries, 0)
-	assertOptionEqual(t, "AllProxy", zeroCmd.Download.AllProxy, "")
+	if po, ok := zeroCmd.Download.ProxyOverride.Get(); !ok || !po.IsDirect() {
+		t.Fatalf("ProxyOverride = (%v, %v), want direct", po, ok)
+	}
 	assertOptionEqual(t, "UserAgent", zeroCmd.Download.UserAgent, "")
 	assertOptionEqual(t, "Referer", zeroCmd.Download.Referer, "")
 	if zeroCmd.Download.ResolveColorEnabled(true, nil) {
 		t.Fatal("ResolveColorEnabled with ColorModeNever must return false")
+	}
+
+	unlimitedCmd, err := cli.ParseArgs([]string{"--seed-time", "unlimited", "https://example.com/u.bin"})
+	if err != nil {
+		t.Fatalf("ParseArgs(seed-time=unlimited) error: %v", err)
+	}
+	if st, ok := unlimitedCmd.Download.SeedTime.Get(); !ok || !st.IsUnlimited() {
+		t.Fatalf("SeedTime = (%v, %v), want unlimited", st, ok)
 	}
 }
 
@@ -342,7 +358,8 @@ func TestParseArgsDirectErrorsAndFailClosed(t *testing.T) {
 		{name: "timeout sub-second", args: []string{"--timeout", "500ms", "https://example.com/a.bin"}, wantErr: cli.ErrInvalidFlag},
 		{name: "connect-timeout zero", args: []string{"--connect-timeout", "0s", "https://example.com/a.bin"}, wantErr: cli.ErrInvalidFlag},
 		{name: "bad checksum", args: []string{"--checksum", "sha-256=deadbeef", "https://example.com/a.bin"}, wantErr: cli.ErrInvalidFlag},
-		{name: "bad select-file", args: []string{"--select-file", "0", "a.torrent"}, wantErr: cli.ErrInvalidFlag},
+		{name: "bad select-file", args: []string{"--select-file", "-1", "a.torrent"}, wantErr: cli.ErrInvalidFlag},
+		{name: "proxy-override rejects literal redacted", args: []string{"--proxy-override", "http://[REDACTED]@proxy.local:8080", "https://example.com/a.bin"}, wantErr: cli.ErrInvalidFlag},
 		{name: "bad header", args: []string{"-H", "NoColonHere", "https://example.com/a.bin"}, wantErr: cli.ErrInvalidFlag},
 		{name: "bad log-level", args: []string{"--log-level", "trace", "https://example.com/a.bin"}, wantErr: cli.ErrInvalidFlag},
 		{name: "bad color", args: []string{"--color", "rainbow", "https://example.com/a.bin"}, wantErr: cli.ErrInvalidFlag},
@@ -369,10 +386,11 @@ func TestParseArgsDirectSecretZeroEcho(t *testing.T) {
 
 	const canary = "DirectSecretCanaryXYZ777"
 	vectors := [][]string{
-		{"--all-proxy", "http://u:" + canary + "@proxy:8080\nbad", "https://example.com/a.bin"},
-		{"--all-proxy", "http://u:valid@proxy:8080", "--all-proxy", canary + "\rbad", "https://example.com/a.bin"},
+		{"--proxy-override", "http://u:" + canary + "@proxy:8080\nbad", "https://example.com/a.bin"},
+		{"--proxy-override", "http://u:valid@proxy:8080", "--proxy-override", canary + "\rbad", "https://example.com/a.bin"},
+		{"---proxy-override=http://u:" + canary + "@proxy:8080", "https://example.com/a.bin"},
+		{"---proxy-override=" + canary},
 		{"---all-proxy=http://u:" + canary + "@proxy:8080", "https://example.com/a.bin"},
-		{"---all-proxy=" + canary},
 		{"-H", "Authorization: Bearer " + canary + "\nbad", "https://example.com/a.bin"},
 		{"--header", "BadHeader" + canary, "https://example.com/a.bin"},
 		{"---header=Authorization: Bearer " + canary, "https://example.com/a.bin"},
@@ -438,7 +456,7 @@ func TestDirectProgressRendererTTY(t *testing.T) {
 		t.Fatal("expected valid renderer")
 	}
 	err := r.Update(cli.DirectProgressSnapshot{
-		GID:             "0123456789abcdef",
+		ID:              "0123456789abcdef",
 		Name:            "https://user:TopSecretTTY@example.com/ubuntu.iso?token=TokSecret",
 		Protocol:        "http",
 		State:           "active",
@@ -476,7 +494,7 @@ func TestDirectProgressRendererNonTTY(t *testing.T) {
 	var buf bytes.Buffer
 	r := cli.NewDirectProgressRenderer(&buf, false, termstyle.NewStyler(false))
 	err := r.Update(cli.DirectProgressSnapshot{
-		GID:             "0123456789abcdef",
+		ID:              "0123456789abcdef",
 		Name:            "payload.bin\r\ninjected",
 		Protocol:        "http",
 		State:           "active",
@@ -508,7 +526,7 @@ func TestDirectProgressRendererStates(t *testing.T) {
 	r := cli.NewDirectProgressRenderer(&buf, false, termstyle.NewStyler(false))
 
 	_ = r.Update(cli.DirectProgressSnapshot{
-		GID:             "0123456789abcdef",
+		ID:              "0123456789abcdef",
 		Name:            "stream.bin",
 		Protocol:        "http",
 		State:           "active",
@@ -519,7 +537,7 @@ func TestDirectProgressRendererStates(t *testing.T) {
 		Elapsed:         2500 * time.Millisecond,
 	})
 	_ = r.Update(cli.DirectProgressSnapshot{
-		GID:             "0123456789abcdef",
+		ID:              "0123456789abcdef",
 		Name:            "stream.bin",
 		Protocol:        "http",
 		State:           "active",
@@ -537,7 +555,7 @@ func TestDirectProgressRendererStates(t *testing.T) {
 
 	buf.Reset()
 	_ = r.Update(cli.DirectProgressSnapshot{
-		GID:             "0123456789abcdef",
+		ID:              "0123456789abcdef",
 		Name:            "iso.bin",
 		Protocol:        "http",
 		State:           "verifying",
@@ -549,7 +567,7 @@ func TestDirectProgressRendererStates(t *testing.T) {
 
 	buf.Reset()
 	_ = r.Update(cli.DirectProgressSnapshot{
-		GID:             "0123456789abcdef",
+		ID:              "0123456789abcdef",
 		Name:            "linux.iso",
 		Protocol:        "bt",
 		State:           "seeding",
@@ -613,15 +631,17 @@ func TestRenderDirectCompletedAndUsage(t *testing.T) {
 
 	var buf bytes.Buffer
 	err := cli.RenderDirectCompleted(&buf, cli.TaskDTO{
-		GID:             "0123456789abcdef",
-		Name:            "release.tar.gz",
-		State:           "completed",
-		Dir:             "/downloads",
-		TotalLength:     4 * 1024 * 1024,
-		CompletedLength: 4 * 1024 * 1024,
-		UploadedLength:  1024 * 1024,
+		ID:    "0123456789abcdef",
+		Name:  "release.tar.gz",
+		State: "completed",
+		Dir:   "/downloads",
+		Progress: cli.TaskProgressDTO{
+			TotalLength:     4 * 1024 * 1024,
+			CompletedLength: 4 * 1024 * 1024,
+			UploadedLength:  1024 * 1024,
+		},
 		Files: []cli.TaskFileDTO{
-			{Index: 1, Path: "/downloads/release.tar.gz", Length: 4 * 1024 * 1024, CompletedLength: 4 * 1024 * 1024, Selected: true},
+			{Index: 0, Path: "/downloads/release.tar.gz", Length: 4 * 1024 * 1024, CompletedLength: 4 * 1024 * 1024, Selected: true},
 		},
 	}, 2*time.Second, termstyle.NewStyler(false))
 	if err != nil {
@@ -645,7 +665,7 @@ func TestRenderDirectCompletedAndUsage(t *testing.T) {
 		"--track-selection", "--audio-lang", "--sub-lang",
 		"--hls-live-duration", "--hls-live-max-bytes", "--hls-live-from-start",
 		"-s, --split", "-x, --max-connection-per-server",
-		"--max-download-limit", "--max-upload-limit", "--all-proxy",
+		"--max-download-limit", "--max-upload-limit", "--proxy-override",
 		"-U, --user-agent", "--referer", "--checksum", "--select-file",
 		"--bt-sequential", "--seed-ratio", "--seed-time",
 		"--check-certificate", "--allow-overwrite", "--auto-file-renaming",
@@ -676,7 +696,7 @@ func TestDirectProgressAndCompletedSanitizesANSIAndC1(t *testing.T) {
 	renderer := cli.NewDirectProgressRenderer(&progressBuf, false, termstyle.NewStyler(false))
 	for _, rawName := range []string{ansiName, c1Name} {
 		if err := renderer.Update(cli.DirectProgressSnapshot{
-			GID:             "0123456789abcdef",
+			ID:              "0123456789abcdef",
 			Name:            rawName,
 			Protocol:        "http",
 			State:           "active",
@@ -695,14 +715,16 @@ func TestDirectProgressAndCompletedSanitizesANSIAndC1(t *testing.T) {
 
 	var doneBuf bytes.Buffer
 	if err := cli.RenderDirectCompleted(&doneBuf, cli.TaskDTO{
-		GID:             "0123456789abcdef",
-		Name:            ansiName,
-		State:           "completed",
-		Dir:             "/downloads",
-		TotalLength:     1024,
-		CompletedLength: 1024,
+		ID:    "0123456789abcdef",
+		Name:  ansiName,
+		State: "completed",
+		Dir:   "/downloads",
+		Progress: cli.TaskProgressDTO{
+			TotalLength:     1024,
+			CompletedLength: 1024,
+		},
 		Files: []cli.TaskFileDTO{
-			{Index: 1, Path: ansiPath, Length: 1024, CompletedLength: 1024, Selected: true},
+			{Index: 0, Path: ansiPath, Length: 1024, CompletedLength: 1024, Selected: true},
 		},
 	}, time.Second, termstyle.NewStyler(false)); err != nil {
 		t.Fatalf("RenderDirectCompleted: %v", err)

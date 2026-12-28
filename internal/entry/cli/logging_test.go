@@ -2,7 +2,7 @@ package cli_test
 
 import (
 	"bytes"
-	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -198,7 +198,7 @@ func assertInfoRecord(t *testing.T, format cli.LogFormat, raw []byte) {
 		return
 	}
 	var parsed map[string]any
-	if err := json.Unmarshal(raw, &parsed); err != nil {
+	if err := jsonv2.Unmarshal(raw, &parsed); err != nil {
 		t.Fatalf("JSON handler emitted invalid JSON: %v (%q)", err, out)
 	}
 	if parsed["msg"] != "visible-info" || parsed["key"] != "max-download-limit" {
@@ -292,9 +292,10 @@ func verifyRedactionForFormat(t *testing.T, format cli.LogFormat) {
 		"Authorization", rawAuthVal,
 		"Cookie", "sid="+cookieSecret,
 		"proxy", "proxyuser:"+proxyPass+"@proxy.internal:8080",
+		"proxy_override", "http://proxyuser:"+proxyPass+"@proxy.internal:8080",
 		"headers_slice", []string{"Authorization: Bearer " + bearerToken, "Cookie: sid=" + cookieSecret, "User-Agent: Kakera"},
 		"headers_map", map[string][]string{"Authorization": {"Bearer " + bearerToken}, "Cookie": {"sid=" + cookieSecret}, "Accept": {"*/*"}},
-		"meta_map", map[string]string{"passkey": ptPasskey, "note": "token:" + aria2Tok, "gid": "0123456789abcdef"},
+		"meta_map", map[string]string{"passkey": ptPasskey, "note": "token:" + aria2Tok, "task_id": "0123456789abcdef"},
 		"raw_bytes", []byte("token:"+aria2Tok),
 		"marshaler_ok", sampleTextMarshaler{text: "https://u:" + textMarshSec + "@h/file"},
 		"marshaler_err", sampleTextMarshaler{err: errors.New("token:" + textMarshSec)},
@@ -307,9 +308,9 @@ func verifyRedactionForFormat(t *testing.T, format cli.LogFormat) {
 		"rpc dispatch",
 		slog.Group("auth",
 			slog.String("header", "Authorization: Bearer "+bearerToken),
-			slog.String("rpc-secret", boxSecret),
+			slog.String("secret", boxSecret),
 		),
-		slog.String("gid", "0123456789abcdef"),
+		slog.String("task_id", "0123456789abcdef"),
 	)
 
 	assertRedactedOutput(t, format, buf.String(), canaries)
@@ -326,7 +327,7 @@ func assertRedactedOutput(t *testing.T, format cli.LogFormat, output string, can
 		t.Fatalf("%s log missing %q placeholder:\n%s", format, redact.Placeholder, output)
 	}
 	if !strings.Contains(output, "0123456789abcdef") {
-		t.Fatalf("%s log should preserve non-sensitive gid:\n%s", format, output)
+		t.Fatalf("%s log should preserve non-sensitive task_id:\n%s", format, output)
 	}
 	if strings.Contains(output, "!ERROR:") {
 		t.Fatalf("%s log emitted handler formatting error (e.g. secret.Box JSON marshal):\n%s", format, output)
@@ -340,7 +341,7 @@ func assertRedactedOutput(t *testing.T, format cli.LogFormat, output string, can
 	}
 	for i, line := range lines {
 		var rec map[string]any
-		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+		if err := jsonv2.Unmarshal([]byte(line), &rec); err != nil {
 			t.Fatalf("line %d is invalid JSON: %v (%s)", i, err, line)
 		}
 	}

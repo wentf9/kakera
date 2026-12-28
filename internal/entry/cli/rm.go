@@ -13,7 +13,7 @@ import (
 
 type RMFlags struct {
 	Client      ClientFlags
-	GID         string
+	ID          string
 	Force       bool
 	Purge       bool
 	DeleteFiles bool
@@ -22,7 +22,7 @@ type RMFlags struct {
 func FormatRMUsage(progName string) string {
 	prog := normalizeProgName(progName)
 	var b strings.Builder
-	fmt.Fprintf(&b, "Usage:\n  %s rm [flags] <gid>\n\n", prog)
+	fmt.Fprintf(&b, "Usage:\n  %s rm [flags] <id>\n\n", prog)
 	b.WriteString("Flags:\n")
 	b.WriteString("  -f, --force                Force immediate removal\n")
 	b.WriteString("      --purge                Permanently delete the task record\n")
@@ -49,11 +49,11 @@ func parseRMArgs(args []string) (ParsedCommand, error) {
 	if helpRequested {
 		return ParsedCommand{Kind: CommandHelp, HelpTopic: "rm"}, nil
 	}
-	gid, err := validateSingleGIDArg("rm", posArgs)
+	id, err := validateSingleTaskIDArg("rm", posArgs)
 	if err != nil {
 		return ParsedCommand{Kind: CommandInvalid}, err
 	}
-	flags.GID = gid
+	flags.ID = id
 	return ParsedCommand{Kind: CommandRM, RM: flags}, nil
 }
 
@@ -65,7 +65,7 @@ func runRMCommand(
 	out, errOut io.Writer,
 	styler termstyle.Styler,
 ) error {
-	resp, err := client.DeleteTaskWithOptions(ctx, flags.GID, DeleteTaskOptions{
+	resp, err := client.DeleteTaskWithOptions(ctx, flags.ID, DeleteTaskOptions{
 		Force:       flags.Force,
 		Purge:       flags.Purge,
 		DeleteFiles: flags.DeleteFiles,
@@ -88,5 +88,5 @@ func runRMCommand(
 	if flags.DeleteFiles {
 		label = fmt.Sprintf("%s (%d file(s) deleted)", label, len(resp.DeletedFiles))
 	}
-	return RenderActionStatus(out, label, flags.GID, styler)
+	return RenderActionStatus(out, label, flags.ID, styler)
 }

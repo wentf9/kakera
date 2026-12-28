@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net/url"
 	"strings"
 	"time"
@@ -21,8 +22,8 @@ const (
 	DefaultTUIRefresh = time.Second
 	DefaultListLimit  = 50
 
-	EnvAPIURL    = "KAKERA_API_URL"
-	EnvRPCSecret = "KAKERA_RPC_SECRET"
+	EnvAPIURL = "KAKERA_API_URL"
+	EnvSecret = "KAKERA_SECRET"
 
 	minAPITimeout = 100 * time.Millisecond
 	maxAPITimeout = 10 * time.Minute
@@ -60,9 +61,9 @@ func (f ClientFlags) ResolveToken(lookupEnv func(string) (string, bool)) (string
 		return v, nil
 	}
 	if lookupEnv != nil {
-		if envVal, ok := lookupEnv(EnvRPCSecret); ok && envVal != "" {
+		if envVal, ok := lookupEnv(EnvSecret); ok && envVal != "" {
 			if strings.ContainsAny(envVal, "\x00\r\n") {
-				return "", fmt.Errorf("%w: %s must not contain control characters", ErrInvalidAPIConfig, EnvRPCSecret)
+				return "", fmt.Errorf("%w: %s must not contain control characters", ErrInvalidAPIConfig, EnvSecret)
 			}
 			return envVal, nil
 		}
@@ -90,12 +91,15 @@ type AddFlags struct {
 	URIs             []string
 	Category         algebraic.Option[string]
 	Tags             []string
+	Position         algebraic.Option[int]
+	Paused           algebraic.Option[bool]
 	Dir              algebraic.Option[string]
 	Out              algebraic.Option[string]
 	Headers          []string
 	LoadCookies      algebraic.Option[string]
 	Split            algebraic.Option[int]
 	MaxDownloadLimit algebraic.Option[option.ByteRate]
+	ProxyOverride    algebraic.Option[option.ProxyOverride]
 	BTSequential     algebraic.Option[bool]
 	CheckCertificate algebraic.Option[bool]
 }
@@ -115,23 +119,23 @@ type LSFlags struct {
 
 type StatusFlags struct {
 	Client ClientFlags
-	GID    string
+	ID     string
 }
 
 type PauseFlags struct {
 	Client ClientFlags
-	GID    string
+	ID     string
 	Force  bool
 }
 
 type ResumeFlags struct {
 	Client ClientFlags
-	GID    string
+	ID     string
 }
 
 type HotSwapFlags struct {
 	Client  ClientFlags
-	GID     string
+	ID      string
 	URIs    []string
 	Headers []string
 }
@@ -152,6 +156,7 @@ type clientDeferredErrs struct {
 	tokenErr  error
 	urlErr    error
 	headerErr error
+	proxyErr  error
 }
 
 func (d *clientDeferredErrs) first() error {
@@ -161,15 +166,18 @@ func (d *clientDeferredErrs) first() error {
 	if d.urlErr != nil {
 		return d.urlErr
 	}
-	return d.headerErr
+	if d.headerErr != nil {
+		return d.headerErr
+	}
+	return d.proxyErr
 }
 
 func registerClientFlags(fs *flag.FlagSet, c *ClientFlags, deferred *clientDeferredErrs) {
 	c.Color = termstyle.ColorModeAuto
-	fs.Var(&optAPIURLFlag{dst: &c.APIURL, deferredErr: &deferred.urlErr}, "api-url", "Native API v2 base URL")
+	fs.Var(&optAPIURLFlag{dst: &c.APIURL, deferredErr: &deferred.urlErr}, "api-url", "Native API v1 base URL")
 	tokVal := &clientTokenFlagValue{dst: &c.Token, deferredErr: &deferred.tokenErr}
 	fs.Var(tokVal, "token", "API authentication bearer token")
-	fs.Var(tokVal, "rpc-secret", "alias for --token")
+	fs.Var(tokVal, "secret", "alias for --token")
 	fs.BoolVar(&c.JSON, "json", false, "emit machine-readable JSON output")
 	fs.Var(&colorModeFlagValue{dst: &c.Color}, "color", "color output mode: auto, always, never")
 	fs.Var(&optDurationFlag{dst: &c.Timeout, min: minAPITimeout, max: maxAPITimeout}, "timeout", "HTTP request timeout")
@@ -196,8 +204,11 @@ func parseAddArgs(args []string) (ParsedCommand, error) {
 	fs.Var(splitFlag, "split", "number of download connections")
 	fs.Var(splitFlag, "s", "shorthand for --split")
 	fs.Var(&optByteRateFlag{dst: &flags.MaxDownloadLimit}, "max-download-limit", "per-task download speed limit")
+	fs.Var(&optProxyOverrideFlag{dst: &flags.ProxyOverride, deferredErr: &deferred.proxyErr}, "proxy-override", "per-task proxy override (direct or proxy URL)")
 	fs.Var(&optBoolFlag{dst: &flags.BTSequential}, "bt-sequential", "download BitTorrent pieces sequentially")
 	fs.Var(&optBoolFlag{dst: &flags.CheckCertificate}, "check-certificate", "verify TLS certificates")
+	fs.Var(&optIntFlag{dst: &flags.Position, min: 0, max: math.MaxInt}, "position", "queue insertion position (>= 0)")
+	fs.Var(&optBoolFlag{dst: &flags.Paused}, "paused", "add task in paused state")
 	fs.Var(&optCategoryFlag{dst: &flags.Category}, "category", "task category name")
 	fs.Var(&tagListFlag{dst: &flags.Tags}, "tag", "task tag (repeatable or comma-separated)")
 
@@ -225,7 +236,7 @@ func parseLSArgs(args []string) (ParsedCommand, error) {
 	registerClientFlags(fs, &flags.Client, &deferred)
 
 	qFlag := &optStringFlag{dst: &queryOpt, allowEmpty: true}
-	fs.Var(qFlag, "q", "search query matching GID, name, or URI")
+	fs.Var(qFlag, "q", "search query matching task ID, name, or URI")
 	fs.Var(&stateFilterFlag{dst: &flags.State}, "state", "filter by task state")
 	fs.Var(&protocolFilterFlag{dst: &flags.Protocol}, "protocol", "filter by task protocol")
 	fs.Var(&optCategoryFlag{dst: &flags.Category}, "category", "filter by task category")
@@ -273,11 +284,11 @@ func parseStatusArgs(args []string) (ParsedCommand, error) {
 	if helpRequested {
 		return ParsedCommand{Kind: CommandHelp, HelpTopic: "status"}, nil
 	}
-	gid, err := validateSingleGIDArg("status", posArgs)
+	id, err := validateSingleTaskIDArg("status", posArgs)
 	if err != nil {
 		return ParsedCommand{Kind: CommandInvalid}, err
 	}
-	flags.GID = gid
+	flags.ID = id
 	return ParsedCommand{Kind: CommandStatus, Status: flags}, nil
 }
 
@@ -297,11 +308,11 @@ func parsePauseArgs(args []string) (ParsedCommand, error) {
 	if helpRequested {
 		return ParsedCommand{Kind: CommandHelp, HelpTopic: "pause"}, nil
 	}
-	gid, err := validateSingleGIDArg("pause", posArgs)
+	id, err := validateSingleTaskIDArg("pause", posArgs)
 	if err != nil {
 		return ParsedCommand{Kind: CommandInvalid}, err
 	}
-	flags.GID = gid
+	flags.ID = id
 	return ParsedCommand{Kind: CommandPause, Pause: flags}, nil
 }
 
@@ -319,11 +330,11 @@ func parseResumeArgs(args []string) (ParsedCommand, error) {
 	if helpRequested {
 		return ParsedCommand{Kind: CommandHelp, HelpTopic: "resume"}, nil
 	}
-	gid, err := validateSingleGIDArg("resume", posArgs)
+	id, err := validateSingleTaskIDArg("resume", posArgs)
 	if err != nil {
 		return ParsedCommand{Kind: CommandInvalid}, err
 	}
-	flags.GID = gid
+	flags.ID = id
 	return ParsedCommand{Kind: CommandResume, Resume: flags}, nil
 }
 
@@ -346,9 +357,9 @@ func parseHotSwapArgs(args []string) (ParsedCommand, error) {
 		return ParsedCommand{Kind: CommandHelp, HelpTopic: "hotswap"}, nil
 	}
 	if len(posArgs) < 2 {
-		return ParsedCommand{Kind: CommandInvalid}, fmt.Errorf("%w: hotswap requires <gid> and at least one <uri>", ErrInvalidArgs)
+		return ParsedCommand{Kind: CommandInvalid}, fmt.Errorf("%w: hotswap requires <id> and at least one <uri>", ErrInvalidArgs)
 	}
-	gid, err := parseCLIValidGID(posArgs[0])
+	id, err := parseCLIValidTaskID(posArgs[0])
 	if err != nil {
 		return ParsedCommand{Kind: CommandInvalid}, err
 	}
@@ -356,7 +367,7 @@ func parseHotSwapArgs(args []string) (ParsedCommand, error) {
 	if err != nil {
 		return ParsedCommand{Kind: CommandInvalid}, err
 	}
-	flags.GID = gid
+	flags.ID = id
 	flags.URIs = uris
 	return ParsedCommand{Kind: CommandHotSwap, HotSwap: flags}, nil
 }
@@ -450,26 +461,26 @@ func splitInterleavedArgs(fs *flag.FlagSet, args []string) (flagArgs, posArgs []
 	return flagArgs, posArgs
 }
 
-func validateSingleGIDArg(cmd string, posArgs []string) (string, error) {
+func validateSingleTaskIDArg(cmd string, posArgs []string) (string, error) {
 	if len(posArgs) == 0 {
-		return "", fmt.Errorf("%w: %s requires <gid>", ErrInvalidArgs, cmd)
+		return "", fmt.Errorf("%w: %s requires <id>", ErrInvalidArgs, cmd)
 	}
 	if len(posArgs) > 1 {
 		return "", fmt.Errorf("%w: unexpected positional argument %q for %s", ErrInvalidArgs, redactFlagError(posArgs[1]), cmd)
 	}
-	return parseCLIValidGID(posArgs[0])
+	return parseCLIValidTaskID(posArgs[0])
 }
 
-func parseCLIValidGID(raw string) (string, error) {
+func parseCLIValidTaskID(raw string) (string, error) {
 	if strings.ContainsAny(raw, "\x00\r\n") {
-		return "", fmt.Errorf("%w: gid must not contain control characters", ErrInvalidArgs)
+		return "", fmt.Errorf("%w: task id must not contain control characters", ErrInvalidArgs)
 	}
 	normalized := strings.ToLower(strings.TrimSpace(raw))
-	g, err := task.ParseGID(normalized)
+	id, err := task.ParseTaskID(normalized)
 	if err != nil {
-		return "", fmt.Errorf("%w: invalid gid %q (expected 16 lowercase hex characters)", ErrInvalidArgs, redactFlagError(raw))
+		return "", fmt.Errorf("%w: invalid task id %q (expected 16 lowercase hex characters)", ErrInvalidArgs, redactFlagError(raw))
 	}
-	return g.String(), nil
+	return id.String(), nil
 }
 
 func validatePositionalURIs(cmd string, rawURIs []string) ([]string, error) {
@@ -608,29 +619,6 @@ func (f *optDurationFlag) Set(raw string) error {
 		return fmt.Errorf("duration %s out of range [%s, %s]", d.Std(), f.min, f.max)
 	}
 	*f.dst = algebraic.Some(d)
-	return nil
-}
-
-type optByteRateFlag struct {
-	dst *algebraic.Option[option.ByteRate]
-}
-
-func (f *optByteRateFlag) String() string {
-	if f == nil || f.dst == nil {
-		return ""
-	}
-	if v, ok := f.dst.Get(); ok {
-		return v.String()
-	}
-	return ""
-}
-
-func (f *optByteRateFlag) Set(raw string) error {
-	rate, err := option.ParseByteRate(strings.TrimSpace(raw))
-	if err != nil {
-		return err
-	}
-	*f.dst = algebraic.Some(rate)
 	return nil
 }
 

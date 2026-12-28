@@ -3,7 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -17,12 +17,12 @@ import (
 func TestRM_ParseArgsAndUsage(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
-	const gid = "0000000000000042"
-	cmd, err := ParseArgs([]string{"rm", "-f", "--purge", "--delete-files", "--json", "--api-url", "http://127.0.0.1:6801", gid})
+	const id = "0000000000000042"
+	cmd, err := ParseArgs([]string{"rm", "-f", "--purge", "--delete-files", "--json", "--api-url", "http://127.0.0.1:6801", id})
 	if err != nil {
 		t.Fatalf("ParseArgs rm: %v", err)
 	}
-	if cmd.Kind != CommandRM || cmd.RM.GID != gid || !cmd.RM.Force || !cmd.RM.Purge || !cmd.RM.DeleteFiles || !cmd.RM.Client.JSON {
+	if cmd.Kind != CommandRM || cmd.RM.ID != id || !cmd.RM.Force || !cmd.RM.Purge || !cmd.RM.DeleteFiles || !cmd.RM.Client.JSON {
 		t.Fatalf("unexpected rm parsed command: %+v", cmd)
 	}
 
@@ -39,26 +39,26 @@ func TestRM_ParseArgsAndUsage(t *testing.T) {
 		t.Fatalf("rm --help unexpected: %+v err=%v", subHelp, err)
 	}
 	if _, err := ParseArgs([]string{"rm"}); !errors.Is(err, ErrInvalidArgs) {
-		t.Fatalf("rm missing gid err = %v, want ErrInvalidArgs", err)
+		t.Fatalf("rm missing id err = %v, want ErrInvalidArgs", err)
 	}
-	if _, err := ParseArgs([]string{"rm", "not-a-gid"}); !errors.Is(err, ErrInvalidArgs) {
-		t.Fatalf("rm invalid gid err = %v, want ErrInvalidArgs", err)
+	if _, err := ParseArgs([]string{"rm", "not-an-id"}); !errors.Is(err, ErrInvalidArgs) {
+		t.Fatalf("rm invalid id err = %v, want ErrInvalidArgs", err)
 	}
 }
 
 func TestRM_ClientAndCommandExecution(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
-	const gid = "00000000000000ab"
+	const id = "00000000000000ab"
 	var gotQuery string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodDelete || r.URL.Path != "/api/v2/tasks/"+gid {
+		if r.Method != http.MethodDelete || r.URL.Path != "/api/v1/tasks/"+id {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
 		gotQuery = r.URL.RawQuery
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(DeleteTaskResponse{
+		_ = jsonv2.MarshalWrite(w, DeleteTaskResponse{
 			Status:       "ok",
 			DeletedFiles: []string{"/dl/a.bin", "/dl/b.bin"},
 			Warnings:     []string{"failed https://user:secretpass@example.com/c?token=tok99 echo-tok"},
@@ -66,7 +66,7 @@ func TestRM_ClientAndCommandExecution(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	parsed, err := ParseArgs([]string{"rm", "--api-url", srv.URL, "--token", "echo-tok", "--color", "never", "-f", "--purge", "--delete-files", gid})
+	parsed, err := ParseArgs([]string{"rm", "--api-url", srv.URL, "--token", "echo-tok", "--color", "never", "-f", "--purge", "--delete-files", id})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestRM_ClientAndCommandExecution(t *testing.T) {
 		t.Fatalf("stderr warnings unexpected or unredacted: %q", errOut.String())
 	}
 
-	parsedJSON, err := ParseArgs([]string{"rm", "--api-url", srv.URL, "--token", "echo-tok", "--json", "--delete-files", gid})
+	parsedJSON, err := ParseArgs([]string{"rm", "--api-url", srv.URL, "--token", "echo-tok", "--json", "--delete-files", id})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +99,7 @@ func TestRM_ClientAndCommandExecution(t *testing.T) {
 		t.Fatalf("RunClientCommand rm json: %v", err)
 	}
 	var decoded DeleteTaskResponse
-	if err := json.Unmarshal(out.Bytes(), &decoded); err != nil {
+	if err := jsonv2.Unmarshal(out.Bytes(), &decoded); err != nil {
 		t.Fatalf("decode json stdout %q: %v", out.String(), err)
 	}
 	if decoded.Status != "ok" || !slices.Equal(decoded.DeletedFiles, []string{"/dl/a.bin", "/dl/b.bin"}) || len(decoded.Warnings) != 1 {
