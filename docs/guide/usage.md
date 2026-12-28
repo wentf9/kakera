@@ -43,7 +43,7 @@ make build
 使用仓库内置模板 [kakera.yaml](../../kakera.yaml) 启动后台守护进程：
 
 ```sh
-KAKERA_RPC_SECRET="change-me" ./bin/kakera serve --config ./kakera.yaml
+KAKERA_SECRET="change-me" ./bin/kakera serve --config ./kakera.yaml
 ```
 
 若不使用配置文件，也可直接通过命令行参数启动：
@@ -52,14 +52,14 @@ KAKERA_RPC_SECRET="change-me" ./bin/kakera serve --config ./kakera.yaml
 ./bin/kakera serve \
   --dir ./downloads \
   --state-dir ./state \
-  --rpc-listen-addr 127.0.0.1 \
-  --rpc-listen-port 6800 \
-  --rpc-secret "change-me"
+  --listen-addr 127.0.0.1 \
+  --listen-port 6800 \
+  --secret "change-me"
 ```
 
 启动后浏览器打开 `http://127.0.0.1:6800/` 即可进入内嵌 WebUI。
 
-> 常用 `kakera serve` 参数还包括 `--temp-dir`、`--rpc-allow-origin-all`、`--web-ui`、`--web-ui-dir`、`--max-concurrent-downloads`、`--log-level`、`--log-format`、`--log-file`，均可通过 `kakera serve --help` 查看。
+> 常用 `kakera serve` 参数还包括 `--temp-dir`、`--cors-allow-origin`、`--web-ui`、`--web-ui-dir`、`--max-concurrent-downloads`、`--log-level`、`--log-format`、`--log-file`，均可通过 `kakera serve --help` 查看。
 
 ---
 
@@ -68,10 +68,10 @@ KAKERA_RPC_SECRET="change-me" ./bin/kakera serve --config ./kakera.yaml
 仓库根目录已提供加固版 [docker-compose.yml](../../docker-compose.yml)（非 root `65532:65532` distroless 镜像、只读根文件系统、`cap_drop: ALL`）：
 
 ```sh
-KAKERA_RPC_SECRET="change-me" docker compose up -d --build
+KAKERA_SECRET="change-me" docker compose up -d --build
 ```
 
-- 默认将 `6800` 绑定至宿主机 `127.0.0.1:6800`，BT 端口映射 `26881/tcp` 与 `26881/udp`。
+- 默认通过 `${KAKERA_HOST_ADDR:-127.0.0.1}` 将 `6800` 绑定至宿主机 `127.0.0.1:6800`，BT 端口映射 `26881/tcp` 与 `26881/udp`。容器内监听 `0.0.0.0`（非回环），如在容器中启用任意 `compat.*` 插件，必须同时设置对应非空独立凭据环境变量（`KAKERA_COMPAT_ARIA2_SECRET` / `KAKERA_COMPAT_QBITTORRENT_PASSWORD` / `KAKERA_COMPAT_TRANSMISSION_PASSWORD`），否则容器启动会 Fail-Closed 退出。
 - 如需改用宿主机目录挂载（替代命名卷），请先执行：
   ```sh
   mkdir -p ./downloads ./state
@@ -93,8 +93,8 @@ sudo install -d -o kakera -g kakera -m 0755 /var/lib/kakera/downloads
 sudo install -d -o kakera -g kakera -m 0700 /var/lib/kakera/state
 sudo install -o kakera -g kakera -m 0640 ./kakera.yaml /etc/kakera/kakera.yaml
 
-# 将密钥写入独立环境文件（权限 0600，不落入 YAML）
-echo 'KAKERA_RPC_SECRET=replace-with-strong-secret' | sudo tee /etc/kakera/kakera.env >/dev/null
+# 将密钥写入独立环境文件（权限 0600，不落入 YAML；如启用 compat 插件且非回环监听，同步写入各自独立凭据）
+echo 'KAKERA_SECRET=replace-with-strong-secret' | sudo tee /etc/kakera/kakera.env >/dev/null
 sudo chown kakera:kakera /etc/kakera/kakera.env
 sudo chmod 0600 /etc/kakera/kakera.env
 
@@ -113,7 +113,7 @@ sudo systemctl reload kakera.service
 
 ### 1.4 Nginx / Caddy 反向代理配置
 
-如果通过 HTTPS 域名访问 WebUI、Aria2 WebSocket（`/jsonrpc`）与原生 API SSE 事件流（`/api/v2/events`），务必开启 WebSocket 升级并**关闭 SSE 路径的代理缓冲**：
+如果通过 HTTPS 域名访问 WebUI、原生 API SSE 事件流（`/api/v1/events`）以及可选启用的 Aria2 兼容插件 WebSocket（`/compat/aria2/jsonrpc`），务必开启 WebSocket 升级并**关闭 SSE 路径的代理缓冲**：
 
 **Nginx 示例**：
 
@@ -131,13 +131,13 @@ server {
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        # 支持 /jsonrpc WebSocket 升级
+        # 支持可选 /compat/aria2/jsonrpc WebSocket 升级
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
         proxy_read_timeout 3600s;
     }
 
-    location = /api/v2/events {
+    location = /api/v1/events {
         proxy_pass http://127.0.0.1:6800;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
@@ -184,9 +184,9 @@ kakera -d ./downloads -o ubuntu.iso -s 16 -x 16 \
 kakera --load-cookies ./cookies.txt https://private.example.com/archive.tar.gz
 kakera --netrc --netrc-path ~/.netrc https://files.example.com/build.zip
 
-# 3. 磁力链 / 本地 .torrent（支持附带 HTTP WebSeed，默认下载完即退出不做种）
-kakera --bt-sequential --select-file "1,3-5" ./release.torrent https://cdn.example.com/webseed/
-kakera --seed-ratio 1.5 --seed-time 30m "magnet:?xt=urn:btih:..."
+# 3. 磁力链 / 本地 .torrent（0-based 文件索引；支持附带 HTTP WebSeed，默认下载完即退出不做种）
+kakera --bt-sequential --select-file "0,2-4" --proxy-override direct ./release.torrent https://cdn.example.com/webseed/
+kakera --seed-ratio 1.5 --seed-time unlimited "magnet:?xt=urn:btih:..."
 
 # 4. 本地 Metalink (.meta4 / .metalink) 批量下载
 kakera -d ./downloads ./release.meta4
@@ -200,7 +200,7 @@ kakera --track-selection all --audio-lang zh,ja --sub-lang zh \
   https://vod.example.com/manifest.mpd
 
 # 7. 脚本集成：静默模式或输出结构化 JSON 结果
-kakera --json -d /tmp https://example.com/file.bin | jq '.gid, .state'
+kakera --json -d /tmp https://example.com/file.bin | jq '.id, .state'
 ```
 
 > **HLS 直播直下 `Ctrl+C` 行为**：录制单条活跃 HLS 直播任务时，**第一次按 `Ctrl+C`** 会自动触发优雅结束录制（排空在途分片、`fsync` 并完整落盘，以退出码 `0` 退出）；若在收尾期间**第二次按 `Ctrl+C`** 则立即强制中止退出。普通点播或多任务直下首次 `Ctrl+C` 即直接中断。
@@ -209,12 +209,12 @@ kakera --json -d /tmp https://example.com/file.bin | jq '.gid, .state'
 
 ## 3. 守护进程 CLI 全命令手册
 
-除 `serve`、`get`、`import-session`、`version`、`help` 外，所有客户端子命令均通过 **Native API v2** 与运行中的守护进程通信，支持将参数与位置参数自由混排，并共享以下连接选项：
+除 `serve`、`get`、`version`、`help` 以及离线模式的 `import-session` 外，所有客户端子命令均通过 **Native API v1**（`/api/v1/*`）与运行中的守护进程通信，支持将参数与位置参数自由混排，并共享以下连接选项：
 
 | 参数 | 环境变量 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `--api-url <url>` | `KAKERA_API_URL` | `http://127.0.0.1:6800` | 守护进程地址 |
-| `--token <secret>`（别名 `--rpc-secret`） | `KAKERA_RPC_SECRET` | `""` | Bearer 认证密钥 |
+| `--api-url <url>` | `KAKERA_API_URL` | `http://127.0.0.1:6800` | 守护进程地址（注：`import-session` 须显式传 `--api-url` 才进入守护进程模式） |
+| `--token <secret>`（别名 `--secret`） | `KAKERA_SECRET` | `""` | `Authorization: Bearer` 认证密钥 |
 | `--json` | — | `false` | 输出机器可读 JSON |
 | `--color <mode>` | — | `auto` | `auto` \| `always` \| `never` |
 | `--timeout <duration>` | — | `15s` | HTTP 请求超时（`100ms`–`10m`） |
@@ -223,20 +223,21 @@ kakera --json -d /tmp https://example.com/file.bin | jq '.gid, .state'
 
 ```sh
 export KAKERA_API_URL="http://127.0.0.1:6800"
-export KAKERA_RPC_SECRET="change-me"
+export KAKERA_SECRET="change-me"
 ```
 
 ### 任务提交与控制
 
 ```sh
-# 提交 HTTP / Magnet / HLS / DASH / FTP / SFTP / S3 / WebDAV 任务（支持多镜像）
+# 提交 HTTP / Magnet / HLS / DASH / FTP / SFTP / S3 / WebDAV 任务（支持多镜像与单任务代理覆写）
 kakera add -d /downloads -o app.tar.gz -s 16 --max-download-limit 20M \
+  --proxy-override direct \
   -H "Authorization: Bearer xxx" --load-cookies ./cookies.txt \
   --category software --tag release,linux \
   https://mirror1.example.com/app.tar.gz https://mirror2.example.com/app.tar.gz
 
-# 提交本地 .torrent（可选 WebSeed、选文件、做种规则、顺序下载、入队位置）
-kakera add-torrent ./movie.torrent --select-file 1-2 --bt-sequential \
+# 提交本地 .torrent（0-based 选文件；可选 WebSeed、代理覆写、做种规则、顺序下载、入队位置）
+kakera add-torrent ./movie.torrent --select-file 0-1 --bt-sequential \
   --seed-ratio 2.0 --seed-time 48h --category movies --tag 4k
 
 # 提交本地 Metalink（可选初始暂停）
@@ -247,35 +248,36 @@ kakera ls
 kakera ls --state active,pending --protocol bt --category movies --tag 4k --limit 20
 kakera ls --q ubuntu --uncategorized --untagged
 
-# 查看详情（GID 为 16 位十六进制）
-kakera status <gid>
+# 查看详情（TaskID 为定长 16 位小写十六进制）
+kakera status <id>
 
 # 暂停 / 恢复 / 重试错误任务 / 重新校验 / 结束 HLS 直播录制
-kakera pause <gid>              # 加 -f / --force 强制暂停
-kakera resume <gid>
-kakera retry <gid>              # 仅针对 error 状态任务
-kakera retry --all              # 批量重试全部 error 任务
-kakera recheck <gid>            # 重新校验已完成/异常/暂停任务文件
-kakera finish <gid>             # 优雅停止活跃 HLS 直播录制并保存
+kakera pause <id>              # 加 -f / --force 强制暂停
+kakera resume <id>
+kakera retry <id>              # 仅针对 error 状态任务
+kakera retry --all             # 批量重试全部 error 任务
+kakera recheck <id>            # 重新校验已完成/异常/暂停任务文件
+kakera finish <id>             # 优雅停止活跃 HLS 直播录制并保存
 
 # 删除任务（可选同时清除历史记录与删除磁盘文件）
-kakera rm <gid>
-kakera rm <gid> --purge --delete-files
+kakera rm <id>
+kakera rm <id> --purge --delete-files
 
 # 热替换过期链接与请求头（保留已下进度）
-kakera hotswap <gid> -H "Referer: https://pan.example.com/" "https://new-signed-url.example.com/file.zip"
+kakera hotswap <id> -H "Referer: https://pan.example.com/" "https://new-signed-url.example.com/file.zip"
 ```
 
 ### 在线配置、Cookie 与 BT 反吸血管理
 
 ```sh
-# 查看生效配置与来源层（支持节前缀或通配符）
+# 查看生效配置与来源层（支持节前缀或通配符，涵盖全部 155 项配置含 download.*）
 kakera config get
-kakera config get storage.* bt.anti_leech.*
+kakera config get storage.* download.* bt.anti_leech.*
 kakera config get --overrides-only
 
-# 在线修改并持久化（写入 SQLite db 层，立即热生效）
+# 在线修改并持久化（写入 SQLite runtime_config db 层，立即热生效）
 kakera config set log.level=debug storage.disk_buffer_budget=32M
+kakera config set download.max_concurrent_downloads=8 download.max_overall_download_limit=50M
 
 # 仅修改内存临时层（进程重启或 reload --force 后恢复）
 kakera config set --temporary log.level=debug
@@ -286,10 +288,6 @@ kakera config reset log.level --scope all
 # 重新加载 YAML 配置（-f / --force 同步清除临时内存覆盖）
 kakera config reload
 kakera config reload --force
-
-# 查看与在线修改全局下载选项（/api/v2/options）
-kakera config options
-kakera config options set max-concurrent-downloads=8 max-overall-download-limit=50M
 
 # HTTP Cookie 管理（绝不回显明文值）
 kakera cookies status
@@ -309,21 +307,21 @@ kakera bt-bans refresh                         # 立即刷新外部黑名单规�
 ### 分类、标签、Watch 与 RSS 自动化管理
 
 ```sh
-# 分类管理（绑定目录、限速、做种、顺序下载等规则）
+# 分类管理（绑定目录、限速、代理覆写、做种、顺序下载等规则；支持 RFC 7396 null 清除）
 kakera category ls
-kakera category add anime -d /data/anime --max-download-limit 15M --seed-ratio 1.5 --bt-sequential
-kakera category set anime --max-upload-limit 5M --clear max-download-limit
-kakera category assign <gid> anime
-kakera category clear <gid>
+kakera category add anime -d /data/anime --max-download-limit 15M --proxy-override direct --seed-ratio 1.5 --seed-time unlimited --bt-sequential
+kakera category set anime --max-upload-limit 5M --clear max_download_limit
+kakera category assign <id> anime
+kakera category clear <id>
 kakera category rm anime
 
 # 标签管理
 kakera tag ls
 kakera tag create 4k hdr remux
-kakera tag add <gid> 4k hdr
-kakera tag del <gid> hdr
-kakera tag set <gid> 4k remux
-kakera tag set <gid> --clear
+kakera tag add <id> 4k hdr
+kakera tag del <id> hdr
+kakera tag set <id> 4k remux
+kakera tag set <id> --clear
 
 # Watch Directory 检查与手动触发扫描
 kakera watch status
@@ -362,14 +360,14 @@ kakera rss items --feed <feed-id> --status enqueued --limit 30
 kakera tui --refresh 1s
 ```
 
-TUI 自动通过 SSE `/api/v2/events` 实时订阅状态变更，并辅以定时轮询兜底，支持全屏双视图与多选批量操作。
+TUI 自动通过 SSE `/api/v1/events` 实时订阅状态变更，并辅以定时轮询兜底，支持全屏双视图与多选批量操作。
 
 ### 视图结构
 - **列表视图（4 个状态 Tab）**：
   - `1:All`（全部）、`2:Active`（活跃/解析/校验/落盘/做种）、`3:Waiting`（等待/暂停）、`4:Stopped`（已完成/错误/已移除）
 - **详情视图（按 `Enter` 进入，4 个子 Tab）**：
-  - `1:Overview`（任务元数据、目录、速率、做种比、已脱敏 URI 与错误详情）
-  - `2:Files`（文件列表，支持在线勾选/取消勾选文件及调整 BT 文件优先级）
+  - `1:Overview`（任务元数据、`TaskID`、目录、速率、做种比、已脱敏 URI 与 `error_kind` / 错误详情）
+  - `2:Files`（0-based 文件列表，支持在线勾选/取消勾选文件及调整 BT 文件优先级）
   - `3:Peers`（BT 连接节点、客户端解码、进度与上下行速率）
   - `4:Chunks`（十六进制 Bitfield 分块热力图 `█`/`▓`/`▒`/`░` 与持久化字节段明细）
 
@@ -385,7 +383,7 @@ TUI 自动通过 SSE `/api/v2/events` 实时订阅状态变更，并辅以定时
 | **多选（列表）** | `Space`、`A` | 勾选当前行 / 全选（或全不选）当前可见行 |
 | **任务操作** | `a`、`h`、`p`、`r`、`v`、`C`、`T` | 添加 URI / 热替换 URI / 暂停 / 恢复 / 重新校验 / 改分类 / 改标签（支持批量） |
 | **删除与清理** | `d`、`D`、`X` | 删除任务 / 删除任务并删文件（二次确认）/ 彻底清除已终止历史（二次确认） |
-| **文件控制（详情 `Files`）** | `Space`、`+`/`=`、`-` | 切换文件选中状态 / 提高或降低 BT 文件优先级（`low` / `norm` / `high` / `max`） |
+| **文件控制（详情 `Files`）** | `Space`、`+`/`=`、`-` | 切换文件选中状态 / 提高或降低 BT 文件优先级（`[-1, 2]`：`low` / `norm` / `high` / `max`） |
 
 > 在标签编辑框（`T`）中支持：`tag1,tag2`（覆盖）、`+tag1,tag2`（追加）、`-tag1,tag2`（移除）、留空（清空全部标签）。
 
@@ -394,15 +392,16 @@ TUI 自动通过 SSE `/api/v2/events` 实时订阅状态变更，并辅以定时
 ## 5. 内嵌 WebUI 与外接 AriaNg
 
 ### 内嵌 WebUI
-默认开启（`webui.enabled: true`），访问 `http://<host>:6800/` 即可使用：
-- **顶栏**：输入会话级 `RPC Secret` 并点 **Apply**、新建下载（支持 URI / `.torrent` / `.meta4` 上传）、手动刷新、开关实时自动刷新、切换明暗主题、切换 **4 种界面语言**（English / 简体中文 / 繁體中文 / 日本語）。
-- **Downloads 视图**：全局速度与连接数统计、任务筛选与批量操作、任务详情抽屉（文件/优先级/Peers/分块/热替换）、活跃 HLS 直播任务提供**「结束录制并保存」**按钮，删除与清理弹窗支持勾选**同步删除磁盘文件**。
-- **Settings 视图**：全局下载选项、分层运行时配置（含热重载与重置）、代理规则、HTTP 内存 Cookie 面板、BT 反吸血封禁与订阅管理、Watch 目录与 RSS 订阅/规则自动化面板。
-- **Status 视图**：服务端版本、磁盘写回缓冲与运行状态总览。
+默认开启（`webui.enabled: true`），访问 `http://<host>:6800/` 即可使用。内嵌 WebUI 是**纯 `/api/v1/*` + `/api/v1/events` SSE 单协议前端**（完全不依赖 `/compat/aria2/jsonrpc` 或 WebSocket）：
+- **顶栏**：输入会话级 `API Secret`（对应 `server.secret`，经 `Authorization: Bearer` 鉴权）并点 **Apply**、新建下载（支持 URI / `.torrent` / `.meta4` 上传）、手动刷新、开关实时自动刷新、切换明暗主题、切换 **4 种界面语言**（English / 简体中文 / 繁體中文 / 日本語）。
+- **Downloads 视图**：全局速度、当前生效限速（`effective_*_limit`）与连接数统计、任务筛选与批量操作、任务详情抽屉（0-based 文件/优先级/Peers/分块/热替换）、活跃 HLS 直播任务提供**「结束录制并保存」**按钮，删除与清理弹窗支持勾选**同步删除磁盘文件**。
+- **Settings 视图**：由 `GET /api/v1/config` 下发的 **155 字段 `schema` 元数据驱动的单一统一配置面板**（覆盖全部 15 个配置节含 `download`/`proxy`/`compat` 等，含热重载与重置），以及 4 个运维子面板（`Watch & RSS`、`Categories & Tags`、`HTTP Cookies`、`BT Anti-Leech Bans`）。
+- **Status 视图**：服务端版本、健康检查、磁盘写回缓冲与 Prometheus 指标总览（不包含远程 Shutdown 关机按钮）。
 
 ### 外接 AriaNg（或其他 Aria2 WebUI）
-- **方式一（直接连接）**：在任意独立部署的 AriaNg 中，设置 RPC 地址为 `http://<host>:6800/jsonrpc`（或 WebSocket `ws://<host>:6800/jsonrpc`）并填入 `RPC Secret`。
-- **方式二（由 Kakera 托管）**：下载 AriaNg 静态文件解压至目录，通过 `--web-ui-dir /path/to/ariang` 或配置 `webui.dir: "/path/to/ariang"` 启动即可。
+Aria2 JSON-RPC 2.0 现为默认关闭的可选边缘插件。使用 AriaNg 前，请先在配置或环境变量中启用 `compat.aria2.enabled: true`（`KAKERA_COMPAT_ARIA2_ENABLED=true`）；若 `server.listen_addr` 为非回环地址，还必须设置独立的 `compat.aria2.secret`（`KAKERA_COMPAT_ARIA2_SECRET`，不回退 `server.secret`；`compat.aria2.allow_shutdown` 默认 `false`）：
+- **方式一（直接连接）**：在任意独立部署的 AriaNg 中，设置 RPC 地址为 `http://<host>:6800/compat/aria2/jsonrpc`（或 WebSocket `ws://<host>:6800/compat/aria2/jsonrpc`，即 AriaNg 的 RPC Path 填 `compat/aria2/jsonrpc`），密钥填入 `compat.aria2.secret`。
+- **方式二（由 Kakera 托管）**：下载 AriaNg 静态文件解压至目录，启用 `compat.aria2.enabled: true` 并通过 `--web-ui-dir /path/to/ariang` 或配置 `webui.dir: "/path/to/ariang"` 启动，再将 AriaNg 指向 `/compat/aria2/jsonrpc`。
 
 ---
 
@@ -410,48 +409,55 @@ TUI 自动通过 SSE `/api/v2/events` 实时订阅状态变更，并辅以定时
 
 ### 6.1 从 `aria2c` 平滑迁移
 
-1. 先用 `--dry-run` 预检已有的 `aria2.session`（支持最大 16 MiB，兼容多镜像与缩进选项）：
+`kakera import-session` 支持**守护进程模式**与**离线独占锁模式**两种互斥导入方式（均支持最大 16 MiB 的 `aria2.session`、多镜像、缩进选项、`--dry-run` 与 `--json`）：
+
+1. **方式 A：守护进程模式（向运行中的 Kakera 在线导入）**
+   显式传入 `--api-url`（注意：环境变量 `KAKERA_API_URL` **不会**自动触发守护进程模式；鉴权可通过 `--token`/`--secret` 或 `KAKERA_SECRET` 传入），经由 `POST /api/v1/tasks` 逐条入队：
+   ```sh
+   kakera import-session --dry-run --api-url http://127.0.0.1:6800 /path/to/aria2.session
+   KAKERA_SECRET="change-me" kakera import-session --api-url http://127.0.0.1:6800 /path/to/aria2.session
+   ```
+2. **方式 B：离线模式（省略 `--api-url`，独占锁直写 SQLite）**
+   以 `PRAGMA locking_mode = EXCLUSIVE` + 立即写事务打开状态库（若运行中的守护进程已占用该库会立即 Fail-Closed 报错退出）：
    ```sh
    kakera import-session --dry-run --state-dir ./state /path/to/aria2.session
-   ```
-2. 确认无报错后正式导入 SQLite 状态库（请确保守护进程未同时占用同一 `state-dir`）：
-   ```sh
    kakera import-session --config ./kakera.yaml /path/to/aria2.session
    ```
-3. 启动 `kakera serve --config ./kakera.yaml`，导入的未完成任务将自动按原配置（含 `pause=true` 状态）出现在队列中；原有 AriaNg 或脚本客户端无需改动即可继续调用 `/jsonrpc`。
+3. 启动 `kakera serve --config ./kakera.yaml`，导入的未完成任务将自动按原配置（含 `pause=true` 状态）出现在队列中。若需继续使用原有 AriaNg 或 Aria2 RPC 脚本，请在配置中开启 `compat.aria2.enabled: true`（非回环监听需配置独立 `compat.aria2.secret`）并将客户端地址更新为 `/compat/aria2/jsonrpc`。
 
 ---
 
 ### 6.2 对接 Sonarr / Radarr / Prowlarr / Lidarr（`*arr`）
 
-在 `kakera.yaml` 中启用 qBittorrent 或 Transmission 兼容层（推荐通过环境变量注入密码）：
+在 `kakera.yaml` 中启用 qBittorrent 或 Transmission 兼容插件（两者均强制要求非空、两两不交的 `path_prefix`；推荐通过环境变量注入独立密码——**绝不回退 `server.secret`，且非回环监听时缺失密码会 Fail-Closed 拒绝启动/重载**）：
 
 ```yaml
 compat:
   qbittorrent:
     enabled: true
-    path_prefix: "/qb"      # 挂载于 http://<host>:6800/qb/api/v2/*（留空则共用 /api/v2/*）
+    path_prefix: "/compat/qbittorrent"   # 默认前缀，暴露 /compat/qbittorrent/api/v2/*（也可自定义如 "/qb"）
     username: "admin"
-    # 密码通过环境变量 KAKERA_COMPAT_QBITTORRENT_PASSWORD 设置
+    # 独立密码通过环境变量 KAKERA_COMPAT_QBITTORRENT_PASSWORD 设置
   transmission:
     enabled: true
-    path_prefix: ""         # 挂载于 http://<host>:6800/transmission/rpc
+    path_prefix: "/compat/transmission"  # 默认前缀，单层 /rpc：暴露 /compat/transmission/rpc（自定义 "/tr" 即 /tr/rpc）
     username: "admin"
-    # 密码通过环境变量 KAKERA_COMPAT_TRANSMISSION_PASSWORD 设置
+    # 独立密码通过环境变量 KAKERA_COMPAT_TRANSMISSION_PASSWORD 设置
 ```
 
 在 Sonarr / Radarr → **Settings → Download Clients** 中添加客户端：
 - **选用 qBittorrent**：
   - Host: Kakera 主机地址，Port: `6800`
-  - URL Base: `/qb`（若 `path_prefix` 留空则留空）
-  - Username / Password: 对应 `compat.qbittorrent` 凭据（留空密码时自动回退至 `server.rpc_secret`）
+  - URL Base: `/compat/qbittorrent`（或自定义前缀如 `/qb`，不可留空）
+  - Username / Password: 对应 `compat.qbittorrent` 独立凭据（不回退 `server.secret`）
   - Category: 如 `sonarr` / `radarr`（首次添加任务时可自动创建并绑定保存目录）
 - **选用 Transmission**：
-  - Host: Kakera 主机地址，Port: `6800`，URL Base: `/transmission/`（或 `/tr/transmission/`）
-  - Username / Password: 对应 `compat.transmission` 凭据
+  - Host: Kakera 主机地址，Port: `6800`，URL Base: `/compat/transmission/`（使 `*arr` 请求 `/compat/transmission/rpc`；若自定义 `path_prefix: "/tr"` 则填 `/tr/` 以命中单层 `/tr/rpc`）
+  - Username / Password: 对应 `compat.transmission` 独立凭据（不回退 `server.secret`）
 
 > **安全与稳定性提示**：
 > - 兼容层仅暴露 BT 任务，HTTP 等其他协议任务不会干扰 `*arr` 队列。
+> - qBittorrent 兼容层诚实回报 `buildInfo`（`{"kakera_version": ..., "bitness": 64}`）且不伪造 `altSpeedMode`（`speedLimitsMode` 固定返回 `"0"`，`toggleSpeedLimitsMode` 返回 `501 Not Implemented`）。
 > - 当大文件处于 `finalizing` 原子移动/跨卷复制阶段时，兼容层会自动上报未完工状态，确保 `*arr` 不会提前抓取半成品文件。
 > - 连续 5 次认证失败将自动封禁来源 IP 5 分钟；如修改密码后触发封禁，重载/更新凭据会立即清空封禁记录。
 
@@ -488,7 +494,7 @@ compat:
 
 ### 6.4 PT 保种与公开种子反吸血实践
 
-- **PT 私有种子无需额外开关**：凡元数据带有 `private=1`（BEP-27）的种子，Kakera 自动路由至完全隔离的 `privateClient`（强制禁用 DHT、PEX、LPD、UPnP 端口转发、公开 Tracker 订阅注入与反吸血封禁）。建议为 PT 分类设置独立目录与合理的 `seed_ratio` / `seed_time`（`seed_ratio: 0` 且不设 `seed_time` 表示持续保种）。
+- **PT 私有种子无需额外开关**：凡元数据带有 `private=1`（BEP-27）的种子，Kakera 自动路由至完全隔离的 `privateClient`（强制禁用 DHT、PEX、LPD、UPnP 端口转发、公开 Tracker 订阅注入与反吸血封禁）。建议为 PT 分类设置独立目录与合理的 `seed_ratio` / `seed_time`（`seed_ratio: 0` 且 `seed_time: "unlimited"` 表示持续保种，`"0s"` 表示下载完立即停种）。
 - **公开种子开启反吸血**：先以观测模式运行一段时间观察指标，再切为实际封禁：
   ```yaml
   bt:
@@ -507,8 +513,8 @@ compat:
 ### 6.5 鉴权下载、过期链接热替换、HLS 直播与扩展协议
 
 - **Cookie 持久化与临时导入**：长期有效 Cookie 配置 `network.cookies_file`（更新文件后发 `SIGHUP` 热重载）；临时浏览器导出 Cookie 用 `kakera cookies import ./site-cookies.json` 导入内存层，互不覆盖。
-- **网盘直链过期抢救**：当下载中途触发 `403`/`410` 等链接过期错误，任务保留 `.part` 进度；获取新直链后直接执行 `kakera hotswap <gid> "<new-url>"` 并 `kakera resume <gid>` 即可接着下。
-- **HLS 直播手动收尾**：后台提交直播 `.m3u8` 后，随时在 WebUI 点击「结束录制并保存」或执行 `kakera finish <gid>`，将已录制分片完整合并落盘。
+- **网盘直链过期抢救**：当下载中途触发 `403`/`410` 等链接过期错误，任务保留 `.part` 进度；获取新直链后直接执行 `kakera hotswap <id> "<new-url>"` 并 `kakera resume <id>` 即可接着下。
+- **HLS 直播手动收尾**：后台提交直播 `.m3u8` 后，随时在 WebUI 点击「结束录制并保存」或执行 `kakera finish <id>`，将已录制分片完整合并落盘。
 - **扩展协议 URL 写法**：
   - FTP / FTPS：`ftp://user:pass@host/path/dir/`、`ftps://host:990/file.bin`
   - SFTP v3：`sftp://user@host:22/srv/releases/`（须先在 `extproto.sftp.known_hosts_file` 配置对应主机公钥条目，可用 `ssh-keyscan -H host >> /etc/kakera/known_hosts` 生成）
@@ -524,11 +530,13 @@ compat:
 | 端点 | 是否需要鉴权 | 受控配置项 |
 | :--- | :--- | :--- |
 | `GET /healthz` | **否**（始终开放） | 无（独立于 `api.enabled`） |
-| `GET /api/v2/health` | **否** | `api.enabled` |
-| `POST/WS /jsonrpc` | 配置 `rpc_secret` 时需要 `token:<secret>` | `server.rpc_secret` |
-| `/api/v2/*`、`/api/v2/events` | 配置 `rpc_secret` 时需要 `Authorization: Bearer <secret>` 或 `X-Kakera-Token: <secret>` | `api.enabled`、`server.rpc_secret` |
-| `GET /metrics` | 同上（配置 `rpc_secret` 时需要 Bearer / `X-Kakera-Token`） | `api.enabled`、`api.enable_metrics` |
+| `GET /api/v1/health` | **否** | `api.enabled` |
+| `/api/v1/*`、`/api/v1/events` | 配置 `server.secret` 时仅支持 `Authorization: Bearer <secret>`（`/api/*` 未匹配路径返回标准 JSON `404`） | `api.enabled`、`server.secret` |
+| `GET /metrics` | 同上（配置 `server.secret` 时仅支持 `Authorization: Bearer`） | `api.enabled`、`api.enable_metrics` |
 | `/debug/pprof/*` | 同上 | `api.enabled`、`api.enable_pprof`（默认 `false`） |
+| `POST/WS /compat/aria2/jsonrpc` | 独立 `compat.aria2.secret`（`token:<secret>`；不回退 `server.secret`，非回环必填） | `compat.aria2.*`（默认禁用，`allow_shutdown: false`） |
+| `/compat/qbittorrent/api/v2/*` | 独立 `compat.qbittorrent.{username,password}`（非回环必填） | `compat.qbittorrent.*`（默认禁用） |
+| `/compat/transmission/rpc` | 独立 `compat.transmission.{username,password}` HTTP Basic（非回环必填） | `compat.transmission.*`（默认禁用） |
 
 ### Prometheus 抓取配置与核心指标
 
@@ -540,7 +548,7 @@ scrape_configs:
       - targets: ["127.0.0.1:6800"]
     authorization:
       type: Bearer
-      credentials: "change-me"   # 未配置 rpc_secret 时可省略
+      credentials: "change-me"   # 未配置 server.secret 时可省略
 ```
 
 `/metrics` 导出 6 大类共 **38 项 `kakera_*` 指标**：
@@ -556,7 +564,7 @@ scrape_configs:
 1. **启动报错 `unknown field ...`？**
    - Kakera 采用严格 YAML 解析以防止拼写错误静默失效，请对照 [完整配置参考手册](configuration.md) 检查键名层级与拼写。
 2. **在线修改 `log.file` / `api.enable_pprof` / `hooks.*` 等字段时被拒绝？**
-   - 这些字段标记为 `Privileged`；请先通过环境变量或 YAML 配置非空 `server.rpc_secret` 后再通过 API/CLI 修改，或直接改 YAML 后发 `SIGHUP` 重载。
+   - 这些字段标记为 `Privileged` 且按调用方真实鉴权状态（`callerAuthenticated`）门控；请先通过环境变量或 YAML 配置非空 `server.secret` 并以 `Authorization: Bearer` 鉴权后再通过 API/CLI 修改，或直接改 YAML 后发 `SIGHUP` 重载。
 3. **修改了 `bt.listen_port` 或 `bt.enable_dht` 但尚未立刻生效？**
    - BT 客户端核心字段属于 `DeferredWhenBTActive`：有活跃 BT 任务时会先暂存，待所有 BT 任务暂停或完成后自动重建生效，避免强制中断正在传输的种子。
 4. **SFTP 下载失败提示 host key 缺失或校验失败？**
@@ -564,6 +572,10 @@ scrape_configs:
 5. **DASH `.mpd` 下载提示不支持 DRM 或 dynamic 流？**
    - 当前 DASH 引擎仅支持无 DRM 静态点播（`type="static"`）；遇到 `<ContentProtection>` 或直播流会主动拒收。
 6. **低磁盘守护触发后如何恢复？**
-   - 清理目标/临时目录磁盘空间使其回升至 `storage.disk_space_min_free` 以上，或调低阈值，然后对已暂停任务执行 `kakera resume <gid>`。
+   - 清理目标/临时目录磁盘空间使其回升至 `storage.disk_space_min_free` 以上，或调低阈值，然后对已暂停任务执行 `kakera resume <id>`。
 7. **如何临时开启线上性能分析而不重启？**
-   - 在已配置 `rpc_secret` 的前提下执行 `kakera config set --temporary api.enable_pprof=true`，使用 `go tool pprof` 采样完成后再执行 `kakera config reset api.enable_pprof --scope runtime` 关闭。
+   - 在已配置 `server.secret` 并鉴权的前提下执行 `kakera config set --temporary api.enable_pprof=true`，使用 `go tool pprof` 采样完成后再执行 `kakera config reset api.enable_pprof --scope runtime` 关闭。
+8. **启动报错提示 `pre-v1.0.0 database detected` 或 `user_version` 不匹配？**
+   - v1.0.0 起 SQLite 采用统一规范 `001_init.sql`（`PRAGMA user_version = 100`，纯 `TaskID`、`error_kind`、0-based 文件索引及单一 `runtime_config` 表），启动时对旧开发版数据库执行 Fail-Closed 保护。请先备份旧状态目录，移除旧库文件后重新启动（需要迁移队列可配合 `kakera import-session`）。
+9. **将 `server.listen_addr` 设为 `0.0.0.0`（或容器部署）启用 `compat.*` 时启动/热重载失败？**
+   - 非回环监听下，所有已启用的兼容插件实行 **Fail-Closed 独立鉴权**（绝不回退 `server.secret`）。请为每个启用的插件分别配置非空 `KAKERA_COMPAT_ARIA2_SECRET`、`KAKERA_COMPAT_QBITTORRENT_PASSWORD` 或 `KAKERA_COMPAT_TRANSMISSION_PASSWORD`。

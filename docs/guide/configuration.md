@@ -19,8 +19,8 @@
    - [3.6 `schedule`（分时段全局限速计划）](#36-schedule分时段全局限速计划)
    - [3.7 `bt` 与 `bt.anti_leech`（BitTorrent 与反吸血）](#37-bt-与-btanti_leechbittorrent-与反吸血)
    - [3.8 `webui`（内嵌与外部前端）](#38-webui内嵌与外部前端)
-   - [3.9 `api`（原生 API v2、Metrics 与 pprof）](#39-api原生-api-v2metrics-与-pprof)
-   - [3.10 `compat`（qBittorrent / Transmission `*arr` 兼容层）](#310-compatqbittorrent--transmission-arr-兼容层)
+   - [3.9 `api`（原生 API v1、Metrics 与 pprof）](#39-api原生-api-v1metrics-与-pprof)
+   - [3.10 `compat`（Aria2 / qBittorrent / Transmission 兼容插件）](#310-compataria2--qbittorrent--transmission-兼容插件)
    - [3.11 `automation`（Watch Directory 与 RSS 引擎）](#311-automationwatch-directory-与-rss-引擎)
    - [3.12 `streaming`（HLS 直播录制与 DASH 多轨）](#312-streaminghls-直播录制与-dash-多轨)
    - [3.13 `hooks`（Shell Hook 契约与 Webhook 重试）](#313-hooksshell-hook-契约与-webhook-重试)
@@ -37,47 +37,47 @@
 - 配置文件单文件上限 **1 MiB**，仅允许单个 YAML 文档，且开启**严格字段校验**（`KnownFields(true)`）：任何拼写错误或未知键名都会导致启动或重载失败（fail-closed）。
 - 所有文本字段禁止包含控制字符（NUL / CR / LF）。
 
-### 系统配置 6 层优先级（从高到低）
+### 宿主配置 6 层优先级格（覆盖全部 155 项 `AllFieldSpecs()`，从高到低）
 
 ```text
 1. runtime  — 运行期内存临时覆盖（如 `kakera config set --temporary`；重启或 `reload --force` 失效）
-2. cli      — `kakera serve` 命令行参数（如 `--dir`、`--rpc-listen-port`、`--rpc-secret`）
+2. cli      — `kakera serve` 命令行参数（如 `--dir`、`--listen-addr`、`--listen-port`、`--secret`、`--cors-allow-origin`）
 3. env      — `KAKERA_*` 环境变量
-4. db       — SQLite `runtime_config` 持久化稀疏层（经由 WebUI / API v2 / `kakera config set` 修改）
+4. db       — SQLite 单一 `runtime_config` 持久化稀疏层（含全部 23 项 `download.*`，无旧 `global_options` 表；经由 WebUI / API v1 / `kakera config set` 修改）
 5. yaml     — `--config` 指定的 YAML 文件
 6. default  — 程序内置默认值
 ```
 
-> 使用 `kakera config get` 或 `GET /api/v2/config` 可实时查看每个字段的当前生效值与来源层（`default` / `yaml` / `db` / `env` / `cli` / `runtime`）。
+> - 使用 `kakera config get` 或 `GET /api/v1/config` 可实时查看全部 155 个字段的当前生效值、来源层（`default` / `yaml` / `db` / `env` / `cli` / `runtime`）以及由服务端直接导出的结构化 `schema` 元数据。
+> - **SQLite Schema 守卫（`PRAGMA user_version = 100`）**：全新规范 `001_init.sql` 写入 `PRAGMA user_version = 100`。启动打开已有库时，若检测到 `user_version = 0` 且存在旧表或 `schema_migrations` 记录（pre-v1.0.0 数据库），Kakera 将立即 Fail-Closed 拒绝启动并提示备份重建状态库。
 
-### 单任务下载选项 6 层解析（`download.*`）
+### 单任务下载选项 4 层优先级格（与宿主 6 层格正交）
 
-对于每个具体下载任务，其最终下载选项按如下确定性优先级合并（高覆盖低）：
+宿主 6 层配置格先解析出全局唯一的具象 `option.GlobalOptions`（全部 23 项 `download.*` + `storage.dir` / `storage.temp_dir`），随后每个具体下载任务在内核中严格按如下 **4 层正交格**确定性合并（与 `specs/lean/OptionResolve.lean` 1:1 对应）：
 
 ```text
 task（单任务入队/修改选项）
   > category（所属分类绑定规则）
   > domain（域名规则）
-  > env / cli（环境变量与启动参数）
-  > global_dyn（运行期通过 RPC/API `changeGlobalOption` / `PATCH /api/v2/options` 设置的全局选项）
-  > yaml（`kakera.yaml` 的 `download:` 节）
-  > builtin（内置默认值）
+  > global（宿主 6 层配置格解析出的全局默认下载选项）
 ```
+
+> 在 `PATCH /api/v1/tasks/{id}/options` 与 `PATCH /api/v1/categories/{name}` 中遵循 **RFC 7396 三态语义**：字段缺省 = 不变、传 `null` = 清除覆盖（`ClearPatch`，恢复向上继承）、传具体值 = 覆盖设置（`SetPatch`）。
 
 ### 热重载与字段权限分级
 
-通过 `kill -HUP <pid>`、`systemctl reload kakera.service`、`POST /api/v2/config/reload` 或 `kakera config reload` 可在不中断活跃下载的前提下重新读取 YAML 文件并应用变更（传 `--force` / `force=true` 可同步清除内存 `runtime` 临时覆盖）。
+通过 `kill -HUP <pid>`、`systemctl reload kakera.service`、`POST /api/v1/config/reload` 或 `kakera config reload` 可在不中断活跃下载的前提下重新读取 YAML 文件并应用变更（传 `--force` / `force=true` 可同步清除内存 `runtime` 临时覆盖）。
 
 每个配置字段具有明确的分级属性：
 
 | 属性标识 | 含义 |
 | :--- | :--- |
-| **`Tier 2`（应用层）** | 可通过 API / WebUI / `kakera config set` 持久化写入 SQLite `db` 层，支持立即热重载 |
+| **`Tier 2`（应用层）** | 可通过 API / WebUI / `kakera config set` 持久化写入 SQLite `runtime_config`（`db` 层），支持立即热重载（全部 23 项 `download.*` 字段均归属本层） |
 | **`Tier 1`（运维层）** | 禁止写入 SQLite `db` 层（仅可通过 YAML / Env / CLI 设置，或部分支持内存临时覆盖） |
 | **`ReadOnly`** | 运行期只读，仅能在启动前配置（`storage.auto_resume`、`storage.db_name`、`storage.part_suffix`、`storage.state_dir`） |
-| **`Privileged`** | 特权字段（涉及监听地址、TLS、密钥、本地文件路径、Shell Hook 或 pprof）；**当 `server.rpc_secret` 未设置时，禁止通过在线 API 修改** |
+| **`Privileged`** | 特权字段（涉及监听地址、TLS、密钥、CORS、兼容层前缀/关机开关、本地文件路径、Shell Hook 或 pprof）；**按调用方真实鉴权状态（`callerAuthenticated`）门控，未通过有效凭据鉴权时（如 `server.secret` 为空）禁止通过在线 API 修改** |
 | **`Deferred`** | `DeferredWhenBTActive`：当存在活跃 BT 任务时先暂存新值，待所有 BT 任务空闲后自动重建 BT 客户端生效 |
-| **`Secret`** | 敏感凭据字段，对外 API、CLI 输出与日志中严格脱敏，永不回显明文 |
+| **`Secret`** | 敏感凭据字段（含标量密钥与组合含密字段如 `proxy.all_proxy`、`download.header`、`download.referer`），对外 API、CLI 输出与日志中严格脱敏，永不回显明文 |
 
 ---
 
@@ -88,8 +88,10 @@ task（单任务入队/修改选项）
 | **`ByteSize`** | `"0"`, `"512K"`, `"64M"`, `"2G"`, `"1048576"` | 非负整数，可选大小写无关后缀 `K`（1024）、`M`（1024²）、`G`（1024³）；不可含空格或 `iB`（仅 RSS 规则的 `--min-size`/`--max-size` 额外支持 `B`/`T`/`KiB`/`MiB`/`GiB`/`TiB`） |
 | **`ByteRate`** | `"0"`, `"500K"`, `"10M"` | 每秒字节数，语法同 `ByteSize`；`"0"` 表示**不限速** |
 | **`Duration`** | `"0s"`, `"500ms"`, `"30s"`, `"15m"`, `"24h"`, `"1h30m"` | 标准 Go `time.ParseDuration` 格式 |
+| **`SeedTime`** | `"unlimited"`, `"0s"`, `"60m"`, `"24h"` | 做种时长代数类型：`"unlimited"` 表示无限时长做种，或非负 Go `Duration`（`"0s"` = 下载完立即停种） |
+| **`ProxyOverride`** | `"direct"`, `"socks5h://127.0.0.1:1080"` | 仅单任务/分类作用域使用：`"direct"` 强制绕过全局 `ProxyRouter` 直连，或合法 `http`/`https`/`socks5`/`socks5h` 代理 URL（RFC 7396 `null` 清除恢复继承） |
 | **`Checksum`** | `"sha-256=<64hex>"`, `"md5=<32hex>"` | 仅单任务使用；支持算法：`md5`、`sha-1`/`sha1`、`sha-224`/`sha224`、`sha-256`/`sha256`、`sha-384`/`sha384`、`sha-512`/`sha512` |
-| **`FileSelection`** | `"1"`, `"1-3,5,8-10"` | 仅单任务使用；1-based 索引闭区间，逗号分隔，单索引合法范围 `1..1048576` |
+| **`FileSelection`** | `"0"`, `"0-2,4,7-9"` | 仅单任务使用；**0-based** 索引闭区间，逗号分隔，单索引合法范围 `0..1048575`（仅 `compat.aria2` 边界做 `1-based <-> 0-based` 转换） |
 
 ---
 
@@ -97,15 +99,14 @@ task（单任务入队/修改选项）
 
 ### 3.1 `server`（监听、认证、CORS 与 TLS）
 
-主 HTTP(S) 监听器同时承载 `/`（WebUI）、`/jsonrpc`（Aria2 RPC/WS）、`/api/v2/*`（原生 API/SSE）、`/healthz`、`/metrics`、`/debug/pprof/*` 及启用的 `*arr` 兼容层。
+主 HTTP(S) 监听器由独立网关 `internal/entry/httpserver` 统一托管，承载 `/`（WebUI）、`/api/v1/*`（原生 API/SSE；`/api/*` 子树永久专属原生 API，未匹配路径返回标准 JSON `404`）、`/healthz`、`/metrics`、`/debug/pprof/*`，以及按需启用的边缘兼容插件（默认 `/compat/aria2/jsonrpc`、`/compat/qbittorrent/api/v2/*`、`/compat/transmission/rpc`）。
 
 | YAML 键 | 类型 | 默认值 | 约束 / 取值 | 对应环境变量 | 属性 | 说明 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `server.listen_addr` | string | `"127.0.0.1"` | 非空地址 | `KAKERA_LISTEN_ADDR` | Tier 1, Privileged | 监听地址；对外暴露建议配合强 `rpc_secret` 或前置反向代理 |
+| `server.listen_addr` | string | `"127.0.0.1"` | 非空地址 | `KAKERA_LISTEN_ADDR` | Tier 1, Privileged | 监听地址；非回环监听建议配强 `server.secret` 或前置反代，且任意已启用 `compat.*` 插件必须配独立非空凭据（Fail-Closed） |
 | `server.listen_port` | int | `6800` | `0`–`65535`（`0` 随机端口） | `KAKERA_LISTEN_PORT` | Tier 1 | 监听端口 |
-| `server.rpc_secret` | string | `""` | 空表示禁用认证 | `KAKERA_RPC_SECRET` | Tier 1, Privileged, Secret | RPC/API 鉴权密钥；同时作为 `compat.*` 密码缺省回退值 |
-| `server.cors_allow_origin` | string | `"*"` | `"*"` 或显式 `http(s)://host` 或 `""` | `KAKERA_CORS_ALLOW_ORIGIN` | Tier 1, Privileged | 允许的 CORS 来源与 WebSocket Origin 白名单 |
-| `server.allow_origin_all` | bool | `true` | 与 `cors_allow_origin` 必须一致 | `KAKERA_ALLOW_ORIGIN_ALL` | Tier 1, Privileged | `true` 时 `cors_allow_origin` 必须为 `"*"`；`false` 时不可为 `"*"` |
+| `server.secret` | string | `""` | 空表示禁用原生 API 认证 | `KAKERA_SECRET` | Tier 1, Privileged, Secret | 原生 API v1（仅 `Authorization: Bearer`）、`/metrics` 与 `/debug/pprof/*` 鉴权密钥；**绝不作为 `compat.*` 凭据回退值** |
+| `server.cors_allow_origin` | string | `"*"` | `"*"` 或显式 `http(s)://host` 或 `""` | `KAKERA_CORS_ALLOW_ORIGIN` | Tier 1, Privileged | CORS `Access-Control-Allow-Origin` 策略（`""` 表示禁用 CORS 响应头） |
 | `server.tls_cert` | string | `""` | 与 `tls_key` 必须同设或同空 | `KAKERA_TLS_CERT` | Tier 1, Privileged | PEM 证书文件路径，启用 HTTPS / WSS |
 | `server.tls_key` | string | `""` | 与 `tls_cert` 必须同设或同空 | `KAKERA_TLS_KEY` | Tier 1, Privileged | PEM 私钥文件路径 |
 
@@ -163,9 +164,9 @@ task（单任务入队/修改选项）
 
 | YAML 键 | 类型 | 默认值 | 约束 / 取值 | 对应环境变量 | 属性 | 说明 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `proxy.all_proxy` | string | `""` | `http://` \| `https://` \| `socks5://` \| `socks5h://`（可含认证） | `KAKERA_ALL_PROXY` | Tier 2, Secret | 全局默认代理；若含账密必须写在此处（`download.all_proxy` 禁止全局明文凭据） |
+| `proxy.all_proxy` | string | `""` | `http://` \| `https://` \| `socks5://` \| `socks5h://`（可含认证） | `KAKERA_ALL_PROXY` | Tier 2, Secret | 全局唯一默认代理入口（单任务/分类可通过 `proxy_override` 设为 `"direct"` 或指定代理 URL） |
 | `proxy.no_proxy` | `[]string` | `[]` | 域名、后缀、IP 或 CIDR（Env 逗号分隔） | `KAKERA_NO_PROXY` | Tier 2 | 直连豁免列表 |
-| `proxy.rules` | `[]Rule` | `[]` | 顺序匹配，首条命中生效 | — | Tier 2, Secret | 细粒度规则代理路由（见下表） |
+| `proxy.rules` | `[]Rule` | `[]` | 顺序匹配，首条命中生效 | — | Tier 2, Secret | 细粒度规则代理路由（经由 `/api/v1/config` 热更新，字段见下表） |
 
 **`proxy.rules[]` 单条规则字段**：
 
@@ -193,6 +194,8 @@ task（单任务入队/修改选项）
 - `start`（string，必填）：`HH:MM` 格式（`00:00`–`23:59`）。
 - `end`（string，必填）：`HH:MM` 格式（支持 `24:00` 表示午夜结束）。
 - `limit`（ByteRate，可选，默认 `"0"`）：窗口内全局下载限速（如 `"10M"`）。
+
+> **瞬态覆写与优先级语义**：`schedule` 仅通过内核内存瞬态接口（`SetDynamicDownloadLimit`）生效，**不会改写 `runtime_config` / SQLite 持久表**；禁用 `schedule` 或关闭守护进程时必清瞬态覆写。若 `download.max_overall_download_limit` 来源为 `env` 或 `cli`（Env/CLI 锁定），定时限速会跳过覆写并输出告警日志。实际生效限速可在 `GET /api/v1/stats`（`effective_download_limit` / `effective_upload_limit`）与 qB 传输接口查看，而 `GET /api/v1/config` 始终反映持久基准配置。
 
 ---
 
@@ -256,32 +259,38 @@ task（单任务入队/修改选项）
 
 ---
 
-### 3.9 `api`（原生 API v2、Metrics 与 pprof）
+### 3.9 `api`（原生 API v1、Metrics 与 pprof）
 
 | YAML 键 | 类型 | 默认值 | 约束 / 取值 | 对应环境变量 | 属性 | 说明 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `api.enabled` | bool | `true` | `true` \| `false` | `KAKERA_API_ENABLED` | Tier 1 | 启用 `/api/v2/*`（禁用后 `/metrics` 与 `/debug/pprof/*` 同步关闭；`/healthz` 不受影响） |
-| `api.enable_metrics` | bool | `true` | `true` \| `false` | `KAKERA_ENABLE_METRICS` | Tier 1 | 启用 Prometheus `GET /metrics`（受 `server.rpc_secret` 鉴权保护） |
+| `api.enabled` | bool | `true` | `true` \| `false` | `KAKERA_API_ENABLED` | Tier 1 | 启用 `/api/v1/*`（`/api/*` 其余未匹配路径返回标准 JSON `404`；禁用后 `/metrics` 与 `/debug/pprof/*` 同步关闭；`/healthz` 不受影响） |
+| `api.enable_metrics` | bool | `true` | `true` \| `false` | `KAKERA_ENABLE_METRICS` | Tier 1 | 启用 Prometheus `GET /metrics`（受 `server.secret` 的 `Authorization: Bearer` 鉴权保护） |
 | `api.enable_pprof` | bool | `false` | `true` \| `false` | `KAKERA_ENABLE_PPROF` | Tier 1, Privileged | 按需开启 `/debug/pprof/*`；生产环境默认关闭 |
 
 ---
 
-### 3.10 `compat`（qBittorrent / Transmission `*arr` 兼容层）
+### 3.10 `compat`（Aria2 / qBittorrent / Transmission 兼容插件）
 
-兼容层共享主监听端口并支持热重载；密码留空时自动回退至 `server.rpc_secret`（若两者皆空则免鉴权）。
+三大外部兼容协议均作为平等的边缘 `http.Handler` 插件挂载于主监听器，默认全部关闭并支持热重载：
+- **独立凭据（零回退）**：各插件只认各自独立凭据（`compat.aria2.secret` / `compat.qbittorrent.password` / `compat.transmission.password`），**绝不回退至 `server.secret`**。
+- **非回环 Fail-Closed 鉴权**：当 `server.listen_addr` 为**非回环地址**且任意兼容插件 `enabled: true` 时，其对应凭据**必须为非空**，否则启动与热重载一律返回 `config.ErrInvalidConfig` 拒绝；仅在回环监听下允许空密码用于本地开发。
 
 | YAML 键 | 类型 | 默认值 | 约束 / 取值 | 对应环境变量 | 属性 | 说明 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `compat.qbittorrent.enabled` | bool | `false` | `true` \| `false` | `KAKERA_COMPAT_QBITTORRENT_ENABLED` | Tier 1 | 启用 qBittorrent WebUI API v2 兼容层 |
-| `compat.qbittorrent.path_prefix` | string | `""` | 空或以 `/` 开头不以 `/` 结尾，≤128B | `KAKERA_COMPAT_QBITTORRENT_PATH_PREFIX` | Tier 1, Privileged | 挂载前缀（如 `"/qb"` → `/qb/api/v2/*`；留空则挂载在 `/api/v2/{auth,app,torrents,transfer,sync}/*`） |
+| `compat.aria2.enabled` | bool | `false` | `true` \| `false` | `KAKERA_COMPAT_ARIA2_ENABLED` | Tier 1 | 启用 Aria2 JSON-RPC 2.0 边缘兼容插件（HTTP POST & WebSocket） |
+| `compat.aria2.path_prefix` | string | `"/compat/aria2"` | **强制非空**，以 `/` 开头不以 `/` 结尾，≤128B | `KAKERA_COMPAT_ARIA2_PATH_PREFIX` | Tier 1, Privileged | 挂载前缀（暴露 `<prefix>/jsonrpc`，默认 `/compat/aria2/jsonrpc`） |
+| `compat.aria2.secret` | string | `""` | 非回环且启用时必填（独立凭据，不回退 `server.secret`） | `KAKERA_COMPAT_ARIA2_SECRET` | Tier 1, Privileged, Secret | Aria2 RPC `token:<secret>` 独立密钥（建议经由环境变量注入） |
+| `compat.aria2.allow_shutdown` | bool | `false` | `true` \| `false` | `KAKERA_COMPAT_ARIA2_ALLOW_SHUTDOWN` | Tier 1, Privileged | 是否允许 `aria2.shutdown` / `aria2.forceShutdown` 关闭主进程（默认禁止） |
+| `compat.qbittorrent.enabled` | bool | `false` | `true` \| `false` | `KAKERA_COMPAT_QBITTORRENT_ENABLED` | Tier 1 | 启用 qBittorrent WebUI API v2 兼容插件 |
+| `compat.qbittorrent.path_prefix` | string | `"/compat/qbittorrent"` | **强制非空**，以 `/` 开头不以 `/` 结尾，≤128B | `KAKERA_COMPAT_QBITTORRENT_PATH_PREFIX` | Tier 1, Privileged | 挂载前缀（暴露 `<prefix>/api/v2/*`，默认 `/compat/qbittorrent/api/v2/*`） |
 | `compat.qbittorrent.username` | string | `"admin"` | 启用时非空，不含 `:`，≤128B | `KAKERA_COMPAT_QBITTORRENT_USERNAME` | Tier 1 | 登录用户名 |
-| `compat.qbittorrent.password` | string | `""` | 空则回退 `server.rpc_secret` | `KAKERA_COMPAT_QBITTORRENT_PASSWORD` | Tier 1, Privileged, Secret | 登录密码（建议经由环境变量注入） |
-| `compat.transmission.enabled` | bool | `false` | `true` \| `false` | `KAKERA_COMPAT_TRANSMISSION_ENABLED` | Tier 1 | 启用 Transmission RPC 兼容层 |
-| `compat.transmission.path_prefix` | string | `""` | 同上 | `KAKERA_COMPAT_TRANSMISSION_PATH_PREFIX` | Tier 1, Privileged | 挂载前缀（如 `"/tr"` → `/tr/transmission/rpc`；留空为 `/transmission/rpc`） |
+| `compat.qbittorrent.password` | string | `""` | 非回环且启用时必填（独立凭据，不回退 `server.secret`） | `KAKERA_COMPAT_QBITTORRENT_PASSWORD` | Tier 1, Privileged, Secret | 登录密码（建议经由环境变量注入） |
+| `compat.transmission.enabled` | bool | `false` | `true` \| `false` | `KAKERA_COMPAT_TRANSMISSION_ENABLED` | Tier 1 | 启用 Transmission RPC 兼容插件 |
+| `compat.transmission.path_prefix` | string | `"/compat/transmission"` | **强制非空**，以 `/` 开头不以 `/` 结尾，≤128B | `KAKERA_COMPAT_TRANSMISSION_PATH_PREFIX` | Tier 1, Privileged | 挂载前缀（单层 `/rpc`：默认 `/compat/transmission/rpc`，自定义 `"/tr"` 即 `/tr/rpc`） |
 | `compat.transmission.username` | string | `"admin"` | 启用时非空，不含 `:`，≤128B | `KAKERA_COMPAT_TRANSMISSION_USERNAME` | Tier 1 | HTTP Basic 用户名 |
-| `compat.transmission.password` | string | `""` | 空则回退 `server.rpc_secret` | `KAKERA_COMPAT_TRANSMISSION_PASSWORD` | Tier 1, Privileged, Secret | HTTP Basic 密码 |
+| `compat.transmission.password` | string | `""` | 非回环且启用时必填（独立凭据，不回退 `server.secret`） | `KAKERA_COMPAT_TRANSMISSION_PASSWORD` | Tier 1, Privileged, Secret | HTTP Basic 密码（建议经由环境变量注入） |
 
-> **保留前缀约束**：`path_prefix` 不可为 `/jsonrpc`、`/healthz`、`/metrics`、`/debug`、`/api` 或其子路径，且 qBittorrent 与 Transmission 挂载路径不得重叠。
+> **保留前缀与不交约束（`internal/routeprefix`）**：所有兼容插件的 `path_prefix` 均**强制非空**，不可命中系统保留前缀 **`/api`、`/healthz`、`/metrics`、`/debug`** 或其子路径，且三大插件的挂载前缀必须两两子树不交。
 
 ---
 
@@ -364,25 +373,24 @@ task（单任务入队/修改选项）
 - `retry_base_wait`（Duration，默认 `"500ms"`）：指数退避初始间隔（`base * 2^attempt`，上限 `30s`）。
 
 #### Shell Hook 调用契约
-- **位置参数**（兼容 Aria2 惯例）：`$1` = GID，`$2` = 已选文件数，`$3` = 首个已选文件的完整路径。
-- **环境隔离（防密钥泄露）**：子进程**不继承**守护进程的 `KAKERA_RPC_SECRET` 等敏感环境变量，仅透传基础白名单（`PATH`/`HOME`/`USER`/`LOGNAME`/`TMPDIR`/`TEMP`/`TMP`/`LANG`/`LC_ALL`/`LC_CTYPE`/`TZ` 及 Windows 对应项），并额外注入 10 个已脱敏变量：
-  `KAKERA_HOOK`、`KAKERA_GID`、`KAKERA_TASK_NAME`、`KAKERA_CATEGORY`、`KAKERA_TAGS`（逗号拼接）、`KAKERA_TARGET_DIR`、`KAKERA_FILE_COUNT`、`KAKERA_FIRST_FILE`、`KAKERA_ERROR_CODE`、`KAKERA_ERROR_MESSAGE`。
+- **位置参数**：`$1` = `TaskID`（定长 16 位小写 hex），`$2` = 已选文件数，`$3` = 首个已选文件的完整路径。
+- **环境隔离（防密钥泄露）**：子进程**不继承**守护进程的 `KAKERA_SECRET`、`KAKERA_COMPAT_*` 等敏感环境变量，仅透传基础白名单（`PATH`/`HOME`/`USER`/`LOGNAME`/`TMPDIR`/`TEMP`/`TMP`/`LANG`/`LC_ALL`/`LC_CTYPE`/`TZ` 及 Windows 对应项），并额外注入 10 个已脱敏变量：
+  `KAKERA_HOOK`、`KAKERA_TASK_ID`、`KAKERA_TASK_NAME`、`KAKERA_CATEGORY`、`KAKERA_TAGS`（逗号拼接）、`KAKERA_TARGET_DIR`、`KAKERA_FILE_COUNT`、`KAKERA_FIRST_FILE`、`KAKERA_ERROR_KIND`、`KAKERA_ERROR_MESSAGE`（旧变量已移除）。
 
 #### Webhook 请求头与载荷示例
 - 固定头：`Content-Type: application/json`、`User-Agent: Kakera-hook`、`X-Kakera-Hook: <event>`，及可选 `X-Kakera-Signature-256: sha256=<hmac-hex>`。
-- JSON 体示例：
+- JSON 体示例（`task_id` 为 16 位小写 hex 字符串，规避 JS 53-bit 截断；`files[].index` 统一 0-based；`error_kind` 为领域错误枚举字符串，无错为空串）：
 ```json
 {
   "hook": "on-download-complete",
-  "gid": "0123456789abcdef",
-  "task_id": 42,
+  "task_id": "0123456789abcdef",
   "name": "ubuntu-24.04.iso",
   "category": "linux",
   "tags": ["iso"],
   "target_dir": "/var/lib/kakera/downloads",
   "files": [
     {
-      "index": 1,
+      "index": 0,
       "path": "/var/lib/kakera/downloads/ubuntu-24.04.iso",
       "rel_path": "ubuntu-24.04.iso",
       "length": 1073741824,
@@ -390,7 +398,7 @@ task（单任务入队/修改选项）
       "selected": true
     }
   ],
-  "error_code": 0,
+  "error_kind": "",
   "error_message": "",
   "occurred_at": "2026-12-26T12:00:00Z"
 }
@@ -418,42 +426,39 @@ task（单任务入队/修改选项）
 
 ### 3.15 `download`（全局默认下载选项）
 
-> 注意：`out`、`checksum`、`select_file` 属于单任务专用选项，**禁止**设置在全局 `download:` 节中（否则启动校验报错）；同理 `max_concurrent_downloads`、`max_overall_download_limit`、`max_overall_upload_limit` 仅允许全局作用域。
+> 注意：全部 23 项 `download.*` 字段已并入统一 155 字段 `runtime_config`（均属 `Tier 2`，可通过 `/api/v1/config`、WebUI 与 `kakera config set` 在线热修改）。全局默认保存/临时目录与全局代理已统一收敛至 `storage.dir`、`storage.temp_dir` 与 `proxy.all_proxy`；`out`、`checksum`、`select_file` 仅允许单任务作用域，`proxy_override` 仅允许单任务与分类作用域；`max_concurrent_downloads`、`max_overall_download_limit`、`max_overall_upload_limit` 仅允许全局作用域。
 
-| YAML 键 | 类型 | 默认值 | 约束 / 取值 | 对应环境变量 | 说明 |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| `download.dir` | string | *(回退 `storage.dir`)* | 非空路径 | `KAKERA_DIR` | 全局默认保存目录 |
-| `download.temp_dir` | string | *(回退 `storage.temp_dir`)* | 非空路径 | `KAKERA_TEMP_DIR` | 全局默认临时目录 |
-| `download.max_concurrent_downloads` | int | `5` | `1`–`1000` | `KAKERA_MAX_CONCURRENT_DOWNLOADS` | 最大同时活跃下载任务数 |
-| `download.max_connection_per_server` | int | `16` | `1`–`256` | `KAKERA_MAX_CONNECTION_PER_SERVER` | 单任务单服务器最大连接数 |
-| `download.split` | int | `16` | `1`–`256` | `KAKERA_SPLIT` | 单任务并发分片数 |
-| `download.min_split_size` | ByteSize | `"2M"` | `1M`–`1G` | `KAKERA_MIN_SPLIT_SIZE` | 触发切分的最小区间大小 |
-| `download.max_download_limit` | ByteRate | `"0"` | `>= 0` | `KAKERA_MAX_DOWNLOAD_LIMIT` | 单任务下载限速（`"0"` 不限） |
-| `download.max_overall_download_limit` | ByteRate | `"0"` | `>= 0` | `KAKERA_MAX_OVERALL_DOWNLOAD_LIMIT` | 全局总下载限速（`"0"` 不限） |
-| `download.max_upload_limit` | ByteRate | `"0"` | `>= 0` | `KAKERA_MAX_UPLOAD_LIMIT` | 单任务上传限速（`"0"` 不限） |
-| `download.max_overall_upload_limit` | ByteRate | `"0"` | `>= 0` | `KAKERA_MAX_OVERALL_UPLOAD_LIMIT` | 全局总上传限速（`"0"` 不限） |
-| `download.lowest_speed_limit` | ByteRate | `"0"` | `>= 0` | `KAKERA_LOWEST_SPEED_LIMIT` | 最低速度保护阈值（`"0"` 关闭） |
-| `download.header` | `[]string` | `[]` | `"Name: value"` 格式 | — | 全局默认 HTTP 请求头列表 |
-| `download.all_proxy` | string | `""` | 禁止含账密（带账密请配 `proxy.all_proxy`） | `KAKERA_ALL_PROXY` | 默认代理地址 |
-| `download.user_agent` | string | `"Kakera/0.1.0"` | `<= 4096B` | `KAKERA_USER_AGENT` | 默认 HTTP User-Agent |
-| `download.referer` | string | `""` | `<= 4096B` | `KAKERA_REFERER` | 默认 HTTP Referer |
-| `download.seed_ratio` | float64 | `1.0` | `>= 0`（`0` 表示持续做种至满足 `seed_time`） | `KAKERA_SEED_RATIO` | BT 分享率达标停止做种阈值 |
-| `download.seed_time` | Duration | *(未设)* | `>= 0s`（`"0s"` 下载完即停） | `KAKERA_SEED_TIME` | BT 最长做种时长 |
-| `download.max_tries` | int | `5` | `0`–`1000000`（`0` 无限重试） | `KAKERA_MAX_TRIES` | 瞬态错误最大重试次数 |
-| `download.retry_wait` | Duration | `"5s"` | `0s`–`600s` | `KAKERA_RETRY_WAIT` | 重试基础等待时间 |
-| `download.timeout` | Duration | `"60s"` | `1s`–`600s` | `KAKERA_TIMEOUT` | I/O 读写超时 |
-| `download.connect_timeout` | Duration | `"30s"` | `1s`–`600s` | `KAKERA_CONNECT_TIMEOUT` | 建连超时 |
-| `download.auto_file_renaming` | bool | `true` | `true` \| `false` | `KAKERA_AUTO_FILE_RENAMING` | 目标同名冲突时自动追加序号重命名 |
-| `download.allow_overwrite` | bool | `false` | `true` \| `false` | `KAKERA_ALLOW_OVERWRITE` | 是否允许覆盖已存在目标文件 |
-| `download.continue` | bool | `true` | `true` \| `false` | `KAKERA_CONTINUE` | 是否启用断点续传 |
-| `download.check_certificate` | bool | `true` | `true` \| `false` | `KAKERA_CHECK_CERTIFICATE` | 是否校验 HTTPS 服务端 TLS 证书 |
-| `download.bt_sequential` | bool | `false` | `true` \| `false` | `KAKERA_BT_SEQUENTIAL` | 默认开启 BT 顺序下载 |
+| YAML 键 | 类型 | 默认值 | 约束 / 取值 | 对应环境变量 | 属性 | 说明 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `download.max_concurrent_downloads` | int | `5` | `1`–`1000` | `KAKERA_MAX_CONCURRENT_DOWNLOADS` | Tier 2 | 最大同时活跃下载任务数 |
+| `download.max_connection_per_server` | int | `16` | `1`–`256` | `KAKERA_MAX_CONNECTION_PER_SERVER` | Tier 2 | 单任务单服务器最大连接数 |
+| `download.split` | int | `16` | `1`–`256` | `KAKERA_SPLIT` | Tier 2 | 单任务并发分片数 |
+| `download.min_split_size` | ByteSize | `"2M"` | `1M`–`1G` | `KAKERA_MIN_SPLIT_SIZE` | Tier 2 | 触发切分的最小区间大小 |
+| `download.max_download_limit` | ByteRate | `"0"` | `>= 0` | `KAKERA_MAX_DOWNLOAD_LIMIT` | Tier 2 | 单任务下载限速（`"0"` 不限） |
+| `download.max_overall_download_limit` | ByteRate | `"0"` | `>= 0` | `KAKERA_MAX_OVERALL_DOWNLOAD_LIMIT` | Tier 2 | 全局总下载限速（`"0"` 不限；Env/CLI 设定时锁定，不被 `schedule` 覆写） |
+| `download.max_upload_limit` | ByteRate | `"0"` | `>= 0` | `KAKERA_MAX_UPLOAD_LIMIT` | Tier 2 | 单任务上传限速（`"0"` 不限） |
+| `download.max_overall_upload_limit` | ByteRate | `"0"` | `>= 0` | `KAKERA_MAX_OVERALL_UPLOAD_LIMIT` | Tier 2 | 全局总上传限速（`"0"` 不限） |
+| `download.lowest_speed_limit` | ByteRate | `"0"` | `>= 0` | `KAKERA_LOWEST_SPEED_LIMIT` | Tier 2 | 最低速度保护阈值（`"0"` 关闭） |
+| `download.header` | `[]string` | `[]` | `"Name: value"` 格式 | — | Tier 2, Secret | 全局默认 HTTP 请求头列表（对外响应与日志自动脱敏敏感头值） |
+| `download.user_agent` | string | `"Kakera/0.1.0"` | `<= 4096B` | `KAKERA_USER_AGENT` | Tier 2 | 默认 HTTP User-Agent |
+| `download.referer` | string | `""` | `<= 4096B` | `KAKERA_REFERER` | Tier 2, Secret | 默认 HTTP Referer（对外响应与日志自动脱敏） |
+| `download.seed_ratio` | float64 | `1.0` | `>= 0`（`0` 表示持续做种至满足 `seed_time`） | `KAKERA_SEED_RATIO` | Tier 2 | BT 分享率达标停止做种阈值 |
+| `download.seed_time` | SeedTime | `"unlimited"` | `"unlimited"` 或 `>= 0s`（`"0s"` 下载完即停，`"60m"` 做种 60 分钟） | `KAKERA_SEED_TIME` | Tier 2 | BT 最长做种时长 |
+| `download.max_tries` | int | `5` | `0`–`1000000`（`0` 无限重试） | `KAKERA_MAX_TRIES` | Tier 2 | 瞬态错误最大重试次数 |
+| `download.retry_wait` | Duration | `"5s"` | `0s`–`600s` | `KAKERA_RETRY_WAIT` | Tier 2 | 重试基础等待时间 |
+| `download.timeout` | Duration | `"60s"` | `1s`–`600s` | `KAKERA_TIMEOUT` | Tier 2 | I/O 读写超时 |
+| `download.connect_timeout` | Duration | `"30s"` | `1s`–`600s` | `KAKERA_CONNECT_TIMEOUT` | Tier 2 | 建连超时 |
+| `download.auto_file_renaming` | bool | `true` | `true` \| `false` | `KAKERA_AUTO_FILE_RENAMING` | Tier 2 | 目标同名冲突时自动追加序号重命名 |
+| `download.allow_overwrite` | bool | `false` | `true` \| `false` | `KAKERA_ALLOW_OVERWRITE` | Tier 2 | 是否允许覆盖已存在目标文件 |
+| `download.continue` | bool | `true` | `true` \| `false` | `KAKERA_CONTINUE` | Tier 2 | 是否启用断点续传 |
+| `download.check_certificate` | bool | `true` | `true` \| `false` | `KAKERA_CHECK_CERTIFICATE` | Tier 2 | 是否校验 HTTPS 服务端 TLS 证书 |
+| `download.bt_sequential` | bool | `false` | `true` \| `false` | `KAKERA_BT_SEQUENTIAL` | Tier 2 | 默认开启 BT 顺序下载 |
 
 ---
 
 ## 4. 安全与生产配置建议
 
-1. **公网/局域网暴露必设密钥**：只要 `server.listen_addr` 非回环（如 `0.0.0.0`），请务必通过环境变量 `KAKERA_RPC_SECRET` 设置高强度随机密钥；否则不仅 API/RPC 暴露，而且 `Privileged` 字段的在线保护会拒绝特权修改（安全设计）。
-2. **凭据不写入仓库配置**：将 `KAKERA_RPC_SECRET`、`KAKERA_COMPAT_QBITTORRENT_PASSWORD`、`KAKERA_COMPAT_TRANSMISSION_PASSWORD`、`KAKERA_ALL_PROXY` 等放在 systemd `EnvironmentFile`（权限 `0600`）或 Docker `.env` / Secret 中，不要提交进 `kakera.yaml`。
+1. **公网/局域网暴露必设密钥（非回环 Fail-Closed）**：只要 `server.listen_addr` 非回环（如 `0.0.0.0`），请务必通过环境变量 `KAKERA_SECRET` 设置高强度随机密钥（否则 API 暴露且 `Privileged` 字段因 `callerAuthenticated=false` 拒绝在线修改）；同时，任何已启用的 `compat.*` 插件必须配置各自的非空独立凭据，否则启动与热重载会 Fail-Closed 拒绝。
+2. **凭据不写入仓库配置**：将 `KAKERA_SECRET`、`KAKERA_COMPAT_ARIA2_SECRET`、`KAKERA_COMPAT_QBITTORRENT_PASSWORD`、`KAKERA_COMPAT_TRANSMISSION_PASSWORD`、`KAKERA_ALL_PROXY` 等放在 systemd `EnvironmentFile`（权限 `0600`）或 Docker `.env` / Secret 中，不要提交进 `kakera.yaml`。
 3. **小内存设备调优**：在 256–512 MiB 内存的路由器或轻量容器上，将 `storage.disk_buffer_budget` 设为 `"16M"`、`storage.disk_block_size` 设为 `"256K"`，可将高并发峰值 `VmHWM` 压至约 `64 MiB` 仍保持高吞吐。
-4. **精细限制 CORS**：对外提供 WebUI 时，若由独立域名访问，请配置 `server.allow_origin_all: false` 与明确的 `server.cors_allow_origin: "https://dl.example.com"`。
+4. **精细限制 CORS**：对外提供 WebUI 时，若由独立域名访问，请将 `server.cors_allow_origin` 设为明确的来源（如 `"https://dl.example.com"`），或设为 `""` 完全禁用 CORS 响应头。
