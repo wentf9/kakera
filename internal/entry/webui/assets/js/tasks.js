@@ -607,11 +607,20 @@
       }
 
       if (q) {
+        const localizedState = typeof kakera.formatState === "function" ? kakera.formatState(task.state) : "";
+        const localizedProto = typeof kakera.formatProtocol === "function" ? kakera.formatProtocol(proto) : "";
+        const localizedErrKind = task.error_kind && typeof kakera.formatErrorKind === "function"
+          ? kakera.formatErrorKind(task.error_kind)
+          : "";
         const hay = [
           kakera.deriveTaskName(task),
           task.id,
           task.state,
+          localizedState,
+          proto,
+          localizedProto,
           task.error_kind || "",
+          localizedErrKind,
           task.error_message || "",
           cat,
           tags.join(" "),
@@ -623,26 +632,25 @@
       filtered.push(task);
     }
 
-    filtered.sort((a, b) => {
-      if (uiState.sortBy === "name") {
-        const na = kakera.deriveTaskName(a).toLowerCase();
-        const nb = kakera.deriveTaskName(b).toLowerCase();
-        return na < nb ? -1 : na > nb ? 1 : 0;
-      }
-      if (uiState.sortBy === "progress") {
-        return getProgressPct(b) - getProgressPct(a);
-      }
-      if (uiState.sortBy === "speed") {
-        return (Number(taskMetrics(b).download_speed) || 0) - (Number(taskMetrics(a).download_speed) || 0);
-      }
-      if (uiState.sortBy === "size") {
-        return (Number(taskProgress(b).total_length) || 0) - (Number(taskProgress(a).total_length) || 0);
-      }
-      const qa = Number(a.queue_order) || 0;
-      const qb = Number(b.queue_order) || 0;
-      if (qa !== qb) return qa - qb;
-      return String(a.id).localeCompare(String(b.id));
-    });
+    if (uiState.sortBy !== "queue") {
+      filtered.sort((a, b) => {
+        if (uiState.sortBy === "name") {
+          const na = kakera.deriveTaskName(a).toLowerCase();
+          const nb = kakera.deriveTaskName(b).toLowerCase();
+          return na < nb ? -1 : na > nb ? 1 : 0;
+        }
+        if (uiState.sortBy === "progress") {
+          return getProgressPct(b) - getProgressPct(a);
+        }
+        if (uiState.sortBy === "speed") {
+          return (Number(taskMetrics(b).download_speed) || 0) - (Number(taskMetrics(a).download_speed) || 0);
+        }
+        if (uiState.sortBy === "size") {
+          return (Number(taskProgress(b).total_length) || 0) - (Number(taskProgress(a).total_length) || 0);
+        }
+        return 0;
+      });
+    }
 
     return filtered;
   }

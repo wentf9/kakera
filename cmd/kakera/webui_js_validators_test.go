@@ -938,6 +938,11 @@ func TestWebUI_SecretRotationSkipReconnectNode(t *testing.T) {
 	runWebUINodeHarness(t, secretRotationSkipReconnectNodeHarness)
 }
 
+func TestWebUI_RuntimeBugfixesRegressionNode(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	runWebUINodeHarness(t, runtimeBugfixesRegressionNodeHarness)
+}
+
 func runWebUINodeHarness(t *testing.T, script string) {
 	t.Helper()
 	nodePath, err := exec.LookPath("node")
@@ -1103,7 +1108,14 @@ async function main() {
     Date, Math, Object, Array, Set, Map, JSON, Error, Number, String, Boolean, Promise,
     document: {
       createElement: makeFakeNode,
-      createDocumentFragment() { return { nodeType: 11, children: [], appendChild(c) { this.children.push(c); return c; } }; },
+      createDocumentFragment() {
+        return {
+          nodeType: 11,
+          children: [],
+          appendChild(c) { if (c) this.children.push(c); return c; },
+          append(...items) { for (const it of items) this.appendChild(it); },
+        };
+      },
       getElementById(id) { return domById.get(id) || null; },
       addEventListener() {},
     },
@@ -1485,7 +1497,14 @@ async function main() {
       hidden: false,
       documentElement: makeFakeNode("html"),
       createElement: makeFakeNode,
-      createDocumentFragment() { return { nodeType: 11, children: [], appendChild(c) { this.children.push(c); return c; } }; },
+      createDocumentFragment() {
+        return {
+          nodeType: 11,
+          children: [],
+          appendChild(c) { if (c) this.children.push(c); return c; },
+          append(...items) { for (const it of items) this.appendChild(it); },
+        };
+      },
       getElementById(id) { return domById.get(id) || null; },
       querySelectorAll() { return []; },
       addEventListener() {},
@@ -1646,6 +1665,644 @@ async function main() {
   assert.ok(fetchLog.some((r) => r.url === "/api/v1/version"));
   assert.ok(fetchLog.some((r) => r.url === "/api/v1/stats"));
   assert.ok(sseCalls.connect >= 1, "normal applySessionSecret must reconnect SSE");
+}
+
+main().then(() => process.exit(0)).catch((err) => { console.error(err); process.exit(1); });
+`
+
+const runtimeBugfixesRegressionNodeHarness = `
+"use strict";
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const assetsDir = process.argv[2];
+
+let canvasMode = "2d";
+const canvasDrawLog = [];
+
+function makeFakeNode(tag) {
+  const attrs = new Map();
+  const classSet = new Set();
+  const upperTag = String(tag || "DIV").toUpperCase();
+  const node = {
+    tagName: upperTag,
+    nodeType: 1,
+    id: "",
+    type: "",
+    name: "",
+    value: "",
+    placeholder: "",
+    title: "",
+    checked: false,
+    disabled: false,
+    hidden: false,
+    open: false,
+    textContent: "",
+    style: {},
+    children: [],
+    parentNode: null,
+    listeners: {},
+    showModalCalls: 0,
+    closeCalls: 0,
+    get className() { return Array.from(classSet).join(" "); },
+    set className(v) {
+      classSet.clear();
+      for (const tok of String(v || "").split(/\s+/)) if (tok) classSet.add(tok);
+    },
+    classList: {
+      add(...xs) { for (const x of xs) if (x) classSet.add(x); },
+      remove(...xs) { for (const x of xs) classSet.delete(x); },
+      toggle(x, force) {
+        if (force === undefined) { if (classSet.has(x)) classSet.delete(x); else classSet.add(x); return classSet.has(x); }
+        if (force) classSet.add(x); else classSet.delete(x);
+        return Boolean(force);
+      },
+      contains(x) { return classSet.has(x); },
+    },
+    setAttribute(k, v) {
+      attrs.set(k, String(v));
+      if (k === "id") node.id = String(v);
+      if (k === "class") node.className = String(v);
+      if (k === "open") node.open = true;
+    },
+    getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+    removeAttribute(k) {
+      attrs.delete(k);
+      if (k === "open") node.open = false;
+    },
+    appendChild(ch) {
+      if (!ch) return ch;
+      if (ch.nodeType === 11 && Array.isArray(ch.children)) {
+        for (const sub of ch.children.slice()) node.appendChild(sub);
+        return ch;
+      }
+      ch.parentNode = node;
+      node.children.push(ch);
+      return ch;
+    },
+    append(...items) { for (const it of items) node.appendChild(it); },
+    replaceChildren(...items) {
+      for (const old of node.children) old.parentNode = null;
+      node.children = [];
+      for (const it of items) node.appendChild(it);
+    },
+    removeChild(ch) {
+      const i = node.children.indexOf(ch);
+      if (i >= 0) {
+        node.children.splice(i, 1);
+        ch.parentNode = null;
+      }
+    },
+    addEventListener(ev, fn) { if (!node.listeners[ev]) node.listeners[ev] = []; node.listeners[ev].push(fn); },
+    dispatch(ev, evtObj) {
+      const list = node.listeners[ev] || [];
+      const event = evtObj || { preventDefault() {}, stopPropagation() {} };
+      for (const fn of list) fn(event);
+    },
+    focus() {},
+    querySelector(sel) { return findNode(node, (n) => matchesSimpleSelector(n, sel)); },
+    querySelectorAll(sel) {
+      const out = [];
+      walkNodes(node, (n) => { if (matchesSimpleSelector(n, sel)) out.push(n); });
+      return out;
+    },
+  };
+  if (upperTag === "DIALOG") {
+    node.showModal = () => {
+      node.showModalCalls++;
+      node.open = true;
+    };
+    node.close = () => {
+      node.closeCalls++;
+      node.open = false;
+      node.dispatch("close");
+    };
+  }
+  if (upperTag === "CANVAS" && canvasMode === "2d") {
+    node.getContext = (kind) => {
+      if (kind !== "2d") return null;
+      return {
+        fillStyle: "",
+        fillRect(x, y, w, h) {
+          canvasDrawLog.push({ fillStyle: this.fillStyle, x, y, w, h });
+        },
+      };
+    };
+    node.getBoundingClientRect = () => ({ left: 0, top: 0, width: 512, height: 128 });
+  }
+  return node;
+}
+
+function walkNodes(root, fn) {
+  if (!root) return;
+  fn(root);
+  for (const ch of root.children || []) walkNodes(ch, fn);
+}
+
+function findNode(root, pred) {
+  if (!root) return null;
+  if (pred(root)) return root;
+  for (const ch of root.children || []) {
+    const hit = findNode(ch, pred);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function matchesSimpleSelector(n, sel) {
+  if (!n || !sel) return false;
+  if (sel.startsWith("#")) return n.id === sel.slice(1);
+  if (sel.startsWith(".")) return n.classList && n.classList.contains(sel.slice(1));
+  return n.tagName === sel.toUpperCase();
+}
+
+function collectText(root) {
+  if (!root) return "";
+  let s = root.textContent ? String(root.textContent) : "";
+  for (const ch of root.children || []) s += " " + collectText(ch);
+  return s;
+}
+
+function formatTemplate(tpl, params) {
+  let out = String(tpl || "");
+  if (params && typeof params === "object") {
+    for (const [k, v] of Object.entries(params)) {
+      out = out.replaceAll("{" + k + "}", String(v));
+    }
+  }
+  return out;
+}
+
+const CATALOGS = {
+  en: {
+    "status.version": "v{version}",
+    "status.completed": "Completed",
+    "status.paused": "Paused",
+    "status.error": "Error",
+    "status.active": "Active",
+    "protocol.http": "HTTP",
+    "protocol.bt": "BitTorrent",
+    "errorKind.timeout": "Timeout",
+    "error.emptyUri": "Please enter at least one download URI.",
+    "addPanel.invalidOption": "Invalid value for {key}: {message}",
+    "cfg.err.invalidProxyOverride": "Invalid proxy override.",
+    "detail.options.dirtyCount": "{count} unsaved change(s)",
+    "detail.unsavedChanges": "Unsaved changes",
+  },
+  "zh-CN": {
+    "status.version": "v{version}",
+    "status.completed": "已完成",
+    "status.paused": "已暂停",
+    "status.error": "出错",
+    "status.active": "进行中",
+    "protocol.http": "HTTP",
+    "protocol.bt": "种子下载",
+    "errorKind.timeout": "连接超时",
+    "error.emptyUri": "请至少输入一个下载链接。",
+    "addPanel.invalidOption": "选项 {key} 的值无效：{message}",
+    "cfg.err.invalidProxyOverride": "代理覆盖格式无效。",
+    "detail.options.dirtyCount": "{count} 项未保存更改",
+    "detail.unsavedChanges": "有未保存的更改",
+  },
+};
+
+async function main() {
+  const domById = new Map();
+  for (const id of [
+    "view-tasks", "view-settings", "view-status", "nav-tasks", "nav-settings", "nav-status",
+    "version-badge", "transport-pill", "api-secret", "btn-save-secret", "btn-add-open",
+    "btn-refresh", "btn-poll", "btn-theme", "locale-select", "alert-banner",
+    "stat-dl-speed", "stat-ul-speed", "stat-dl-limit", "stat-ul-limit",
+    "stat-active", "stat-waiting", "stat-stopped", "stat-connections",
+    "api-endpoint-label", "features-label", "last-updated",
+    "confirm-dialog-mount", "auth-dialog-mount", "toast-container",
+    "tasks-mount", "add-panel", "detail-drawer-mount",
+  ]) {
+    const el = makeFakeNode("div");
+    el.id = id;
+    domById.set(id, el);
+  }
+
+  const storageMap = new Map();
+  let currentLocale = "en";
+  const localeChangeCbs = [];
+  let serverVersion = "v0.1.0";
+  const requiredSecret = "secret-123";
+  let sseOpts = null;
+  let lastOptionsPatch = null;
+
+  // Non-lexicographic server queue order without any queue_order field.
+  const serverTasks = [
+    {
+      id: "ffffffff00000001",
+      name: "zeta.iso",
+      state: "paused",
+      protocol: "http",
+      dir: "/downloads",
+      uris: ["https://example.com/zeta.iso"],
+      files: [],
+      progress: { total_length: 1000, completed_length: 200, uploaded_length: 0, num_pieces: 1024, piece_length: 16384, bitfield: "ff".repeat(128) },
+      metrics: { download_speed: 0, upload_speed: 0, connections: 0, num_seeders: 0 },
+    },
+    {
+      id: "0000000000000002",
+      name: "alpha.mkv",
+      state: "completed",
+      protocol: "bt",
+      dir: "/downloads",
+      uris: ["magnet:?xt=urn:btih:0000000000000000000000000000000000000002"],
+      files: [],
+      progress: { total_length: 2000, completed_length: 2000, uploaded_length: 0 },
+      metrics: { download_speed: 0, upload_speed: 0, connections: 0, num_seeders: 0 },
+    },
+    {
+      id: "aaaa000000000003",
+      name: "middle.tar",
+      state: "error",
+      error_kind: "timeout",
+      error_message: "dial timed out",
+      protocol: "http",
+      dir: "/downloads",
+      uris: ["https://example.com/middle.tar"],
+      files: [],
+      progress: { total_length: 500, completed_length: 0, uploaded_length: 0 },
+      metrics: { download_speed: 0, upload_speed: 0, connections: 0, num_seeders: 0 },
+    },
+  ];
+
+  const pushedTask = {
+    id: "0000000000000000",
+    name: "newly-added.bin",
+    state: "paused",
+    protocol: "http",
+    dir: "/downloads",
+    uris: ["https://example.com/newly-added.bin"],
+    files: [],
+    progress: { total_length: 100, completed_length: 0, uploaded_length: 0 },
+    metrics: { download_speed: 0, upload_speed: 0, connections: 0, num_seeders: 0 },
+  };
+
+  function translate(key, params, fallback) {
+    const cat = CATALOGS[currentLocale] || CATALOGS.en;
+    const raw = Object.prototype.hasOwnProperty.call(cat, key) ? cat[key] : (fallback !== undefined ? fallback : key);
+    return formatTemplate(raw, params);
+  }
+
+  const ctx = {
+    console, TextEncoder, TextDecoder, URL, URLSearchParams, AbortController,
+    setTimeout, clearTimeout,
+    setInterval() { return 1; },
+    clearInterval() {},
+    Date, Math, Object, Array, Set, Map, JSON, Error, Number, String, Boolean, Promise,
+    sessionStorage: {
+      getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+      setItem: (k, v) => storageMap.set(k, String(v)),
+      removeItem: (k) => storageMap.delete(k),
+    },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    window: { addEventListener() {} },
+    document: {
+      readyState: "complete",
+      hidden: false,
+      documentElement: makeFakeNode("html"),
+      createElement: makeFakeNode,
+      createDocumentFragment() {
+        return {
+          nodeType: 11,
+          children: [],
+          appendChild(c) { if (c) this.children.push(c); return c; },
+          append(...items) { for (const it of items) this.appendChild(it); },
+        };
+      },
+      getElementById(id) {
+        if (domById.has(id)) return domById.get(id);
+        for (const root of domById.values()) {
+          const hit = findNode(root, (n) => n.id === id);
+          if (hit) return hit;
+        }
+        return null;
+      },
+      querySelectorAll() { return []; },
+      addEventListener() {},
+    },
+    fetch: async (url, init) => {
+      const method = (init && init.method) || "GET";
+      const auth = (init && init.headers && init.headers.Authorization) || "";
+      if (url === "/api/v1/health") {
+        return { status: 200, ok: true, text: async () => JSON.stringify({ status: "ok" }) };
+      }
+      if (auth !== "Bearer " + requiredSecret) {
+        return { status: 401, ok: false, text: async () => JSON.stringify({ code: "unauthorized", message: "invalid secret" }) };
+      }
+      if (url === "/api/v1/version") {
+        return { status: 200, ok: true, text: async () => JSON.stringify({ version: serverVersion, protocols: ["http", "bt"], features: ["sse"] }) };
+      }
+      if (url === "/api/v1/stats") {
+        return {
+          status: 200,
+          ok: true,
+          text: async () => JSON.stringify({
+            download_speed: 0,
+            upload_speed: 0,
+            effective_download_limit: 0,
+            effective_upload_limit: 0,
+            num_active: 0,
+            num_waiting: 1,
+            num_stopped: 2,
+            num_stopped_total: 2,
+          }),
+        };
+      }
+      if (url.startsWith("/api/v1/tasks?")) {
+        return { status: 200, ok: true, text: async () => JSON.stringify({ total: serverTasks.length, items: serverTasks.map((x) => Object.assign({}, x)) }) };
+      }
+      if (url === "/api/v1/tasks/" + pushedTask.id && method === "GET") {
+        return { status: 200, ok: true, text: async () => JSON.stringify(Object.assign({}, pushedTask)) };
+      }
+      if (url === "/api/v1/tasks/ffffffff00000001" && method === "GET") {
+        return { status: 200, ok: true, text: async () => JSON.stringify(Object.assign({}, serverTasks[0])) };
+      }
+      if (url === "/api/v1/tasks/ffffffff00000001/options" && method === "GET") {
+        return { status: 200, ok: true, text: async () => JSON.stringify({ effective: { split: 4, max_download_limit: "0" }, overrides: {} }) };
+      }
+      if (url === "/api/v1/tasks/ffffffff00000001/options" && method === "PATCH") {
+        lastOptionsPatch = JSON.parse(init.body);
+        return { status: 200, ok: true, text: async () => JSON.stringify({ effective: Object.assign({ split: 4 }, lastOptionsPatch), overrides: lastOptionsPatch }) };
+      }
+      return { status: 200, ok: true, text: async () => "{}" };
+    },
+  };
+  ctx.globalThis = ctx;
+  ctx.kakeraI18n = {
+    t: translate,
+    getLocale: () => currentLocale,
+    getLocales: () => [{ code: "en", nativeName: "English" }, { code: "zh-CN", nativeName: "简体中文" }],
+    onChange(cb) { localeChangeCbs.push(cb); },
+    async setLocale(next) {
+      currentLocale = next;
+      for (const cb of localeChangeCbs) cb(next);
+    },
+    init: async () => {},
+    applyDOM() {},
+  };
+  ctx.kakeraSseClient = {
+    create(opts) {
+      sseOpts = opts;
+      return {
+        connect() { if (opts.onStateChange) opts.onStateChange("connected", { reconnects: 0, droppedTotal: 0 }); },
+        reconnectNow() { if (opts.onStateChange) opts.onStateChange("connected", { reconnects: 0, droppedTotal: 0 }); },
+        disconnect() { if (opts.onStateChange) opts.onStateChange("idle", { reconnects: 0, droppedTotal: 0 }); },
+        getStats() { return { reconnects: 0, droppedTotal: 0, lastEventAt: null, lastEventType: "" }; },
+      };
+    },
+  };
+
+  for (const rel of [
+    "js/config-validators.js",
+    "js/task-options.js",
+    "js/api-client.js",
+    "app.js",
+    "js/add.js",
+    "js/tasks.js",
+    "js/detail.js",
+  ]) {
+    vm.runInNewContext(fs.readFileSync(path.join(assetsDir, rel), "utf8"), ctx, { filename: rel });
+  }
+
+  // Wait for unauthenticated boot -> 401 -> #auth-dialog opened.
+  await new Promise((r) => setTimeout(r, 30));
+
+  // === Fix #2: Topbar #api-secret login dismisses #auth-dialog ===
+  const authMount = domById.get("auth-dialog-mount");
+  const authDialog1 = findNode(authMount, (n) => n.id === "auth-dialog");
+  assert.ok(authDialog1, "expected #auth-dialog to open on initial 401");
+  assert.equal(authDialog1.open, true);
+  assert.equal(authDialog1.showModalCalls, 1);
+
+  const topSecretInput = domById.get("api-secret");
+  const topSaveBtn = domById.get("btn-save-secret");
+  topSecretInput.value = requiredSecret;
+  topSaveBtn.dispatch("click");
+  await new Promise((r) => setTimeout(r, 40));
+
+  assert.equal(authDialog1.closeCalls, 1, "applySessionSecret must call dialog.close() on #auth-dialog");
+  assert.equal(authDialog1.open, false);
+  assert.equal(authMount.children.length, 0, "#auth-dialog must be removed from #auth-dialog-mount");
+  assert.equal(ctx.kakera.state.connected, true);
+
+  // === Fix #1: No double-v version badge (v0.1.0, V2.3.4, 0.9.0) ===
+  const versionBadge = domById.get("version-badge");
+  assert.equal(versionBadge.textContent, "v0.1.0", "must strip leading v before status.version interpolation");
+  serverVersion = "V2.3.4";
+  await ctx.kakera.refreshCapabilities();
+  assert.equal(versionBadge.textContent, "v2.3.4", "must strip leading uppercase V");
+  serverVersion = "0.9.0";
+  await ctx.kakera.refreshCapabilities();
+  assert.equal(versionBadge.textContent, "v0.9.0", "bare semver must still render with single v");
+  serverVersion = "v0.1.0";
+  await ctx.kakera.refreshCapabilities();
+
+  // Verify authDialogOpen was cleanly reset so a later 401 can reopen #auth-dialog and login dismisses it again.
+  await ctx.kakera.applySessionSecret("wrong-secret", { silentToast: true });
+  await new Promise((r) => setTimeout(r, 30));
+  const authDialog2 = findNode(authMount, (n) => n.id === "auth-dialog");
+  assert.ok(authDialog2 && authDialog2.open === true, "subsequent 401 must be able to reopen #auth-dialog");
+  await ctx.kakera.applySessionSecret(requiredSecret, { silentToast: true });
+  // Let SSE connected full-resync debounce (250ms) settle before testing incremental task_added upsertTask.
+  await new Promise((r) => setTimeout(r, 280));
+  assert.equal(authDialog2.open, false);
+  assert.equal(authMount.children.length, 0);
+
+  // === Fix #3: Queue order preserved in tasks.js & upsertTask appends via push ===
+  const taskList = findNode(domById.get("tasks-mount"), (n) => n.id === "task-list");
+  assert.ok(taskList, "expected #task-list");
+  const renderedIds = () => taskList.children.map((c) => c.getAttribute("data-task-id")).filter(Boolean);
+  assert.deepEqual(
+    renderedIds(),
+    ["ffffffff00000001", "0000000000000002", "aaaa000000000003"],
+    "sortBy=queue must preserve exact server order without sorting by task.id"
+  );
+
+  // Emit SSE task_added with lexicographically smallest ID -> must be appended at end (push, not unshift).
+  assert.ok(sseOpts && typeof sseOpts.onEvent === "function");
+  sseOpts.onEvent("task_added", { task_id: pushedTask.id, protocol: "http" });
+  await new Promise((r) => setTimeout(r, 170));
+  assert.deepEqual(
+    renderedIds(),
+    ["ffffffff00000001", "0000000000000002", "aaaa000000000003", "0000000000000000"],
+    "upsertTask must append newly added task at end via push()"
+  );
+
+  // Sorting by name still works and switching back to queue restores server order.
+  const sortSel = findNode(domById.get("tasks-mount"), (n) => n.id === "task-sort");
+  sortSel.value = "name";
+  sortSel.dispatch("change");
+  assert.deepEqual(
+    renderedIds(),
+    ["0000000000000002", "aaaa000000000003", "0000000000000000", "ffffffff00000001"]
+  );
+  sortSel.value = "queue";
+  sortSel.dispatch("change");
+  assert.deepEqual(
+    renderedIds(),
+    ["ffffffff00000001", "0000000000000002", "aaaa000000000003", "0000000000000000"]
+  );
+
+  // === Fix #4: Localized state / protocol / error_kind search ===
+  await ctx.kakeraI18n.setLocale("zh-CN");
+  const searchInp = findNode(domById.get("tasks-mount"), (n) => n.id === "task-search");
+  assert.ok(searchInp, "expected #task-search");
+
+  searchInp.value = "已完成";
+  searchInp.dispatch("input");
+  assert.deepEqual(renderedIds(), ["0000000000000002"], "localized zh-CN state search must match completed task");
+
+  searchInp.value = "种子下载";
+  searchInp.dispatch("input");
+  assert.deepEqual(renderedIds(), ["0000000000000002"], "localized zh-CN protocol search must match BT task");
+
+  searchInp.value = "连接超时";
+  searchInp.dispatch("input");
+  assert.deepEqual(renderedIds(), ["aaaa000000000003"], "localized zh-CN error_kind search must match timeout task");
+
+  searchInp.value = "";
+  searchInp.dispatch("input");
+  assert.equal(renderedIds().length, 4);
+  await ctx.kakeraI18n.setLocale("en");
+
+  // === Fix #5: Detail Options Save/Discard live enable on input without re-render ===
+  const detailMount = domById.get("detail-drawer-mount");
+  ctx.kakera.bus.emit("detail:open", { id: "ffffffff00000001" });
+  await new Promise((r) => setTimeout(r, 30));
+
+  const optsTabBtn = findNode(detailMount, (n) => n.getAttribute("data-detail-tab") === "options");
+  assert.ok(optsTabBtn, "expected options tab button");
+  optsTabBtn.dispatch("click");
+  await new Promise((r) => setTimeout(r, 30));
+
+  const dlLimitInp = findNode(detailMount, (n) => n.id === "detail-opt-max_download_limit");
+  const splitInp = findNode(detailMount, (n) => n.id === "detail-opt-split");
+  const headerTa = findNode(detailMount, (n) => n.id === "detail-opt-header");
+  const optFooter = findNode(detailMount, (n) => n.classList && n.classList.contains("detail-options-footer"));
+  const optForm = findNode(detailMount, (n) => n.classList && n.classList.contains("detail-options-form"));
+  assert.ok(dlLimitInp && splitInp && headerTa && optFooter && optForm);
+
+  const footerBtns = optFooter.querySelectorAll("button");
+  const discardBtn = footerBtns.find((b) => b.type === "button");
+  const saveBtn = footerBtns.find((b) => b.type === "submit");
+  const dirtyHint = optFooter.querySelector(".field-hint");
+  assert.ok(discardBtn && saveBtn && dirtyHint);
+  assert.equal(saveBtn.disabled, true, "Save Options must start disabled when clean");
+  assert.equal(discardBtn.disabled, true, "Discard must start disabled when clean");
+  assert.equal(dirtyHint.textContent, "");
+
+  // Editing text, number, and textarea options updates footer in-place without replacing input nodes.
+  dlLimitInp.value = "5M";
+  dlLimitInp.dispatch("input");
+  assert.equal(saveBtn.disabled, false, "Save Options must enable immediately on text input");
+  assert.equal(discardBtn.disabled, false, "Discard must enable immediately on text input");
+  assert.equal(dirtyHint.textContent, "1 unsaved change(s)");
+  assert.strictEqual(findNode(detailMount, (n) => n.id === "detail-opt-max_download_limit"), dlLimitInp, "must not re-render input DOM node");
+  assert.ok(collectText(detailMount).includes("Unsaved changes"), "header unsaved badge must appear live");
+
+  splitInp.value = "8";
+  splitInp.dispatch("input");
+  headerTa.value = "X-Custom: 1";
+  headerTa.dispatch("input");
+  assert.equal(dirtyHint.textContent, "3 unsaved change(s)");
+  assert.strictEqual(findNode(detailMount, (n) => n.id === "detail-opt-split"), splitInp);
+  assert.strictEqual(findNode(detailMount, (n) => n.id === "detail-opt-header"), headerTa);
+
+  // Reverting all edits back to original disables Save/Discard cleanly.
+  dlLimitInp.value = ""; dlLimitInp.dispatch("input");
+  splitInp.value = ""; splitInp.dispatch("input");
+  headerTa.value = ""; headerTa.dispatch("input");
+  assert.equal(saveBtn.disabled, true, "Save Options must disable again when reverted to clean");
+  assert.equal(discardBtn.disabled, true);
+  assert.equal(dirtyHint.textContent, "");
+  assert.ok(!collectText(detailMount).includes("Unsaved changes"), "header unsaved badge must clear when clean");
+
+  // Re-edit and submit PATCH /api/v1/tasks/{id}/options.
+  dlLimitInp.value = "10M";
+  dlLimitInp.dispatch("input");
+  assert.equal(saveBtn.disabled, false);
+  await optForm.dispatch("submit");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.deepEqual(lastOptionsPatch, { max_download_limit: "10M" });
+
+  // === Fix #6: >512 pieces canvas declares ctx without ReferenceError ===
+  canvasDrawLog.length = 0;
+  canvasMode = "2d";
+  const piecesTabBtn = findNode(detailMount, (n) => n.getAttribute("data-detail-tab") === "pieces");
+  assert.ok(piecesTabBtn, "expected pieces tab button");
+  piecesTabBtn.dispatch("click");
+  await new Promise((r) => setTimeout(r, 30));
+  const pieceCanvas = findNode(detailMount, (n) => n.tagName === "CANVAS" && n.classList.contains("piece-canvas"));
+  assert.ok(pieceCanvas, "expected piece canvas for >512 pieces");
+  assert.ok(canvasDrawLog.length > 0, "expected 2D ctx.fillRect calls to draw pieces");
+
+  // Also verify graceful no-op when canvas.getContext is unavailable.
+  canvasMode = "none";
+  ctx.kakera.bus.emit("detail:open", { id: "ffffffff00000001" });
+  await new Promise((r) => setTimeout(r, 20));
+  const piecesTabBtn2 = findNode(detailMount, (n) => n.getAttribute("data-detail-tab") === "pieces");
+  piecesTabBtn2.dispatch("click");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(findNode(detailMount, (n) => n.tagName === "CANVAS"), "canvas branch must not throw when getContext is missing");
+  canvasMode = "2d";
+
+  // === Fix #7b: navigate() emits view:changed & auto-closes Detail Drawer when leaving tasks ===
+  const viewEvents = [];
+  ctx.kakera.bus.on("view:changed", (p) => viewEvents.push(p));
+  assert.ok(findNode(detailMount, (n) => n.classList && n.classList.contains("detail-drawer")), "detail drawer must be open before navigate");
+
+  ctx.kakera.navigate("tasks");
+  assert.ok(findNode(detailMount, (n) => n.classList && n.classList.contains("detail-drawer")), "navigating to tasks must keep drawer open");
+
+  ctx.kakera.navigate("settings");
+  assert.equal(detailMount.children.length, 0, "navigating to settings must auto-close Detail Drawer");
+  assert.deepEqual(Object.assign({}, viewEvents[viewEvents.length - 1]), { view: "settings", prev: "tasks" });
+
+  ctx.kakera.navigate("tasks");
+  ctx.kakera.bus.emit("detail:open", { id: "ffffffff00000001" });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(findNode(detailMount, (n) => n.classList && n.classList.contains("detail-drawer")));
+  ctx.kakera.navigate("status");
+  assert.equal(detailMount.children.length, 0, "navigating to status must auto-close Detail Drawer");
+  assert.deepEqual(Object.assign({}, viewEvents[viewEvents.length - 1]), { view: "status", prev: "tasks" });
+
+  // === Fix #7a: add.js stores error descriptors and re-translates on live locale change ===
+  ctx.kakera.navigate("tasks");
+  const addMount = domById.get("add-panel");
+  domById.get("btn-add-open").dispatch("click");
+  const addForm1 = findNode(addMount, (n) => n.tagName === "FORM");
+  assert.ok(addForm1, "expected add form");
+  await addForm1.dispatch("submit");
+  const errEn = collectText(findNode(addMount, (n) => n.classList && n.classList.contains("alert")));
+  assert.equal(errEn.trim(), "Please enter at least one download URI.");
+
+  await ctx.kakeraI18n.setLocale("zh-CN");
+  const errZh = collectText(findNode(addMount, (n) => n.classList && n.classList.contains("alert")));
+  assert.equal(errZh.trim(), "请至少输入一个下载链接。", "add.js active error must re-translate on locale switch");
+
+  // Also verify nested validator error descriptor re-translates both outer and inner messages.
+  const uriArea = findNode(addMount, (n) => n.id === "add-uris");
+  const proxyInp = findNode(addMount, (n) => n.id === "add-proxy-override");
+  const addForm2 = findNode(addMount, (n) => n.tagName === "FORM");
+  uriArea.value = "https://example.com/a.bin";
+  uriArea.dispatch("input");
+  proxyInp.value = "ftp://bad.proxy:21";
+  proxyInp.dispatch("input");
+  await addForm2.dispatch("submit");
+  const optErrZh = collectText(findNode(addMount, (n) => n.classList && n.classList.contains("alert")));
+  assert.ok(optErrZh.includes("选项 proxy_override 的值无效"), "expected zh-CN outer invalidOption error, got: " + optErrZh);
+  assert.ok(optErrZh.includes("代理覆盖格式无效"), "expected zh-CN inner validator error, got: " + optErrZh);
+
+  await ctx.kakeraI18n.setLocale("en");
+  const optErrEn = collectText(findNode(addMount, (n) => n.classList && n.classList.contains("alert")));
+  assert.ok(optErrEn.includes("Invalid value for proxy_override"), "expected en outer invalidOption error after locale switch, got: " + optErrEn);
+  assert.ok(optErrEn.includes("Invalid proxy override"), "expected en inner validator error after locale switch, got: " + optErrEn);
 }
 
 main().then(() => process.exit(0)).catch((err) => { console.error(err); process.exit(1); });

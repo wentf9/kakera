@@ -52,7 +52,7 @@
       select_file: "",
     },
     advancedOpts: {},
-    error: "",
+    error: null,
   };
 
   let panelEl = null;
@@ -62,6 +62,10 @@
 
   function t(key, params, fallback) {
     return kakera.t(key, params, fallback);
+  }
+
+  function i18nKey(key) {
+    return typeof kakera.i18nKey === "function" ? kakera.i18nKey(key) : key;
   }
 
   function getTaskOptions() {
@@ -145,12 +149,12 @@
       select_file: "",
     };
     formState.advancedOpts = {};
-    formState.error = "";
+    formState.error = null;
   }
 
   function openPanel() {
     formState.open = true;
-    formState.error = "";
+    formState.error = null;
     if (panelEl) {
       panelEl.classList.remove("hidden");
       renderPanel();
@@ -163,34 +167,77 @@
 
   function closePanel() {
     formState.open = false;
-    formState.error = "";
+    formState.error = null;
     if (panelEl) {
       panelEl.classList.add("hidden");
     }
   }
 
-  function formatValidationError(res, fallback) {
+  function extractValidationErrorDescriptor(res, fallback) {
     const fb = fallback || "Invalid value";
     if (!res || typeof res !== "object") return fb;
-    if (typeof res.message === "string" && res.message.trim()) return res.message;
     if (res.error && typeof res.error === "object") {
-      if (kakera && typeof kakera.renderMessage === "function") {
-        const rendered = kakera.renderMessage(res.error);
-        if (rendered) return rendered;
-      }
       if (res.error.key) {
-        return t(res.error.key, res.error.params || null, res.error.fallback || fb);
+        return {
+          key: res.error.key,
+          params: res.error.params || null,
+          fallback: res.error.fallback || fb,
+        };
       }
       if (typeof res.error.fallback === "string" && res.error.fallback) {
         return res.error.fallback;
       }
     }
-    if (typeof res.error === "string" && res.error) return res.error;
     if (res.errorKey) {
-      return t(res.errorKey, res.errorParams || null, res.fallback || fb);
+      return {
+        key: res.errorKey,
+        params: res.errorParams || null,
+        fallback: res.fallback || fb,
+      };
     }
+    if (typeof res.message === "string" && res.message.trim()) return res.message;
+    if (typeof res.error === "string" && res.error) return res.error;
     if (typeof res.fallback === "string" && res.fallback) return res.fallback;
     return fb;
+  }
+
+  function taxonomyErrorDescriptor(res) {
+    if (res && res.errorKey) {
+      return {
+        key: res.errorKey,
+        params: res.errorParams || null,
+        fallback: res.fallback || res.errorKey,
+      };
+    }
+    if (kakera.taxonomy && typeof kakera.taxonomy.formatValidationError === "function") {
+      return kakera.taxonomy.formatValidationError(res);
+    }
+    return String((res && res.fallback) || "");
+  }
+
+  function renderErrorDescriptor(desc) {
+    if (!desc) return "";
+    if (typeof desc === "string") return desc;
+    const params = desc.params ? Object.assign({}, desc.params) : {};
+    if (desc.nestedMessage) {
+      params.message = renderErrorDescriptor(desc.nestedMessage);
+    } else if (desc.err && params.message === undefined) {
+      params.message = typeof kakera.formatErrorDetail === "function"
+        ? kakera.formatErrorDetail(desc.err)
+        : String((desc.err && desc.err.message) || desc.err || "");
+    }
+    const normalized = {
+      key: desc.key,
+      params,
+      fallback: desc.fallback,
+    };
+    if (typeof kakera.renderMessage === "function") {
+      return kakera.renderMessage(normalized);
+    }
+    if (desc.key) {
+      return t(desc.key, params, desc.fallback !== undefined ? desc.fallback : desc.key);
+    }
+    return desc.fallback !== undefined ? String(desc.fallback) : "";
   }
 
   function validateAndBuildOptions() {
@@ -206,8 +253,12 @@
       if (to && typeof to.validateOption === "function") {
         const res = to.validateOption(key, key === "header" ? str : trimmed, t);
         if (res && !res.ok) {
-          const msg = formatValidationError(res, "Invalid value");
-          return t("addPanel.invalidOption", { key, message: msg }, "Invalid value for " + key + ": " + msg);
+          return {
+            key: i18nKey("addPanel.invalidOption"),
+            params: { key },
+            nestedMessage: extractValidationErrorDescriptor(res, "Invalid value"),
+            fallback: "Invalid value for {key}: {message}",
+          };
         }
         options[key] = res && res.value !== undefined ? res.value : trimmed;
         return null;
@@ -216,28 +267,44 @@
       if (key === "select_file" && validators && typeof validators.validateFileSelection === "function") {
         const res = validators.validateFileSelection(trimmed);
         if (!res.ok) {
-          const msg = formatValidationError(res, "Invalid selection");
-          return t("addPanel.invalidOption", { key, message: msg }, "Invalid value for " + key + ": " + msg);
+          return {
+            key: i18nKey("addPanel.invalidOption"),
+            params: { key },
+            nestedMessage: extractValidationErrorDescriptor(res, "Invalid selection"),
+            fallback: "Invalid value for {key}: {message}",
+          };
         }
       }
       if (key === "proxy_override" && validators && typeof validators.validateProxyOverride === "function") {
         const res = validators.validateProxyOverride(trimmed);
         if (!res.ok) {
-          const msg = formatValidationError(res, "Invalid proxy");
-          return t("addPanel.invalidOption", { key, message: msg }, "Invalid value for " + key + ": " + msg);
+          return {
+            key: i18nKey("addPanel.invalidOption"),
+            params: { key },
+            nestedMessage: extractValidationErrorDescriptor(res, "Invalid proxy"),
+            fallback: "Invalid value for {key}: {message}",
+          };
         }
       }
       if (key === "seed_time" && validators && typeof validators.validateSeedTime === "function") {
         const res = validators.validateSeedTime(trimmed);
         if (!res.ok) {
-          const msg = formatValidationError(res, "Invalid seed time");
-          return t("addPanel.invalidOption", { key, message: msg }, "Invalid value for " + key + ": " + msg);
+          return {
+            key: i18nKey("addPanel.invalidOption"),
+            params: { key },
+            nestedMessage: extractValidationErrorDescriptor(res, "Invalid seed time"),
+            fallback: "Invalid value for {key}: {message}",
+          };
         }
       }
       if (key === "split") {
         const n = Number.parseInt(trimmed, 10);
         if (!Number.isFinite(n) || n < 1 || String(n) !== trimmed) {
-          return t("addPanel.invalidOption", { key, message: "Must be a positive integer" }, "Invalid value for split");
+          return {
+            key: i18nKey("addPanel.invalidOption"),
+            params: { key, message: "Must be a positive integer" },
+            fallback: "Invalid value for {key}: {message}",
+          };
         }
         options[key] = n;
         return null;
@@ -273,13 +340,13 @@
     if (!kakera.taxonomy || !formState.tagInput.trim()) return;
     const res = kakera.taxonomy.parseTagInput(formState.tagInput, formState.tags);
     if (!res.ok) {
-      formState.error = kakera.taxonomy.formatValidationError(res);
+      formState.error = taxonomyErrorDescriptor(res);
       renderPanel();
       return;
     }
     formState.tags = res.tags;
     formState.tagInput = "";
-    formState.error = "";
+    formState.error = null;
     renderPanel();
   }
 
@@ -290,15 +357,23 @@
 
     if (file.size <= 0) {
       formState.error = isTorrent
-        ? t("addPanel.torrentEmpty", null, "The selected .torrent file is empty.")
-        : t("addPanel.metalinkEmpty", null, "The selected Metalink file is empty.");
+        ? { key: i18nKey("addPanel.torrentEmpty"), fallback: "The selected .torrent file is empty." }
+        : { key: i18nKey("addPanel.metalinkEmpty"), fallback: "The selected Metalink file is empty." };
       renderPanel();
       return;
     }
     if (file.size > maxBytes) {
       formState.error = isTorrent
-        ? t("addPanel.torrentTooLarge", { maxSize: kakera.formatBytes(maxBytes), size: kakera.formatBytes(file.size) }, "File too large.")
-        : t("addPanel.metalinkTooLarge", { maxSize: kakera.formatBytes(maxBytes), size: kakera.formatBytes(file.size) }, "File too large.");
+        ? {
+            key: i18nKey("addPanel.torrentTooLarge"),
+            params: { maxSize: kakera.formatBytes(maxBytes), size: kakera.formatBytes(file.size) },
+            fallback: "File too large.",
+          }
+        : {
+            key: i18nKey("addPanel.metalinkTooLarge"),
+            params: { maxSize: kakera.formatBytes(maxBytes), size: kakera.formatBytes(file.size) },
+            fallback: "File too large.",
+          };
       renderPanel();
       return;
     }
@@ -311,12 +386,12 @@
         formState.metalinkFile = { name: file.name, size: file.size };
         formState.metalinkBase64 = b64;
       }
-      formState.error = "";
+      formState.error = null;
       renderPanel();
     } catch (err) {
       formState.error = isTorrent
-        ? t("addPanel.torrentReadError", { message: kakera.formatErrorDetail(err) }, "Failed to read .torrent file.")
-        : t("addPanel.metalinkReadError", { message: kakera.formatErrorDetail(err) }, "Failed to read Metalink file.");
+        ? { key: i18nKey("addPanel.torrentReadError"), err, fallback: "Failed to read .torrent file." }
+        : { key: i18nKey("addPanel.metalinkReadError"), err, fallback: "Failed to read Metalink file." };
       renderPanel();
     }
   }
@@ -328,7 +403,7 @@
     if (formState.tagInput.trim() && kakera.taxonomy) {
       const tagRes = kakera.taxonomy.parseTagInput(formState.tagInput, formState.tags);
       if (!tagRes.ok) {
-        formState.error = kakera.taxonomy.formatValidationError(tagRes);
+        formState.error = taxonomyErrorDescriptor(tagRes);
         renderPanel();
         return;
       }
@@ -340,7 +415,7 @@
     const posTrim = formState.position.trim();
     if (posTrim !== "") {
       if (!/^\d+$/.test(posTrim)) {
-        formState.error = t("addPanel.invalidPosition", null, "Queue position must be a non-negative integer.");
+        formState.error = { key: i18nKey("addPanel.invalidPosition"), fallback: "Queue position must be a non-negative integer." };
         renderPanel();
         return;
       }
@@ -362,7 +437,7 @@
     if (Object.keys(optRes.options).length > 0) basePayload.options = optRes.options;
 
     formState.submitting = true;
-    formState.error = "";
+    formState.error = null;
     renderPanel();
 
     try {
@@ -372,7 +447,7 @@
         const lines = parseLines(formState.urisText);
         if (lines.length === 0) {
           formState.submitting = false;
-          formState.error = t("error.emptyUri", null, "Please enter at least one download URI.");
+          formState.error = { key: i18nKey("error.emptyUri"), fallback: "Please enter at least one download URI." };
           renderPanel();
           return;
         }
@@ -390,8 +465,13 @@
               const remaining = lines.length - addedCount;
               formState.submitting = false;
               formState.error = addedCount > 0
-                ? t("addPanel.partialAddFailed", { added: addedCount, remaining, message: kakera.formatErrorDetail(err) }, "Partial add failed.")
-                : t("error.addDownloadFailed", { message: kakera.formatErrorDetail(err) }, "Add download failed.");
+                ? {
+                    key: i18nKey("addPanel.partialAddFailed"),
+                    params: { added: addedCount, remaining },
+                    err,
+                    fallback: "Partial add failed.",
+                  }
+                : { key: i18nKey("error.addDownloadFailed"), err, fallback: "Add download failed." };
               if (addedCount > 0) {
                 kakera.refreshAll(true);
               }
@@ -403,7 +483,7 @@
       } else if (formState.activeTab === TABS.TORRENT) {
         if (!formState.torrentBase64) {
           formState.submitting = false;
-          formState.error = t("addPanel.torrentMissing", null, "Please select a .torrent file to upload.");
+          formState.error = { key: i18nKey("addPanel.torrentMissing"), fallback: "Please select a .torrent file to upload." };
           renderPanel();
           return;
         }
@@ -417,7 +497,7 @@
       } else {
         if (!formState.metalinkBase64) {
           formState.submitting = false;
-          formState.error = t("addPanel.metalinkMissing", null, "Please select a Metalink file to upload.");
+          formState.error = { key: i18nKey("addPanel.metalinkMissing"), fallback: "Please select a Metalink file to upload." };
           renderPanel();
           return;
         }
@@ -440,7 +520,7 @@
       }
     } catch (err) {
       formState.submitting = false;
-      formState.error = t("error.addDownloadFailed", { message: kakera.formatErrorDetail(err) }, "Add download failed: " + kakera.formatErrorDetail(err));
+      formState.error = { key: i18nKey("error.addDownloadFailed"), err, fallback: "Add download failed: {message}" };
       renderPanel();
     }
   }
@@ -587,7 +667,7 @@
       btn.disabled = formState.submitting;
       btn.addEventListener("click", () => {
         formState.activeTab = tab.id;
-        formState.error = "";
+        formState.error = null;
         renderPanel();
       });
       tabsBar.appendChild(btn);
@@ -985,9 +1065,12 @@
     }
 
     if (formState.error) {
-      const errBox = makeEl("div", "alert", formState.error);
-      errBox.setAttribute("role", "alert");
-      form.appendChild(errBox);
+      const errText = renderErrorDescriptor(formState.error);
+      if (errText) {
+        const errBox = makeEl("div", "alert", errText);
+        errBox.setAttribute("role", "alert");
+        form.appendChild(errBox);
+      }
     }
 
     const actions = makeEl("div", "panel-actions");

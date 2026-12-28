@@ -31,7 +31,7 @@
     activeTab: "overview",
     loading: false,
     notFound: false,
-    error: "",
+    error: null,
     task: null,
     servers: [],
     peers: [],
@@ -47,7 +47,7 @@
     hotswapUris: "",
     hotswapHeaders: "",
     hotswapSaving: false,
-    hotswapError: "",
+    hotswapError: null,
     reannouncing: false,
     tagInput: "",
     loadSeq: 0,
@@ -57,9 +57,33 @@
   let mountEl = null;
   let backdropEl = null;
   let drawerEl = null;
+  let metaBadgesEl = null;
+  let unsavedBadgeEl = null;
 
   function t(key, params, fallback) {
     return kakera.t(key, params, fallback);
+  }
+
+  function i18nKey(key) {
+    return typeof kakera.i18nKey === "function" ? kakera.i18nKey(key) : key;
+  }
+
+  function renderErrorDescriptor(desc) {
+    if (!desc) return "";
+    if (typeof desc === "string") return desc;
+    const params = desc.params ? Object.assign({}, desc.params) : {};
+    if (desc.err && params.message === undefined) {
+      params.message = typeof kakera.formatErrorDetail === "function"
+        ? kakera.formatErrorDetail(desc.err)
+        : String((desc.err && desc.err.message) || desc.err || "");
+    }
+    if (typeof kakera.renderMessage === "function") {
+      return kakera.renderMessage({ key: desc.key, params, fallback: desc.fallback });
+    }
+    if (desc.key) {
+      return t(desc.key, params, desc.fallback !== undefined ? desc.fallback : desc.key);
+    }
+    return desc.fallback !== undefined ? String(desc.fallback) : "";
   }
 
   function makeEl(tag, className, text) {
@@ -111,7 +135,7 @@
     dState.filesDirty = false;
     dState.hotswapUris = "";
     dState.hotswapHeaders = "";
-    dState.hotswapError = "";
+    dState.hotswapError = null;
     dState.tagInput = "";
   }
 
@@ -122,7 +146,7 @@
     dState.open = true;
     dState.taskId = id;
     dState.notFound = false;
-    dState.error = "";
+    dState.error = null;
     if (!isSame) {
       dState.activeTab = "overview";
       dState.task = kakera.state.tasksById.get(id) || null;
@@ -148,6 +172,8 @@
     }
     backdropEl = null;
     drawerEl = null;
+    metaBadgesEl = null;
+    unsavedBadgeEl = null;
   }
 
   async function loadTaskDetail(silent) {
@@ -166,7 +192,7 @@
       if (seq !== dState.loadSeq || !dState.open) return;
       dState.task = dto;
       dState.notFound = false;
-      dState.error = "";
+      dState.error = null;
       dState.loading = false;
 
       if (!dState.filesDirty && Array.isArray(dto.files)) {
@@ -235,7 +261,7 @@
         dState.task = null;
         stopRefreshTimer();
       } else {
-        dState.error = t("detail.loadFailed", { message: kakera.formatErrorDetail(err) }, "Failed to load task details.");
+        dState.error = { key: i18nKey("detail.loadFailed"), err, fallback: "Failed to load task details." };
       }
       renderDrawer();
     }
@@ -972,9 +998,12 @@
 
     form.append(uField, hField);
     if (dState.hotswapError) {
-      const errBox = makeEl("div", "alert", dState.hotswapError);
-      errBox.setAttribute("role", "alert");
-      form.appendChild(errBox);
+      const hsErrText = renderErrorDescriptor(dState.hotswapError);
+      if (hsErrText) {
+        const errBox = makeEl("div", "alert", hsErrText);
+        errBox.setAttribute("role", "alert");
+        form.appendChild(errBox);
+      }
     }
 
     const submitBtn = makeEl("button", "btn btn-primary btn-sm", t("detail.hotswap.submit", null, "Apply Hot-Swap"));
@@ -989,14 +1018,18 @@
       const rawHeaderLines = dState.hotswapHeaders.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
 
       if (nextUris.length === 0 && rawHeaderLines.length === 0) {
-        dState.hotswapError = t("detail.hotswap.emptyInput", null, "Provide at least one replacement URL or header.");
+        dState.hotswapError = { key: i18nKey("detail.hotswap.emptyInput"), fallback: "Provide at least one replacement URL or header." };
         renderDrawer();
         return;
       }
       for (let i = 0; i < rawHeaderLines.length; i++) {
         const idx = rawHeaderLines[i].indexOf(":");
         if (idx <= 0) {
-          dState.hotswapError = t("detail.hotswap.invalidHeader", { line: i + 1 }, 'Invalid header format on line ' + (i + 1) + '. Expected "Name: Value".');
+          dState.hotswapError = {
+            key: i18nKey("detail.hotswap.invalidHeader"),
+            params: { line: i + 1 },
+            fallback: 'Invalid header format on line ' + (i + 1) + '. Expected "Name: Value".',
+          };
           renderDrawer();
           return;
         }
@@ -1007,7 +1040,7 @@
       if (rawHeaderLines.length > 0) payload.header = rawHeaderLines;
 
       dState.hotswapSaving = true;
-      dState.hotswapError = "";
+      dState.hotswapError = null;
       renderDrawer();
       try {
         const updated = await kakera.apiFetch("/api/v1/tasks/" + encodeURIComponent(task.id) + "/hotswap", {
@@ -1023,7 +1056,7 @@
         renderDrawer();
       } catch (err) {
         dState.hotswapSaving = false;
-        dState.hotswapError = t("detail.hotswap.failed", { message: kakera.formatErrorDetail(err) }, "Hot-Swap failed.");
+        dState.hotswapError = { key: i18nKey("detail.hotswap.failed"), err, fallback: "Hot-Swap failed." };
         renderDrawer();
       }
     });
@@ -1306,6 +1339,7 @@
       canvas.width = cols * 4;
       canvas.height = Math.min(480, Math.max(40, rows * 4));
       const buckets = Math.max(1, Math.ceil(numPieces / (cols * Math.floor(canvas.height / 4))));
+      const ctx = canvas.getContext ? canvas.getContext("2d") : null;
       if (ctx) {
         const cellRows = Math.ceil(numPieces / (cols * buckets));
         for (let r = 0; r < cellRows; r++) {
@@ -1409,6 +1443,35 @@
     form.noValidate = true;
     form.appendChild(makeEl("h4", "detail-card-title", t("detail.options.categoryFallback", null, "Task Options")));
 
+    let dirtyLabelEl = null;
+    let discardBtn = null;
+    let saveBtn = null;
+
+    function updateOptionsFooter() {
+      const dirtyCount = dState.optionsDraft.size + dState.optionsCleared.size;
+      if (dirtyLabelEl) {
+        dirtyLabelEl.textContent = dirtyCount > 0
+          ? t("detail.options.dirtyCount", { count: dirtyCount }, dirtyCount + " unsaved change(s)")
+          : "";
+      }
+      if (discardBtn) {
+        discardBtn.disabled = dirtyCount === 0 || dState.optionsSaving;
+      }
+      if (saveBtn) {
+        saveBtn.disabled = dirtyCount === 0 || dState.optionsSaving;
+      }
+      const hasAnyUnsaved = dState.filesDirty || dirtyCount > 0;
+      if (hasAnyUnsaved) {
+        if (!unsavedBadgeEl && metaBadgesEl) {
+          unsavedBadgeEl = makeEl("span", "badge badge-warn", t("detail.unsavedChanges", null, "Unsaved changes"));
+          metaBadgesEl.appendChild(unsavedBadgeEl);
+        }
+      } else if (unsavedBadgeEl && unsavedBadgeEl.parentNode) {
+        unsavedBadgeEl.parentNode.removeChild(unsavedBadgeEl);
+        unsavedBadgeEl = null;
+      }
+    }
+
     const list = makeEl("div", "detail-options-grid");
     for (let i = 0; i < defs.length; i++) {
       const def = defs[i];
@@ -1457,9 +1520,12 @@
       card.appendChild(header);
 
       const origVal = hasOverride ? ovr[key] : "";
-      const draftStr = dState.optionsDraft.has(key)
-        ? String(dState.optionsDraft.get(key))
-        : (isRedacted ? "" : (Array.isArray(origVal) ? origVal.join("\n") : (origVal === "" || origVal === null || origVal === undefined ? "" : String(origVal))));
+      const origStr = isRedacted
+        ? ""
+        : (Array.isArray(origVal)
+            ? origVal.join("\n")
+            : (origVal === "" || origVal === null || origVal === undefined ? "" : String(origVal)));
+      const draftStr = dState.optionsDraft.has(key) ? String(dState.optionsDraft.get(key)) : origStr;
 
       if (def.valueKind === "bool") {
         const sel = document.createElement("select");
@@ -1483,9 +1549,12 @@
           if (sel.value === "") {
             if (hasOverride) dState.optionsCleared.add(key);
             dState.optionsDraft.delete(key);
+          } else if (sel.value === origStr) {
+            dState.optionsDraft.delete(key);
           } else {
             dState.optionsDraft.set(key, sel.value);
           }
+          updateOptionsFooter();
           renderDrawer();
         });
         card.appendChild(sel);
@@ -1499,10 +1568,17 @@
           ? t("taxonomySettings.redactedReplacePlaceholder", null, "Enter new value to replace saved secret...")
           : t("detail.hotswap.headersPlaceholder", null, "Authorization: Bearer ...");
         ta.value = draftStr;
-        ta.addEventListener("input", () => {
+        const syncTextarea = () => {
           dState.optionsCleared.delete(key);
-          dState.optionsDraft.set(key, ta.value);
-        });
+          if (ta.value === origStr) {
+            dState.optionsDraft.delete(key);
+          } else {
+            dState.optionsDraft.set(key, ta.value);
+          }
+          updateOptionsFooter();
+        };
+        ta.addEventListener("input", syncTextarea);
+        ta.addEventListener("change", syncTextarea);
         card.appendChild(ta);
       } else {
         const inp = document.createElement("input");
@@ -1519,10 +1595,17 @@
           ? t("taxonomySettings.redactedReplacePlaceholder", null, "Enter new value to replace saved secret...")
           : (def.placeholder || "");
         inp.value = draftStr;
-        inp.addEventListener("input", () => {
+        const syncInput = () => {
           dState.optionsCleared.delete(key);
-          dState.optionsDraft.set(key, inp.value);
-        });
+          if (inp.value === origStr) {
+            dState.optionsDraft.delete(key);
+          } else {
+            dState.optionsDraft.set(key, inp.value);
+          }
+          updateOptionsFooter();
+        };
+        inp.addEventListener("input", syncInput);
+        inp.addEventListener("change", syncInput);
         card.appendChild(inp);
       }
 
@@ -1543,28 +1626,25 @@
 
     form.appendChild(list);
 
-    const dirtyCount = dState.optionsDraft.size + dState.optionsCleared.size;
     if (!lockedAll) {
       const footer = makeEl("div", "detail-options-footer");
-      footer.appendChild(
-        makeEl("span", "field-hint", dirtyCount > 0 ? t("detail.options.dirtyCount", { count: dirtyCount }, dirtyCount + " unsaved change(s)") : "")
-      );
+      dirtyLabelEl = makeEl("span", "field-hint", "");
+      footer.appendChild(dirtyLabelEl);
       const btns = makeEl("div", "button-row");
-      const discardBtn = makeEl("button", "btn btn-secondary btn-sm", t("detail.options.discard", null, "Discard"));
+      discardBtn = makeEl("button", "btn btn-secondary btn-sm", t("detail.options.discard", null, "Discard"));
       discardBtn.type = "button";
-      discardBtn.disabled = dirtyCount === 0 || dState.optionsSaving;
       discardBtn.addEventListener("click", () => {
         dState.optionsDraft.clear();
         dState.optionsCleared.clear();
         renderDrawer();
       });
 
-      const saveBtn = makeEl("button", "btn btn-primary btn-sm", t("detail.options.save", null, "Save Options"));
+      saveBtn = makeEl("button", "btn btn-primary btn-sm", t("detail.options.save", null, "Save Options"));
       saveBtn.type = "submit";
-      saveBtn.disabled = dirtyCount === 0 || dState.optionsSaving;
       btns.append(discardBtn, saveBtn);
       footer.appendChild(btns);
       form.appendChild(footer);
+      updateOptionsFooter();
     }
 
     function formatValidationError(res, fallback) {
@@ -1684,6 +1764,8 @@
     const headLeft = makeEl("div", "detail-header-title");
     headLeft.appendChild(makeEl("h3", "detail-title", task ? kakera.deriveTaskName(task) : dState.taskId));
     const metaBadges = makeEl("div", "detail-header-badges");
+    metaBadgesEl = metaBadges;
+    unsavedBadgeEl = null;
     if (task) {
       metaBadges.appendChild(makeEl("span", "badge badge-state " + stateBadgeTone(task.state), kakera.formatState(task.state)));
       const idChip = makeEl("button", "detail-id-chip table-mono", dState.taskId);
@@ -1692,7 +1774,8 @@
       idChip.addEventListener("click", () => copyText(dState.taskId));
       metaBadges.appendChild(idChip);
       if (dState.filesDirty || dState.optionsDraft.size + dState.optionsCleared.size > 0) {
-        metaBadges.appendChild(makeEl("span", "badge badge-warn", t("detail.unsavedChanges", null, "Unsaved changes")));
+        unsavedBadgeEl = makeEl("span", "badge badge-warn", t("detail.unsavedChanges", null, "Unsaved changes"));
+        metaBadges.appendChild(unsavedBadgeEl);
       }
     }
     headLeft.appendChild(metaBadges);
@@ -1727,7 +1810,7 @@
     }
 
     if (dState.error && !task) {
-      drawerEl.appendChild(makeEl("div", "alert", dState.error));
+      drawerEl.appendChild(makeEl("div", "alert", renderErrorDescriptor(dState.error)));
       backdropEl.appendChild(drawerEl);
       mountEl.replaceChildren(backdropEl);
       return;
@@ -1832,6 +1915,12 @@
         }
       });
       kakera.bus.on("session:reset", closeDrawer);
+      kakera.bus.on("view:changed", (payload) => {
+        const nextView = payload && payload.view ? String(payload.view) : "";
+        if (nextView && nextView !== "tasks" && dState.open) {
+          closeDrawer();
+        }
+      });
       kakera.bus.on("taxonomy:changed", () => {
         if (dState.open && dState.activeTab === "overview") {
           renderDrawer();

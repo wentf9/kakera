@@ -135,6 +135,7 @@
   let secretRotating = false;
   let transportDetached = false;
   let authDialogOpen = false;
+  let activeAuthDialog = null;
   let authPromptedForSession = false;
   let alertDescriptor = null;
   let pendingTaskFetches = new Set();
@@ -607,11 +608,42 @@
     });
   }
 
+  function closeAuthDialog() {
+    authDialogOpen = false;
+    const dialog =
+      activeAuthDialog ||
+      (dom.authDialogMount && typeof dom.authDialogMount.querySelector === "function"
+        ? dom.authDialogMount.querySelector("#auth-dialog")
+        : null) ||
+      (typeof document !== "undefined" && typeof document.getElementById === "function"
+        ? document.getElementById("auth-dialog")
+        : null);
+    activeAuthDialog = null;
+    if (dialog) {
+      try {
+        if (typeof dialog.close === "function" && dialog.open) {
+          dialog.close();
+        }
+      } catch (_) {
+      }
+      if (typeof dialog.removeAttribute === "function") {
+        dialog.removeAttribute("open");
+      }
+      if (dialog.parentNode && typeof dialog.parentNode.removeChild === "function") {
+        dialog.parentNode.removeChild(dialog);
+      }
+    }
+    if (dom.authDialogMount && typeof dom.authDialogMount.replaceChildren === "function") {
+      dom.authDialogMount.replaceChildren();
+    }
+  }
+
   function openAuthDialog() {
     if (authDialogOpen || !dom.authDialogMount) return;
     authDialogOpen = true;
 
     const dialog = document.createElement("dialog");
+    activeAuthDialog = dialog;
     dialog.id = "auth-dialog";
     dialog.className = "confirm-dialog auth-dialog";
     dialog.setAttribute("aria-modal", "true");
@@ -672,28 +704,21 @@
     dialog.append(form);
     dom.authDialogMount.replaceChildren(dialog);
 
-    function closeDialog() {
-      authDialogOpen = false;
-      try {
-        if (typeof dialog.close === "function" && dialog.open) {
-          dialog.close();
-        }
-      } catch (_) {
+    dialog.addEventListener("close", () => {
+      if (activeAuthDialog === dialog) {
+        closeAuthDialog();
       }
-      if (dialog.parentNode) {
-        dialog.parentNode.removeChild(dialog);
-      }
-    }
+    });
 
-    cancelBtn.addEventListener("click", closeDialog);
+    cancelBtn.addEventListener("click", closeAuthDialog);
     clearBtn.addEventListener("click", () => {
       input.value = "";
       applySessionSecret("", { silentToast: false });
-      closeDialog();
+      closeAuthDialog();
     });
     dialog.addEventListener("cancel", (ev) => {
       ev.preventDefault();
-      closeDialog();
+      closeAuthDialog();
     });
 
     form.addEventListener("submit", async (ev) => {
@@ -705,7 +730,7 @@
       try {
         await apiClient.getVersion({ secretOverride: candidate, skipAuthCallback: true });
         applySessionSecret(candidate, { silentToast: false });
-        closeDialog();
+        closeAuthDialog();
       } catch (err) {
         errBox.textContent = formatErrorDetail(err);
         errBox.classList.remove("hidden");
@@ -773,7 +798,8 @@
         dom.versionBadge.textContent = t("status.authRequired", null, "Auth Required");
       } else if (state.connected && state.version) {
         dom.versionBadge.classList.add("badge-ok");
-        dom.versionBadge.textContent = t("status.version", { version: state.version }, "v" + state.version);
+        const cleanVersion = String(state.version).replace(/^v/i, "");
+        dom.versionBadge.textContent = t("status.version", { version: cleanVersion }, "v" + cleanVersion);
       } else if (state.connected) {
         dom.versionBadge.classList.add("badge-ok");
         dom.versionBadge.textContent = t("status.active", null, "Active");
@@ -999,10 +1025,10 @@
       if (idx >= 0) {
         state.tasks[idx] = dto;
       } else {
-        state.tasks.unshift(dto);
+        state.tasks.push(dto);
       }
     } else {
-      state.tasks.unshift(dto);
+      state.tasks.push(dto);
       state.tasksTotal = Math.max(state.tasksTotal + 1, state.tasks.length);
     }
   }
@@ -1236,6 +1262,7 @@
       state.authRequired = false;
       authPromptedForSession = false;
       state.connected = true;
+      closeAuthDialog();
       updateCapabilitiesFromVersion(ver);
       clearAlert();
       notifyModulesStateChange();
@@ -1275,6 +1302,7 @@
         state.connected = true;
         state.authRequired = false;
         authPromptedForSession = false;
+        closeAuthDialog();
         clearAlert();
 
         if (statsData && typeof statsData === "object") {
@@ -1354,6 +1382,7 @@
     state.secret = clean;
     state.authRequired = false;
     authPromptedForSession = false;
+    closeAuthDialog();
     writeSessionSecret(clean);
     if (dom.secretInput && dom.secretInput.value !== clean) {
       dom.secretInput.value = clean;
@@ -1437,6 +1466,8 @@
       } catch (_) {
       }
     }
+
+    busEmit("view:changed", { view: target, prev });
   }
 
   function register(name, mod) {
@@ -1700,6 +1731,7 @@
     showError,
     confirm: buildConfirmDialog,
     openAuthDialog,
+    closeAuthDialog,
     formatBytes,
     formatSpeed,
     formatDuration,
