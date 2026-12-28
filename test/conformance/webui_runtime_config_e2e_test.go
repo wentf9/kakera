@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/wentf9/kakera/core/conc"
+	"github.com/wentf9/kakera/internal/entry/api"
 	"go.uber.org/goleak"
 )
 
@@ -77,13 +78,14 @@ func writeRTDaemonFile(t *testing.T, path, content string) {
 	}
 }
 
-func rtDaemonBaseYAML(secret, extra string) string {
+func rtDaemonBaseYAML(secretStr, extra string) string {
 	var b strings.Builder
 	b.WriteString("server:\n  listen_addr: 127.0.0.1\n  listen_port: 0\n")
-	if secret != "" {
-		fmt.Fprintf(&b, "  rpc_secret: %q\n", secret)
+	if secretStr != "" {
+		fmt.Fprintf(&b, "  secret: %q\n", secretStr)
 	}
 	b.WriteString("webui:\n  enabled: true\n")
+	b.WriteString("compat:\n  aria2:\n    enabled: false\n")
 	b.WriteString("bt:\n  listen_port: 0\n  enable_dht: false\n  enable_pex: false\n  enable_lpd: false\n  enable_port_forwarding: false\n")
 	b.WriteString(extra)
 	return b.String()
@@ -297,7 +299,7 @@ func (d *rtDaemon) waitHealthz() {
 	}
 }
 
-func (d *rtDaemon) apiRequest(method, path, secret string, body []byte) (int, []byte) {
+func (d *rtDaemon) apiRequest(method, path, sec string, body []byte) (int, []byte) {
 	d.t.Helper()
 	var rd io.Reader = http.NoBody
 	if body != nil {
@@ -310,8 +312,8 @@ func (d *rtDaemon) apiRequest(method, path, secret string, body []byte) (int, []
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if secret != "" {
-		req.Header.Set("Authorization", "Bearer "+secret)
+	if sec != "" {
+		req.Header.Set("Authorization", "Bearer "+sec)
 	}
 	resp, err := d.client.Do(req)
 	if err != nil {
@@ -326,33 +328,59 @@ func (d *rtDaemon) apiRequest(method, path, secret string, body []byte) (int, []
 }
 
 type rtConfigSnapshot struct {
-	Config           map[string]map[string]any `json:"config"`
+	Values           map[string]map[string]any `json:"values"`
 	Sources          map[string]string         `json:"sources"`
+	Schema           api.ConfigSchemaDTO       `json:"schema"`
 	DBOverrides      []string                  `json:"db_overrides"`
 	RuntimeOverrides []string                  `json:"runtime_overrides"`
 	PendingFields    []string                  `json:"pending_fields"`
 	BoundAddr        string                    `json:"bound_addr"`
 	ConfigFile       string                    `json:"config_file"`
-	HasRPCSecret     bool                      `json:"has_rpc_secret"`
-	Tier1Fields      []string                  `json:"tier1_fields"`
-	ReadOnlyFields   []string                  `json:"read_only_fields"`
-	PrivilegedFields []string                  `json:"privileged_fields"`
+	HasSecret        bool                      `json:"has_secret"`
 }
 
-func (d *rtDaemon) getConfig(secret string) rtConfigSnapshot {
+func (s rtConfigSnapshot) schemaMetadataCounts() (readOnly, startupOnly, privileged, tier1 int) {
+	for _, f := range s.Schema.Fields {
+		if f.ReadOnly {
+			readOnly++
+		}
+		if f.StartupOnly {
+			startupOnly++
+		}
+		if f.Privileged {
+			privileged++
+		}
+		if f.Tier == "tier1" {
+			tier1++
+		}
+	}
+	return readOnly, startupOnly, privileged, tier1
+}
+
+func (s rtConfigSnapshot) privilegedFields() []string {
+	out := make([]string, 0, 26)
+	for _, f := range s.Schema.Fields {
+		if f.Privileged {
+			out = append(out, f.Key)
+		}
+	}
+	return out
+}
+
+func (d *rtDaemon) getConfig(sec string) rtConfigSnapshot {
 	d.t.Helper()
-	code, raw := d.apiRequest(http.MethodGet, "/api/v2/config", secret, nil)
+	code, raw := d.apiRequest(http.MethodGet, "/api/v1/config", sec, nil)
 	if code != http.StatusOK {
-		d.t.Fatalf("GET /api/v2/config = %d: %s", code, raw)
+		d.t.Fatalf("GET /api/v1/config = %d: %s", code, raw)
 	}
 	var snap rtConfigSnapshot
 	if err := jsonv2.Unmarshal(raw, &snap); err != nil {
-		d.t.Fatalf("decode GET /api/v2/config: %v (%s)", err, raw)
+		d.t.Fatalf("decode GET /api/v1/config: %v (%s)", err, raw)
 	}
 	return snap
 }
 
-func (d *rtDaemon) patchConfig(secret string, patch map[string]any, temporary bool) {
+func (d *rtDaemon) patchConfig(sec string, patch map[string]any, temporary bool) {
 	d.t.Helper()
 	payload := map[string]any{"patch": patch}
 	if temporary {
@@ -360,25 +388,25 @@ func (d *rtDaemon) patchConfig(secret string, patch map[string]any, temporary bo
 	}
 	rawReq, err := jsonv2.Marshal(payload)
 	if err != nil {
-		d.t.Fatalf("marshal PATCH /api/v2/config: %v", err)
+		d.t.Fatalf("marshal PATCH /api/v1/config: %v", err)
 	}
-	code, raw := d.apiRequest(http.MethodPatch, "/api/v2/config", secret, rawReq)
+	code, raw := d.apiRequest(http.MethodPatch, "/api/v1/config", sec, rawReq)
 	if code != http.StatusOK {
-		d.t.Fatalf("PATCH /api/v2/config = %d: %s", code, raw)
+		d.t.Fatalf("PATCH /api/v1/config = %d: %s", code, raw)
 	}
 }
 
-func (d *rtDaemon) versionFeatures(secret string) []string {
+func (d *rtDaemon) versionFeatures(sec string) []string {
 	d.t.Helper()
-	code, raw := d.apiRequest(http.MethodGet, "/api/v2/version", secret, nil)
+	code, raw := d.apiRequest(http.MethodGet, "/api/v1/version", sec, nil)
 	if code != http.StatusOK {
-		d.t.Fatalf("GET /api/v2/version = %d: %s", code, raw)
+		d.t.Fatalf("GET /api/v1/version = %d: %s", code, raw)
 	}
 	var v struct {
 		Features []string `json:"features"`
 	}
 	if err := jsonv2.Unmarshal(raw, &v); err != nil {
-		d.t.Fatalf("decode /api/v2/version: %v (%s)", err, raw)
+		d.t.Fatalf("decode /api/v1/version: %v (%s)", err, raw)
 	}
 	return v.Features
 }
@@ -438,20 +466,22 @@ func (d *rtDaemon) releaseResources() {
 	}
 }
 
-func loginBuiltInWebUI(t *testing.T, browser *ariaNgBrowserSession, baseURL, secret string) {
+func loginBuiltInWebUI(t *testing.T, browser *ariaNgBrowserSession, baseURL, sec string) {
 	t.Helper()
 	browser.navigate(baseURL + "/")
 	browser.waitFor(browserStepTimeout, "built-in WebUI booted",
-		`Boolean(window.kakera && document.getElementById('rpc-secret') && document.getElementById('btn-save-secret'))`)
+		`Boolean(window.kakera && document.getElementById('api-secret') && document.getElementById('btn-save-secret'))`)
 	_ = browser.evalAny(fmt.Sprintf(`(() => {
-		const inp = document.getElementById('rpc-secret');
+		const inp = document.getElementById('api-secret');
 		inp.value = %q;
 		document.getElementById('btn-save-secret').click();
-	})()`, secret))
-	browser.waitFor(browserStepTimeout, "authenticated WS + SSE transports with API v2",
-		`window.kakera.state.wsState === 'authed' && `+
-			`window.kakera.state.sseState === 'open' && `+
-			`window.kakera.state.capabilities.apiV2 === true`)
+	})()`, sec))
+	browser.waitFor(browserStepTimeout, "authenticated API v1 + SSE transports",
+		`window.kakera.state.connected === true && `+
+			`window.kakera.state.authRequired === false && `+
+			`window.kakera.state.sseState === 'connected' && `+
+			`window.kakera.state.capabilities.apiV1 === true && `+
+			`!document.getElementById('auth-dialog')`)
 	assertNoWebUIAlert(t, browser, "built-in WebUI login")
 }
 
@@ -462,7 +492,7 @@ func pageFetch(t *testing.T, browser *ariaNgBrowserSession, method, path, body s
 		bodyLit = fmt.Sprintf("%q", body)
 	}
 	raw := browser.evalString(fmt.Sprintf(`(async () => {
-		const sec = sessionStorage.getItem('kakera_rpc_secret') || '';
+		const sec = sessionStorage.getItem('kakera_api_secret') || '';
 		const init = { method: %q, headers: {} };
 		if (sec) init.headers['Authorization'] = 'Bearer ' + sec;
 		const body = %s;
@@ -489,6 +519,46 @@ func requireRTFeatures(t *testing.T, label string, features []string) {
 	}
 }
 
+func assertRTDaemonInitialSnapshot(t *testing.T, daemon *rtDaemon, opts rtDaemonOptions) {
+	t.Helper()
+	// Confirm compat.aria2 is disabled: POST falls through to WebUI (405 Method Not Allowed).
+	if code, _ := daemon.apiRequest(http.MethodPost, "/compat/aria2/jsonrpc", "", []byte(`{}`)); code != http.StatusMethodNotAllowed {
+		t.Fatalf("disabled POST /compat/aria2/jsonrpc = %d, want 405 (Aria2 compat unmounted)", code)
+	}
+
+	requireRTFeatures(t, "GET /api/v1/version", daemon.versionFeatures(rtSmokeSecret))
+	if code, _ := daemon.apiRequest(http.MethodGet, "/api/v1/config", "", nil); code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated GET /api/v1/config = %d, want 401", code)
+	}
+	snap := daemon.getConfig(rtSmokeSecret)
+	if !snap.HasSecret || snap.ConfigFile != opts.configPath || snap.BoundAddr != daemon.addr {
+		t.Fatalf("snapshot meta = {has_secret:%v config_file:%q bound_addr:%q}, want {true %q %q}",
+			snap.HasSecret, snap.ConfigFile, snap.BoundAddr, opts.configPath, daemon.addr)
+	}
+	if got := snap.Values["server"]["secret"]; got != rtRedacted {
+		t.Fatalf("values.server.secret = %v, want %s", got, rtRedacted)
+	}
+	for key, want := range map[string]string{
+		"storage.dir":   "cli",
+		"server.secret": "yaml",
+		"webui.enabled": "yaml",
+		"log.level":     "default",
+	} {
+		if got := snap.Sources[key]; got != want {
+			t.Fatalf("sources[%q] = %q, want %q", key, got, want)
+		}
+	}
+	roCount, startupCount, privCount, tier1Count := snap.schemaMetadataCounts()
+	if snap.Schema.Version != 1 || len(snap.Schema.Sections) != 15 || len(snap.Schema.Fields) != 155 || len(snap.Sources) != 155 {
+		t.Fatalf("schema/sources counts: ver=%d sections=%d fields=%d sources=%d, want 1/15/155/155",
+			snap.Schema.Version, len(snap.Schema.Sections), len(snap.Schema.Fields), len(snap.Sources))
+	}
+	if roCount != 4 || startupCount != 1 || privCount != 26 || tier1Count != 28 {
+		t.Fatalf("schema metadata counts: read_only=%d startup_only=%d privileged=%d tier1=%d, want 4/1/26/28",
+			roCount, startupCount, privCount, tier1Count)
+	}
+}
+
 func TestBuiltInWebUI_RuntimeConfigDaemonHarnessE2E(t *testing.T) {
 	defer goleak.VerifyNone(t)
 	chromeBin := findChromeBinary(t)
@@ -496,38 +566,19 @@ func TestBuiltInWebUI_RuntimeConfigDaemonHarnessE2E(t *testing.T) {
 
 	opts := newRTDaemonOptions(t, bin, rtDaemonBaseYAML(rtSmokeSecret, ""))
 	daemon := startRTDaemon(t, opts)
-
-	requireRTFeatures(t, "GET /api/v2/version", daemon.versionFeatures(rtSmokeSecret))
-	if code, _ := daemon.apiRequest(http.MethodGet, "/api/v2/config", "", nil); code != http.StatusUnauthorized {
-		t.Fatalf("unauthenticated GET /api/v2/config = %d, want 401", code)
-	}
-	snap := daemon.getConfig(rtSmokeSecret)
-	if !snap.HasRPCSecret || snap.ConfigFile != opts.configPath || snap.BoundAddr != daemon.addr {
-		t.Fatalf("snapshot meta = {has_rpc_secret:%v config_file:%q bound_addr:%q}, want {true %q %q}",
-			snap.HasRPCSecret, snap.ConfigFile, snap.BoundAddr, opts.configPath, daemon.addr)
-	}
-	if got := snap.Config["server"]["rpc_secret"]; got != "[REDACTED]" {
-		t.Fatalf("config.server.rpc_secret = %v, want [REDACTED]", got)
-	}
-	for key, want := range map[string]string{
-		"storage.dir":       "cli",
-		"server.rpc_secret": "yaml",
-		"webui.enabled":     "yaml",
-		"log.level":         "default",
-	} {
-		if got := snap.Sources[key]; got != want {
-			t.Fatalf("sources[%q] = %q, want %q", key, got, want)
+	defer func() {
+		if daemon != nil {
+			daemon.cleanup()
 		}
-	}
-	if len(snap.Sources) != 129 || len(snap.ReadOnlyFields) != 4 || len(snap.PrivilegedFields) != 24 || len(snap.Tier1Fields) != 25 {
-		t.Fatalf("snapshot metadata counts: sources=%d read_only=%d privileged=%d tier1=%d, want 129/4/24/25",
-			len(snap.Sources), len(snap.ReadOnlyFields), len(snap.PrivilegedFields), len(snap.Tier1Fields))
-	}
+	}()
+
+	assertRTDaemonInitialSnapshot(t, daemon, opts)
 
 	browser := startAriaNgBrowser(t, chromeBin)
 	defer browser.close()
 	browser.enableConsoleErrorCapture()
 	browser.enableRequestBodyRecording()
+	installWebUICSPCapture(browser)
 	loginBuiltInWebUI(t, browser, daemon.baseURL(), rtSmokeSecret)
 
 	_ = browser.evalAny(`console.error('__rt_harness_probe__')`)
@@ -542,46 +593,47 @@ func TestBuiltInWebUI_RuntimeConfigDaemonHarnessE2E(t *testing.T) {
 		t.Fatalf("unexpected console errors during login: %v", extra)
 	}
 
-	code, body := pageFetch(t, browser, http.MethodGet, "/api/v2/version", "")
+	code, body := pageFetch(t, browser, http.MethodGet, "/api/v1/version", "")
 	if code != http.StatusOK {
-		t.Fatalf("page GET /api/v2/version = %d: %s", code, body)
+		t.Fatalf("page GET /api/v1/version = %d: %s", code, body)
 	}
 	var ver struct {
 		Features []string `json:"features"`
 	}
 	if err := jsonv2.Unmarshal([]byte(body), &ver); err != nil {
-		t.Fatalf("decode page /api/v2/version: %v", err)
+		t.Fatalf("decode page /api/v1/version: %v", err)
 	}
-	requireRTFeatures(t, "page GET /api/v2/version", ver.Features)
-	if code, body = pageFetch(t, browser, http.MethodGet, "/api/v2/config", ""); code != http.StatusOK || !strings.Contains(body, `"has_rpc_secret":true`) {
-		t.Fatalf("page GET /api/v2/config = %d: %s", code, body)
+	requireRTFeatures(t, "page GET /api/v1/version", ver.Features)
+	if code, body = pageFetch(t, browser, http.MethodGet, "/api/v1/config", ""); code != http.StatusOK || !strings.Contains(body, `"has_secret":true`) {
+		t.Fatalf("page GET /api/v1/config = %d: %s", code, body)
 	}
 
 	const patchBody = `{"patch":{"log.level":"debug"}}`
 	browser.clearRecordedRequests()
-	if code, body = pageFetch(t, browser, http.MethodPatch, "/api/v2/config", patchBody); code != http.StatusOK {
-		t.Fatalf("page PATCH /api/v2/config = %d: %s", code, body)
+	if code, body = pageFetch(t, browser, http.MethodPatch, "/api/v1/config", patchBody); code != http.StatusOK {
+		t.Fatalf("page PATCH /api/v1/config = %d: %s", code, body)
 	}
-	patches := browser.recordedRequestsMatching(http.MethodPatch, "/api/v2/config")
+	patches := browser.recordedRequestsMatching(http.MethodPatch, "/api/v1/config")
 	if len(patches) != 1 || patches[0].PostData != patchBody {
 		t.Fatalf("recorded PATCH requests = %+v, want exactly one with body %s", patches, patchBody)
 	}
-	if snap = daemon.getConfig(rtSmokeSecret); snap.Sources["log.level"] != "db" || snap.Config["log"]["level"] != "debug" {
-		t.Fatalf("after PATCH log.level: source=%q value=%v, want db/debug", snap.Sources["log.level"], snap.Config["log"]["level"])
+	if snap := daemon.getConfig(rtSmokeSecret); snap.Sources["log.level"] != "db" || snap.Values["log"]["level"] != "debug" {
+		t.Fatalf("after PATCH log.level: source=%q value=%v, want db/debug", snap.Sources["log.level"], snap.Values["log"]["level"])
 	}
 
 	oldAddr := daemon.addr
 	daemon = daemon.restart()
-	snap = daemon.getConfig(rtSmokeSecret)
-	if snap.Sources["log.level"] != "db" || snap.Config["log"]["level"] != "debug" || !slices.Contains(snap.DBOverrides, "log.level") {
+	snap := daemon.getConfig(rtSmokeSecret)
+	if snap.Sources["log.level"] != "db" || snap.Values["log"]["level"] != "debug" || !slices.Contains(snap.DBOverrides, "log.level") {
 		t.Fatalf("after restart log.level: source=%q value=%v db_overrides=%v, want db/debug persisted",
-			snap.Sources["log.level"], snap.Config["log"]["level"], snap.DBOverrides)
+			snap.Sources["log.level"], snap.Values["log"]["level"], snap.DBOverrides)
 	}
 	if snap.BoundAddr != daemon.addr {
 		t.Fatalf("after restart bound_addr = %q, want %q (old %q)", snap.BoundAddr, daemon.addr, oldAddr)
 	}
 	loginBuiltInWebUI(t, browser, daemon.baseURL(), rtSmokeSecret)
 
+	assertNoWebUICSPViolations(t, browser)
 	browser.assertCleanAndOffline()
 	daemon.stop()
 }
@@ -606,7 +658,7 @@ func rtFullE2EExtraYAML(logFormat string) string {
 func rtWaitSource(browser *ariaNgBrowserSession, key, wantSrc string) {
 	browser.t.Helper()
 	browser.waitFor(browserStepTimeout, fmt.Sprintf("%s source=%s", key, wantSrc),
-		fmt.Sprintf(`Boolean(document.querySelector('[data-rt-key=%q] [data-rt-source=%q]'))`, key, wantSrc))
+		fmt.Sprintf(`Boolean(document.querySelector('[data-cfg-key=%q] [data-cfg-source=%q]'))`, key, wantSrc))
 }
 
 func rtSetInputValue(browser *ariaNgBrowserSession, selector, value string) {
@@ -640,39 +692,39 @@ func rtClickSelector(browser *ariaNgBrowserSession, selector string) {
 func rtOpenSection(browser *ariaNgBrowserSession, sectionID string) {
 	browser.t.Helper()
 	clickSettingsSection(browser, sectionID)
-	browser.waitFor(browserStepTimeout, "rt section "+sectionID+" loaded",
-		fmt.Sprintf(`Boolean(document.querySelector('[data-rt-section=%q] [data-rt-key]'))`, sectionID))
+	browser.waitFor(browserStepTimeout, "cfg section "+sectionID+" loaded",
+		fmt.Sprintf(`Boolean(document.querySelector('[data-cfg-section=%q] [data-cfg-key]'))`, sectionID))
 }
 
 func rtWaitSaveBarHidden(browser *ariaNgBrowserSession) {
 	browser.t.Helper()
-	browser.waitFor(browserStepTimeout, "rt save bar hidden",
-		`(() => { const b = document.querySelector('.rt-save-bar'); return !b || b.classList.contains('hidden'); })()`)
+	browser.waitFor(browserStepTimeout, "cfg save bar hidden",
+		`(() => { const h = document.querySelector('.settings-save-bar-host'); return !h || h.classList.contains('hidden'); })()`)
 }
 
 func rtClickSave(browser *ariaNgBrowserSession) {
 	browser.t.Helper()
-	browser.waitFor(browserStepTimeout, "rt save button visible and enabled",
-		`(() => { const b = document.querySelector('.rt-save-bar:not(.hidden) [data-rt-action="save"]'); return Boolean(b && !b.disabled); })()`)
-	rtClickSelector(browser, `[data-rt-action="save"]`)
+	browser.waitFor(browserStepTimeout, "cfg save button visible and enabled",
+		`(() => { const b = document.querySelector('.settings-save-bar-host:not(.hidden) [data-cfg-action="save"]'); return Boolean(b && !b.disabled); })()`)
+	rtClickSelector(browser, `[data-cfg-action="save"]`)
 }
 
 func rtWaitConfirmDialog(browser *ariaNgBrowserSession) string {
 	browser.t.Helper()
 	browser.waitFor(browserStepTimeout, "confirm dialog open",
-		`Boolean(document.querySelector('#confirm-dialog-mount .modal-dialog'))`)
-	return browser.evalString(`(document.querySelector('#confirm-dialog-mount .modal-body') || {}).textContent || ''`)
+		`Boolean(document.querySelector('#confirm-dialog-mount .confirm-dialog'))`)
+	return browser.evalString(`(document.querySelector('#confirm-dialog-mount .confirm-message') || {}).textContent || ''`)
 }
 
 func rtCloseConfirmDialog(browser *ariaNgBrowserSession, confirm bool) {
 	browser.t.Helper()
-	sel := `#confirm-dialog-mount .modal-footer .btn-secondary`
+	sel := `#confirm-dialog-mount .confirm-actions button:first-child`
 	if confirm {
-		sel = `#confirm-dialog-mount .modal-footer button:last-child`
+		sel = `#confirm-dialog-mount .confirm-actions button:last-child`
 	}
 	rtClickSelector(browser, sel)
 	browser.waitFor(browserStepTimeout, "confirm dialog closed",
-		`!document.querySelector('#confirm-dialog-mount .modal-dialog')`)
+		`!document.querySelector('#confirm-dialog-mount .confirm-dialog')`)
 }
 
 func rtDecodeSingleRecordedRequest(t *testing.T, browser *ariaNgBrowserSession, method, path string) string {
@@ -697,9 +749,9 @@ func rtDecodeSingleRecordedRequest(t *testing.T, browser *ariaNgBrowserSession, 
 
 func rtAssertNoPlaintextSecrets(t *testing.T, label, raw string) {
 	t.Helper()
-	for _, secret := range []string{rtS3Secret, rtProxyPass, rtWebhookSecret, rtWebhookAuthToken} {
-		if strings.Contains(raw, secret) {
-			t.Fatalf("%s leaked plaintext secret %q in body", label, secret)
+	for _, sec := range []string{rtS3Secret, rtProxyPass, rtWebhookSecret, rtWebhookAuthToken} {
+		if strings.Contains(raw, sec) {
+			t.Fatalf("%s leaked plaintext secret %q in body", label, sec)
 		}
 	}
 }
@@ -718,22 +770,24 @@ func TestBuiltInWebUI_RuntimeConfigCompiledDaemonE2E(t *testing.T) {
 	defer browser.close()
 	browser.enableConsoleErrorCapture()
 	browser.enableRequestBodyRecording()
+	installWebUICSPCapture(browser)
 	loginBuiltInWebUI(t, browser, daemon.baseURL(), curSecret)
 	browser.waitFor(browserStepTimeout, "runtime-config capabilities detected",
 		`window.kakera.state.capabilities.hasRuntimeConfig === true && window.kakera.state.capabilities.hasConfigReload === true`)
 
-	verifyRTAllSectionsReadonlyStartupAndCustom(t, browser, opts.stateDir)
+	verifyRTAll15SectionsAndReadOnlyFields(t, browser, opts.stateDir)
 	verifyRTLogLevelPersistAndReset(t, browser)
 	verifyRTScheduleWindows(t, browser, daemon, curSecret)
 	verifyRTCLILockTempOverrideAnd409Retry(t, browser, daemon, curSecret, opts.dlDir)
 	verifyRTReloadFromConfigFile(t, browser, opts.configPath)
 	verifyRTRedactionRoundTrip(t, browser, daemon, curSecret)
-	curSecret = verifyRTRPCSecretRotation(t, browser, daemon, curSecret)
-	if snap := daemon.getConfig(curSecret); !snap.HasRPCSecret {
-		t.Fatalf("expected has_rpc_secret=true after rotation")
+	curSecret = verifyRTSecretRotation(t, browser, daemon, curSecret)
+	if snap := daemon.getConfig(curSecret); !snap.HasSecret {
+		t.Fatalf("expected has_secret=true after rotation")
 	}
 
 	assertNoWebUIAlert(t, browser, "end of runtime-config E2E")
+	assertNoWebUICSPViolations(t, browser)
 	browser.assertCleanAndOffline()
 	browser.close()
 	daemon.stop()
@@ -741,151 +795,110 @@ func TestBuiltInWebUI_RuntimeConfigCompiledDaemonE2E(t *testing.T) {
 	verifyRTS1LockAndResetFilter(t, chromeBin, bin)
 }
 
-func verifyRTAllSectionsReadonlyStartupAndCustom(t *testing.T, browser *ariaNgBrowserSession, stateDir string) {
+func verifyRTAll15SectionsAndReadOnlyFields(t *testing.T, browser *ariaNgBrowserSession, stateDir string) {
 	t.Helper()
 	clickTopNavView(browser, "settings")
-	browser.waitFor(browserStepTimeout, "rt-log nav visible",
-		`Boolean(document.querySelector('[data-settings-section="rt-log"]'))`)
+	browser.waitFor(browserStepTimeout, "cfg-log nav visible",
+		`Boolean(document.querySelector('[data-settings-section="cfg-log"]'))`)
 
 	sections := []string{
-		"rt-server", "rt-storage", "rt-log", "rt-proxy", "rt-schedule",
-		"rt-network", "rt-bt", "rt-bt-anti-leech", "rt-hooks", "rt-webui-api", "rt-extproto", "rt-compat", "rt-automation", "rt-streaming",
+		"cfg-download", "cfg-storage", "cfg-network", "cfg-proxy", "cfg-bt",
+		"cfg-streaming", "cfg-schedule", "cfg-automation", "cfg-hooks", "cfg-extproto",
+		"cfg-compat", "cfg-server", "cfg-api", "cfg-webui", "cfg-log",
 	}
-	seenKeys := make(map[string]struct{}, 123)
+	seenKeys := make(map[string]struct{}, 155)
 	for _, sec := range sections {
 		rtOpenSection(browser, sec)
-		rawKeys := browser.evalString(`JSON.stringify(Array.from(document.querySelectorAll('[data-rt-key]')).map(e => e.getAttribute('data-rt-key')))`)
+		rawKeys := browser.evalString(
+			`JSON.stringify(Array.from(document.querySelectorAll('[data-cfg-key]')).map(e => e.getAttribute('data-cfg-key')))`)
 		var keys []string
 		if err := jsonv2.Unmarshal([]byte(rawKeys), &keys); err != nil {
 			t.Fatalf("decode keys for %s: %v", sec, err)
 		}
 		if len(keys) == 0 {
-			t.Fatalf("section %s rendered zero [data-rt-key] fields", sec)
+			t.Fatalf("section %s rendered zero [data-cfg-key] fields", sec)
 		}
 		for _, k := range keys {
 			seenKeys[k] = struct{}{}
 		}
 	}
-	if len(seenKeys) != 124 {
-		t.Fatalf("total distinct rt-* fields rendered = %d, want 124", len(seenKeys))
+	if len(seenKeys) != 155 {
+		t.Fatalf("total distinct cfg-* fields rendered = %d, want 155", len(seenKeys))
 	}
 
-	if !browser.evalBool(`(() => { const el = document.querySelector('[data-settings-section="readonly"]'); return !el || el.classList.contains('hidden'); })()`) {
-		t.Fatalf("readonly nav item should be hidden when runtime-config is active")
-	}
-
-	reloadAtHash(browser, "/#settings/readonly")
-	browser.waitFor(browserStepTimeout, "readonly migration guide rendered",
-		`window.__preReload === undefined && Boolean(document.querySelector('[data-rt-readonly-guide="true"]'))`)
-	if got := int(browser.evalAny(`document.querySelectorAll('[data-rt-readonly-map]').length`).(float64)); got != 8 {
-		t.Fatalf("readonly migration guide rows = %d, want 8", got)
-	}
-	rtClickSelector(browser, `[data-rt-readonly-jump="rt-log"]`)
-	browser.waitFor(browserStepTimeout, "jumped from readonly guide to rt-log",
-		`Boolean(document.querySelector('[data-rt-section="rt-log"]'))`)
-
-	clickSettingsSection(browser, "startup")
-	browser.waitFor(browserStepTimeout, "startup 4 live items rendered",
-		`document.querySelectorAll('.settings-startup-group').length === 1 && document.querySelectorAll('.settings-startup-item[data-startup-key]').length === 4`)
-	rawStartup := browser.evalString(`JSON.stringify(Object.fromEntries(
-		Array.from(document.querySelectorAll('.settings-startup-item[data-startup-key]')).map(el => [
-			el.getAttribute('data-startup-key'),
-			{ val: (el.querySelector('.settings-startup-val') || {}).textContent || '', text: el.textContent || '' }
-		])
-	))`)
-	var startup map[string]struct {
-		Val  string `json:"val"`
-		Text string `json:"text"`
-	}
-	if err := jsonv2.Unmarshal([]byte(rawStartup), &startup); err != nil {
-		t.Fatalf("decode startup items: %v", err)
-	}
-	wantStartup := map[string]string{
+	// Verify the 4 read-only storage.* fields render inline inside cfg-storage with disabled inputs and live values.
+	rtOpenSection(browser, "cfg-storage")
+	wantReadOnly := map[string]string{
 		"storage.state_dir":   stateDir,
 		"storage.db_name":     "kakera.db",
 		"storage.part_suffix": ".part",
 		"storage.auto_resume": "true",
 	}
-	for key, wantVal := range wantStartup {
-		item, ok := startup[key]
+	for key, wantVal := range wantReadOnly {
+		ok := browser.evalBool(fmt.Sprintf(`(() => {
+			const card = document.querySelector('[data-cfg-key=%q]');
+			if (!card) return false;
+			const inp = card.querySelector('[data-cfg-input=%q]');
+			if (!inp || !inp.disabled) return false;
+			const val = inp.type === 'checkbox' ? String(inp.checked) : String(inp.value);
+			return val === %q;
+		})()`, key, key, wantVal))
 		if !ok {
-			t.Fatalf("startup missing %s: %+v", key, startup)
-		}
-		if !strings.Contains(item.Val, wantVal) && !strings.Contains(item.Text, wantVal) {
-			t.Fatalf("startup %s = %+v, want live value %q", key, item, wantVal)
-		}
-		wantBadge := "Restart Required"
-		if key == "storage.auto_resume" {
-			wantBadge = "Startup Only"
-		}
-		if !strings.Contains(item.Text, wantBadge) {
-			t.Fatalf("startup %s missing badge %q: %q", key, wantBadge, item.Text)
+			t.Fatalf("read-only field %s in cfg-storage did not render disabled with value %q", key, wantVal)
 		}
 	}
 
-	clickSettingsSection(browser, "custom")
-	browser.waitFor(browserStepTimeout, "custom passthrough form rendered",
-		`Boolean(document.getElementById('settings-custom-new-key'))`)
-	customText := browser.evalString(`(document.querySelector('.settings-custom-list') || {}).textContent || ''`)
-	for _, routed := range []string{"disk-cache", "disable-ipv6", "async-dns-server", "on-download-complete"} {
-		if strings.Contains(customText, routed) {
-			t.Fatalf("routed runtime key %q leaked into Custom Passthrough list", routed)
-		}
-	}
-	_ = browser.evalAny(`(() => {
-		const k = document.getElementById('settings-custom-new-key');
-		const v = document.getElementById('settings-custom-new-val');
-		k.value = 'disk-cache';
-		k.dispatchEvent(new Event('input', { bubbles: true }));
-		v.value = '16M';
-		v.dispatchEvent(new Event('input', { bubbles: true }));
-		document.querySelector('.settings-custom-add').requestSubmit();
-	})()`)
-	browser.waitFor(browserStepTimeout, "routed key disk-cache rejected in custom passthrough",
-		`!document.querySelector('.settings-custom-add .opt-error').classList.contains('hidden') && document.querySelector('.settings-dirty-bar').classList.contains('hidden')`)
+	// Global search across all 155 schema fields.
+	rtSetInputValue(browser, `[data-cfg-search]`, "storage.db_name")
+	browser.waitFor(browserStepTimeout, "global search filtered to storage.db_name",
+		`document.querySelectorAll('[data-cfg-key]').length === 1 && Boolean(document.querySelector('[data-cfg-key="storage.db_name"]'))`)
+	rtClickSelector(browser, `[data-cfg-search-clear]`)
+	browser.waitFor(browserStepTimeout, "global search cleared",
+		`document.querySelectorAll('[data-cfg-key]').length > 1`)
 }
 
 func verifyRTLogLevelPersistAndReset(t *testing.T, browser *ariaNgBrowserSession) {
 	t.Helper()
-	rtOpenSection(browser, "rt-log")
+	rtOpenSection(browser, "cfg-log")
 	rtWaitSource(browser, "log.level", "yaml")
-	rtSetInputValue(browser, `[data-rt-input="log.level"]`, "debug")
+	rtSetInputValue(browser, `[data-cfg-input="log.level"]`, "debug")
 	rtClickSave(browser)
 	rtWaitSource(browser, "log.level", "db")
 	rtWaitSaveBarHidden(browser)
 
-	reloadAtHash(browser, "/#settings/rt-log")
+	reloadBuiltInWebUI(browser)
+	clickTopNavView(browser, "settings")
+	rtOpenSection(browser, "cfg-log")
 	browser.waitFor(browserStepTimeout, "log.level persisted after reload",
-		`window.__preReload === undefined && `+
-			`(document.querySelector('[data-rt-input="log.level"]') || {}).value === 'debug' && `+
-			`Boolean(document.querySelector('[data-rt-key="log.level"] [data-rt-source="db"]'))`)
+		`(document.querySelector('[data-cfg-input="log.level"]') || {}).value === 'debug' && `+
+			`Boolean(document.querySelector('[data-cfg-key="log.level"] [data-cfg-source="db"]'))`)
 
-	rtClickSelector(browser, `[data-rt-reset="log.level"]`)
+	rtClickSelector(browser, `[data-cfg-reset="log.level"]`)
 	rtWaitSource(browser, "log.level", "yaml")
-	if got := browser.evalString(`document.querySelector('[data-rt-input="log.level"]').value`); got != "info" {
+	if got := browser.evalString(`document.querySelector('[data-cfg-input="log.level"]').value`); got != "info" {
 		t.Fatalf("log.level after reset = %q, want info", got)
 	}
 }
 
-func verifyRTScheduleWindows(t *testing.T, browser *ariaNgBrowserSession, daemon *rtDaemon, secret string) {
+func verifyRTScheduleWindows(t *testing.T, browser *ariaNgBrowserSession, daemon *rtDaemon, sec string) {
 	t.Helper()
-	rtOpenSection(browser, "rt-schedule")
-	rtClickSelector(browser, `[data-rt-window-add]`)
+	rtOpenSection(browser, "cfg-schedule")
+	rtClickSelector(browser, `[data-cfg-window-add]`)
 	browser.waitFor(browserStepTimeout, "schedule window row 0 added",
-		`Boolean(document.querySelector('[data-rt-window-row="0"]'))`)
-	rtClickSelector(browser, `[data-rt-window-row="0"] [data-rt-window-day="monday"]`)
-	rtSetInputValue(browser, `[data-rt-window-start="0"]`, "01:00")
-	rtSetInputValue(browser, `[data-rt-window-end="0"]`, "06:00")
-	rtSetInputValue(browser, `[data-rt-window-limit="0"]`, "1M")
+		`Boolean(document.querySelector('[data-cfg-window-row="0"]'))`)
+	rtClickSelector(browser, `[data-cfg-window-day="0:monday"]`)
+	rtSetInputValue(browser, `[data-cfg-window-start="0"]`, "01:00")
+	rtSetInputValue(browser, `[data-cfg-window-end="0"]`, "06:00")
+	rtSetInputValue(browser, `[data-cfg-window-limit="0"]`, "1M")
 	rtClickSave(browser)
 	rtWaitSource(browser, "schedule.windows", "db")
 	rtWaitSaveBarHidden(browser)
 
-	snap := daemon.getConfig(secret)
+	snap := daemon.getConfig(sec)
 	if snap.Sources["schedule.windows"] != "db" {
 		t.Fatalf("schedule.windows source = %q, want db", snap.Sources["schedule.windows"])
 	}
-	rawWin, err := jsonv2.Marshal(snap.Config["schedule"]["windows"])
+	rawWin, err := jsonv2.Marshal(snap.Values["schedule"]["windows"])
 	if err != nil {
 		t.Fatalf("marshal windows: %v", err)
 	}
@@ -903,7 +916,7 @@ func verifyRTScheduleWindows(t *testing.T, browser *ariaNgBrowserSession, daemon
 	}
 }
 
-func verifyRTCLILockTempOverrideAnd409Retry(t *testing.T, browser *ariaNgBrowserSession, daemon *rtDaemon, secret, origDir string) {
+func verifyRTCLILockTempOverrideAnd409Retry(t *testing.T, browser *ariaNgBrowserSession, daemon *rtDaemon, sec, origDir string) {
 	t.Helper()
 	tempDir1 := filepath.Join(t.TempDir(), "dl-temp-1")
 	tempDir2 := filepath.Join(t.TempDir(), "dl-temp-2")
@@ -913,30 +926,30 @@ func verifyRTCLILockTempOverrideAnd409Retry(t *testing.T, browser *ariaNgBrowser
 		}
 	}
 
-	rtOpenSection(browser, "rt-storage")
+	rtOpenSection(browser, "cfg-storage")
 	rtWaitSource(browser, "storage.dir", "cli")
-	if !browser.evalBool(`document.querySelector('[data-rt-input="storage.dir"]').disabled === true`) {
+	if !browser.evalBool(`document.querySelector('[data-cfg-input="storage.dir"]').disabled === true`) {
 		t.Fatalf("CLI-sourced storage.dir should be disabled by default")
 	}
-	if !browser.evalBool(`Boolean(document.querySelector('[data-rt-key="storage.dir"] .rt-lock-hint'))`) {
+	if !browser.evalBool(`Boolean(document.querySelector('[data-cfg-key="storage.dir"] .rt-lock-hint'))`) {
 		t.Fatalf("CLI-sourced storage.dir missing .rt-lock-hint")
 	}
 
-	rtClickSelector(browser, `[data-rt-action="temporary"]`)
+	rtClickSelector(browser, `[data-cfg-action="temporary"]`)
 	browser.waitFor(browserStepTimeout, "storage.dir unlocked under temporary mode",
-		`document.querySelector('[data-rt-action="temporary"]').checked === true && document.querySelector('[data-rt-input="storage.dir"]').disabled === false`)
-	rtSetInputValue(browser, `[data-rt-input="storage.dir"]`, tempDir1)
+		`document.querySelector('[data-cfg-action="temporary"]').checked === true && document.querySelector('[data-cfg-input="storage.dir"]').disabled === false`)
+	rtSetInputValue(browser, `[data-cfg-input="storage.dir"]`, tempDir1)
 	rtClickSave(browser)
 	rtWaitSource(browser, "storage.dir", "runtime")
 	rtWaitSaveBarHidden(browser)
 	browser.waitFor(browserStepTimeout, "temporary mode auto-reset to unchecked",
-		`document.querySelector('[data-rt-action="temporary"]').checked === false`)
+		`document.querySelector('[data-cfg-action="temporary"]').checked === false`)
 
-	rtSetInputValue(browser, `[data-rt-input="storage.dir"]`, tempDir2)
+	rtSetInputValue(browser, `[data-cfg-input="storage.dir"]`, tempDir2)
 	rtClickSave(browser)
 	browser.waitFor(browserStepTimeout, "409 error banner and retry button",
-		`Boolean(document.querySelector('.rt-error-banner') && document.querySelector('[data-rt-action="retry-409"]'))`)
-	rtClickSelector(browser, `[data-rt-action="retry-409"]`)
+		`Boolean(document.querySelector('.rt-error-banner') && document.querySelector('[data-cfg-action="retry-409"]'))`)
+	rtClickSelector(browser, `[data-cfg-action="retry-409"]`)
 	bodyText := rtWaitConfirmDialog(browser)
 	if !strings.Contains(bodyText, "storage.dir") {
 		t.Fatalf("409 retry confirm body = %q, want storage.dir listed", bodyText)
@@ -944,65 +957,66 @@ func verifyRTCLILockTempOverrideAnd409Retry(t *testing.T, browser *ariaNgBrowser
 	rtCloseConfirmDialog(browser, true)
 	rtWaitSaveBarHidden(browser)
 	browser.waitFor(browserStepTimeout, "409 retry succeeded and cleared banner",
-		`!document.querySelector('.rt-error-banner') && Boolean(document.querySelector('[data-rt-key="storage.dir"] [data-rt-source="runtime"]'))`)
-	if got := daemon.getConfig(secret).Config["storage"]["dir"]; got != tempDir2 {
+		`!document.querySelector('.rt-error-banner') && Boolean(document.querySelector('[data-cfg-key="storage.dir"] [data-cfg-source="runtime"]'))`)
+	if got := daemon.getConfig(sec).Values["storage"]["dir"]; got != tempDir2 {
 		t.Fatalf("storage.dir after 409 retry = %v, want %q", got, tempDir2)
 	}
 
-	rtClickSelector(browser, `[data-rt-reset="storage.dir"]`)
+	rtClickSelector(browser, `[data-cfg-reset="storage.dir"]`)
 	rtWaitSource(browser, "storage.dir", "cli")
 	browser.waitFor(browserStepTimeout, "storage.dir re-disabled after reset",
-		fmt.Sprintf(`document.querySelector('[data-rt-input="storage.dir"]').disabled === true && document.querySelector('[data-rt-input="storage.dir"]').value === %q`, origDir))
+		fmt.Sprintf(`document.querySelector('[data-cfg-input="storage.dir"]').disabled === true && document.querySelector('[data-cfg-input="storage.dir"]').value === %q`, origDir))
 }
 
 func verifyRTReloadFromConfigFile(t *testing.T, browser *ariaNgBrowserSession, configPath string) {
 	t.Helper()
 	writeRTDaemonFile(t, configPath, rtDaemonBaseYAML(rtSmokeSecret, rtFullE2EExtraYAML("json")))
-	rtOpenSection(browser, "rt-log")
-	rtClickSelector(browser, `[data-rt-action="reload"]`)
+	rtOpenSection(browser, "cfg-log")
+	rtClickSelector(browser, `[data-cfg-action="reload"]`)
 	browser.waitFor(browserStepTimeout, "log.format reloaded to json from YAML",
-		`(document.querySelector('[data-rt-input="log.format"]') || {}).value === 'json' && Boolean(document.querySelector('[data-rt-key="log.format"] [data-rt-source="yaml"]'))`)
+		`(document.querySelector('[data-cfg-input="log.format"]') || {}).value === 'json' && `+
+			`Boolean(document.querySelector('[data-cfg-key="log.format"] [data-cfg-source="yaml"]'))`)
 	if toast := browser.evalString(`(document.getElementById('toast-container') || {}).textContent || ''`); !strings.Contains(toast, "log.format") {
 		t.Fatalf("reload toast = %q, want log.format mentioned", toast)
 	}
 }
 
-func verifyRTRedactionRoundTrip(t *testing.T, browser *ariaNgBrowserSession, daemon *rtDaemon, secret string) {
+func verifyRTRedactionRoundTrip(t *testing.T, browser *ariaNgBrowserSession, daemon *rtDaemon, sec string) {
 	t.Helper()
-	rtOpenSection(browser, "rt-extproto")
-	if !browser.evalBool(`Boolean(document.querySelector('[data-rt-subgroup="s3"]') && document.querySelector('[data-rt-subgroup="sftp"]'))`) {
-		t.Fatalf("rt-extproto missing s3/sftp subgroups")
+	rtOpenSection(browser, "cfg-extproto")
+	if !browser.evalBool(`document.querySelectorAll('[data-cfg-section="cfg-extproto"] fieldset.cfg-subgroup').length >= 2`) {
+		t.Fatalf("cfg-extproto missing S3/SFTP subgroups")
 	}
 	browser.clearRecordedRequests()
-	rtSetInputValue(browser, `[data-rt-input="extproto.s3.region"]`, "ap-northeast-1")
+	rtSetInputValue(browser, `[data-cfg-input="extproto.s3.region"]`, "ap-northeast-1")
 	rtClickSave(browser)
 	rtWaitSource(browser, "extproto.s3.region", "db")
 	rtWaitSaveBarHidden(browser)
-	s3Body := rtDecodeSingleRecordedRequest(t, browser, http.MethodPatch, "/api/v2/config")
+	s3Body := rtDecodeSingleRecordedRequest(t, browser, http.MethodPatch, "/api/v1/config")
 	rtAssertNoPlaintextSecrets(t, "S3 PATCH", s3Body)
 	if strings.Contains(s3Body, "extproto.s3.secret_access_key") || strings.Contains(s3Body, rtRedacted) {
 		t.Fatalf("S3 PATCH must omit scalar secret and [REDACTED], got: %s", s3Body)
 	}
 
-	rtOpenSection(browser, "rt-proxy")
+	rtOpenSection(browser, "cfg-proxy")
 	browser.clearRecordedRequests()
-	rtSetInputValue(browser, `[data-rt-input="proxy.no_proxy"]`, "localhost\n127.0.0.1")
+	rtSetInputValue(browser, `[data-cfg-input="proxy.no_proxy"]`, "localhost\n127.0.0.1")
 	rtClickSave(browser)
 	rtWaitSource(browser, "proxy.no_proxy", "db")
 	rtWaitSaveBarHidden(browser)
-	proxyBody := rtDecodeSingleRecordedRequest(t, browser, http.MethodPatch, "/api/v2/config")
+	proxyBody := rtDecodeSingleRecordedRequest(t, browser, http.MethodPatch, "/api/v1/config")
 	rtAssertNoPlaintextSecrets(t, "proxy PATCH", proxyBody)
 	if strings.Contains(proxyBody, "proxy.all_proxy") || strings.Contains(proxyBody, rtRedacted) {
 		t.Fatalf("proxy PATCH must omit proxy.all_proxy and [REDACTED], got: %s", proxyBody)
 	}
 
-	rtOpenSection(browser, "rt-hooks")
+	rtOpenSection(browser, "cfg-hooks")
 	browser.clearRecordedRequests()
-	rtSetInputValue(browser, `[data-rt-webhook-timeout="0"]`, "15s")
+	rtSetInputValue(browser, `[data-cfg-webhook-timeout="0"]`, "15s")
 	rtClickSave(browser)
 	rtWaitSource(browser, "hooks.webhooks", "db")
 	rtWaitSaveBarHidden(browser)
-	whBody := rtDecodeSingleRecordedRequest(t, browser, http.MethodPatch, "/api/v2/config")
+	whBody := rtDecodeSingleRecordedRequest(t, browser, http.MethodPatch, "/api/v1/config")
 	rtAssertNoPlaintextSecrets(t, "webhook PATCH", whBody)
 	var whReq struct {
 		Patch map[string]any `json:"patch"`
@@ -1022,18 +1036,18 @@ func verifyRTRedactionRoundTrip(t *testing.T, browser *ariaNgBrowserSession, dae
 		t.Fatalf("blank max_retries should be omitted from webhook PATCH: %s", rawWH)
 	}
 	if whItems[0]["secret"] != rtRedacted {
-		t.Fatalf("webhook PATCH secret = %v, want [REDACTED]", whItems[0]["secret"])
+		t.Fatalf("webhook PATCH secret = %v, want %s", whItems[0]["secret"], rtRedacted)
 	}
 
-	snap := daemon.getConfig(secret)
-	s3Map, _ := snap.Config["extproto"]["s3"].(map[string]any)
+	snap := daemon.getConfig(sec)
+	s3Map, _ := snap.Values["extproto"]["s3"].(map[string]any)
 	if s3Map["secret_access_key"] != rtRedacted {
-		t.Fatalf("extproto.s3.secret_access_key = %v, want [REDACTED]", s3Map["secret_access_key"])
+		t.Fatalf("extproto.s3.secret_access_key = %v, want %s", s3Map["secret_access_key"], rtRedacted)
 	}
-	if snap.Config["proxy"]["all_proxy"] != "http://[REDACTED]@127.0.0.1:18080" {
-		t.Fatalf("proxy.all_proxy = %v, want redacted URL", snap.Config["proxy"]["all_proxy"])
+	if snap.Values["proxy"]["all_proxy"] != "http://[REDACTED]@127.0.0.1:18080" {
+		t.Fatalf("proxy.all_proxy = %v, want redacted URL", snap.Values["proxy"]["all_proxy"])
 	}
-	rawSnapWH, _ := jsonv2.Marshal(snap.Config["hooks"]["webhooks"])
+	rawSnapWH, _ := jsonv2.Marshal(snap.Values["hooks"]["webhooks"])
 	var snapWH []struct {
 		Secret  string            `json:"secret"`
 		Headers map[string]string `json:"headers"`
@@ -1047,27 +1061,20 @@ func verifyRTRedactionRoundTrip(t *testing.T, browser *ariaNgBrowserSession, dae
 	}
 }
 
-func verifyRTRPCSecretRotation(t *testing.T, browser *ariaNgBrowserSession, daemon *rtDaemon, oldSecret string) string {
+func verifyRTSecretRotation(t *testing.T, browser *ariaNgBrowserSession, daemon *rtDaemon, oldSecret string) string {
 	t.Helper()
-	_ = browser.evalAny(`(() => {
-		window.__rtSessionResetCount = 0;
-		window.kakera.bus.on('session:reset', () => { window.__rtSessionResetCount++; });
-	})()`)
 
-	rtOpenSection(browser, "rt-server")
-	if !browser.evalBool(`Boolean(document.querySelector('.rt-tier1-banner') && document.querySelector('.rt-bound-addr'))`) {
-		t.Fatalf("rt-server missing tier1 banner or bound_addr display")
-	}
-	rtClickSelector(browser, `[data-rt-secret-replace="server.rpc_secret"]`)
-	rtSetInputValue(browser, `[data-rt-input="server.rpc_secret"]`, rtRotatedSecret)
+	rtOpenSection(browser, "cfg-server")
+	rtClickSelector(browser, `[data-cfg-secret-replace="server.secret"]`)
+	rtSetInputValue(browser, `[data-cfg-input="server.secret"]`, rtRotatedSecret)
 
 	rtClickSave(browser)
 	_ = rtWaitConfirmDialog(browser)
 	rtCloseConfirmDialog(browser, false)
-	if got := browser.evalString(`sessionStorage.getItem('kakera_rpc_secret') || ''`); got != oldSecret {
+	if got := browser.evalString(`sessionStorage.getItem('kakera_api_secret') || ''`); got != oldSecret {
 		t.Fatalf("sessionStorage changed on canceled rotation: got %q, want %q", got, oldSecret)
 	}
-	if code, _ := daemon.apiRequest(http.MethodGet, "/api/v2/config", oldSecret, nil); code != http.StatusOK {
+	if code, _ := daemon.apiRequest(http.MethodGet, "/api/v1/config", oldSecret, nil); code != http.StatusOK {
 		t.Fatalf("old secret rejected after canceled rotation: %d", code)
 	}
 
@@ -1075,23 +1082,20 @@ func verifyRTRPCSecretRotation(t *testing.T, browser *ariaNgBrowserSession, daem
 	_ = rtWaitConfirmDialog(browser)
 	rtCloseConfirmDialog(browser, true)
 	rtWaitSaveBarHidden(browser)
-	browser.waitFor(browserStepTimeout, "secret rotated and transports reconnected",
-		fmt.Sprintf(`sessionStorage.getItem('kakera_rpc_secret') === %q && `+
-			`(document.getElementById('rpc-secret') || {}).value === %q && `+
-			`window.kakera.state.wsState === 'authed' && `+
-			`window.kakera.state.sseState === 'open' && `+
-			`window.kakera.state.capabilities.apiV2 === true && `+
+	browser.waitFor(browserStepTimeout, "secret rotated and SSE transport reconnected",
+		fmt.Sprintf(`sessionStorage.getItem('kakera_api_secret') === %q && `+
+			`(document.getElementById('api-secret') || {}).value === %q && `+
+			`window.kakera.state.connected === true && `+
+			`window.kakera.state.sseState === 'connected' && `+
+			`window.kakera.state.capabilities.apiV1 === true && `+
 			`document.getElementById('transport-pill').textContent.trim() === 'SSE'`,
 			rtRotatedSecret, rtRotatedSecret))
 
-	if code, body := pageFetch(t, browser, http.MethodGet, "/api/v2/config", ""); code != http.StatusOK {
-		t.Fatalf("in-page GET /api/v2/config after rotation = %d: %s", code, body)
+	if code, body := pageFetch(t, browser, http.MethodGet, "/api/v1/config", ""); code != http.StatusOK {
+		t.Fatalf("in-page GET /api/v1/config after rotation = %d: %s", code, body)
 	}
-	if code, _ := daemon.apiRequest(http.MethodGet, "/api/v2/config", oldSecret, nil); code != http.StatusUnauthorized {
+	if code, _ := daemon.apiRequest(http.MethodGet, "/api/v1/config", oldSecret, nil); code != http.StatusUnauthorized {
 		t.Fatalf("old secret after rotation = %d, want 401", code)
-	}
-	if resets := int(browser.evalAny(`window.__rtSessionResetCount`).(float64)); resets != 0 {
-		t.Fatalf("session:reset fired %d time(s) during secret rotation, want 0", resets)
 	}
 	return rtRotatedSecret
 }
@@ -1117,33 +1121,38 @@ func verifyRTS1LockAndResetFilter(t *testing.T, chromeBin, bin string) {
 	defer s1Daemon.stop()
 
 	snap := s1Daemon.getConfig("")
-	if snap.HasRPCSecret || !slices.Contains(snap.DBOverrides, "log.file") || !slices.Contains(snap.DBOverrides, "log.level") {
-		t.Fatalf("S1 restart snapshot unexpected: has_secret=%v db_overrides=%v", snap.HasRPCSecret, snap.DBOverrides)
+	if snap.HasSecret || !slices.Contains(snap.DBOverrides, "log.file") || !slices.Contains(snap.DBOverrides, "log.level") {
+		t.Fatalf("S1 restart snapshot unexpected: has_secret=%v db_overrides=%v", snap.HasSecret, snap.DBOverrides)
 	}
 
 	s1Browser := startAriaNgBrowser(t, chromeBin)
 	defer s1Browser.close()
 	s1Browser.enableConsoleErrorCapture()
 	s1Browser.enableRequestBodyRecording()
-	s1Browser.navigate(s1Daemon.baseURL() + "/#settings/rt-log")
-	s1Browser.waitFor(browserStepTimeout, "unauthenticated rt-log loaded",
-		`window.kakera && window.kakera.state.capabilities.hasRuntimeConfig === true && Boolean(document.querySelector('[data-rt-section="rt-log"]'))`)
+	installWebUICSPCapture(s1Browser)
+	s1Browser.navigate(s1Daemon.baseURL() + "/")
+	s1Browser.waitFor(browserStepTimeout, "unauthenticated WebUI connected",
+		`window.kakera && window.kakera.state.connected === true && window.kakera.state.capabilities.hasRuntimeConfig === true`)
 
-	assertAllPrivilegedFieldsLocked(t, s1Browser, snap.PrivilegedFields)
+	clickTopNavView(s1Browser, "settings")
+	s1Browser.waitFor(browserStepTimeout, "settings nav ready",
+		`Boolean(document.querySelector('[data-settings-section="cfg-log"]'))`)
 
-	rtOpenSection(s1Browser, "rt-log")
+	assertAllPrivilegedFieldsLocked(t, s1Browser, snap.privilegedFields())
+
+	rtOpenSection(s1Browser, "cfg-log")
 	rtWaitSource(s1Browser, "log.file", "db")
 	rtWaitSource(s1Browser, "log.level", "db")
-	if s1Browser.evalBool(`Boolean(document.querySelector('[data-rt-reset="log.file"]'))`) {
+	if s1Browser.evalBool(`Boolean(document.querySelector('[data-cfg-reset="log.file"]'))`) {
 		t.Fatalf("S1-locked log.file must not render a per-field Reset button")
 	}
 	s1Browser.clearRecordedRequests()
-	rtClickSelector(s1Browser, `[data-rt-reset-section="rt-log"]`)
+	rtClickSelector(s1Browser, `[data-cfg-reset-section="cfg-log"]`)
 	rtWaitSource(s1Browser, "log.level", "yaml")
-	if got := s1Browser.evalString(`document.querySelector('[data-rt-input="log.level"]').value`); got != "info" {
+	if got := s1Browser.evalString(`document.querySelector('[data-cfg-input="log.level"]').value`); got != "info" {
 		t.Fatalf("log.level after section reset = %q, want info", got)
 	}
-	resetBody := rtDecodeSingleRecordedRequest(t, s1Browser, http.MethodPost, "/api/v2/config/reset")
+	resetBody := rtDecodeSingleRecordedRequest(t, s1Browser, http.MethodPost, "/api/v1/config/reset")
 	var resetReq struct {
 		Keys []string `json:"keys"`
 	}
@@ -1151,12 +1160,13 @@ func verifyRTS1LockAndResetFilter(t *testing.T, chromeBin, bin string) {
 		t.Fatalf("decode reset request: %v (%s)", err, resetBody)
 	}
 	if slices.Contains(resetReq.Keys, "log.file") || !slices.Contains(resetReq.Keys, "log.level") {
-		t.Fatalf("rt-log section reset keys = %v, want log.level and NOT log.file", resetReq.Keys)
+		t.Fatalf("cfg-log section reset keys = %v, want log.level and NOT log.file", resetReq.Keys)
 	}
 	after := s1Daemon.getConfig("")
 	if !slices.Contains(after.DBOverrides, "log.file") || slices.Contains(after.DBOverrides, "log.level") {
 		t.Fatalf("after S1 reset db_overrides = %v, want log.file kept and log.level cleared", after.DBOverrides)
 	}
+	assertNoWebUICSPViolations(t, s1Browser)
 	s1Browser.assertCleanAndOffline()
 }
 
@@ -1166,20 +1176,24 @@ func assertAllPrivilegedFieldsLocked(t *testing.T, browser *ariaNgBrowserSession
 	for _, k := range privileged {
 		privSet[k] = false
 	}
-	for _, sec := range []string{"rt-server", "rt-log", "rt-network", "rt-hooks", "rt-webui-api", "rt-extproto", "rt-compat", "rt-automation"} {
+	sections := []string{
+		"cfg-server", "cfg-api", "cfg-webui", "cfg-log", "cfg-network",
+		"cfg-hooks", "cfg-extproto", "cfg-compat", "cfg-automation",
+	}
+	for _, sec := range sections {
 		rtOpenSection(browser, sec)
 		for k, done := range privSet {
-			if done || !browser.evalBool(fmt.Sprintf(`Boolean(document.querySelector('[data-rt-key=%q]'))`, k)) {
+			if done || !browser.evalBool(fmt.Sprintf(`Boolean(document.querySelector('[data-cfg-key=%q]'))`, k)) {
 				continue
 			}
 			locked := browser.evalBool(fmt.Sprintf(`(() => {
-				const card = document.querySelector('[data-rt-key=%q]');
+				const card = document.querySelector('[data-cfg-key=%q]');
 				if (!card || !card.querySelector('.rt-lock-hint')) return false;
-				const ctrls = card.querySelectorAll('input, select, textarea, [data-rt-secret-replace], [data-rt-secret-clear], [data-rt-watch-dir-add]');
+				const ctrls = card.querySelectorAll('input, select, textarea, [data-cfg-secret-replace], [data-cfg-secret-clear], [data-cfg-watch-dir-add]');
 				return ctrls.length > 0 && Array.from(ctrls).every(c => c.disabled);
 			})()`, k))
 			if !locked {
-				t.Fatalf("privileged field %q in %s is not locked/hinted when has_rpc_secret=false", k, sec)
+				t.Fatalf("privileged field %q in %s is not locked/hinted when has_secret=false", k, sec)
 			}
 			privSet[k] = true
 		}

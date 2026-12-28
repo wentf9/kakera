@@ -3,16 +3,63 @@
 package conformance
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/wentf9/kakera/internal/entry/aria2rpc"
+	"github.com/wentf9/kakera/core/domain/algebraic"
+	"github.com/wentf9/kakera/core/domain/secret"
+	"github.com/wentf9/kakera/internal/entry/api"
+	"github.com/wentf9/kakera/internal/entry/httpserver"
 	"github.com/wentf9/kakera/internal/entry/webui"
 	"go.uber.org/goleak"
 )
+
+func newWebUII18nServer(
+	t *testing.T,
+	env *conformanceEnv,
+	secretStr string,
+	uiHandler *webui.Handler,
+) (*httptest.Server, func()) {
+	t.Helper()
+	var apiSec secret.Box
+	if secretStr != "" {
+		apiSec = secret.New(secretStr)
+	}
+	apiH, err := api.NewHandler(api.Config{
+		Engine:               env.eng,
+		Secret:               apiSec,
+		BuildVersion:         testV2BuildVersion,
+		Logger:               slog.New(slog.DiscardHandler),
+		SSEKeepaliveInterval: algebraic.FromStdDuration(2 * time.Second),
+	})
+	if err != nil {
+		t.Fatalf("api.NewHandler: %v", err)
+	}
+	gwSrv, err := httpserver.NewServer(httpserver.Config{
+		NativeAPI: apiH,
+		WebUI:     uiHandler,
+		Logger:    slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		_ = apiH.Shutdown(context.Background())
+		t.Fatalf("httpserver.NewServer: %v", err)
+	}
+	ts := httptest.NewServer(gwSrv.Handler())
+	cleanup := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = apiH.Shutdown(ctx)
+		_ = gwSrv.Shutdown(ctx)
+		ts.Close()
+	}
+	return ts, cleanup
+}
 
 func TestBuiltInWebUI_I18nBrowserE2E(t *testing.T) {
 	defer goleak.VerifyNone(t)
@@ -22,7 +69,7 @@ func TestBuiltInWebUI_I18nBrowserE2E(t *testing.T) {
 	defer env.close()
 
 	payload := []byte("Kakera built-in WebUI i18n E2E payload\n")
-	dlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	dlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/octet-stream")
 		_, _ = w.Write(payload)
 	}))
@@ -35,14 +82,33 @@ func TestBuiltInWebUI_I18nBrowserE2E(t *testing.T) {
 	if err != nil {
 		t.Fatalf("webui.NewHandler: %v", err)
 	}
-	_, ts, closeCustom := newCustomAria2HTTPServer(t, env, testRPCSecret, aria2rpc.DefaultCORSAllowOrigin, uiHandler)
-	defer closeCustom()
+	ts, closeServer := newWebUII18nServer(t, env, testRPCSecret, uiHandler)
+	defer closeServer()
+
+	// Verify compat.aria2 is NOT mounted: POST falls through to WebUI (405 Method Not Allowed).
+	tr := &http.Transport{}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, ts.URL+"/compat/aria2/jsonrpc", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatalf("new POST /compat/aria2/jsonrpc: %v", err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("POST /compat/aria2/jsonrpc: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /compat/aria2/jsonrpc status = %d, want 405 (Aria2 compat unmounted)", resp.StatusCode)
+	}
 
 	browser := startAriaNgBrowser(t, chromeBin)
 	defer browser.close()
+	browser.enableConsoleErrorCapture()
+	installWebUICSPCapture(browser)
 
 	_ = browser.call("Page.addScriptToEvaluateOnNewDocument", map[string]any{
-		"source": fmt.Sprintf(`sessionStorage.setItem('kakera_rpc_secret', %q);`, testRPCSecret),
+		"source": fmt.Sprintf(`sessionStorage.setItem('kakera_api_secret', %q);`, testRPCSecret),
 	})
 
 	browser.navigate(ts.URL + "/")
@@ -53,12 +119,18 @@ func TestBuiltInWebUI_I18nBrowserE2E(t *testing.T) {
 	verifyBuiltInWebUIErrorRetranslationAndPersistence(t, browser, ts.URL)
 	verifyBuiltInWebUII18nEngineUnitContract(t, browser)
 
+	assertNoWebUICSPViolations(t, browser)
 	browser.assertCleanAndOffline()
 }
 
 func waitBuiltInWebUIConnected(browser *ariaNgBrowserSession) {
-	browser.waitFor(browserStepTimeout, "built-in WebUI connected badge and populated locale selector",
-		`document.getElementById('version-badge') && document.getElementById('version-badge').textContent.includes('1.37.0-Kakera') && document.querySelectorAll('#locale-select option').length === 4`)
+	browser.waitFor(browserStepTimeout, "built-in WebUI connected via API v1 + SSE and populated locale selector",
+		fmt.Sprintf(`document.getElementById('version-badge') && `+
+			`document.getElementById('version-badge').textContent.trim() === %q && `+
+			`window.kakera && window.kakera.state.connected === true && `+
+			`window.kakera.state.capabilities.apiV1 === true && `+
+			`window.kakera.state.sseState === 'connected' && `+
+			`document.querySelectorAll('#locale-select option').length === 4`, testV2BuildVersion))
 }
 
 func verifyBuiltInWebUIInitialEnglish(t *testing.T, browser *ariaNgBrowserSession) {
@@ -76,7 +148,8 @@ func verifyBuiltInWebUIInitialEnglish(t *testing.T, browser *ariaNgBrowserSessio
 	if got := browser.evalString(`document.getElementById('btn-add-open').textContent.trim()`); got != "+ Add Download" {
 		t.Fatalf("#btn-add-open = %q, want %q", got, "+ Add Download")
 	}
-	gotOpts := browser.evalString(`Array.from(document.querySelectorAll('#locale-select option')).map(o => o.value + ':' + o.textContent).join(',')`)
+	gotOpts := browser.evalString(
+		`Array.from(document.querySelectorAll('#locale-select option')).map(o => o.value + ':' + o.textContent).join(',')`)
 	if gotOpts != "en:English,zh-CN:简体中文,zh-TW:繁體中文,ja:日本語" {
 		t.Fatalf("locale selector options = %q", gotOpts)
 	}
@@ -87,13 +160,18 @@ func verifyBuiltInWebUIDownloadAndZhCNSwitch(t *testing.T, browser *ariaNgBrowse
 
 	_ = browser.evalAny(fmt.Sprintf(`(() => {
 		document.getElementById('btn-add-open').click();
-		document.getElementById('add-uris').value = %q;
-		document.getElementById('add-out').value = 'i18n-test.bin';
-		document.getElementById('add-form').requestSubmit();
+		const uris = document.getElementById('add-uris');
+		uris.value = %q;
+		uris.dispatchEvent(new Event('input', { bubbles: true }));
+		const out = document.getElementById('add-out');
+		out.value = 'i18n-test.bin';
+		out.dispatchEvent(new Event('input', { bubbles: true }));
+		document.querySelector('#add-panel form.add-form').requestSubmit();
 	})()`, downloadURL))
 
 	browser.waitFor(browserStepTimeout, "completed task card in English",
-		`document.body.innerText.includes('i18n-test.bin') && Array.from(document.querySelectorAll('.task-card .badge')).some(b => b.textContent.trim().toLowerCase() === 'complete')`)
+		`document.body.innerText.includes('i18n-test.bin') && `+
+			`Array.from(document.querySelectorAll('.task-card .badge-state')).some(b => b.textContent.trim().toLowerCase() === 'completed')`)
 
 	_ = browser.evalAny(`(() => {
 		const sel = document.getElementById('locale-select');
@@ -122,7 +200,10 @@ func verifyBuiltInWebUIDownloadAndZhCNSwitch(t *testing.T, browser *ariaNgBrowse
 	if got := browser.evalString(`document.getElementById('last-updated').textContent`); !strings.HasPrefix(got, "已更新 ") {
 		t.Fatalf("#last-updated = %q, want prefix %q", got, "已更新 ")
 	}
-	if !browser.evalBool(`Array.from(document.querySelectorAll('.task-card .badge')).some(b => b.textContent.trim() === '已完成')`) {
+	if got := browser.evalString(`document.getElementById('api-endpoint-label').textContent`); !strings.HasPrefix(got, "API：") {
+		t.Fatalf("#api-endpoint-label = %q, want prefix %q", got, "API：")
+	}
+	if !browser.evalBool(`Array.from(document.querySelectorAll('.task-card .badge-state')).some(b => b.textContent.trim() === '已完成')`) {
 		t.Fatalf("task status badge was not translated to 已完成")
 	}
 	if !browser.evalBool(`Array.from(document.querySelectorAll('.task-card button')).some(b => b.textContent.trim() === '清除')`) {
@@ -158,19 +239,24 @@ func verifyBuiltInWebUIErrorRetranslationAndPersistence(t *testing.T, browser *a
 
 	_ = browser.evalAny(`(() => {
 		document.getElementById('btn-add-open').click();
-		document.getElementById('add-uris').value = '   ';
-		document.getElementById('add-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+		const uris = document.getElementById('add-uris');
+		uris.value = '   ';
+		uris.dispatchEvent(new Event('input', { bubbles: true }));
+		document.querySelector('#add-panel form.add-form').requestSubmit();
 	})()`)
 	browser.waitFor(browserStepTimeout, "zh-CN empty URI alert",
-		`document.getElementById('alert-banner').textContent.trim() === '请至少输入一条下载链接。'`)
+		`document.querySelector('#add-panel .alert[role="alert"]') && `+
+			`document.querySelector('#add-panel .alert[role="alert"]').textContent.trim() === '请至少输入一条下载链接。'`)
 
 	_ = browser.evalAny(`(() => {
 		const sel = document.getElementById('locale-select');
 		sel.value = 'ja';
 		sel.dispatchEvent(new Event('change', { bubbles: true }));
 	})()`)
-	browser.waitFor(browserStepTimeout, "active alert re-translated to ja",
-		`document.documentElement.lang === 'ja' && document.getElementById('alert-banner').textContent.trim() === 'ダウンロード URI を1件以上入力してください。'`)
+	browser.waitFor(browserStepTimeout, "active add-panel error re-translated to ja",
+		`document.documentElement.lang === 'ja' && `+
+			`document.querySelector('#add-panel .alert[role="alert"]') && `+
+			`document.querySelector('#add-panel .alert[role="alert"]').textContent.trim() === 'ダウンロード URI を1件以上入力してください。'`)
 
 	_ = browser.evalAny(`window.__preReload = true;`)
 	if !browser.evalBool(`window.__preReload === true`) {
