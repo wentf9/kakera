@@ -23,22 +23,33 @@ func setupDetailFixture(t *testing.T, token string, colorEnabled bool) (*mockTUI
 	mock, ts := newMockTUIServer(t, token)
 
 	httpTask := cli.TaskDTO{
-		GID:             tuiGID1,
-		Protocol:        "http",
-		State:           "verifying",
-		Name:            "ubuntu-24.04-desktop.iso",
-		Dir:             "/downloads/linux",
-		URIs:            []string{"https://user:pass@mirror.example.com/ubuntu.iso?token=secret"},
-		TotalLength:     100 * 1024 * 1024,
-		CompletedLength: 80 * 1024 * 1024,
-		VerifiedLength:  40 * 1024 * 1024,
-		DownloadSpeed:   8 * 1024 * 1024,
-		Connections:     4,
-		CreatedAt:       "2026-01-02T10:00:00Z",
-		UpdatedAt:       "2026-01-02T10:05:00Z",
+		ID:        tuiID1,
+		Protocol:  "http",
+		State:     "verifying",
+		Name:      "ubuntu-24.04-desktop.iso",
+		Dir:       "/downloads/linux",
+		URIs:      []string{"https://user:pass@mirror.example.com/ubuntu.iso?token=secret"},
+		CreatedAt: "2026-01-02T10:00:00Z",
+		UpdatedAt: "2026-01-02T10:05:00Z",
+		Progress: cli.TaskProgressDTO{
+			TotalLength:     100 * 1024 * 1024,
+			CompletedLength: 80 * 1024 * 1024,
+			Bitfield:        "f0a0",
+			PieceLength:     1024 * 1024,
+			NumPieces:       16,
+			Segments: []cli.TaskSegmentDTO{
+				{Start: 0, End: 32 * 1024 * 1024},
+				{Start: 48 * 1024 * 1024, End: 80 * 1024 * 1024},
+			},
+		},
+		Metrics: cli.TaskMetricsDTO{
+			DownloadSpeed:  8 * 1024 * 1024,
+			Connections:    4,
+			VerifiedLength: 40 * 1024 * 1024,
+		},
 		Files: []cli.TaskFileDTO{
 			{
-				Index:           1,
+				Index:           0,
 				Path:            "/downloads/linux/releases/24.04/ubuntu-24.04-desktop-amd64.iso",
 				Length:          100 * 1024 * 1024,
 				CompletedLength: 80 * 1024 * 1024,
@@ -46,35 +57,35 @@ func setupDetailFixture(t *testing.T, token string, colorEnabled bool) (*mockTUI
 				Priority:        task.FilePriorityNormal,
 			},
 		},
-		Bitfield:    "f0a0",
-		PieceLength: 1024 * 1024,
-		NumPieces:   16,
-		Segments: []cli.TaskSegmentDTO{
-			{Start: 0, End: 32 * 1024 * 1024},
-			{Start: 48 * 1024 * 1024, End: 80 * 1024 * 1024},
-		},
 	}
 
 	btTask := cli.TaskDTO{
-		GID:             tuiGID2,
-		Protocol:        "bt",
-		State:           "active",
-		Name:            "archlinux-2026.01-x86_64.iso",
-		Dir:             "/downloads/torrents",
-		InfoHash:        "0123456789abcdef0123456789abcdef01234567",
-		URIs:            []string{"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"},
-		TotalLength:     200 * 1024 * 1024,
-		CompletedLength: 100 * 1024 * 1024,
-		UploadedLength:  50 * 1024 * 1024,
-		DownloadSpeed:   12 * 1024 * 1024,
-		UploadSpeed:     2 * 1024 * 1024,
-		Connections:     10,
-		NumSeeders:      3,
-		CreatedAt:       "2026-01-02T11:00:00Z",
-		UpdatedAt:       "2026-01-02T11:10:00Z",
+		ID:        tuiID2,
+		Protocol:  "bt",
+		State:     "active",
+		Name:      "archlinux-2026.01-x86_64.iso",
+		Dir:       "/downloads/torrents",
+		InfoHash:  "0123456789abcdef0123456789abcdef01234567",
+		URIs:      []string{"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"},
+		CreatedAt: "2026-01-02T11:00:00Z",
+		UpdatedAt: "2026-01-02T11:10:00Z",
+		Progress: cli.TaskProgressDTO{
+			TotalLength:     200 * 1024 * 1024,
+			CompletedLength: 100 * 1024 * 1024,
+			UploadedLength:  50 * 1024 * 1024,
+			Bitfield:        "ff00",
+			PieceLength:     2 * 1024 * 1024,
+			NumPieces:       16,
+		},
+		Metrics: cli.TaskMetricsDTO{
+			DownloadSpeed: 12 * 1024 * 1024,
+			UploadSpeed:   2 * 1024 * 1024,
+			Connections:   10,
+			NumSeeders:    3,
+		},
 		Files: []cli.TaskFileDTO{
 			{
-				Index:           1,
+				Index:           0,
 				Path:            "/downloads/torrents/archlinux/images/boot/archlinux-2026.01-x86_64.iso",
 				Length:          150 * 1024 * 1024,
 				CompletedLength: 100 * 1024 * 1024,
@@ -82,7 +93,7 @@ func setupDetailFixture(t *testing.T, token string, colorEnabled bool) (*mockTUI
 				Priority:        task.FilePriorityNormal,
 			},
 			{
-				Index:           2,
+				Index:           1,
 				Path:            "/downloads/torrents/archlinux/README.txt",
 				Length:          50 * 1024 * 1024,
 				CompletedLength: 0,
@@ -90,7 +101,7 @@ func setupDetailFixture(t *testing.T, token string, colorEnabled bool) (*mockTUI
 				Priority:        task.FilePriorityLow,
 			},
 			{
-				Index:           3,
+				Index:           2,
 				Path:            "/downloads/torrents/archlinux/checksums.sha256",
 				Length:          4096,
 				CompletedLength: 4096,
@@ -98,34 +109,51 @@ func setupDetailFixture(t *testing.T, token string, colorEnabled bool) (*mockTUI
 				Priority:        task.FilePriorityHigh,
 			},
 		},
-		Bitfield:    "ff00",
-		PieceLength: 2 * 1024 * 1024,
-		NumPieces:   16,
 	}
 
 	completedTask := cli.TaskDTO{
-		GID:             tuiGID3,
-		Protocol:        "http",
-		State:           "completed",
-		Name:            "fedora-workstation.iso",
-		Dir:             "/downloads/done",
-		TotalLength:     50 * 1024 * 1024,
-		CompletedLength: 50 * 1024 * 1024,
-		CreatedAt:       "2026-01-01T08:00:00Z",
-		UpdatedAt:       "2026-01-01T08:10:00Z",
-		CompletedAt:     "2026-01-01T08:10:00Z",
+		ID:          tuiID3,
+		Protocol:    "http",
+		State:       "completed",
+		Name:        "fedora-workstation.iso",
+		Dir:         "/downloads/done",
+		CreatedAt:   "2026-01-01T08:00:00Z",
+		UpdatedAt:   "2026-01-01T08:10:00Z",
+		CompletedAt: "2026-01-01T08:10:00Z",
+		Progress: cli.TaskProgressDTO{
+			TotalLength:     50 * 1024 * 1024,
+			CompletedLength: 50 * 1024 * 1024,
+		},
 	}
 
 	mock.mu.Lock()
 	mock.tasks = []cli.TaskDTO{
-		{GID: tuiGID1, Protocol: "http", State: "verifying", Name: httpTask.Name, TotalLength: httpTask.TotalLength, CompletedLength: httpTask.CompletedLength},
-		{GID: tuiGID2, Protocol: "bt", State: "active", Name: btTask.Name, TotalLength: btTask.TotalLength, CompletedLength: btTask.CompletedLength},
-		{GID: tuiGID3, Protocol: "http", State: "completed", Name: completedTask.Name, TotalLength: completedTask.TotalLength, CompletedLength: completedTask.CompletedLength},
+		{
+			ID: tuiID1, Protocol: "http", State: "verifying", Name: httpTask.Name,
+			Progress: cli.TaskProgressDTO{
+				TotalLength:     httpTask.Progress.TotalLength,
+				CompletedLength: httpTask.Progress.CompletedLength,
+			},
+		},
+		{
+			ID: tuiID2, Protocol: "bt", State: "active", Name: btTask.Name,
+			Progress: cli.TaskProgressDTO{
+				TotalLength:     btTask.Progress.TotalLength,
+				CompletedLength: btTask.Progress.CompletedLength,
+			},
+		},
+		{
+			ID: tuiID3, Protocol: "http", State: "completed", Name: completedTask.Name,
+			Progress: cli.TaskProgressDTO{
+				TotalLength:     completedTask.Progress.TotalLength,
+				CompletedLength: completedTask.Progress.CompletedLength,
+			},
+		},
 	}
-	mock.detailTasks[tuiGID1] = httpTask
-	mock.detailTasks[tuiGID2] = btTask
-	mock.detailTasks[tuiGID3] = completedTask
-	mock.peersByGID[tuiGID2] = []cli.TaskPeerDTO{
+	mock.detailTasks[tuiID1] = httpTask
+	mock.detailTasks[tuiID2] = btTask
+	mock.detailTasks[tuiID3] = completedTask
+	mock.peersByID[tuiID2] = []cli.TaskPeerDTO{
 		{
 			PeerID:        "-qB4520-1234567890ab",
 			IP:            "198.51.100.20",
@@ -241,13 +269,13 @@ func TestDetailEnterExitPreservesListStateStaleEpochAndNotFound(t *testing.T) {
 	m, _ = runCmd(t, m, cmd)
 	m, _ = updateModel(t, m, keySpecial(tea.KeySpace))
 	m, _ = updateModel(t, m, keyRune('j'))
-	if m.activeTab != statusTabActive || m.selectedGID != tuiGID2 || !m.isMarked(tuiGID1) {
-		t.Fatalf("pre-enter list state unexpected: tab=%v gid=%q marks=%v", m.activeTab, m.selectedGID, m.markedGIDs)
+	if m.activeTab != statusTabActive || m.selectedID != tuiID2 || !m.isMarked(tuiID1) {
+		t.Fatalf("pre-enter list state unexpected: tab=%v id=%q marks=%v", m.activeTab, m.selectedID, m.markedIDs)
 	}
 
 	m, enterCmd := updateModel(t, m, keySpecial(tea.KeyEnter))
-	if m.view != viewKindDetail || m.detail.gid != tuiGID2 || m.detail.activeTab != detailTabOverview || enterCmd == nil {
-		t.Fatalf("Enter detail failed: view=%v gid=%q tab=%v cmd=%v", m.view, m.detail.gid, m.detail.activeTab, enterCmd)
+	if m.view != viewKindDetail || m.detail.id != tuiID2 || m.detail.activeTab != detailTabOverview || enterCmd == nil {
+		t.Fatalf("Enter detail failed: view=%v id=%q tab=%v cmd=%v", m.view, m.detail.id, m.detail.activeTab, enterCmd)
 	}
 	enteredEpoch := m.detail.epoch
 	m, _ = runCmd(t, m, enterCmd)
@@ -257,19 +285,19 @@ func TestDetailEnterExitPreservesListStateStaleEpochAndNotFound(t *testing.T) {
 
 	m, _ = updateModel(t, m, detailLoadedMsg{
 		epoch: enteredEpoch - 1,
-		gid:   tuiGID2,
-		task:  cli.TaskDTO{GID: tuiGID2, Name: "stale.iso"},
+		id:    tuiID2,
+		task:  cli.TaskDTO{ID: tuiID2, Name: "stale.iso"},
 	})
 	if m.detail.task.Name != "archlinux-2026.01-x86_64.iso" {
 		t.Fatalf("stale epoch overwrote detail task: %q", m.detail.task.Name)
 	}
 	m, _ = updateModel(t, m, detailLoadedMsg{
 		epoch: enteredEpoch,
-		gid:   tuiGID1,
-		err:   &cli.APIError{StatusCode: http.StatusNotFound, Message: "wrong gid"},
+		id:    tuiID1,
+		err:   &cli.APIError{StatusCode: http.StatusNotFound, Message: "wrong id"},
 	})
 	if m.detail.notFound || m.errMsg != "" {
-		t.Fatalf("wrong GID message modified detail state: notFound=%v err=%q", m.detail.notFound, m.errMsg)
+		t.Fatalf("wrong ID message modified detail state: notFound=%v err=%q", m.detail.notFound, m.errMsg)
 	}
 
 	_, tickCmd := updateModel(t, m, tickMsg(time.Now()))
@@ -277,22 +305,22 @@ func TestDetailEnterExitPreservesListStateStaleEpochAndNotFound(t *testing.T) {
 		t.Fatal("tickMsg in detail view must return batch cmd")
 	}
 	mock.mu.Lock()
-	updatedBT := mock.detailTasks[tuiGID2]
-	updatedBT.CompletedLength = 150 * 1024 * 1024
-	mock.detailTasks[tuiGID2] = updatedBT
+	updatedBT := mock.detailTasks[tuiID2]
+	updatedBT.Progress.CompletedLength = 150 * 1024 * 1024
+	mock.detailTasks[tuiID2] = updatedBT
 	mock.mu.Unlock()
 
-	m, sseCmd := updateModel(t, m, sseRefreshMsg{event: "task_progress"})
+	m, sseCmd := updateModel(t, m, sseRefreshMsg{event: "task_progress_updated"})
 	if sseCmd == nil {
 		t.Fatal("sseRefreshMsg in detail view must return refreshDetailCmd")
 	}
 	m, _ = runCmd(t, m, sseCmd)
-	if m.detail.task.CompletedLength != 150*1024*1024 {
-		t.Fatalf("sseRefreshMsg did not update detail CompletedLength: %d", m.detail.task.CompletedLength)
+	if m.detail.task.Progress.CompletedLength != 150*1024*1024 {
+		t.Fatalf("sseRefreshMsg did not update detail CompletedLength: %d", m.detail.task.Progress.CompletedLength)
 	}
 
 	mock.mu.Lock()
-	delete(mock.detailTasks, tuiGID2)
+	delete(mock.detailTasks, tuiID2)
 	mock.tasks = []cli.TaskDTO{mock.tasks[0]}
 	mock.mu.Unlock()
 	m, _ = runCmd(t, m, m.refreshDetailCmd())
@@ -301,10 +329,10 @@ func TestDetailEnterExitPreservesListStateStaleEpochAndNotFound(t *testing.T) {
 	}
 
 	mock.mu.Lock()
-	mock.detailTasks[tuiGID2] = updatedBT
+	mock.detailTasks[tuiID2] = updatedBT
 	mock.tasks = []cli.TaskDTO{
-		{GID: tuiGID1, Protocol: "http", State: "verifying", Name: "ubuntu-24.04-desktop.iso"},
-		{GID: tuiGID2, Protocol: "bt", State: "active", Name: updatedBT.Name},
+		{ID: tuiID1, Protocol: "http", State: "verifying", Name: "ubuntu-24.04-desktop.iso"},
+		{ID: tuiID2, Protocol: "bt", State: "active", Name: updatedBT.Name},
 	}
 	mock.mu.Unlock()
 
@@ -313,8 +341,8 @@ func TestDetailEnterExitPreservesListStateStaleEpochAndNotFound(t *testing.T) {
 		t.Fatalf("Esc exit failed: view=%v epoch=%d err=%q cmd=%v", m.view, m.detail.epoch, m.errMsg, exitCmd)
 	}
 	m, _ = runCmd(t, m, exitCmd)
-	if m.activeTab != statusTabActive || m.selectedGID != tuiGID2 || !m.isMarked(tuiGID1) {
-		t.Fatalf("list state not preserved after Esc: tab=%v gid=%q marks=%v", m.activeTab, m.selectedGID, m.markedGIDs)
+	if m.activeTab != statusTabActive || m.selectedID != tuiID2 || !m.isMarked(tuiID1) {
+		t.Fatalf("list state not preserved after Esc: tab=%v id=%q marks=%v", m.activeTab, m.selectedID, m.markedIDs)
 	}
 
 	m, enterCmd = updateModel(t, m, keySpecial(tea.KeyKpEnter))
@@ -379,8 +407,8 @@ func TestDetailSubTabNavigationAndLazyPeersRefresh(t *testing.T) {
 	}
 
 	m, _ = updateModel(t, m, keyRune('h'))
-	if m.mode != inputModeHotSwap || m.hotSwapGID != tuiGID2 || m.detail.activeTab != detailTabFiles {
-		t.Fatalf("h key in detail did not open hotswap modal: mode=%v gid=%q tab=%v", m.mode, m.hotSwapGID, m.detail.activeTab)
+	if m.mode != inputModeHotSwap || m.hotSwapID != tuiID2 || m.detail.activeTab != detailTabFiles {
+		t.Fatalf("h key in detail did not open hotswap modal: mode=%v id=%q tab=%v", m.mode, m.hotSwapID, m.detail.activeTab)
 	}
 	m, _ = updateModel(t, m, keySpecial(tea.KeyEscape))
 
@@ -399,15 +427,15 @@ func TestDetailOverviewMetadataVerifyingRatioAndRedaction(t *testing.T) {
 	defer cleanup()
 
 	mock.mu.Lock()
-	t1 := mock.detailTasks[tuiGID1]
+	t1 := mock.detailTasks[tuiID1]
 	t1.Dir = "/tmp/" + tok + "/downloads"
-	t1.ErrorCode = 403
+	t1.ErrorKind = "http_status"
 	t1.ErrorMessage = "forbidden using " + tok
 	t1.URIs = []string{
 		"https://alice:hunter2@cdn.example.com/file.iso?api_key=" + tok,
 		"https://mirror2.example.com/file.iso",
 	}
-	mock.detailTasks[tuiGID1] = t1
+	mock.detailTasks[tuiID1] = t1
 	mock.mu.Unlock()
 
 	m, enterCmd := updateModel(t, m, keySpecial(tea.KeyEnter))
@@ -416,13 +444,14 @@ func TestDetailOverviewMetadataVerifyingRatioAndRedaction(t *testing.T) {
 	view := m.View().Content
 	for _, want := range []string{
 		"← Esc",
-		tuiGID1,
+		"ID " + tuiID1,
+		"ID:         " + tuiID1,
 		"[verifying]",
 		"HTTP",
 		"80.0 MiB / 100.0 MiB (80.0%)",
 		"Verified:",
 		"40.0 MiB / 100.0 MiB (40.0%)",
-		"[403]",
+		"[http_status]",
 		"URIs (2):",
 		"mirror2.example.com/file.iso",
 	} {
@@ -498,15 +527,20 @@ func TestDetailFilesInteractiveTogglePriorityAndGuards(t *testing.T) {
 	if busyCmd != nil || m.statusMsg != "Updating file..." {
 		t.Fatalf("busy guard failed: cmd=%v status=%q", busyCmd, m.statusMsg)
 	}
-	m, _ = updateModel(t, m, filePatchedMsg{epoch: m.detail.epoch - 1, gid: tuiGID2, desc: "stale"})
+	m, _ = updateModel(t, m, filePatchedMsg{epoch: m.detail.epoch - 1, id: tuiID2, desc: "stale"})
 	if !m.detail.busy {
 		t.Fatal("stale filePatchedMsg cleared busy")
 	}
 
 	m, _ = runCmd(t, m, patchCmd)
-	if m.detail.busy || m.detail.task.Files[0].Selected || !strings.Contains(m.statusMsg, "Deselected file #1") {
+	if m.detail.busy || m.detail.task.Files[0].Selected || !strings.Contains(m.statusMsg, "Deselected file #0") {
 		t.Fatalf("file deselect completion wrong: busy=%v sel=%v status=%q", m.detail.busy, m.detail.task.Files[0].Selected, m.statusMsg)
 	}
+	mock.mu.Lock()
+	if len(mock.filePatches) == 0 || mock.filePatches[0].Req.Files[0].Index != 0 {
+		t.Fatalf("expected 0-based file patch index 0, got %+v", mock.filePatches)
+	}
+	mock.mu.Unlock()
 
 	m, _ = updateModel(t, m, keyRune('j'))
 	m, guardCmd := updateModel(t, m, keySpecial(tea.KeySpace))
@@ -517,7 +551,7 @@ func TestDetailFilesInteractiveTogglePriorityAndGuards(t *testing.T) {
 	m = assertFilePriorityCycle(t, m)
 
 	mock.mu.Lock()
-	mock.patchFilesErr[tuiGID2] = "rejected with " + tok
+	mock.patchFilesErr[tuiID2] = "rejected with " + tok
 	mock.mu.Unlock()
 	m, errPatchCmd := updateModel(t, m, keyRune('-'))
 	m, _ = runCmd(t, m, errPatchCmd)
@@ -582,9 +616,9 @@ func assertLockedAndNonBTFileGuards(t *testing.T, mock *mockTUIServer, m Model) 
 	m, _ = runCmd(t, m, exitCmd)
 	m, _ = updateModel(t, m, keyRune('k'))
 	mock.mu.Lock()
-	httpEditable := mock.detailTasks[tuiGID1]
+	httpEditable := mock.detailTasks[tuiID1]
 	httpEditable.State = "paused"
-	mock.detailTasks[tuiGID1] = httpEditable
+	mock.detailTasks[tuiID1] = httpEditable
 	mock.mu.Unlock()
 	m, enterCmd := updateModel(t, m, keySpecial(tea.KeyEnter))
 	m, _ = runCmd(t, m, enterCmd)
@@ -667,12 +701,12 @@ func TestDetailPeersFormattingSortingNonBTAndErrorDegradation(t *testing.T) {
 	}
 
 	mock.mu.Lock()
-	mock.peersErr[tuiGID2] = "peer query failed with " + tok
+	mock.peersErr[tuiID2] = "peer query failed with " + tok
 	mock.mu.Unlock()
 	m.detail.peers = nil
 	m.detail.peersLoaded = false
 	m, _ = runCmd(t, m, m.refreshDetailCmd())
-	if !m.detail.loaded || m.detail.task.GID != tuiGID2 {
+	if !m.detail.loaded || m.detail.task.ID != tuiID2 {
 		t.Fatalf("task DTO was discarded on peers error")
 	}
 	errView := m.View().Content
@@ -709,8 +743,8 @@ func TestDetailChunksExactDownsampledSegmentsAndFallback(t *testing.T) {
 		}
 	}
 
-	m.detail.task.Bitfield = "f0a"
-	m.detail.task.NumPieces = 16
+	m.detail.task.Progress.Bitfield = "f0a"
+	m.detail.task.Progress.NumPieces = 16
 	if oddView := m.View().Content; !strings.Contains(oddView, "0000: ████░░░░█░█░░░░░") {
 		t.Fatalf("odd/short hex bitfield rendered unexpectedly:\n%s", oddView)
 	}
@@ -727,9 +761,9 @@ func TestDetailChunksExactDownsampledSegmentsAndFallback(t *testing.T) {
 			strings.Repeat(nibbleThreeQuarter, quarterNibbles) +
 			strings.Repeat(nibbleQuarter, quarterNibbles) +
 			strings.Repeat(nibbleEmpty, quarterNibbles)
-		m.detail.task.Bitfield = hugeHex
-		m.detail.task.NumPieces = 8192
-		m.detail.task.Segments = nil
+		m.detail.task.Progress.Bitfield = hugeHex
+		m.detail.task.Progress.NumPieces = 8192
+		m.detail.task.Progress.Segments = nil
 		downView := m.View().Content
 		for _, want := range []string{
 			"Scale: ~",
@@ -745,18 +779,18 @@ func TestDetailChunksExactDownsampledSegmentsAndFallback(t *testing.T) {
 		}
 	})
 
-	m.detail.task.Bitfield = "zzzz-not-hex!"
-	m.detail.task.NumPieces = 32
+	m.detail.task.Progress.Bitfield = "zzzz-not-hex!"
+	m.detail.task.Progress.NumPieces = 32
 	if badView := m.View().Content; !strings.Contains(badView, "No chunk bitfield available yet") {
 		t.Fatalf("malformed bitfield did not trigger fallback:\n%s", badView)
 	}
 
 	mock.mu.Lock()
-	emptyT := mock.detailTasks[tuiGID3]
-	emptyT.Bitfield = ""
-	emptyT.NumPieces = 0
-	emptyT.Segments = nil
-	mock.detailTasks[tuiGID3] = emptyT
+	emptyT := mock.detailTasks[tuiID3]
+	emptyT.Progress.Bitfield = ""
+	emptyT.Progress.NumPieces = 0
+	emptyT.Progress.Segments = nil
+	mock.detailTasks[tuiID3] = emptyT
 	mock.mu.Unlock()
 	m.detail.task = emptyT
 	emptyView := m.View().Content
@@ -794,16 +828,16 @@ func TestDetailScopedActionsModalsAndPurgeReturnToList(t *testing.T) {
 	m, _ = runCmd(t, m, enterCmd)
 
 	m, _ = updateModel(t, m, keyRune('X'))
-	if m.mode != inputModeConfirmDelete || !strings.Contains(m.View().Content, "Purge "+cli.ShortGID(tuiGID3)+" from history?") {
+	if m.mode != inputModeConfirmDelete || !strings.Contains(m.View().Content, "Purge "+cli.ShortTaskID(tuiID3)+" from history?") {
 		t.Fatalf("detail X confirm modal unexpected:\n%s", m.View().Content)
 	}
 	m, purgeCmd := updateModel(t, m, keyRune('y'))
 	m, listRefreshCmd := runCmd(t, m, purgeCmd)
-	if m.view != viewKindList || !strings.Contains(m.statusMsg, "Purged "+cli.ShortGID(tuiGID3)) || listRefreshCmd == nil {
+	if m.view != viewKindList || !strings.Contains(m.statusMsg, "Purged "+cli.ShortTaskID(tuiID3)) || listRefreshCmd == nil {
 		t.Fatalf("detail purge should return to list preserving statusMsg: view=%v status=%q cmd=%v", m.view, m.statusMsg, listRefreshCmd)
 	}
 	m, _ = runCmd(t, m, listRefreshCmd)
-	if !strings.Contains(m.statusMsg, "Purged "+cli.ShortGID(tuiGID3)) {
+	if !strings.Contains(m.statusMsg, "Purged "+cli.ShortTaskID(tuiID3)) {
 		t.Fatalf("purged statusMsg lost after list refresh: %q", m.statusMsg)
 	}
 
@@ -875,23 +909,23 @@ func assertDetailMockActionLog(t *testing.T, mock *mockTUIServer) {
 	t.Helper()
 	mock.mu.Lock()
 	defer mock.mu.Unlock()
-	if !slices.Equal(mock.pausedGIDs, []string{tuiGID1}) {
-		t.Fatalf("pausedGIDs = %v, want only [%s]", mock.pausedGIDs, tuiGID1)
+	if !slices.Equal(mock.pausedIDs, []string{tuiID1}) {
+		t.Fatalf("pausedIDs = %v, want only [%s]", mock.pausedIDs, tuiID1)
 	}
-	if !slices.Equal(mock.resumedGIDs, []string{tuiGID1}) {
-		t.Fatalf("resumedGIDs = %v, want only [%s]", mock.resumedGIDs, tuiGID1)
+	if !slices.Equal(mock.resumedIDs, []string{tuiID1}) {
+		t.Fatalf("resumedIDs = %v, want only [%s]", mock.resumedIDs, tuiID1)
 	}
-	if !slices.Equal(mock.recheckedGIDs, []string{tuiGID1}) {
-		t.Fatalf("recheckedGIDs = %v, want only [%s]", mock.recheckedGIDs, tuiGID1)
+	if !slices.Equal(mock.recheckedIDs, []string{tuiID1}) {
+		t.Fatalf("recheckedIDs = %v, want only [%s]", mock.recheckedIDs, tuiID1)
 	}
-	if !slices.Equal(mock.deletedFilesGIDs, []string{tuiGID1}) {
-		t.Fatalf("deletedFilesGIDs = %v, want only [%s]", mock.deletedFilesGIDs, tuiGID1)
+	if !slices.Equal(mock.deletedFilesIDs, []string{tuiID1}) {
+		t.Fatalf("deletedFilesIDs = %v, want only [%s]", mock.deletedFilesIDs, tuiID1)
 	}
-	if !slices.Equal(mock.purgedGIDs, []string{tuiGID3}) {
-		t.Fatalf("purgedGIDs = %v, want only [%s]", mock.purgedGIDs, tuiGID3)
+	if !slices.Equal(mock.purgedIDs, []string{tuiID3}) {
+		t.Fatalf("purgedIDs = %v, want only [%s]", mock.purgedIDs, tuiID3)
 	}
-	if got := mock.hotSwapped[tuiGID1]; !slices.Equal(got, []string{"https://mirror.example.com/fresh.iso"}) {
-		t.Fatalf("hotSwapped[%s] = %v", tuiGID1, got)
+	if got := mock.hotSwapped[tuiID1]; !slices.Equal(got, []string{"https://mirror.example.com/fresh.iso"}) {
+		t.Fatalf("hotSwapped[%s] = %v", tuiID1, got)
 	}
 }
 
@@ -910,16 +944,16 @@ func assertNarrowDetailMode(t *testing.T, tok string, colorEnabled bool) {
 	defer cleanup()
 
 	mock.mu.Lock()
-	bt := mock.detailTasks[tuiGID2]
+	bt := mock.detailTasks[tuiID2]
 	bt.Name = "secret-" + tok + "-archive.iso"
 	bt.Dir = "/srv/" + tok + "/torrents"
-	bt.ErrorCode = 500
+	bt.ErrorKind = "tracker_error"
 	bt.ErrorMessage = "tracker failed for " + tok
 	bt.URIs = []string{"https://u:p@tracker.example.com/announce?passkey=" + tok}
 	bt.Files[0].Path = "/srv/" + tok + "/torrents/very/deep/nested/folder/archlinux-2026.01-x86_64.iso"
-	bt.Segments = []cli.TaskSegmentDTO{{Start: 0, End: 64 * 1024 * 1024}}
-	mock.detailTasks[tuiGID2] = bt
-	mock.peersByGID[tuiGID2] = append(mock.peersByGID[tuiGID2], cli.TaskPeerDTO{
+	bt.Progress.Segments = []cli.TaskSegmentDTO{{Start: 0, End: 64 * 1024 * 1024}}
+	mock.detailTasks[tuiID2] = bt
+	mock.peersByID[tuiID2] = append(mock.peersByID[tuiID2], cli.TaskPeerDTO{
 		PeerID:        "LeakClient-" + tok,
 		IP:            "2001:db8:abcd:ef01::42",
 		Port:          51413,
@@ -1021,18 +1055,18 @@ func TestModelDetailEdgeCasesRaceGuardsRemovedDeleteAndBitfieldOverflow(t *testi
 	}
 	m, _ = runCmd(t, m, patchCmd)
 	if m.detail.busy || m.detail.task.Files[0].Selected {
-		t.Fatalf("expected file #1 deselected after patch: busy=%v files=%+v", m.detail.busy, m.detail.task.Files)
+		t.Fatalf("expected file #0 deselected after patch: busy=%v files=%+v", m.detail.busy, m.detail.task.Files)
 	}
-	m, _ = updateModel(t, m, detailLoadedMsg{epoch: prePatchEpoch, gid: tuiGID2, task: prePatchTask})
+	m, _ = updateModel(t, m, detailLoadedMsg{epoch: prePatchEpoch, id: tuiID2, task: prePatchTask})
 	if m.detail.task.Files[0].Selected {
 		t.Fatalf("stale pre-patch detailLoadedMsg reverted file selection")
 	}
 
 	mock.mu.Lock()
-	removedTask := mock.detailTasks[tuiGID2]
+	removedTask := mock.detailTasks[tuiID2]
 	removedTask.State = "removed"
-	mock.detailTasks[tuiGID2] = removedTask
-	mock.deleteWarningsByGID[tuiGID2] = []string{"file busy " + tok}
+	mock.detailTasks[tuiID2] = removedTask
+	mock.deleteWarningsByID[tuiID2] = []string{"file busy " + tok}
 	mock.mu.Unlock()
 	m.detail.task.State = "removed"
 
@@ -1074,6 +1108,16 @@ func TestLayoutChromeHeightContracts(t *testing.T) {
 	t.Run("list_chrome_matches_constants", func(t *testing.T) {
 		if got := countLines(m.renderHeader(pal)); got != listHeaderBoxLines {
 			t.Errorf("renderHeader lines = %d, want %d", got, listHeaderBoxLines)
+		}
+		limited := m
+		limited.stats.EffectiveDownloadLimit = 50 * 1024 * 1024
+		limited.stats.EffectiveUploadLimit = 10 * 1024 * 1024
+		for _, w := range []int{defaultViewWidth, 80} {
+			limited.width = w
+			p := buildPalette(false, w)
+			if got := countLines(limited.renderHeader(p)); got != listHeaderBoxLines {
+				t.Errorf("renderHeader(limits, width=%d) lines = %d, want %d", w, got, listHeaderBoxLines)
+			}
 		}
 		if got := countLines(m.renderTabBar(pal)); got != listTabBarLines {
 			t.Errorf("renderTabBar lines = %d, want %d", got, listTabBarLines)

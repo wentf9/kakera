@@ -151,7 +151,7 @@ func (m *Model) resetListAfterFilterChange() {
 	m.listFilterEpoch++
 	m.selectedIdx = 0
 	m.scrollTop = 0
-	m.selectedGID = ""
+	m.selectedID = ""
 	m.errMsg = ""
 }
 

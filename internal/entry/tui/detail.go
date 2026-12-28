@@ -55,7 +55,7 @@ func (v viewKind) String() string {
 }
 
 type detailState struct {
-	gid           string
+	id            string
 	epoch         uint64
 	activeTab     detailTab
 	task          cli.TaskDTO
@@ -85,24 +85,24 @@ func (m Model) effectiveDetailTab() detailTab {
 }
 
 func (m Model) refreshDetailCmd() tea.Cmd {
-	if m.client == nil || !m.client.IsValid() || m.detail.gid == "" || m.detail.busy {
+	if m.client == nil || !m.client.IsValid() || m.detail.id == "" || m.detail.busy {
 		return nil
 	}
 	includePeers := isBTTask(m.detail.task) ||
 		(m.effectiveDetailTab() == detailTabPeers && strings.TrimSpace(m.detail.task.Protocol) == "")
-	return fetchDetailCmd(m.ctxFn, m.client, m.detail.epoch, m.detail.gid, includePeers)
+	return fetchDetailCmd(m.ctxFn, m.client, m.detail.epoch, m.detail.id, includePeers)
 }
 
 func (m Model) enterDetailView() (tea.Model, tea.Cmd) {
 	selected, ok := m.selectedTask()
-	if !ok || selected.GID == "" {
+	if !ok || selected.ID == "" {
 		m.statusMsg = "No task selected"
 		return m, nil
 	}
 	nextEpoch := m.detail.epoch + 1
 	m.view = viewKindDetail
 	m.detail = detailState{
-		gid:       selected.GID,
+		id:        selected.ID,
 		epoch:     nextEpoch,
 		activeTab: detailTabOverview,
 		task:      selected,
@@ -122,7 +122,7 @@ func (m Model) exitDetailView() (Model, tea.Cmd) {
 }
 
 func (m Model) handleDetailLoaded(msg detailLoadedMsg) Model {
-	if m.effectiveView() != viewKindDetail || msg.epoch != m.detail.epoch || msg.gid != m.detail.gid {
+	if m.effectiveView() != viewKindDetail || msg.epoch != m.detail.epoch || msg.id != m.detail.id {
 		return m
 	}
 	if msg.err != nil {
@@ -155,7 +155,7 @@ func (m Model) handleFilePatched(msg filePatchedMsg) Model {
 	if msg.epoch == m.detail.epoch {
 		m.detail.busy = false
 	}
-	if m.effectiveView() != viewKindDetail || msg.epoch != m.detail.epoch || msg.gid != m.detail.gid {
+	if m.effectiveView() != viewKindDetail || msg.epoch != m.detail.epoch || msg.id != m.detail.id {
 		return m
 	}
 	if msg.err != nil {
@@ -360,7 +360,7 @@ func (m Model) handleDetailToggleFileSelect() (tea.Model, tea.Cmd) {
 	m.detail.busy = true
 	m.errMsg = ""
 	m.statusMsg = "Updating file..."
-	return m, patchTaskFilesCmd(m.ctxFn, m.client, m.detail.epoch, m.detail.gid, req, desc)
+	return m, patchTaskFilesCmd(m.ctxFn, m.client, m.detail.epoch, m.detail.id, req, desc)
 }
 
 func (m Model) handleDetailAdjustFilePriority(delta int) (tea.Model, tea.Cmd) {
@@ -388,17 +388,17 @@ func (m Model) handleDetailAdjustFilePriority(delta int) (tea.Model, tea.Cmd) {
 	}
 	m.clampDetailState()
 	file := m.detail.task.Files[m.detail.fileIdx]
-	if delta < 0 && file.Priority <= task.FilePriorityLow {
+	if delta < 0 && file.Priority <= task.FilePriorityMinAllowed {
 		m.errMsg = ""
 		m.statusMsg = "File priority already at min"
 		return m, nil
 	}
-	if delta > 0 && file.Priority >= task.FilePriorityHighest {
+	if delta > 0 && file.Priority >= task.FilePriorityMaxAllowed {
 		m.errMsg = ""
 		m.statusMsg = "File priority already at max"
 		return m, nil
 	}
-	nextPrio := min(max(file.Priority+delta, task.FilePriorityLow), task.FilePriorityHighest)
+	nextPrio := min(max(file.Priority+delta, task.FilePriorityMinAllowed), task.FilePriorityMaxAllowed)
 	req := cli.PatchTaskFilesRequest{
 		Files: []cli.PatchTaskFileItem{
 			{Index: file.Index, Priority: &nextPrio},
@@ -409,45 +409,45 @@ func (m Model) handleDetailAdjustFilePriority(delta int) (tea.Model, tea.Cmd) {
 	m.detail.busy = true
 	m.errMsg = ""
 	m.statusMsg = "Updating file..."
-	return m, patchTaskFilesCmd(m.ctxFn, m.client, m.detail.epoch, m.detail.gid, req, desc)
+	return m, patchTaskFilesCmd(m.ctxFn, m.client, m.detail.epoch, m.detail.id, req, desc)
 }
 
 func (m Model) enterDetailHotSwapMode() Model {
-	if m.detail.gid == "" || m.detail.notFound {
+	if m.detail.id == "" || m.detail.notFound {
 		m.statusMsg = "No task selected"
 		return m
 	}
 	m.mode = inputModeHotSwap
-	m.hotSwapGID = m.detail.gid
+	m.hotSwapID = m.detail.id
 	m.inputBuf = ""
 	m.errMsg = ""
 	return m
 }
 
 func (m Model) triggerDetailAction(kind batchActionKind) (tea.Model, tea.Cmd) {
-	if m.detail.gid == "" || m.detail.notFound {
+	if m.detail.id == "" || m.detail.notFound {
 		m.statusMsg = "No task selected"
 		return m, nil
 	}
 	target := m.detail.task
-	if target.GID == "" {
-		target.GID = m.detail.gid
+	if target.ID == "" {
+		target.ID = m.detail.id
 	}
 	switch kind {
 	case batchActionPause:
-		return m, pauseTaskCmd(m.ctxFn, m.client, target.GID)
+		return m, pauseTaskCmd(m.ctxFn, m.client, target.ID)
 	case batchActionResume:
-		return m, resumeTaskCmd(m.ctxFn, m.client, target.GID)
+		return m, resumeTaskCmd(m.ctxFn, m.client, target.ID)
 	case batchActionRecheck:
-		return m, recheckTaskCmd(m.ctxFn, m.client, target.GID)
+		return m, recheckTaskCmd(m.ctxFn, m.client, target.ID)
 	case batchActionDelete:
-		return m, deleteTaskCmd(m.ctxFn, m.client, target.GID)
+		return m, deleteTaskCmd(m.ctxFn, m.client, target.ID)
 	case batchActionDeleteFiles:
 		m.mode = inputModeConfirmDelete
 		m.confirm = pendingConfirm{
-			kind:             batchActionDeleteFiles,
-			targets:          []batchTarget{{GID: target.GID, State: target.State}},
-			singleDisplayGID: target.GID,
+			kind:            batchActionDeleteFiles,
+			targets:         []batchTarget{{ID: target.ID, State: target.State}},
+			singleDisplayID: target.ID,
 		}
 		m.errMsg = ""
 		return m, nil
@@ -456,16 +456,16 @@ func (m Model) triggerDetailAction(kind batchActionKind) (tea.Model, tea.Cmd) {
 			m.errMsg = ""
 			m.statusMsg = fmt.Sprintf(
 				"Cannot purge %s: state %q is not terminal (completed/error/removed)",
-				cli.ShortGID(target.GID),
+				cli.ShortTaskID(target.ID),
 				target.State,
 			)
 			return m, nil
 		}
 		m.mode = inputModeConfirmDelete
 		m.confirm = pendingConfirm{
-			kind:             batchActionPurge,
-			targets:          []batchTarget{{GID: target.GID, State: target.State}},
-			singleDisplayGID: target.GID,
+			kind:            batchActionPurge,
+			targets:         []batchTarget{{ID: target.ID, State: target.State}},
+			singleDisplayID: target.ID,
 		}
 		m.errMsg = ""
 		return m, nil

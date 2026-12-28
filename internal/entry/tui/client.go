@@ -33,7 +33,7 @@ type tasksLoadedMsg struct {
 
 type actionDoneMsg struct {
 	action   string
-	gid      string
+	id       string
 	purged   bool
 	warnings []string
 	err      error
@@ -55,7 +55,7 @@ type sseRefreshMsg struct {
 
 type detailLoadedMsg struct {
 	epoch        uint64
-	gid          string
+	id           string
 	task         cli.TaskDTO
 	peers        []cli.TaskPeerDTO
 	peersFetched bool
@@ -65,7 +65,7 @@ type detailLoadedMsg struct {
 
 type filePatchedMsg struct {
 	epoch uint64
-	gid   string
+	id    string
 	task  cli.TaskDTO
 	desc  string
 	err   error
@@ -124,44 +124,44 @@ func fetchFilteredSnapshotCmd(
 	}
 }
 
-func pauseTaskCmd(ctxFn func() context.Context, client *cli.APIClient, gid string) tea.Cmd {
+func pauseTaskCmd(ctxFn func() context.Context, client *cli.APIClient, id string) tea.Cmd {
 	return func() tea.Msg {
-		err := client.PauseTask(resolveCmdContext(ctxFn), gid, false)
-		return actionDoneMsg{action: "Paused", gid: gid, err: err}
+		err := client.PauseTask(resolveCmdContext(ctxFn), id, false)
+		return actionDoneMsg{action: "Paused", id: id, err: err}
 	}
 }
 
-func resumeTaskCmd(ctxFn func() context.Context, client *cli.APIClient, gid string) tea.Cmd {
+func resumeTaskCmd(ctxFn func() context.Context, client *cli.APIClient, id string) tea.Cmd {
 	return func() tea.Msg {
-		err := client.ResumeTask(resolveCmdContext(ctxFn), gid)
-		return actionDoneMsg{action: "Resumed", gid: gid, err: err}
+		err := client.ResumeTask(resolveCmdContext(ctxFn), id)
+		return actionDoneMsg{action: "Resumed", id: id, err: err}
 	}
 }
 
-func recheckTaskCmd(ctxFn func() context.Context, client *cli.APIClient, gid string) tea.Cmd {
+func recheckTaskCmd(ctxFn func() context.Context, client *cli.APIClient, id string) tea.Cmd {
 	return func() tea.Msg {
-		err := client.RecheckTask(resolveCmdContext(ctxFn), gid)
-		return actionDoneMsg{action: "Rechecking", gid: gid, err: err}
+		err := client.RecheckTask(resolveCmdContext(ctxFn), id)
+		return actionDoneMsg{action: "Rechecking", id: id, err: err}
 	}
 }
 
-func deleteTaskCmd(ctxFn func() context.Context, client *cli.APIClient, gid string) tea.Cmd {
+func deleteTaskCmd(ctxFn func() context.Context, client *cli.APIClient, id string) tea.Cmd {
 	return func() tea.Msg {
-		err := client.DeleteTask(resolveCmdContext(ctxFn), gid, false, false)
-		return actionDoneMsg{action: "Deleted", gid: gid, err: err}
+		err := client.DeleteTask(resolveCmdContext(ctxFn), id, false, false)
+		return actionDoneMsg{action: "Deleted", id: id, err: err}
 	}
 }
 
 func deleteTaskWithOptionsCmd(
 	ctxFn func() context.Context,
 	client *cli.APIClient,
-	gid string,
+	id string,
 	action string,
 	opts cli.DeleteTaskOptions,
 ) tea.Cmd {
 	return func() tea.Msg {
-		resp, err := client.DeleteTaskWithOptions(resolveCmdContext(ctxFn), gid, opts)
-		return actionDoneMsg{action: action, gid: gid, purged: opts.Purge, warnings: resp.Warnings, err: err}
+		resp, err := client.DeleteTaskWithOptions(resolveCmdContext(ctxFn), id, opts)
+		return actionDoneMsg{action: action, id: id, purged: opts.Purge, warnings: resp.Warnings, err: err}
 	}
 }
 
@@ -183,7 +183,7 @@ func batchActionCmd(
 		for _, target := range items {
 			if err := ctx.Err(); err != nil {
 				res.failed = append(res.failed, batchFailure{
-					GID: target.GID,
+					ID:  target.ID,
 					Err: redactTUIError(err, token),
 				})
 				break
@@ -196,12 +196,12 @@ func batchActionCmd(
 			}
 			if err != nil {
 				res.failed = append(res.failed, batchFailure{
-					GID: target.GID,
+					ID:  target.ID,
 					Err: redactTUIError(err, token),
 				})
 				continue
 			}
-			res.succeeded = append(res.succeeded, target.GID)
+			res.succeeded = append(res.succeeded, target.ID)
 		}
 		return res
 	}
@@ -216,24 +216,24 @@ func executeBatchTarget(
 	isRemoved := strings.EqualFold(strings.TrimSpace(target.State), "removed")
 	switch kind {
 	case batchActionPause:
-		return nil, client.PauseTask(ctx, target.GID, false)
+		return nil, client.PauseTask(ctx, target.ID, false)
 	case batchActionResume:
-		return nil, client.ResumeTask(ctx, target.GID)
+		return nil, client.ResumeTask(ctx, target.ID)
 	case batchActionRecheck:
-		return nil, client.RecheckTask(ctx, target.GID)
+		return nil, client.RecheckTask(ctx, target.ID)
 	case batchActionDelete:
-		resp, err := client.DeleteTaskWithOptions(ctx, target.GID, cli.DeleteTaskOptions{
+		resp, err := client.DeleteTaskWithOptions(ctx, target.ID, cli.DeleteTaskOptions{
 			Purge: isRemoved,
 		})
 		return resp.Warnings, err
 	case batchActionDeleteFiles:
-		resp, err := client.DeleteTaskWithOptions(ctx, target.GID, cli.DeleteTaskOptions{
+		resp, err := client.DeleteTaskWithOptions(ctx, target.ID, cli.DeleteTaskOptions{
 			DeleteFiles: true,
 			Purge:       isRemoved,
 		})
 		return resp.Warnings, err
 	case batchActionPurge:
-		resp, err := client.DeleteTaskWithOptions(ctx, target.GID, cli.DeleteTaskOptions{
+		resp, err := client.DeleteTaskWithOptions(ctx, target.ID, cli.DeleteTaskOptions{
 			Purge: true,
 		})
 		return resp.Warnings, err
@@ -247,18 +247,18 @@ func executeBatchTarget(
 func addTaskCmd(ctxFn func() context.Context, client *cli.APIClient, uris []string) tea.Cmd {
 	return func() tea.Msg {
 		task, err := client.AddTask(resolveCmdContext(ctxFn), cli.AddTaskRequest{URIs: uris})
-		return actionDoneMsg{action: "Added", gid: task.GID, err: err}
+		return actionDoneMsg{action: "Added", id: task.ID, err: err}
 	}
 }
 
-func hotSwapTaskCmd(ctxFn func() context.Context, client *cli.APIClient, gid string, uris []string) tea.Cmd {
+func hotSwapTaskCmd(ctxFn func() context.Context, client *cli.APIClient, id string, uris []string) tea.Cmd {
 	return func() tea.Msg {
-		task, err := client.HotSwapTask(resolveCmdContext(ctxFn), gid, cli.HotSwapRequest{URIs: uris})
-		resGID := task.GID
-		if resGID == "" {
-			resGID = gid
+		task, err := client.HotSwapTask(resolveCmdContext(ctxFn), id, cli.HotSwapRequest{URIs: uris})
+		resID := task.ID
+		if resID == "" {
+			resID = id
 		}
-		return actionDoneMsg{action: "Hot-swapped", gid: resGID, err: err}
+		return actionDoneMsg{action: "Hot-swapped", id: resID, err: err}
 	}
 }
 
@@ -266,26 +266,26 @@ func fetchDetailCmd(
 	ctxFn func() context.Context,
 	client *cli.APIClient,
 	epoch uint64,
-	gid string,
+	id string,
 	includePeers bool,
 ) tea.Cmd {
 	return func() tea.Msg {
 		ctx := resolveCmdContext(ctxFn)
-		taskDTO, err := client.GetTask(ctx, gid)
+		taskDTO, err := client.GetTask(ctx, id)
 		if err != nil {
 			return detailLoadedMsg{
 				epoch: epoch,
-				gid:   gid,
+				id:    id,
 				err:   err,
 			}
 		}
 		msg := detailLoadedMsg{
 			epoch: epoch,
-			gid:   gid,
+			id:    id,
 			task:  taskDTO,
 		}
 		if includePeers || strings.EqualFold(strings.TrimSpace(taskDTO.Protocol), "bt") {
-			peersResp, pErr := client.GetTaskPeers(ctx, gid)
+			peersResp, pErr := client.GetTaskPeers(ctx, id)
 			msg.peersFetched = true
 			msg.peers = peersResp.Peers
 			msg.peersErr = pErr
@@ -298,15 +298,15 @@ func patchTaskFilesCmd(
 	ctxFn func() context.Context,
 	client *cli.APIClient,
 	epoch uint64,
-	gid string,
+	id string,
 	req cli.PatchTaskFilesRequest,
 	desc string,
 ) tea.Cmd {
 	return func() tea.Msg {
-		updated, err := client.PatchTaskFiles(resolveCmdContext(ctxFn), gid, req)
+		updated, err := client.PatchTaskFiles(resolveCmdContext(ctxFn), id, req)
 		return filePatchedMsg{
 			epoch: epoch,
-			gid:   gid,
+			id:    id,
 			task:  updated,
 			desc:  desc,
 			err:   err,

@@ -31,8 +31,8 @@ func (m Model) renderDetailHeader(pal tuiPalette, width int) string {
 	boxWidth := max(width-2, 40)
 	innerWidth := max(boxWidth-4, 36)
 	t := m.detail.task
-	if t.GID == "" {
-		t.GID = m.detail.gid
+	if t.ID == "" {
+		t.ID = m.detail.id
 	}
 
 	name := truncateText(taskRowDisplayName(t, m.token), max(innerWidth-7, 8))
@@ -42,38 +42,38 @@ func (m Model) renderDetailHeader(pal tuiPalette, width int) string {
 }
 
 func formatDetailHeaderMeta(t cli.TaskDTO, styler termstyle.Styler, innerWidth int) string {
-	pct := cli.CalcPercent(t.CompletedLength, t.TotalLength)
+	pct := cli.CalcPercent(t.Progress.CompletedLength, t.Progress.TotalLength)
 	proto := strings.ToLower(strings.TrimSpace(t.Protocol))
 	if proto == "" {
 		proto = "-"
 	}
 	stateBadge := styler.StateBadge(t.State)
-	dl := cli.FormatSpeed(t.DownloadSpeed)
-	ul := cli.FormatSpeed(t.UploadSpeed)
+	dl := cli.FormatSpeed(t.Metrics.DownloadSpeed)
+	ul := cli.FormatSpeed(t.Metrics.UploadSpeed)
 
-	full := fmt.Sprintf("GID %s  %s  %s  %s %5.1f%%  DL %s  UL %s",
-		t.GID, stateBadge, proto, styler.ProgressBar(pct, 8), pct,
+	full := fmt.Sprintf("ID %s  %s  %s  %s %5.1f%%  DL %s  UL %s",
+		t.ID, stateBadge, proto, styler.ProgressBar(pct, 8), pct,
 		styler.Accent(dl), styler.Info(ul))
 	if visibleRuneCount(full) <= innerWidth {
 		return full
 	}
 
-	compact := fmt.Sprintf("GID %s %s %s %s %5.1f%% DL %s UL %s",
-		cli.ShortGID(t.GID), stateBadge, proto, styler.ProgressBar(pct, 5), pct,
+	compact := fmt.Sprintf("ID %s %s %s %s %5.1f%% DL %s UL %s",
+		cli.ShortTaskID(t.ID), stateBadge, proto, styler.ProgressBar(pct, 5), pct,
 		styler.Accent(dl), styler.Info(ul))
 	if visibleRuneCount(compact) <= innerWidth {
 		return compact
 	}
 
 	tight := fmt.Sprintf("%s %s %s %s %5.1f%% DL %s",
-		cli.ShortGID(t.GID), stateBadge, proto, styler.ProgressBar(pct, 4), pct,
+		cli.ShortTaskID(t.ID), stateBadge, proto, styler.ProgressBar(pct, 4), pct,
 		styler.Accent(dl))
 	if visibleRuneCount(tight) <= innerWidth {
 		return tight
 	}
 
 	plain := fmt.Sprintf("%s [%s] %s %.1f%% DL %s",
-		cli.ShortGID(t.GID), strings.TrimSpace(t.State), proto, pct, dl)
+		cli.ShortTaskID(t.ID), strings.TrimSpace(t.State), proto, pct, dl)
 	return truncateText(plain, innerWidth)
 }
 
@@ -129,11 +129,11 @@ func (m Model) renderDetailOverview(width int) string {
 
 func (m Model) buildOverviewLines(width int) []string {
 	t := m.detail.task
-	if t.GID == "" {
-		t.GID = m.detail.gid
+	if t.ID == "" {
+		t.ID = m.detail.id
 	}
 	valWidth := max(width-14, 16)
-	pct := cli.CalcPercent(t.CompletedLength, t.TotalLength)
+	pct := cli.CalcPercent(t.Progress.CompletedLength, t.Progress.TotalLength)
 	proto := strings.ToUpper(strings.TrimSpace(t.Protocol))
 	if proto == "" {
 		proto = "-"
@@ -141,7 +141,7 @@ func (m Model) buildOverviewLines(width int) []string {
 
 	var lines []string
 	lines = append(lines, overviewKV("Name", truncateText(taskRowDisplayName(t, m.token), valWidth), m.styler))
-	lines = append(lines, overviewKV("GID", truncateText(t.GID, valWidth), m.styler))
+	lines = append(lines, overviewKV("ID", truncateText(t.ID, valWidth), m.styler))
 
 	stateVal := m.styler.StateBadge(t.State)
 	if m.detail.notFound {
@@ -156,16 +156,16 @@ func (m Model) buildOverviewLines(width int) []string {
 		lines = append(lines, overviewKV("InfoHash", truncateText(sanitizeDisplayText(hash, m.token), valWidth), m.styler))
 	}
 
-	progText := fmt.Sprintf("%s / %s (%.1f%%)", cli.FormatBytes(t.CompletedLength), cli.FormatBytes(t.TotalLength), pct)
+	progText := fmt.Sprintf("%s / %s (%.1f%%)", cli.FormatBytes(t.Progress.CompletedLength), cli.FormatBytes(t.Progress.TotalLength), pct)
 	lines = append(lines, overviewKV("Progress", truncateText(progText, valWidth), m.styler))
 
-	if t.VerifiedLength > 0 || strings.EqualFold(strings.TrimSpace(t.State), "verifying") {
-		verPct := cli.CalcPercent(t.VerifiedLength, t.TotalLength)
-		verText := fmt.Sprintf("%s / %s (%.1f%%)", cli.FormatBytes(t.VerifiedLength), cli.FormatBytes(t.TotalLength), verPct)
+	if t.Metrics.VerifiedLength > 0 || strings.EqualFold(strings.TrimSpace(t.State), "verifying") {
+		verPct := cli.CalcPercent(t.Metrics.VerifiedLength, t.Progress.TotalLength)
+		verText := fmt.Sprintf("%s / %s (%.1f%%)", cli.FormatBytes(t.Metrics.VerifiedLength), cli.FormatBytes(t.Progress.TotalLength), verPct)
 		lines = append(lines, overviewKV("Verified", truncateText(verText, valWidth), m.styler))
 	}
 
-	speedText := fmt.Sprintf("DL %s  ·  UL %s", cli.FormatSpeed(t.DownloadSpeed), cli.FormatSpeed(t.UploadSpeed))
+	speedText := fmt.Sprintf("DL %s  ·  UL %s", cli.FormatSpeed(t.Metrics.DownloadSpeed), cli.FormatSpeed(t.Metrics.UploadSpeed))
 	lines = append(lines, overviewKV("Speed", truncateText(speedText, valWidth), m.styler))
 
 	lines = append(lines, overviewKV("Uploaded", truncateText(formatUploadedWithRatio(t), valWidth), m.styler))
@@ -188,8 +188,7 @@ func (m Model) buildOverviewLines(width int) []string {
 	if ts := strings.TrimSpace(t.CompletedAt); ts != "" {
 		lines = append(lines, overviewKV("Completed", truncateText(sanitizeDisplayText(ts, m.token), valWidth), m.styler))
 	}
-	if t.ErrorCode != 0 || strings.TrimSpace(t.ErrorMessage) != "" {
-		errText := fmt.Sprintf("[%d] %s", t.ErrorCode, sanitizeDisplayText(strings.TrimSpace(t.ErrorMessage), m.token))
+	if errText := formatTaskErrorSummary(t.ErrorKind, t.ErrorMessage, m.token); errText != "" {
 		lines = append(lines, overviewKV("Error", m.styler.Error(truncateText(errText, valWidth)), m.styler))
 	}
 
@@ -205,32 +204,45 @@ func (m Model) buildOverviewLines(width int) []string {
 	return lines
 }
 
+func formatTaskErrorSummary(kind, message, token string) string {
+	cleanKind := sanitizeDisplayText(strings.TrimSpace(kind), token)
+	cleanMsg := sanitizeDisplayText(strings.TrimSpace(message), token)
+	switch {
+	case cleanKind != "" && cleanMsg != "":
+		return fmt.Sprintf("[%s] %s", cleanKind, cleanMsg)
+	case cleanKind != "":
+		return fmt.Sprintf("[%s]", cleanKind)
+	default:
+		return cleanMsg
+	}
+}
+
 func overviewKV(label, value string, styler termstyle.Styler) string {
 	key := padVisibleRight(label+":", 12)
 	return "  " + styler.Muted(key) + value
 }
 
 func formatUploadedWithRatio(t cli.TaskDTO) string {
-	uploaded := cli.FormatBytes(t.UploadedLength)
-	if !isBTTask(t) && t.UploadedLength <= 0 {
+	uploaded := cli.FormatBytes(t.Progress.UploadedLength)
+	if !isBTTask(t) && t.Progress.UploadedLength <= 0 {
 		return uploaded
 	}
-	denom := t.CompletedLength
+	denom := t.Progress.CompletedLength
 	if denom <= 0 {
-		denom = t.TotalLength
+		denom = t.Progress.TotalLength
 	}
 	ratio := 0.0
-	if denom > 0 && t.UploadedLength > 0 {
-		ratio = float64(t.UploadedLength) / float64(denom)
+	if denom > 0 && t.Progress.UploadedLength > 0 {
+		ratio = float64(t.Progress.UploadedLength) / float64(denom)
 	}
 	return fmt.Sprintf("%s  (Ratio %.2f)", uploaded, ratio)
 }
 
 func formatConnectionsSummary(t cli.TaskDTO) string {
-	if isBTTask(t) || t.NumSeeders > 0 {
-		return fmt.Sprintf("%d  (Seeders: %d)", t.Connections, t.NumSeeders)
+	if isBTTask(t) || t.Metrics.NumSeeders > 0 {
+		return fmt.Sprintf("%d  (Seeders: %d)", t.Metrics.Connections, t.Metrics.NumSeeders)
 	}
-	return strconv.Itoa(t.Connections)
+	return strconv.Itoa(t.Metrics.Connections)
 }
 
 type detailFilesLayout struct {

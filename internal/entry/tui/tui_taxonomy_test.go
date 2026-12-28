@@ -2,7 +2,7 @@ package tui
 
 import (
 	"context"
-	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,6 +15,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"go.uber.org/goleak"
 
+	"github.com/wentf9/kakera/core/domain/algebraic"
 	"github.com/wentf9/kakera/internal/entry/cli"
 	"github.com/wentf9/kakera/internal/termstyle"
 )
@@ -50,39 +51,47 @@ func newMockTaxonomyServer(t *testing.T, wantToken string) (*mockTaxonomyServer,
 		wantToken: wantToken,
 		tasks: []cli.TaskDTO{
 			{
-				GID:             tuiGID1,
-				Protocol:        "http",
-				State:           "active",
-				Name:            "alpha-movie.mkv",
-				Category:        "movies",
-				Tags:            []string{"4k", "hdr"},
-				Dir:             "/downloads/movies",
-				TotalLength:     100 * 1024 * 1024,
-				CompletedLength: 50 * 1024 * 1024,
-				DownloadSpeed:   10 * 1024 * 1024,
-				Connections:     4,
+				ID:       tuiID1,
+				Protocol: "http",
+				State:    "active",
+				Name:     "alpha-movie.mkv",
+				Category: "movies",
+				Tags:     []string{"4k", "hdr"},
+				Dir:      "/downloads/movies",
+				Progress: cli.TaskProgressDTO{
+					TotalLength:     100 * 1024 * 1024,
+					CompletedLength: 50 * 1024 * 1024,
+				},
+				Metrics: cli.TaskMetricsDTO{
+					DownloadSpeed: 10 * 1024 * 1024,
+					Connections:   4,
+				},
 			},
 			{
-				GID:             tuiGID2,
-				Protocol:        "bt",
-				State:           "paused",
-				Name:            "debian-12.iso",
-				Category:        "linux",
-				Tags:            []string{"lts"},
-				Dir:             "/downloads/linux",
-				TotalLength:     200 * 1024 * 1024,
-				CompletedLength: 20 * 1024 * 1024,
+				ID:       tuiID2,
+				Protocol: "bt",
+				State:    "paused",
+				Name:     "debian-12.iso",
+				Category: "linux",
+				Tags:     []string{"lts"},
+				Dir:      "/downloads/linux",
+				Progress: cli.TaskProgressDTO{
+					TotalLength:     200 * 1024 * 1024,
+					CompletedLength: 20 * 1024 * 1024,
+				},
 			},
 			{
-				GID:             tuiGID3,
-				Protocol:        "http",
-				State:           "completed",
-				Name:            "plain-archive.tar.gz",
-				Category:        "",
-				Tags:            nil,
-				Dir:             "/downloads",
-				TotalLength:     50 * 1024 * 1024,
-				CompletedLength: 50 * 1024 * 1024,
+				ID:       tuiID3,
+				Protocol: "http",
+				State:    "completed",
+				Name:     "plain-archive.tar.gz",
+				Category: "",
+				Tags:     nil,
+				Dir:      "/downloads",
+				Progress: cli.TaskProgressDTO{
+					TotalLength:     50 * 1024 * 1024,
+					CompletedLength: 50 * 1024 * 1024,
+				},
 			},
 		},
 		stats: cli.StatsDTO{
@@ -119,14 +128,14 @@ func (m *mockTaxonomyServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v2/stats":
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/stats":
 		m.mu.Lock()
 		st := m.stats
 		m.mu.Unlock()
 		writeTUIJSON(w, http.StatusOK, st)
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v2/tasks":
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tasks":
 		m.handleListTasks(w, r)
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v2/categories":
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/categories":
 		m.mu.Lock()
 		errCode := m.catsErrCode
 		cats := slices.Clone(m.categories)
@@ -136,7 +145,7 @@ func (m *mockTaxonomyServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeTUIJSON(w, http.StatusOK, cli.CategoryListDTO{Items: cats})
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v2/tags":
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tags":
 		m.mu.Lock()
 		errCode := m.tagsErrCode
 		tags := slices.Clone(m.tags)
@@ -146,15 +155,15 @@ func (m *mockTaxonomyServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeTUIJSON(w, http.StatusOK, cli.TagListDTO{Items: tags})
-	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v2/tasks/") && strings.HasSuffix(r.URL.Path, "/peers"):
-		gid := extractPathGID(r.URL.Path, "/peers")
-		writeTUIJSON(w, http.StatusOK, cli.TaskPeersDTO{GID: gid, Peers: []cli.TaskPeerDTO{}})
-	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v2/tasks/"):
-		gid := strings.TrimPrefix(r.URL.Path, "/api/v2/tasks/")
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/tasks/") && strings.HasSuffix(r.URL.Path, "/peers"):
+		id := extractPathID(r.URL.Path, "/peers")
+		writeTUIJSON(w, http.StatusOK, cli.TaskPeersDTO{TaskID: id, Peers: []cli.TaskPeerDTO{}})
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/tasks/"):
+		id := strings.TrimPrefix(r.URL.Path, "/api/v1/tasks/")
 		m.mu.Lock()
 		var found *cli.TaskDTO
 		for i := range m.tasks {
-			if m.tasks[i].GID == gid {
+			if m.tasks[i].ID == id {
 				cp := m.tasks[i]
 				cp.Tags = slices.Clone(m.tasks[i].Tags)
 				found = &cp
@@ -167,10 +176,10 @@ func (m *mockTaxonomyServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeTUIJSON(w, http.StatusOK, found)
-	case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v2/tasks/") && strings.HasSuffix(r.URL.Path, "/category"):
+	case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/tasks/") && strings.HasSuffix(r.URL.Path, "/category"):
 		m.handleSetCategory(w, r)
 	case (r.Method == http.MethodPut || r.Method == http.MethodPost || r.Method == http.MethodDelete) &&
-		strings.HasPrefix(r.URL.Path, "/api/v2/tasks/") && strings.HasSuffix(r.URL.Path, "/tags"):
+		strings.HasPrefix(r.URL.Path, "/api/v1/tasks/") && strings.HasSuffix(r.URL.Path, "/tags"):
 		m.handleMutateTags(w, r)
 	default:
 		w.WriteHeader(http.StatusNotFound)
@@ -236,7 +245,7 @@ func matchesRecordedQuery(item cli.TaskDTO, rec recordedListQuery, allowedStates
 		}
 	}
 	if rec.Query != "" {
-		hay := strings.ToLower(item.Name + " " + item.GID + " " + item.Category + " " + strings.Join(item.Tags, " "))
+		hay := strings.ToLower(item.Name + " " + item.ID + " " + item.Category + " " + strings.Join(item.Tags, " "))
 		if !strings.Contains(hay, rec.Query) {
 			return false
 		}
@@ -245,21 +254,39 @@ func matchesRecordedQuery(item cli.TaskDTO, rec recordedListQuery, allowedStates
 }
 
 func (m *mockTaxonomyServer) handleSetCategory(w http.ResponseWriter, r *http.Request) {
-	gid := extractPathGID(r.URL.Path, "/category")
+	id := extractPathID(r.URL.Path, "/category")
 	var req struct {
-		Category string `json:"category"`
+		Category algebraic.Patch[string] `json:"category"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := jsonv2.UnmarshalRead(r.Body, &req); err != nil {
+		writeTUIJSON(w, http.StatusBadRequest, map[string]string{"code": "bad_request", "message": "invalid JSON"})
+		return
+	}
+	var nextCat string
+	switch {
+	case req.Category.IsClear():
+		nextCat = ""
+	case req.Category.IsSet():
+		val, _ := req.Category.Get()
+		if val == "" {
+			writeTUIJSON(w, http.StatusBadRequest, map[string]string{"code": "bad_request", "message": "use null to clear category"})
+			return
+		}
+		nextCat = val
+	default:
+		writeTUIJSON(w, http.StatusBadRequest, map[string]string{"code": "bad_request", "message": "category is required"})
+		return
+	}
 	m.mu.Lock()
-	if errMsg := m.setCatErr[gid]; errMsg != "" {
+	if errMsg := m.setCatErr[id]; errMsg != "" {
 		m.mu.Unlock()
 		writeTUIJSON(w, http.StatusConflict, map[string]string{"code": "conflict", "message": errMsg})
 		return
 	}
-	m.catCalls = append(m.catCalls, gid+"="+req.Category)
+	m.catCalls = append(m.catCalls, id+"="+nextCat)
 	for i := range m.tasks {
-		if m.tasks[i].GID == gid {
-			m.tasks[i].Category = req.Category
+		if m.tasks[i].ID == id {
+			m.tasks[i].Category = nextCat
 			out := m.tasks[i]
 			m.mu.Unlock()
 			writeTUIJSON(w, http.StatusOK, out)
@@ -271,20 +298,20 @@ func (m *mockTaxonomyServer) handleSetCategory(w http.ResponseWriter, r *http.Re
 }
 
 func (m *mockTaxonomyServer) handleMutateTags(w http.ResponseWriter, r *http.Request) {
-	gid := extractPathGID(r.URL.Path, "/tags")
+	id := extractPathID(r.URL.Path, "/tags")
 	var req struct {
 		Tags []string `json:"tags"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	_ = jsonv2.UnmarshalRead(r.Body, &req)
 	m.mu.Lock()
-	if errMsg := m.setTagErr[gid]; errMsg != "" {
+	if errMsg := m.setTagErr[id]; errMsg != "" {
 		m.mu.Unlock()
 		writeTUIJSON(w, http.StatusConflict, map[string]string{"code": "conflict", "message": errMsg})
 		return
 	}
-	m.tagCalls = append(m.tagCalls, r.Method+":"+gid+"="+strings.Join(req.Tags, ","))
+	m.tagCalls = append(m.tagCalls, r.Method+":"+id+"="+strings.Join(req.Tags, ","))
 	for i := range m.tasks {
-		if m.tasks[i].GID != gid {
+		if m.tasks[i].ID != id {
 			continue
 		}
 		switch r.Method {
@@ -374,13 +401,13 @@ func assertCategoryFilterCycle(t *testing.T, m Model) Model {
 	catSteps := []struct {
 		wantUncat bool
 		wantCat   string
-		wantGIDs  []string
+		wantIDs   []string
 		wantBadge string
 	}{
-		{wantUncat: true, wantCat: "", wantGIDs: []string{tuiGID3}, wantBadge: "[cat: Uncategorized]"},
-		{wantUncat: false, wantCat: "movies", wantGIDs: []string{tuiGID1}, wantBadge: "[cat: movies]"},
-		{wantUncat: false, wantCat: "linux", wantGIDs: []string{tuiGID2}, wantBadge: "[cat: linux]"},
-		{wantUncat: false, wantCat: "", wantGIDs: []string{tuiGID1, tuiGID2, tuiGID3}, wantBadge: ""},
+		{wantUncat: true, wantCat: "", wantIDs: []string{tuiID3}, wantBadge: "[cat: Uncategorized]"},
+		{wantUncat: false, wantCat: "movies", wantIDs: []string{tuiID1}, wantBadge: "[cat: movies]"},
+		{wantUncat: false, wantCat: "linux", wantIDs: []string{tuiID2}, wantBadge: "[cat: linux]"},
+		{wantUncat: false, wantCat: "", wantIDs: []string{tuiID1, tuiID2, tuiID3}, wantBadge: ""},
 	}
 	for i, step := range catSteps {
 		prevEpoch := m.listFilterEpoch
@@ -393,7 +420,7 @@ func assertCategoryFilterCycle(t *testing.T, m Model) Model {
 			t.Fatalf("cat step %d filter = (uncat=%v, cat=%q), want (%v, %q)", i, m.categoryFilter.IsUnassigned(), m.categoryFilter.Name(), step.wantUncat, step.wantCat)
 		}
 		m, _ = runCmd(t, m, cmd)
-		assertTaskGIDs(t, m.tasks, step.wantGIDs)
+		assertTaskIDs(t, m.tasks, step.wantIDs)
 		assertBadgePresence(t, m.View().Content, "[cat:", step.wantBadge)
 	}
 	return m
@@ -404,14 +431,14 @@ func assertTagFilterCycle(t *testing.T, m Model) Model {
 	tagSteps := []struct {
 		wantUntag bool
 		wantTag   string
-		wantGIDs  []string
+		wantIDs   []string
 		wantBadge string
 	}{
-		{wantUntag: true, wantTag: "", wantGIDs: []string{tuiGID3}, wantBadge: "[tag: Untagged]"},
-		{wantUntag: false, wantTag: "4k", wantGIDs: []string{tuiGID1}, wantBadge: "[tag: #4k]"},
-		{wantUntag: false, wantTag: "hdr", wantGIDs: []string{tuiGID1}, wantBadge: "[tag: #hdr]"},
-		{wantUntag: false, wantTag: "lts", wantGIDs: []string{tuiGID2}, wantBadge: "[tag: #lts]"},
-		{wantUntag: false, wantTag: "", wantGIDs: []string{tuiGID1, tuiGID2, tuiGID3}, wantBadge: ""},
+		{wantUntag: true, wantTag: "", wantIDs: []string{tuiID3}, wantBadge: "[tag: Untagged]"},
+		{wantUntag: false, wantTag: "4k", wantIDs: []string{tuiID1}, wantBadge: "[tag: #4k]"},
+		{wantUntag: false, wantTag: "hdr", wantIDs: []string{tuiID1}, wantBadge: "[tag: #hdr]"},
+		{wantUntag: false, wantTag: "lts", wantIDs: []string{tuiID2}, wantBadge: "[tag: #lts]"},
+		{wantUntag: false, wantTag: "", wantIDs: []string{tuiID1, tuiID2, tuiID3}, wantBadge: ""},
 	}
 	for i, step := range tagSteps {
 		prevEpoch := m.listFilterEpoch
@@ -424,7 +451,7 @@ func assertTagFilterCycle(t *testing.T, m Model) Model {
 			t.Fatalf("tag step %d filter = (untag=%v, tag=%q), want (%v, %q)", i, m.tagFilter.IsUnassigned(), m.tagFilter.Name(), step.wantUntag, step.wantTag)
 		}
 		m, _ = runCmd(t, m, cmd)
-		assertTaskGIDs(t, m.tasks, step.wantGIDs)
+		assertTaskIDs(t, m.tasks, step.wantIDs)
 		assertBadgePresence(t, m.View().Content, "[tag:", step.wantBadge)
 	}
 	return m
@@ -453,7 +480,7 @@ func assertLayeredEscClearing(t *testing.T, m Model) Model {
 	m, _ = runCmd(t, m, cmd)
 	m, cmd = updateModel(t, m, keySpecial(tea.KeyEnter))
 	m, _ = runCmd(t, m, cmd)
-	assertTaskGIDs(t, m.tasks, []string{tuiGID1})
+	assertTaskIDs(t, m.tasks, []string{tuiID1})
 
 	m, _ = updateModel(t, m, keySpecial(tea.KeySpace))
 	if m.markedCount() != 1 {
@@ -477,7 +504,7 @@ func assertLayeredEscClearing(t *testing.T, m Model) Model {
 		t.Fatalf("3rd Esc wrong: cmd=%v hasTax=%v epoch=%d status=%q", cmd, m.hasTaxonomyFilter(), m.listFilterEpoch, m.statusMsg)
 	}
 	m, _ = runCmd(t, m, cmd)
-	assertTaskGIDs(t, m.tasks, []string{tuiGID1, tuiGID2, tuiGID3})
+	assertTaskIDs(t, m.tasks, []string{tuiID1, tuiID2, tuiID3})
 
 	m, cmd = updateModel(t, m, keySpecial(tea.KeyEscape))
 	if cmd != nil {
@@ -524,18 +551,18 @@ func TestTaxonomyEpochStaleDropMetadataFallbackAndEmptyMessage(t *testing.T) {
 	m, _ = runCmd(t, m, cmd)
 	m, cmd = updateModel(t, m, keyRune('c'))
 	m, _ = runCmd(t, m, cmd)
-	assertTaskGIDs(t, m.tasks, []string{tuiGID1})
+	assertTaskIDs(t, m.tasks, []string{tuiID1})
 
 	m, _ = updateModel(t, m, tasksLoadedMsg{
 		epoch:            staleEpoch,
-		tasks:            []cli.TaskDTO{{GID: tuiGID3, Name: "stale.bin"}},
+		tasks:            []cli.TaskDTO{{ID: tuiID3, Name: "stale.bin"}},
 		total:            1,
 		categories:       []cli.CategoryDTO{{Name: "stale-cat"}},
 		categoriesLoaded: true,
 		tags:             []cli.TagDTO{{Name: "stale-tag"}},
 		tagsLoaded:       true,
 	})
-	assertTaskGIDs(t, m.tasks, []string{tuiGID1})
+	assertTaskIDs(t, m.tasks, []string{tuiID1})
 	if len(m.categories) != 2 || m.categories[0].Name != "movies" {
 		t.Fatalf("stale epoch overwrote cached categories: %+v", m.categories)
 	}
@@ -578,34 +605,40 @@ func assertTaxonomyRenderingMode(t *testing.T, tok string, colorEnabled bool) {
 	mock.mu.Lock()
 	mock.tasks = []cli.TaskDTO{
 		{
-			GID:             tuiGID1,
-			Protocol:        "http",
-			State:           "active",
-			Name:            "alpha-movie.mkv",
-			Category:        "movies/4k",
-			Tags:            []string{"4k", "hdr", "atmos", "remux", "pt"},
-			Dir:             "/downloads/movies",
-			TotalLength:     100 * 1024 * 1024,
-			CompletedLength: 50 * 1024 * 1024,
+			ID:       tuiID1,
+			Protocol: "http",
+			State:    "active",
+			Name:     "alpha-movie.mkv",
+			Category: "movies/4k",
+			Tags:     []string{"4k", "hdr", "atmos", "remux", "pt"},
+			Dir:      "/downloads/movies",
+			Progress: cli.TaskProgressDTO{
+				TotalLength:     100 * 1024 * 1024,
+				CompletedLength: 50 * 1024 * 1024,
+			},
 		},
 		{
-			GID:             tuiGID2,
-			Protocol:        "bt",
-			State:           "paused",
-			Name:            "secret-" + tok + ".iso",
-			Category:        "cat-" + tok,
-			Tags:            []string{"clean", "tag-" + tok},
-			Dir:             "/downloads/secret",
-			TotalLength:     200 * 1024 * 1024,
-			CompletedLength: 20 * 1024 * 1024,
+			ID:       tuiID2,
+			Protocol: "bt",
+			State:    "paused",
+			Name:     "secret-" + tok + ".iso",
+			Category: "cat-" + tok,
+			Tags:     []string{"clean", "tag-" + tok},
+			Dir:      "/downloads/secret",
+			Progress: cli.TaskProgressDTO{
+				TotalLength:     200 * 1024 * 1024,
+				CompletedLength: 20 * 1024 * 1024,
+			},
 		},
 		{
-			GID:             tuiGID3,
-			Protocol:        "http",
-			State:           "completed",
-			Name:            "plain.tar.gz",
-			TotalLength:     50 * 1024 * 1024,
-			CompletedLength: 50 * 1024 * 1024,
+			ID:       tuiID3,
+			Protocol: "http",
+			State:    "completed",
+			Name:     "plain.tar.gz",
+			Progress: cli.TaskProgressDTO{
+				TotalLength:     50 * 1024 * 1024,
+				CompletedLength: 50 * 1024 * 1024,
+			},
 		},
 	}
 	mock.categories = []cli.CategoryDTO{{Name: "movies/4k"}, {Name: "cat-" + tok}}
@@ -693,14 +726,14 @@ func assertTaxonomyRenderingMode(t *testing.T, tok string, colorEnabled bool) {
 	}
 }
 
-func assertTaskGIDs(t *testing.T, got []cli.TaskDTO, want []string) {
+func assertTaskIDs(t *testing.T, got []cli.TaskDTO, want []string) {
 	t.Helper()
 	actual := make([]string, len(got))
 	for i, item := range got {
-		actual[i] = item.GID
+		actual[i] = item.ID
 	}
 	if !slices.Equal(actual, want) {
-		t.Fatalf("task GIDs = %v, want %v", actual, want)
+		t.Fatalf("task IDs = %v, want %v", actual, want)
 	}
 }
 
@@ -708,7 +741,7 @@ func TestFormatTaskNameWithTaxonomyWidthInvariant(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	sample := cli.TaskDTO{
-		GID:      tuiGID1,
+		ID:       tuiID1,
 		Name:     "very-long-download-filename-2026-edition.mkv",
 		Category: "movies/4k-remux",
 		Tags:     []string{"4k", "hdr10", "atmos", "pt", "private"},
@@ -797,11 +830,11 @@ func TestTaxonomySingleAndBatchSetCategory(t *testing.T) {
 	}
 
 	m, _ = updateModel(t, m, keyRune('C'))
-	if m.mode != inputModeSetCategory || m.taxonomyBatch || !slices.Equal(m.taxonomyTargets, []string{tuiGID1}) {
+	if m.mode != inputModeSetCategory || m.taxonomyBatch || !slices.Equal(m.taxonomyTargets, []string{tuiID1}) {
 		t.Fatalf("C open state wrong: mode=%v batch=%v targets=%v", m.mode, m.taxonomyBatch, m.taxonomyTargets)
 	}
 	modalView := m.View().Content
-	for _, want := range []string{"Set Category for " + cli.ShortGID(tuiGID1) + " (current: movies)", "Categories: movies, linux"} {
+	for _, want := range []string{"Set Category for " + cli.ShortTaskID(tuiID1) + " (current: movies)", "Categories: movies, linux"} {
 		if !strings.Contains(modalView, want) {
 			t.Fatalf("C modal missing %q:\n%s", want, modalView)
 		}
@@ -876,12 +909,12 @@ func TestTaxonomySingleAndBatchSetCategory(t *testing.T) {
 	gotCalls := slices.Clone(mock.catCalls)
 	mock.mu.Unlock()
 	wantCalls := []string{
-		tuiGID1 + "=linux",
-		tuiGID1 + "=",
-		tuiGID1 + "=movies",
-		tuiGID3 + "=movies",
-		tuiGID1 + "=",
-		tuiGID3 + "=",
+		tuiID1 + "=linux",
+		tuiID1 + "=",
+		tuiID1 + "=movies",
+		tuiID3 + "=movies",
+		tuiID1 + "=",
+		tuiID3 + "=",
 	}
 	if !slices.Equal(gotCalls, wantCalls) {
 		t.Fatalf("catCalls = %v, want %v", gotCalls, wantCalls)
@@ -960,18 +993,18 @@ func TestTaxonomySingleAndBatchEditTags(t *testing.T) {
 	gotCalls := slices.Clone(mock.tagCalls)
 	mock.mu.Unlock()
 	wantCalls := []string{
-		"POST:" + tuiGID1 + "=4k,newtag",
-		"DELETE:" + tuiGID1 + "=hdr",
-		"PUT:" + tuiGID1 + "=alpha,beta",
-		"PUT:" + tuiGID1 + "=",
-		"POST:" + tuiGID1 + "=batch1,batch2",
-		"POST:" + tuiGID2 + "=batch1,batch2",
-		"DELETE:" + tuiGID1 + "=batch2",
-		"DELETE:" + tuiGID2 + "=batch2",
-		"PUT:" + tuiGID1 + "=finaltag",
-		"PUT:" + tuiGID2 + "=finaltag",
-		"PUT:" + tuiGID1 + "=",
-		"PUT:" + tuiGID2 + "=",
+		"POST:" + tuiID1 + "=4k,newtag",
+		"DELETE:" + tuiID1 + "=hdr",
+		"PUT:" + tuiID1 + "=alpha,beta",
+		"PUT:" + tuiID1 + "=",
+		"POST:" + tuiID1 + "=batch1,batch2",
+		"POST:" + tuiID2 + "=batch1,batch2",
+		"DELETE:" + tuiID1 + "=batch2",
+		"DELETE:" + tuiID2 + "=batch2",
+		"PUT:" + tuiID1 + "=finaltag",
+		"PUT:" + tuiID2 + "=finaltag",
+		"PUT:" + tuiID1 + "=",
+		"PUT:" + tuiID2 + "=",
 	}
 	if !slices.Equal(gotCalls, wantCalls) {
 		t.Fatalf("tagCalls = %v, want %v", gotCalls, wantCalls)
@@ -1045,15 +1078,15 @@ func TestTaxonomyDetailEditIsolationPartialFailuresCancelAndRedaction(t *testing
 	}
 
 	mock.mu.Lock()
-	mock.setCatErr[tuiGID2] = "locked category with " + tok
+	mock.setCatErr[tuiID2] = "locked category with " + tok
 	mock.mu.Unlock()
 
 	m, _ = updateModel(t, m, keyRune('C'))
 	m, _ = typeText(t, m, "movies")
 	m, cmd = updateModel(t, m, keySpecial(tea.KeyEnter))
 	m, refreshCmd = runCmd(t, m, cmd)
-	if m.isMarked(tuiGID1) || m.isMarked(tuiGID3) || !m.isMarked(tuiGID2) {
-		t.Fatalf("partial batch C marks wrong (want only %s): %v", tuiGID2, m.markedGIDs)
+	if m.isMarked(tuiID1) || m.isMarked(tuiID3) || !m.isMarked(tuiID2) {
+		t.Fatalf("partial batch C marks wrong (want only %s): %v", tuiID2, m.markedIDs)
 	}
 	if !strings.Contains(m.statusMsg, "2 task(s), 1 failed") || strings.Contains(m.statusMsg, tok) || strings.Contains(m.errMsg, tok) {
 		t.Fatalf("partial batch C status/err wrong or leaked: status=%q err=%q", m.statusMsg, m.errMsg)
@@ -1064,11 +1097,11 @@ func TestTaxonomyDetailEditIsolationPartialFailuresCancelAndRedaction(t *testing
 	m, _ = typeText(t, m, "movies")
 	m, cmd = updateModel(t, m, keySpecial(tea.KeyEnter))
 	m, nextCmd := runCmd(t, m, cmd)
-	if nextCmd != nil || m.statusMsg != "" || !strings.Contains(m.errMsg, cli.ShortGID(tuiGID2)) || strings.Contains(m.errMsg, tok) {
+	if nextCmd != nil || m.statusMsg != "" || !strings.Contains(m.errMsg, cli.ShortTaskID(tuiID2)) || strings.Contains(m.errMsg, tok) {
 		t.Fatalf("all-failed batch C wrong: nextCmd=%v status=%q err=%q", nextCmd, m.statusMsg, m.errMsg)
 	}
-	if !m.isMarked(tuiGID2) {
-		t.Fatalf("failed GID %s must stay marked", tuiGID2)
+	if !m.isMarked(tuiID2) {
+		t.Fatalf("failed ID %s must stay marked", tuiID2)
 	}
 
 	assertCanceledTaxonomyCmd(t, m.client, tok)
@@ -1085,7 +1118,7 @@ func assertCanceledTaxonomyCmd(t *testing.T, client *cli.APIClient, tok string) 
 		func() context.Context { return ctx },
 		client,
 		tok,
-		[]string{tuiGID1, tuiGID2},
+		[]string{tuiID1, tuiID2},
 		true,
 		"set category",
 		"Set category",

@@ -3,7 +3,7 @@ package tui
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -23,49 +23,49 @@ import (
 )
 
 const (
-	tuiGID1 = "0000000000000001"
-	tuiGID2 = "0000000000000002"
-	tuiGID3 = "0000000000000003"
+	tuiID1 = "0000000000000001"
+	tuiID2 = "0000000000000002"
+	tuiID3 = "0000000000000003"
 )
 
 type mockFilePatch struct {
-	GID string
+	ID  string
 	Req cli.PatchTaskFilesRequest
 }
 
 type mockTUIServer struct {
-	mu                  sync.Mutex
-	wantToken           string
-	tasks               []cli.TaskDTO
-	detailTasks         map[string]cli.TaskDTO
-	peersByGID          map[string][]cli.TaskPeerDTO
-	stats               cli.StatsDTO
-	queries             []string
-	stateQueries        []string
-	detailRequests      []string
-	peersRequests       []string
-	filePatches         []mockFilePatch
-	pausedGIDs          []string
-	resumedGIDs         []string
-	recheckedGIDs       []string
-	deletedGIDs         []string
-	purgedGIDs          []string
-	deletedFilesGIDs    []string
-	deletedQueries      []string
-	deleteWarnings      []string
-	deleteWarningsByGID map[string][]string
-	pauseErr            map[string]string
-	resumeErr           map[string]string
-	recheckErr          map[string]string
-	deleteErr           map[string]string
-	detailErr           map[string]string
-	peersErr            map[string]string
-	patchFilesErr       map[string]string
-	addedURIs           [][]string
-	hotSwapped          map[string][]string
-	sseCh               chan string
-	sseConnected        chan struct{}
-	sseOnce             sync.Once
+	mu                 sync.Mutex
+	wantToken          string
+	tasks              []cli.TaskDTO
+	detailTasks        map[string]cli.TaskDTO
+	peersByID          map[string][]cli.TaskPeerDTO
+	stats              cli.StatsDTO
+	queries            []string
+	stateQueries       []string
+	detailRequests     []string
+	peersRequests      []string
+	filePatches        []mockFilePatch
+	pausedIDs          []string
+	resumedIDs         []string
+	recheckedIDs       []string
+	deletedIDs         []string
+	purgedIDs          []string
+	deletedFilesIDs    []string
+	deletedQueries     []string
+	deleteWarnings     []string
+	deleteWarningsByID map[string][]string
+	pauseErr           map[string]string
+	resumeErr          map[string]string
+	recheckErr         map[string]string
+	deleteErr          map[string]string
+	detailErr          map[string]string
+	peersErr           map[string]string
+	patchFilesErr      map[string]string
+	addedURIs          [][]string
+	hotSwapped         map[string][]string
+	sseCh              chan string
+	sseConnected       chan struct{}
+	sseOnce            sync.Once
 }
 
 func newMockTUIServer(t *testing.T, wantToken string) (*mockTUIServer, *httptest.Server) {
@@ -74,23 +74,28 @@ func newMockTUIServer(t *testing.T, wantToken string) (*mockTUIServer, *httptest
 		wantToken: wantToken,
 		tasks: []cli.TaskDTO{
 			{
-				GID:             tuiGID1,
-				Protocol:        "http",
-				State:           "active",
-				Name:            "debian-12.iso",
-				TotalLength:     100 * 1024 * 1024,
-				CompletedLength: 50 * 1024 * 1024,
-				DownloadSpeed:   10 * 1024 * 1024,
-				Connections:     4,
+				ID:       tuiID1,
+				Protocol: "http",
+				State:    "active",
+				Name:     "debian-12.iso",
+				Progress: cli.TaskProgressDTO{
+					TotalLength:     100 * 1024 * 1024,
+					CompletedLength: 50 * 1024 * 1024,
+				},
+				Metrics: cli.TaskMetricsDTO{
+					DownloadSpeed: 10 * 1024 * 1024,
+					Connections:   4,
+				},
 			},
 			{
-				GID:             tuiGID2,
-				Protocol:        "bt",
-				State:           "paused",
-				Name:            "archlinux.iso",
-				TotalLength:     200 * 1024 * 1024,
-				CompletedLength: 20 * 1024 * 1024,
-				DownloadSpeed:   0,
+				ID:       tuiID2,
+				Protocol: "bt",
+				State:    "paused",
+				Name:     "archlinux.iso",
+				Progress: cli.TaskProgressDTO{
+					TotalLength:     200 * 1024 * 1024,
+					CompletedLength: 20 * 1024 * 1024,
+				},
 			},
 		},
 		stats: cli.StatsDTO{
@@ -101,19 +106,19 @@ func newMockTUIServer(t *testing.T, wantToken string) (*mockTUIServer, *httptest
 			NumWaiting:        1,
 			NumStopped:        2,
 		},
-		detailTasks:         make(map[string]cli.TaskDTO),
-		peersByGID:          make(map[string][]cli.TaskPeerDTO),
-		deleteWarningsByGID: make(map[string][]string),
-		pauseErr:            make(map[string]string),
-		resumeErr:           make(map[string]string),
-		recheckErr:          make(map[string]string),
-		deleteErr:           make(map[string]string),
-		detailErr:           make(map[string]string),
-		peersErr:            make(map[string]string),
-		patchFilesErr:       make(map[string]string),
-		hotSwapped:          make(map[string][]string),
-		sseCh:               make(chan string, 4),
-		sseConnected:        make(chan struct{}),
+		detailTasks:        make(map[string]cli.TaskDTO),
+		peersByID:          make(map[string][]cli.TaskPeerDTO),
+		deleteWarningsByID: make(map[string][]string),
+		pauseErr:           make(map[string]string),
+		resumeErr:          make(map[string]string),
+		recheckErr:         make(map[string]string),
+		deleteErr:          make(map[string]string),
+		detailErr:          make(map[string]string),
+		peersErr:           make(map[string]string),
+		patchFilesErr:      make(map[string]string),
+		hotSwapped:         make(map[string][]string),
+		sseCh:              make(chan string, 4),
+		sseConnected:       make(chan struct{}),
 	}
 	ts := httptest.NewServer(http.HandlerFunc(m.serveHTTP))
 	return m, ts
@@ -129,20 +134,20 @@ func (m *mockTUIServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v2/stats":
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/stats":
 		m.mu.Lock()
 		st := m.stats
 		m.mu.Unlock()
 		writeTUIJSON(w, http.StatusOK, st)
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v2/tasks":
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tasks":
 		m.handleListTasks(w, r)
-	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v2/tasks/") && strings.HasSuffix(r.URL.Path, "/peers"):
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/tasks/") && strings.HasSuffix(r.URL.Path, "/peers"):
 		m.handleGetTaskPeers(w, r)
-	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v2/tasks/"):
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/tasks/"):
 		m.handleGetTask(w, r)
-	case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/api/v2/tasks/") && strings.HasSuffix(r.URL.Path, "/files"):
+	case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/api/v1/tasks/") && strings.HasSuffix(r.URL.Path, "/files"):
 		m.handlePatchTaskFiles(w, r)
-	case r.Method == http.MethodPost && r.URL.Path == "/api/v2/tasks":
+	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/tasks":
 		m.handleAddTask(w, r)
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/pause"):
 		m.handlePauseTask(w, r)
@@ -152,9 +157,9 @@ func (m *mockTUIServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		m.handleRecheckTask(w, r)
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/hotswap"):
 		m.handleHotSwapTask(w, r)
-	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/v2/tasks/"):
+	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/v1/tasks/"):
 		m.handleDeleteTask(w, r)
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v2/events":
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/events":
 		m.handleSSE(w, r)
 	default:
 		w.WriteHeader(http.StatusNotFound)
@@ -176,7 +181,7 @@ func (m *mockTUIServer) handleListTasks(w http.ResponseWriter, r *http.Request) 
 				continue
 			}
 		}
-		if q == "" || strings.Contains(strings.ToLower(item.Name), q) || strings.Contains(strings.ToLower(item.GID), q) {
+		if q == "" || strings.Contains(strings.ToLower(item.Name), q) || strings.Contains(strings.ToLower(item.ID), q) {
 			filtered = append(filtered, item)
 		}
 	}
@@ -199,8 +204,8 @@ func parseStateFilterParam(raw string) map[string]struct{} {
 
 func (m *mockTUIServer) handleAddTask(w http.ResponseWriter, r *http.Request) {
 	var req cli.AddTaskRequest
-	_ = json.NewDecoder(r.Body).Decode(&req)
-	created := cli.TaskDTO{GID: tuiGID3, Protocol: "http", State: "pending", Name: "new.bin", URIs: req.URIs}
+	_ = jsonv2.UnmarshalRead(r.Body, &req)
+	created := cli.TaskDTO{ID: tuiID3, Protocol: "http", State: "pending", Name: "new.bin", URIs: req.URIs}
 	m.mu.Lock()
 	m.addedURIs = append(m.addedURIs, req.URIs)
 	m.tasks = append(m.tasks, created)
@@ -209,11 +214,11 @@ func (m *mockTUIServer) handleAddTask(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *mockTUIServer) handlePauseTask(w http.ResponseWriter, r *http.Request) {
-	gid := extractPathGID(r.URL.Path, "/pause")
+	id := extractPathID(r.URL.Path, "/pause")
 	m.mu.Lock()
-	errMsg := m.pauseErr[gid]
+	errMsg := m.pauseErr[id]
 	if errMsg == "" {
-		m.pausedGIDs = append(m.pausedGIDs, gid)
+		m.pausedIDs = append(m.pausedIDs, id)
 	}
 	m.mu.Unlock()
 	if errMsg != "" {
@@ -224,11 +229,11 @@ func (m *mockTUIServer) handlePauseTask(w http.ResponseWriter, r *http.Request) 
 }
 
 func (m *mockTUIServer) handleResumeTask(w http.ResponseWriter, r *http.Request) {
-	gid := extractPathGID(r.URL.Path, "/resume")
+	id := extractPathID(r.URL.Path, "/resume")
 	m.mu.Lock()
-	errMsg := m.resumeErr[gid]
+	errMsg := m.resumeErr[id]
 	if errMsg == "" {
-		m.resumedGIDs = append(m.resumedGIDs, gid)
+		m.resumedIDs = append(m.resumedIDs, id)
 	}
 	m.mu.Unlock()
 	if errMsg != "" {
@@ -239,11 +244,11 @@ func (m *mockTUIServer) handleResumeTask(w http.ResponseWriter, r *http.Request)
 }
 
 func (m *mockTUIServer) handleRecheckTask(w http.ResponseWriter, r *http.Request) {
-	gid := extractPathGID(r.URL.Path, "/recheck")
+	id := extractPathID(r.URL.Path, "/recheck")
 	m.mu.Lock()
-	errMsg := m.recheckErr[gid]
+	errMsg := m.recheckErr[id]
 	if errMsg == "" {
-		m.recheckedGIDs = append(m.recheckedGIDs, gid)
+		m.recheckedIDs = append(m.recheckedIDs, id)
 	}
 	m.mu.Unlock()
 	if errMsg != "" {
@@ -254,45 +259,45 @@ func (m *mockTUIServer) handleRecheckTask(w http.ResponseWriter, r *http.Request
 }
 
 func (m *mockTUIServer) handleHotSwapTask(w http.ResponseWriter, r *http.Request) {
-	gid := extractPathGID(r.URL.Path, "/hotswap")
+	id := extractPathID(r.URL.Path, "/hotswap")
 	var req cli.HotSwapRequest
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	_ = jsonv2.UnmarshalRead(r.Body, &req)
 	m.mu.Lock()
-	m.hotSwapped[gid] = req.URIs
+	m.hotSwapped[id] = req.URIs
 	m.mu.Unlock()
-	writeTUIJSON(w, http.StatusOK, cli.TaskDTO{GID: gid, Protocol: "http", State: "active", URIs: req.URIs})
+	writeTUIJSON(w, http.StatusOK, cli.TaskDTO{ID: id, Protocol: "http", State: "active", URIs: req.URIs})
 }
 
 func (m *mockTUIServer) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
-	gid := strings.TrimPrefix(r.URL.Path, "/api/v2/tasks/")
+	id := strings.TrimPrefix(r.URL.Path, "/api/v1/tasks/")
 	q := r.URL.Query()
 	m.mu.Lock()
-	errMsg := m.deleteErr[gid]
+	errMsg := m.deleteErr[id]
 	if errMsg != "" {
 		m.mu.Unlock()
 		writeTUIJSON(w, http.StatusConflict, map[string]string{"code": "conflict", "message": errMsg})
 		return
 	}
-	m.deletedGIDs = append(m.deletedGIDs, gid)
+	m.deletedIDs = append(m.deletedIDs, id)
 	m.deletedQueries = append(m.deletedQueries, r.URL.RawQuery)
 	if q.Get("purge") == "true" {
-		m.purgedGIDs = append(m.purgedGIDs, gid)
+		m.purgedIDs = append(m.purgedIDs, id)
 	}
 	if q.Get("delete_files") == "true" {
-		m.deletedFilesGIDs = append(m.deletedFilesGIDs, gid)
+		m.deletedFilesIDs = append(m.deletedFilesIDs, id)
 	}
 	warnings := append([]string(nil), m.deleteWarnings...)
-	warnings = append(warnings, m.deleteWarningsByGID[gid]...)
+	warnings = append(warnings, m.deleteWarningsByID[id]...)
 	m.mu.Unlock()
 	writeTUIJSON(w, http.StatusOK, cli.DeleteTaskResponse{Status: "ok", Warnings: warnings})
 }
 
-func (m *mockTUIServer) lookupDetailTaskLocked(gid string) (cli.TaskDTO, bool) {
-	if dt, ok := m.detailTasks[gid]; ok {
+func (m *mockTUIServer) lookupDetailTaskLocked(id string) (cli.TaskDTO, bool) {
+	if dt, ok := m.detailTasks[id]; ok {
 		return dt, true
 	}
 	for _, item := range m.tasks {
-		if item.GID == gid {
+		if item.ID == id {
 			return item, true
 		}
 	}
@@ -300,11 +305,11 @@ func (m *mockTUIServer) lookupDetailTaskLocked(gid string) (cli.TaskDTO, bool) {
 }
 
 func (m *mockTUIServer) handleGetTask(w http.ResponseWriter, r *http.Request) {
-	gid := strings.TrimPrefix(r.URL.Path, "/api/v2/tasks/")
+	id := strings.TrimPrefix(r.URL.Path, "/api/v1/tasks/")
 	m.mu.Lock()
-	m.detailRequests = append(m.detailRequests, gid)
-	errMsg := m.detailErr[gid]
-	taskDTO, found := m.lookupDetailTaskLocked(gid)
+	m.detailRequests = append(m.detailRequests, id)
+	errMsg := m.detailErr[id]
+	taskDTO, found := m.lookupDetailTaskLocked(id)
 	m.mu.Unlock()
 	if errMsg != "" {
 		writeTUIJSON(w, http.StatusInternalServerError, map[string]string{"code": "internal", "message": errMsg})
@@ -318,12 +323,12 @@ func (m *mockTUIServer) handleGetTask(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *mockTUIServer) handleGetTaskPeers(w http.ResponseWriter, r *http.Request) {
-	gid := extractPathGID(r.URL.Path, "/peers")
+	id := extractPathID(r.URL.Path, "/peers")
 	m.mu.Lock()
-	m.peersRequests = append(m.peersRequests, gid)
-	errMsg := m.peersErr[gid]
-	_, found := m.lookupDetailTaskLocked(gid)
-	peers := append([]cli.TaskPeerDTO(nil), m.peersByGID[gid]...)
+	m.peersRequests = append(m.peersRequests, id)
+	errMsg := m.peersErr[id]
+	_, found := m.lookupDetailTaskLocked(id)
+	peers := append([]cli.TaskPeerDTO(nil), m.peersByID[id]...)
 	m.mu.Unlock()
 	if errMsg != "" {
 		writeTUIJSON(w, http.StatusServiceUnavailable, map[string]string{"code": "peers_error", "message": errMsg})
@@ -336,25 +341,25 @@ func (m *mockTUIServer) handleGetTaskPeers(w http.ResponseWriter, r *http.Reques
 	if peers == nil {
 		peers = []cli.TaskPeerDTO{}
 	}
-	writeTUIJSON(w, http.StatusOK, cli.TaskPeersDTO{GID: gid, Peers: peers})
+	writeTUIJSON(w, http.StatusOK, cli.TaskPeersDTO{TaskID: id, Peers: peers})
 }
 
 func (m *mockTUIServer) handlePatchTaskFiles(w http.ResponseWriter, r *http.Request) {
-	gid := extractPathGID(r.URL.Path, "/files")
+	id := extractPathID(r.URL.Path, "/files")
 	var req cli.PatchTaskFilesRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := jsonv2.UnmarshalRead(r.Body, &req); err != nil {
 		writeTUIJSON(w, http.StatusBadRequest, map[string]string{"code": "bad_request", "message": err.Error()})
 		return
 	}
 	m.mu.Lock()
-	m.filePatches = append(m.filePatches, mockFilePatch{GID: gid, Req: req})
-	errMsg := m.patchFilesErr[gid]
+	m.filePatches = append(m.filePatches, mockFilePatch{ID: id, Req: req})
+	errMsg := m.patchFilesErr[id]
 	if errMsg != "" {
 		m.mu.Unlock()
 		writeTUIJSON(w, http.StatusConflict, map[string]string{"code": "conflict", "message": errMsg})
 		return
 	}
-	taskDTO, found := m.lookupDetailTaskLocked(gid)
+	taskDTO, found := m.lookupDetailTaskLocked(id)
 	if !found {
 		m.mu.Unlock()
 		writeTUIJSON(w, http.StatusNotFound, map[string]string{"code": "not_found", "message": "task not found"})
@@ -375,9 +380,9 @@ func (m *mockTUIServer) handlePatchTaskFiles(w http.ResponseWriter, r *http.Requ
 		}
 	}
 	taskDTO.Files = files
-	m.detailTasks[gid] = taskDTO
+	m.detailTasks[id] = taskDTO
 	for i := range m.tasks {
-		if m.tasks[i].GID == gid {
+		if m.tasks[i].ID == id {
 			m.tasks[i].Files = files
 		}
 	}
@@ -388,7 +393,7 @@ func (m *mockTUIServer) handlePatchTaskFiles(w http.ResponseWriter, r *http.Requ
 func (m *mockTUIServer) handleSSE(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	flusher, _ := w.(http.Flusher)
-	_, _ = fmt.Fprint(w, ": keepalive\n\n")
+	_, _ = fmt.Fprint(w, ": connected\n\n")
 	if flusher != nil {
 		flusher.Flush()
 	}
@@ -401,7 +406,7 @@ func (m *mockTUIServer) handleSSE(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
-			_, _ = fmt.Fprintf(w, "event: %s\ndata: {}\n\n", ev)
+			_, _ = fmt.Fprintf(w, "event: %s\ndata: {\"task_id\":%q}\n\n", ev, tuiID1)
 			if flusher != nil {
 				flusher.Flush()
 			}
@@ -409,15 +414,15 @@ func (m *mockTUIServer) handleSSE(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func extractPathGID(path, suffix string) string {
-	s := strings.TrimPrefix(path, "/api/v2/tasks/")
+func extractPathID(path, suffix string) string {
+	s := strings.TrimPrefix(path, "/api/v1/tasks/")
 	return strings.TrimSuffix(s, suffix)
 }
 
 func writeTUIJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(v)
+	_ = jsonv2.MarshalWrite(w, v)
 }
 
 func keyRune(r rune) tea.KeyPressMsg {
@@ -475,7 +480,7 @@ func TestModelHeadlessLoadNavigateAndActions(t *testing.T) {
 	m, _ = updateModel(t, m, snapMsg)
 
 	viewStr := termstyle.StripANSI(m.View().Content)
-	for _, want := range []string{"Kakera TUI", "10.0 MiB/s", "Active: 1", "debian-12.iso", "archlinux.iso", "50.0%"} {
+	for _, want := range []string{"Kakera TUI", "10.0 MiB/s", "Active: 1", "SEL  ID", "debian-12.iso", "archlinux.iso", "50.0%"} {
 		if !strings.Contains(viewStr, want) {
 			t.Fatalf("initial view missing %q:\n%s", want, viewStr)
 		}
@@ -529,18 +534,55 @@ func TestModelHeadlessLoadNavigateAndActions(t *testing.T) {
 
 	mock.mu.Lock()
 	defer mock.mu.Unlock()
-	if len(mock.pausedGIDs) != 1 || mock.pausedGIDs[0] != tuiGID2 {
-		t.Fatalf("pausedGIDs = %v, want [%s]", mock.pausedGIDs, tuiGID2)
+	if len(mock.pausedIDs) != 1 || mock.pausedIDs[0] != tuiID2 {
+		t.Fatalf("pausedIDs = %v, want [%s]", mock.pausedIDs, tuiID2)
 	}
-	if len(mock.resumedGIDs) != 1 || mock.resumedGIDs[0] != tuiGID2 {
-		t.Fatalf("resumedGIDs = %v, want [%s]", mock.resumedGIDs, tuiGID2)
+	if len(mock.resumedIDs) != 1 || mock.resumedIDs[0] != tuiID2 {
+		t.Fatalf("resumedIDs = %v, want [%s]", mock.resumedIDs, tuiID2)
 	}
-	if len(mock.recheckedGIDs) != 1 || mock.recheckedGIDs[0] != tuiGID2 {
-		t.Fatalf("recheckedGIDs = %v, want [%s]", mock.recheckedGIDs, tuiGID2)
+	if len(mock.recheckedIDs) != 1 || mock.recheckedIDs[0] != tuiID2 {
+		t.Fatalf("recheckedIDs = %v, want [%s]", mock.recheckedIDs, tuiID2)
 	}
-	if len(mock.deletedGIDs) != 1 || mock.deletedGIDs[0] != tuiGID2 {
-		t.Fatalf("deletedGIDs = %v, want [%s]", mock.deletedGIDs, tuiGID2)
+	if len(mock.deletedIDs) != 1 || mock.deletedIDs[0] != tuiID2 {
+		t.Fatalf("deletedIDs = %v, want [%s]", mock.deletedIDs, tuiID2)
 	}
+}
+
+func TestModelHeaderEffectiveLimitsAndWidth(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	mock, ts := newMockTUIServer(t, "")
+	defer ts.Close()
+	mock.mu.Lock()
+	mock.stats.EffectiveDownloadLimit = 20 * 1024 * 1024
+	mock.stats.EffectiveUploadLimit = 5 * 1024 * 1024
+	mock.mu.Unlock()
+
+	m, err := NewModel(Config{
+		APIURL:       ts.URL,
+		ColorEnabled: false,
+		HTTPClient:   ts.Client(),
+	})
+	if err != nil {
+		t.Fatalf("NewModel: %v", err)
+	}
+	defer m.Close()
+
+	m, _ = updateModel(t, m, tea.WindowSizeMsg{Width: 110, Height: 30})
+	m, _ = updateModel(t, m, fetchSnapshotCmd(m.ctxFn, m.client, "")())
+	limitView := m.View().Content
+	for _, want := range []string{"10.0 MiB/s (lim 20.0 MiB/s)", "512.0 KiB/s (lim 5.0 MiB/s)"} {
+		if !strings.Contains(limitView, want) {
+			t.Fatalf("header with effective limits missing %q:\n%s", want, limitView)
+		}
+	}
+
+	m, _ = updateModel(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	narrowLimitView := m.View().Content
+	if !strings.Contains(narrowLimitView, "10.0 MiB/s/20.0 MiB/s") || !strings.Contains(narrowLimitView, "512.0 KiB/s/5.0 MiB/s") {
+		t.Fatalf("narrow header missing compact limit display:\n%s", narrowLimitView)
+	}
+	assertLinesWithinWidth(t, "80x24 header with limits", narrowLimitView, 80)
 }
 
 func TestModelHeadlessSearchAddHotSwapAndNoColor(t *testing.T) {
@@ -576,8 +618,8 @@ func TestModelHeadlessSearchAddHotSwapAndNoColor(t *testing.T) {
 		t.Fatal("expected search submit refresh cmd")
 	}
 	m, _ = updateModel(t, m, searchCmd())
-	if len(m.tasks) != 1 || m.tasks[0].GID != tuiGID2 {
-		t.Fatalf("filtered tasks = %+v, want only %s", m.tasks, tuiGID2)
+	if len(m.tasks) != 1 || m.tasks[0].ID != tuiID2 {
+		t.Fatalf("filtered tasks = %+v, want only %s", m.tasks, tuiID2)
 	}
 	filteredView := m.View().Content
 	if !strings.Contains(filteredView, "[filter: arch]") || strings.Contains(filteredView, "\x1b[") {
@@ -602,8 +644,8 @@ func TestModelHeadlessSearchAddHotSwapAndNoColor(t *testing.T) {
 	}
 
 	m, _ = updateModel(t, m, keyRune('h'))
-	if m.mode != inputModeHotSwap || m.hotSwapGID != tuiGID2 {
-		t.Fatalf("hotswap state mismatch: mode=%v gid=%q", m.mode, m.hotSwapGID)
+	if m.mode != inputModeHotSwap || m.hotSwapID != tuiID2 {
+		t.Fatalf("hotswap state mismatch: mode=%v id=%q", m.mode, m.hotSwapID)
 	}
 	if !strings.Contains(m.View().Content, "Hot-Swap URL") {
 		t.Fatalf("hotswap modal missing title:\n%s", m.View().Content)
@@ -631,8 +673,8 @@ func TestModelHeadlessSearchAddHotSwapAndNoColor(t *testing.T) {
 	if len(mock.addedURIs) != 1 || mock.addedURIs[0][0] != "https://example.com/new.bin" {
 		t.Fatalf("addedURIs = %v", mock.addedURIs)
 	}
-	if got := mock.hotSwapped[tuiGID2]; len(got) != 1 || got[0] != "https://mirror.example.com/archlinux.iso" {
-		t.Fatalf("hotSwapped[%s] = %v", tuiGID2, got)
+	if got := mock.hotSwapped[tuiID2]; len(got) != 1 || got[0] != "https://mirror.example.com/archlinux.iso" {
+		t.Fatalf("hotSwapped[%s] = %v", tuiID2, got)
 	}
 }
 
@@ -706,7 +748,10 @@ func TestModelModalEscEmptyActionsRefreshAndColorToggle(t *testing.T) {
 		t.Fatal("tickMsg must schedule refresh + next tick")
 	}
 	if _, sCmd := updateModel(t, m, sseRefreshMsg{event: "task_added"}); sCmd == nil {
-		t.Fatal("sseRefreshMsg must trigger refresh")
+		t.Fatal("sseRefreshMsg(task_added) must trigger refresh")
+	}
+	if _, sCmd := updateModel(t, m, sseRefreshMsg{event: "global_config_changed"}); sCmd == nil {
+		t.Fatal("sseRefreshMsg(global_config_changed) must trigger refresh")
 	}
 
 	m.filterQuery = "debian"
@@ -725,8 +770,8 @@ func TestModelModalEscEmptyActionsRefreshAndColorToggle(t *testing.T) {
 	}
 	m, _ = updateModel(t, m, keyRune('h'))
 	m, _ = updateModel(t, m, keySpecial(tea.KeyEscape))
-	if m.mode != inputModeNormal || m.hotSwapGID != "" {
-		t.Fatalf("hotswap Esc did not reset modal: mode=%v gid=%q", m.mode, m.hotSwapGID)
+	if m.mode != inputModeNormal || m.hotSwapID != "" {
+		t.Fatalf("hotswap Esc did not reset modal: mode=%v id=%q", m.mode, m.hotSwapID)
 	}
 }
 
@@ -787,8 +832,8 @@ func TestModelPasteMsgInModalsAndNormalMode(t *testing.T) {
 	if len(mock.addedURIs) != 1 || mock.addedURIs[0][0] != "https://example.com/pasted.iso" {
 		t.Fatalf("addedURIs = %v", mock.addedURIs)
 	}
-	if got := mock.hotSwapped[tuiGID1]; len(got) != 1 || got[0] != "https://mirror.example.com/swapped.iso" {
-		t.Fatalf("hotSwapped[%s] = %v", tuiGID1, got)
+	if got := mock.hotSwapped[tuiID1]; len(got) != 1 || got[0] != "https://mirror.example.com/swapped.iso" {
+		t.Fatalf("hotSwapped[%s] = %v", tuiID1, got)
 	}
 }
 
@@ -861,8 +906,8 @@ func TestModelConfirmDeleteWithFiles(t *testing.T) {
 
 	m, _ = updateModel(t, m, fetchSnapshotCmd(m.ctxFn, m.client, "")())
 	m, _ = updateModel(t, m, keyRune('D'))
-	if m.mode != inputModeConfirmDelete || m.confirm.singleDisplayGID != tuiGID1 {
-		t.Fatalf("expected confirm delete modal for %s, got mode=%v gid=%q", tuiGID1, m.mode, m.confirm.singleDisplayGID)
+	if m.mode != inputModeConfirmDelete || m.confirm.singleDisplayID != tuiID1 {
+		t.Fatalf("expected confirm delete modal for %s, got mode=%v id=%q", tuiID1, m.mode, m.confirm.singleDisplayID)
 	}
 	if !strings.Contains(m.View().Content, "AND files from disk?") || !strings.Contains(m.View().Content, "D delete+files") {
 		t.Fatalf("confirm delete view missing prompt/footer:\n%s", m.View().Content)

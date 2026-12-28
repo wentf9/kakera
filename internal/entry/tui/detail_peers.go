@@ -93,7 +93,7 @@ func (m Model) renderDetailPeers(pal tuiPalette, width int) string {
 		p := sorted[i]
 		addr := truncateText(sanitizeDisplayText(formatPeerAddr(p.IP, p.Port), m.token), lay.colAddr)
 		client := truncateText(formatPeerClient(p.PeerID, m.token), lay.colClient)
-		prog := fmt.Sprintf("%5.1f%%", calcPeerProgress(p, m.detail.task.NumPieces))
+		prog := fmt.Sprintf("%5.1f%%", calcPeerProgress(p, m.detail.task.Progress.NumPieces))
 		flags := formatPeerFlags(p)
 		dl := truncateText(cli.FormatSpeed(max(p.DownloadSpeed, 0)), lay.colDL)
 		ul := truncateText(cli.FormatSpeed(max(p.UploadSpeed, 0)), lay.colUL)

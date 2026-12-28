@@ -99,20 +99,20 @@ func (k batchActionKind) PastTense() string {
 }
 
 type batchTarget struct {
-	GID   string
+	ID    string
 	State string
 }
 
 type batchFailure struct {
-	GID string
+	ID  string
 	Err string
 }
 
 type pendingConfirm struct {
-	kind             batchActionKind
-	targets          []batchTarget
-	skipped          int
-	singleDisplayGID string
+	kind            batchActionKind
+	targets         []batchTarget
+	skipped         int
+	singleDisplayID string
 }
 
 func isTaskEligibleForBatch(kind batchActionKind, state string) bool {
@@ -135,37 +135,37 @@ func isTaskEligibleForBatch(kind batchActionKind, state string) bool {
 	}
 }
 
-func (m Model) isMarked(gid string) bool {
-	if gid == "" || len(m.markedGIDs) == 0 {
+func (m Model) isMarked(id string) bool {
+	if id == "" || len(m.markedIDs) == 0 {
 		return false
 	}
-	_, ok := m.markedGIDs[gid]
+	_, ok := m.markedIDs[id]
 	return ok
 }
 
 func (m Model) markedCount() int {
-	return len(m.markedGIDs)
+	return len(m.markedIDs)
 }
 
 func (m *Model) toggleMarkSelected() {
 	selected, ok := m.selectedTask()
-	if !ok || selected.GID == "" {
+	if !ok || selected.ID == "" {
 		return
 	}
-	next := maps.Clone(m.markedGIDs)
+	next := maps.Clone(m.markedIDs)
 	if next == nil {
 		next = make(map[string]struct{}, 1)
 	}
-	if _, exists := next[selected.GID]; exists {
-		delete(next, selected.GID)
+	if _, exists := next[selected.ID]; exists {
+		delete(next, selected.ID)
 	} else {
-		next[selected.GID] = struct{}{}
+		next[selected.ID] = struct{}{}
 	}
 	if len(next) == 0 {
-		m.markedGIDs = nil
+		m.markedIDs = nil
 		return
 	}
-	m.markedGIDs = next
+	m.markedIDs = next
 }
 
 func (m *Model) toggleMarkAllVisible() {
@@ -174,7 +174,7 @@ func (m *Model) toggleMarkAllVisible() {
 	}
 	allMarked := true
 	for _, t := range m.tasks {
-		if t.GID != "" && !m.isMarked(t.GID) {
+		if t.ID != "" && !m.isMarked(t.ID) {
 			allMarked = false
 			break
 		}
@@ -185,60 +185,60 @@ func (m *Model) toggleMarkAllVisible() {
 	}
 	next := make(map[string]struct{}, len(m.tasks))
 	for _, t := range m.tasks {
-		if t.GID != "" {
-			next[t.GID] = struct{}{}
+		if t.ID != "" {
+			next[t.ID] = struct{}{}
 		}
 	}
 	if len(next) == 0 {
-		m.markedGIDs = nil
+		m.markedIDs = nil
 		return
 	}
-	m.markedGIDs = next
+	m.markedIDs = next
 }
 
 func (m *Model) clearMarks() {
-	m.markedGIDs = nil
+	m.markedIDs = nil
 }
 
 func (m *Model) pruneMarksToVisible() {
-	if len(m.markedGIDs) == 0 {
+	if len(m.markedIDs) == 0 {
 		return
 	}
-	next := make(map[string]struct{}, min(len(m.markedGIDs), len(m.tasks)))
+	next := make(map[string]struct{}, min(len(m.markedIDs), len(m.tasks)))
 	for _, t := range m.tasks {
-		if _, ok := m.markedGIDs[t.GID]; ok {
-			next[t.GID] = struct{}{}
+		if _, ok := m.markedIDs[t.ID]; ok {
+			next[t.ID] = struct{}{}
 		}
 	}
 	if len(next) == 0 {
-		m.markedGIDs = nil
+		m.markedIDs = nil
 		return
 	}
-	m.markedGIDs = next
+	m.markedIDs = next
 }
 
-func (m *Model) removeMarkedGIDs(gids []string) {
-	if len(m.markedGIDs) == 0 || len(gids) == 0 {
+func (m *Model) removeMarkedIDs(ids []string) {
+	if len(m.markedIDs) == 0 || len(ids) == 0 {
 		return
 	}
-	next := maps.Clone(m.markedGIDs)
-	for _, gid := range gids {
-		delete(next, gid)
+	next := maps.Clone(m.markedIDs)
+	for _, id := range ids {
+		delete(next, id)
 	}
 	if len(next) == 0 {
-		m.markedGIDs = nil
+		m.markedIDs = nil
 		return
 	}
-	m.markedGIDs = next
+	m.markedIDs = next
 }
 
 func (m Model) orderedMarkedTasks() []cli.TaskDTO {
-	if len(m.markedGIDs) == 0 || len(m.tasks) == 0 {
+	if len(m.markedIDs) == 0 || len(m.tasks) == 0 {
 		return nil
 	}
-	out := make([]cli.TaskDTO, 0, min(len(m.markedGIDs), len(m.tasks)))
+	out := make([]cli.TaskDTO, 0, min(len(m.markedIDs), len(m.tasks)))
 	for _, t := range m.tasks {
-		if _, ok := m.markedGIDs[t.GID]; ok {
+		if _, ok := m.markedIDs[t.ID]; ok {
 			out = append(out, t)
 		}
 	}
@@ -250,7 +250,7 @@ func filterBatchTargets(marked []cli.TaskDTO, kind batchActionKind) ([]batchTarg
 	skipped := 0
 	for _, t := range marked {
 		if isTaskEligibleForBatch(kind, t.State) {
-			targets = append(targets, batchTarget{GID: t.GID, State: t.State})
+			targets = append(targets, batchTarget{ID: t.ID, State: t.State})
 		} else {
 			skipped++
 		}
@@ -307,19 +307,19 @@ func (m Model) triggerSingleAction(kind batchActionKind) (tea.Model, tea.Cmd) {
 	}
 	switch kind {
 	case batchActionPause:
-		return m, pauseTaskCmd(m.ctxFn, m.client, selected.GID)
+		return m, pauseTaskCmd(m.ctxFn, m.client, selected.ID)
 	case batchActionResume:
-		return m, resumeTaskCmd(m.ctxFn, m.client, selected.GID)
+		return m, resumeTaskCmd(m.ctxFn, m.client, selected.ID)
 	case batchActionRecheck:
-		return m, recheckTaskCmd(m.ctxFn, m.client, selected.GID)
+		return m, recheckTaskCmd(m.ctxFn, m.client, selected.ID)
 	case batchActionDelete:
-		return m, deleteTaskCmd(m.ctxFn, m.client, selected.GID)
+		return m, deleteTaskCmd(m.ctxFn, m.client, selected.ID)
 	case batchActionDeleteFiles:
 		m.mode = inputModeConfirmDelete
 		m.confirm = pendingConfirm{
-			kind:             batchActionDeleteFiles,
-			targets:          []batchTarget{{GID: selected.GID, State: selected.State}},
-			singleDisplayGID: selected.GID,
+			kind:            batchActionDeleteFiles,
+			targets:         []batchTarget{{ID: selected.ID, State: selected.State}},
+			singleDisplayID: selected.ID,
 		}
 		m.errMsg = ""
 		return m, nil
@@ -328,16 +328,16 @@ func (m Model) triggerSingleAction(kind batchActionKind) (tea.Model, tea.Cmd) {
 			m.errMsg = ""
 			m.statusMsg = fmt.Sprintf(
 				"Cannot purge %s: state %q is not terminal (completed/error/removed)",
-				cli.ShortGID(selected.GID),
+				cli.ShortTaskID(selected.ID),
 				selected.State,
 			)
 			return m, nil
 		}
 		m.mode = inputModeConfirmDelete
 		m.confirm = pendingConfirm{
-			kind:             batchActionPurge,
-			targets:          []batchTarget{{GID: selected.GID, State: selected.State}},
-			singleDisplayGID: selected.GID,
+			kind:            batchActionPurge,
+			targets:         []batchTarget{{ID: selected.ID, State: selected.State}},
+			singleDisplayID: selected.ID,
 		}
 		m.errMsg = ""
 		return m, nil
@@ -353,16 +353,16 @@ func (m Model) executeSingleConfirm(confirm pendingConfirm) tea.Cmd {
 	isRemoved := strings.EqualFold(strings.TrimSpace(target.State), "removed")
 	switch confirm.kind {
 	case batchActionDeleteFiles:
-		return deleteTaskWithOptionsCmd(m.ctxFn, m.client, target.GID, "Deleted (files)", cli.DeleteTaskOptions{
+		return deleteTaskWithOptionsCmd(m.ctxFn, m.client, target.ID, "Deleted (files)", cli.DeleteTaskOptions{
 			DeleteFiles: true,
 			Purge:       isRemoved,
 		})
 	case batchActionPurge:
-		return deleteTaskWithOptionsCmd(m.ctxFn, m.client, target.GID, "Purged", cli.DeleteTaskOptions{
+		return deleteTaskWithOptionsCmd(m.ctxFn, m.client, target.ID, "Purged", cli.DeleteTaskOptions{
 			Purge: true,
 		})
 	case batchActionDelete:
-		return deleteTaskWithOptionsCmd(m.ctxFn, m.client, target.GID, "Deleted", cli.DeleteTaskOptions{
+		return deleteTaskWithOptionsCmd(m.ctxFn, m.client, target.ID, "Deleted", cli.DeleteTaskOptions{
 			Purge: isRemoved,
 		})
 	case batchActionPause, batchActionResume, batchActionRecheck, batchActionInvalid:
@@ -373,7 +373,7 @@ func (m Model) executeSingleConfirm(confirm pendingConfirm) tea.Cmd {
 }
 
 func (m Model) handleBatchActionDone(msg batchActionDoneMsg) (Model, tea.Cmd) {
-	m.removeMarkedGIDs(msg.succeeded)
+	m.removeMarkedIDs(msg.succeeded)
 
 	warningsText := formatRedactedWarnings(msg.warnings, m.token)
 	succeededCount := len(msg.succeeded)
@@ -433,7 +433,7 @@ func formatBatchPartialStatus(
 	}
 	if len(failed) > 0 {
 		first := failed[0]
-		base += fmt.Sprintf(" (first %s: %s)", cli.ShortGID(first.GID), sanitizeDisplayText(first.Err, token))
+		base += fmt.Sprintf(" (first %s: %s)", cli.ShortTaskID(first.ID), sanitizeDisplayText(first.Err, token))
 	}
 	if warningsText != "" {
 		base += fmt.Sprintf(" (warnings: %s)", warningsText)
@@ -448,7 +448,7 @@ func formatBatchFailureError(kind batchActionKind, failed []batchFailure, token 
 	first := failed[0]
 	firstErr := sanitizeDisplayText(first.Err, token)
 	if len(failed) == 1 {
-		return fmt.Sprintf("%s failed for %s: %s", kind.Verb(), cli.ShortGID(first.GID), firstErr)
+		return fmt.Sprintf("%s failed for %s: %s", kind.Verb(), cli.ShortTaskID(first.ID), firstErr)
 	}
-	return fmt.Sprintf("%s failed for %d task(s) (first %s: %s)", kind.Verb(), len(failed), cli.ShortGID(first.GID), firstErr)
+	return fmt.Sprintf("%s failed for %d task(s) (first %s: %s)", kind.Verb(), len(failed), cli.ShortTaskID(first.ID), firstErr)
 }

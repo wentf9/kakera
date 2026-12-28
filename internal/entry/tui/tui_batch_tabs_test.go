@@ -14,10 +14,10 @@ import (
 )
 
 const (
-	tuiGID4 = "0000000000000004"
-	tuiGID5 = "0000000000000005"
-	tuiGID6 = "0000000000000006"
-	tuiGID7 = "0000000000000007"
+	tuiID4 = "0000000000000004"
+	tuiID5 = "0000000000000005"
+	tuiID6 = "0000000000000006"
+	tuiID7 = "0000000000000007"
 )
 
 func keyShiftTab() tea.KeyPressMsg {
@@ -29,13 +29,13 @@ func setupMultiStateFixture(t *testing.T, token string, colorEnabled bool) (*moc
 	mock, ts := newMockTUIServer(t, token)
 	mock.mu.Lock()
 	mock.tasks = []cli.TaskDTO{
-		{GID: tuiGID1, Protocol: "http", State: "active", Name: "alpha-active.iso", TotalLength: 100, CompletedLength: 50},
-		{GID: tuiGID2, Protocol: "bt", State: "seeding", Name: "beta-seeding.iso", TotalLength: 100, CompletedLength: 100},
-		{GID: tuiGID3, Protocol: "http", State: "paused", Name: "gamma-paused.iso", TotalLength: 100, CompletedLength: 20},
-		{GID: tuiGID4, Protocol: "http", State: "completed", Name: "delta-done.iso", TotalLength: 100, CompletedLength: 100},
-		{GID: tuiGID5, Protocol: "http", State: "error", Name: "epsilon-err.iso", TotalLength: 100, CompletedLength: 10},
-		{GID: tuiGID6, Protocol: "http", State: "removed", Name: "zeta-removed.iso", TotalLength: 100, CompletedLength: 0},
-		{GID: tuiGID7, Protocol: "bt", State: "finalizing", Name: "eta-final.iso", TotalLength: 100, CompletedLength: 100},
+		{ID: tuiID1, Protocol: "http", State: "active", Name: "alpha-active.iso", Progress: cli.TaskProgressDTO{TotalLength: 100, CompletedLength: 50}},
+		{ID: tuiID2, Protocol: "bt", State: "seeding", Name: "beta-seeding.iso", Progress: cli.TaskProgressDTO{TotalLength: 100, CompletedLength: 100}},
+		{ID: tuiID3, Protocol: "http", State: "paused", Name: "gamma-paused.iso", Progress: cli.TaskProgressDTO{TotalLength: 100, CompletedLength: 20}},
+		{ID: tuiID4, Protocol: "http", State: "completed", Name: "delta-done.iso", Progress: cli.TaskProgressDTO{TotalLength: 100, CompletedLength: 100}},
+		{ID: tuiID5, Protocol: "http", State: "error", Name: "epsilon-err.iso", Progress: cli.TaskProgressDTO{TotalLength: 100, CompletedLength: 10}},
+		{ID: tuiID6, Protocol: "http", State: "removed", Name: "zeta-removed.iso", Progress: cli.TaskProgressDTO{TotalLength: 100, CompletedLength: 0}},
+		{ID: tuiID7, Protocol: "bt", State: "finalizing", Name: "eta-final.iso", Progress: cli.TaskProgressDTO{TotalLength: 100, CompletedLength: 100}},
 	}
 	mock.stats = cli.StatsDTO{
 		DownloadSpeed:     4 * 1024 * 1024,
@@ -223,10 +223,10 @@ func TestModelStatusTabsFilteringNavigationAndEpochGuard(t *testing.T) {
 	m, _ = updateModel(t, m, tasksLoadedMsg{
 		epoch: staleEpoch,
 		tab:   statusTabAll,
-		tasks: []cli.TaskDTO{{GID: tuiGID6, State: "removed", Name: "stale.bin"}},
+		tasks: []cli.TaskDTO{{ID: tuiID6, State: "removed", Name: "stale.bin"}},
 		total: 1,
 	})
-	if len(m.tasks) != 3 || m.tasks[0].GID != tuiGID1 {
+	if len(m.tasks) != 3 || m.tasks[0].ID != tuiID1 {
 		t.Fatalf("stale snapshot overwrote current Active tab tasks: %+v", m.tasks)
 	}
 	m, _ = updateModel(t, m, tasksLoadedMsg{
@@ -244,8 +244,8 @@ func TestModelStatusTabsFilteringNavigationAndEpochGuard(t *testing.T) {
 	m, _ = runCmd(t, m, cmd)
 	m, cmd = updateModel(t, m, keySpecial(tea.KeyEnter))
 	m, _ = runCmd(t, m, cmd)
-	if len(m.tasks) != 1 || m.tasks[0].GID != tuiGID2 {
-		t.Fatalf("combined Active + search 'beta' tasks = %+v, want [%s]", m.tasks, tuiGID2)
+	if len(m.tasks) != 1 || m.tasks[0].ID != tuiID2 {
+		t.Fatalf("combined Active + search 'beta' tasks = %+v, want [%s]", m.tasks, tuiID2)
 	}
 
 	m, _ = updateModel(t, m, keyRune('/'))
@@ -278,15 +278,15 @@ func assertTabCycleAndDirectKeys(t *testing.T, m Model) Model {
 		key     tea.KeyPressMsg
 		wantTab statusTab
 		wantLen int
-		wantGID string
+		wantID  string
 	}{
-		{"Tab -> Waiting", keySpecial(tea.KeyTab), statusTabWaiting, 1, tuiGID3},
+		{"Tab -> Waiting", keySpecial(tea.KeyTab), statusTabWaiting, 1, tuiID3},
 		{"] -> Stopped", keyRune(']'), statusTabStopped, 3, ""},
 		{"Right wrap -> All", keySpecial(tea.KeyRight), statusTabAll, 7, ""},
 		{"Shift+Tab wrap -> Stopped", keyShiftTab(), statusTabStopped, 3, ""},
 		{"[ -> Waiting", keyRune('['), statusTabWaiting, 1, ""},
 		{"Left -> Active", keySpecial(tea.KeyLeft), statusTabActive, 3, ""},
-		{"key 3 -> Waiting", keyRune('3'), statusTabWaiting, 1, tuiGID3},
+		{"key 3 -> Waiting", keyRune('3'), statusTabWaiting, 1, tuiID3},
 		{"key 4 -> Stopped", keyRune('4'), statusTabStopped, 3, ""},
 		{"key 1 -> All", keyRune('1'), statusTabAll, 7, ""},
 		{"key 2 -> Active", keyRune('2'), statusTabActive, 3, ""},
@@ -298,26 +298,26 @@ func assertTabCycleAndDirectKeys(t *testing.T, m Model) Model {
 		if m.activeTab != st.wantTab || len(m.tasks) != st.wantLen {
 			t.Fatalf("%s failed: tab=%v len=%d, want tab=%v len=%d", st.label, m.activeTab, len(m.tasks), st.wantTab, st.wantLen)
 		}
-		if st.wantGID != "" && m.tasks[0].GID != st.wantGID {
-			t.Fatalf("%s first gid = %q, want %q", st.label, m.tasks[0].GID, st.wantGID)
+		if st.wantID != "" && m.tasks[0].ID != st.wantID {
+			t.Fatalf("%s first id = %q, want %q", st.label, m.tasks[0].ID, st.wantID)
 		}
 	}
 	return m
 }
 
-func TestModelEmptyTabMessageFastNavAndCursorGIDTracking(t *testing.T) {
+func TestModelEmptyTabMessageFastNavAndCursorIDTracking(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	mock, m, cleanup := setupMultiStateFixture(t, "", false)
 	defer cleanup()
 
 	m, _ = updateModel(t, m, keyRune('G'))
-	if m.selectedIdx != 6 || m.selectedGID != tuiGID7 {
-		t.Fatalf("G jump failed: idx=%d gid=%q", m.selectedIdx, m.selectedGID)
+	if m.selectedIdx != 6 || m.selectedID != tuiID7 {
+		t.Fatalf("G jump failed: idx=%d id=%q", m.selectedIdx, m.selectedID)
 	}
 	m, _ = updateModel(t, m, keyRune('g'))
-	if m.selectedIdx != 0 || m.selectedGID != tuiGID1 {
-		t.Fatalf("g jump failed: idx=%d gid=%q", m.selectedIdx, m.selectedGID)
+	if m.selectedIdx != 0 || m.selectedID != tuiID1 {
+		t.Fatalf("g jump failed: idx=%d id=%q", m.selectedIdx, m.selectedID)
 	}
 	m, _ = updateModel(t, m, keySpecial(tea.KeyEnd))
 	if m.selectedIdx != 6 {
@@ -337,8 +337,8 @@ func TestModelEmptyTabMessageFastNavAndCursorGIDTracking(t *testing.T) {
 	}
 
 	m, _ = updateModel(t, m, keyRune('j'))
-	if m.selectedGID != tuiGID2 {
-		t.Fatalf("selectedGID = %q, want %s", m.selectedGID, tuiGID2)
+	if m.selectedID != tuiID2 {
+		t.Fatalf("selectedID = %q, want %s", m.selectedID, tuiID2)
 	}
 	mock.mu.Lock()
 	reordered := []cli.TaskDTO{
@@ -351,8 +351,8 @@ func TestModelEmptyTabMessageFastNavAndCursorGIDTracking(t *testing.T) {
 	mock.mu.Unlock()
 
 	m, _ = runCmd(t, m, m.refreshSnapshotCmd())
-	if m.selectedIdx != 3 || m.selectedGID != tuiGID2 {
-		t.Fatalf("cursor did not follow %s to index 3: idx=%d gid=%q", tuiGID2, m.selectedIdx, m.selectedGID)
+	if m.selectedIdx != 3 || m.selectedID != tuiID2 {
+		t.Fatalf("cursor did not follow %s to index 3: idx=%d id=%q", tuiID2, m.selectedIdx, m.selectedID)
 	}
 
 	mock.mu.Lock()
@@ -379,8 +379,8 @@ func TestModelMultiSelectMarkingEscAndRefreshPrune(t *testing.T) {
 		t.Fatalf("markedCount = %d, want 2", m.markedCount())
 	}
 	ordered := m.orderedMarkedTasks()
-	if len(ordered) != 2 || ordered[0].GID != tuiGID1 || ordered[1].GID != tuiGID3 {
-		t.Fatalf("orderedMarkedTasks = %+v, want [%s, %s]", ordered, tuiGID1, tuiGID3)
+	if len(ordered) != 2 || ordered[0].ID != tuiID1 || ordered[1].ID != tuiID3 {
+		t.Fatalf("orderedMarkedTasks = %+v, want [%s, %s]", ordered, tuiID1, tuiID3)
 	}
 
 	view := m.View().Content
@@ -391,8 +391,8 @@ func TestModelMultiSelectMarkingEscAndRefreshPrune(t *testing.T) {
 	}
 
 	m, _ = updateModel(t, m, keySpecial(tea.KeySpace))
-	if m.markedCount() != 1 || !m.isMarked(tuiGID1) || m.isMarked(tuiGID3) {
-		t.Fatalf("Space untoggle failed: marks=%v", m.markedGIDs)
+	if m.markedCount() != 1 || !m.isMarked(tuiID1) || m.isMarked(tuiID3) {
+		t.Fatalf("Space untoggle failed: marks=%v", m.markedIDs)
 	}
 
 	m, _ = updateModel(t, m, keyRune('A'))
@@ -409,7 +409,7 @@ func TestModelMultiSelectMarkingEscAndRefreshPrune(t *testing.T) {
 	m, _ = runCmd(t, m, cmd)
 	m, cmd = updateModel(t, m, keySpecial(tea.KeyEnter))
 	m, _ = runCmd(t, m, cmd)
-	if len(m.tasks) != 1 || m.tasks[0].GID != tuiGID1 {
+	if len(m.tasks) != 1 || m.tasks[0].ID != tuiID1 {
 		t.Fatalf("search filter failed: %+v", m.tasks)
 	}
 	m, _ = updateModel(t, m, keySpecial(tea.KeySpace))
@@ -437,8 +437,8 @@ func TestModelMultiSelectMarkingEscAndRefreshPrune(t *testing.T) {
 	mock.tasks = mock.tasks[:2]
 	mock.mu.Unlock()
 	m, _ = runCmd(t, m, m.refreshSnapshotCmd())
-	if m.markedCount() != 2 || !m.isMarked(tuiGID1) || !m.isMarked(tuiGID2) {
-		t.Fatalf("refresh did not prune disappeared marks: %v", m.markedGIDs)
+	if m.markedCount() != 2 || !m.isMarked(tuiID1) || !m.isMarked(tuiID2) {
+		t.Fatalf("refresh did not prune disappeared marks: %v", m.markedIDs)
 	}
 }
 
@@ -459,7 +459,7 @@ func TestModelBatchPauseResumeRecheckAndEligibilityGuard(t *testing.T) {
 	if !strings.Contains(m.statusMsg, "No marked tasks eligible to pause") {
 		t.Fatalf("unexpected zero-eligible statusMsg: %q", m.statusMsg)
 	}
-	if !m.isMarked(tuiGID4) {
+	if !m.isMarked(tuiID4) {
 		t.Fatalf("mark should remain when 0 eligible")
 	}
 
@@ -472,8 +472,8 @@ func TestModelBatchPauseResumeRecheckAndEligibilityGuard(t *testing.T) {
 	if !strings.Contains(m.statusMsg, "Paused 2 task(s)") || !strings.Contains(m.statusMsg, "5 skipped") {
 		t.Fatalf("unexpected batch pause statusMsg: %q", m.statusMsg)
 	}
-	if m.isMarked(tuiGID1) || m.isMarked(tuiGID2) {
-		t.Fatalf("succeeded GIDs should be unmarked after batch pause: %v", m.markedGIDs)
+	if m.isMarked(tuiID1) || m.isMarked(tuiID2) {
+		t.Fatalf("succeeded IDs should be unmarked after batch pause: %v", m.markedIDs)
 	}
 	m, _ = runCmd(t, m, refreshCmd)
 
@@ -494,14 +494,14 @@ func TestModelBatchPauseResumeRecheckAndEligibilityGuard(t *testing.T) {
 
 	mock.mu.Lock()
 	defer mock.mu.Unlock()
-	if !slices.Equal(mock.pausedGIDs, []string{tuiGID1, tuiGID2}) {
-		t.Fatalf("pausedGIDs = %v, want [%s %s]", mock.pausedGIDs, tuiGID1, tuiGID2)
+	if !slices.Equal(mock.pausedIDs, []string{tuiID1, tuiID2}) {
+		t.Fatalf("pausedIDs = %v, want [%s %s]", mock.pausedIDs, tuiID1, tuiID2)
 	}
-	if !slices.Equal(mock.resumedGIDs, []string{tuiGID3, tuiGID5}) {
-		t.Fatalf("resumedGIDs = %v, want [%s %s]", mock.resumedGIDs, tuiGID3, tuiGID5)
+	if !slices.Equal(mock.resumedIDs, []string{tuiID3, tuiID5}) {
+		t.Fatalf("resumedIDs = %v, want [%s %s]", mock.resumedIDs, tuiID3, tuiID5)
 	}
-	if !slices.Equal(mock.recheckedGIDs, []string{tuiGID3, tuiGID4, tuiGID5}) {
-		t.Fatalf("recheckedGIDs = %v, want [%s %s %s]", mock.recheckedGIDs, tuiGID3, tuiGID4, tuiGID5)
+	if !slices.Equal(mock.recheckedIDs, []string{tuiID3, tuiID4, tuiID5}) {
+		t.Fatalf("recheckedIDs = %v, want [%s %s %s]", mock.recheckedIDs, tuiID3, tuiID4, tuiID5)
 	}
 }
 
@@ -533,21 +533,21 @@ func TestModelBatchDeleteDeleteFilesPartialFailureAndRedaction(t *testing.T) {
 	m, _ = runCmd(t, m, refreshCmd)
 
 	mock.mu.Lock()
-	if !slices.Equal(mock.deletedGIDs, []string{tuiGID1, tuiGID2, tuiGID3, tuiGID4, tuiGID5, tuiGID6}) {
-		t.Fatalf("batch deletedGIDs = %v", mock.deletedGIDs)
+	if !slices.Equal(mock.deletedIDs, []string{tuiID1, tuiID2, tuiID3, tuiID4, tuiID5, tuiID6}) {
+		t.Fatalf("batch deletedIDs = %v", mock.deletedIDs)
 	}
-	if !slices.Equal(mock.purgedGIDs, []string{tuiGID6}) {
-		t.Fatalf("batch delete should auto-purge only removed task %s, got %v", tuiGID6, mock.purgedGIDs)
+	if !slices.Equal(mock.purgedIDs, []string{tuiID6}) {
+		t.Fatalf("batch delete should auto-purge only removed task %s, got %v", tuiID6, mock.purgedIDs)
 	}
-	mock.deletedGIDs = nil
-	mock.purgedGIDs = nil
-	mock.deletedFilesGIDs = nil
-	mock.deleteErr[tuiGID2] = "locked disk with " + tok
-	mock.deleteWarningsByGID[tuiGID1] = []string{"unlink failed " + tok}
+	mock.deletedIDs = nil
+	mock.purgedIDs = nil
+	mock.deletedFilesIDs = nil
+	mock.deleteErr[tuiID2] = "locked disk with " + tok
+	mock.deleteWarningsByID[tuiID1] = []string{"unlink failed " + tok}
 	mock.mu.Unlock()
 
 	m.clearMarks()
-	m.markedGIDs = map[string]struct{}{tuiGID1: {}, tuiGID2: {}, tuiGID6: {}}
+	m.markedIDs = map[string]struct{}{tuiID1: {}, tuiID2: {}, tuiID6: {}}
 
 	m, _ = updateModel(t, m, keyRune('D'))
 	if m.mode != inputModeConfirmDelete || !strings.Contains(m.View().Content, "Delete 3 marked task(s) AND files from disk?") {
@@ -556,13 +556,13 @@ func TestModelBatchDeleteDeleteFilesPartialFailureAndRedaction(t *testing.T) {
 	m, cmd = updateModel(t, m, keyRune('y'))
 	m, refreshCmd = runCmd(t, m, cmd)
 
-	if m.isMarked(tuiGID1) || m.isMarked(tuiGID6) || !m.isMarked(tuiGID2) {
-		t.Fatalf("post-partial-failure marks wrong (want only %s): %v", tuiGID2, m.markedGIDs)
+	if m.isMarked(tuiID1) || m.isMarked(tuiID6) || !m.isMarked(tuiID2) {
+		t.Fatalf("post-partial-failure marks wrong (want only %s): %v", tuiID2, m.markedIDs)
 	}
 	if !strings.Contains(m.statusMsg, "Deleted (files) 2 task(s), 1 failed") || !strings.Contains(m.statusMsg, "warnings:") {
 		t.Fatalf("unexpected partial failure statusMsg: %q", m.statusMsg)
 	}
-	if !strings.Contains(m.errMsg, cli.ShortGID(tuiGID2)) {
+	if !strings.Contains(m.errMsg, cli.ShortTaskID(tuiID2)) {
 		t.Fatalf("unexpected partial failure errMsg: %q", m.errMsg)
 	}
 	if strings.Contains(m.statusMsg, tok) || strings.Contains(m.errMsg, tok) || strings.Contains(m.View().Content, tok) {
@@ -572,7 +572,7 @@ func TestModelBatchDeleteDeleteFilesPartialFailureAndRedaction(t *testing.T) {
 	m, _ = runCmd(t, m, refreshCmd)
 	afterView := m.View().Content
 	if !strings.Contains(afterView, "Deleted (files) 2 task(s), 1 failed") ||
-		!strings.Contains(afterView, cli.ShortGID(tuiGID2)) ||
+		!strings.Contains(afterView, cli.ShortTaskID(tuiID2)) ||
 		!strings.Contains(afterView, "locked disk") ||
 		!strings.Contains(afterView, "warnings:") ||
 		strings.Contains(afterView, tok) {
@@ -580,27 +580,27 @@ func TestModelBatchDeleteDeleteFilesPartialFailureAndRedaction(t *testing.T) {
 	}
 
 	m.clearMarks()
-	m.markedGIDs = map[string]struct{}{tuiGID2: {}}
+	m.markedIDs = map[string]struct{}{tuiID2: {}}
 	m, _ = updateModel(t, m, keyRune('D'))
 	m, cmd = updateModel(t, m, keyRune('y'))
 	m, allFailNextCmd := runCmd(t, m, cmd)
 	if allFailNextCmd != nil {
 		t.Fatalf("all-failed batch must not trigger immediate refresh that wipes errMsg")
 	}
-	if m.statusMsg != "" || !strings.Contains(m.errMsg, cli.ShortGID(tuiGID2)) || strings.Contains(m.errMsg, tok) {
+	if m.statusMsg != "" || !strings.Contains(m.errMsg, cli.ShortTaskID(tuiID2)) || strings.Contains(m.errMsg, tok) {
 		t.Fatalf("all-failed batch state wrong: status=%q err=%q", m.statusMsg, m.errMsg)
 	}
-	if !m.isMarked(tuiGID2) {
-		t.Fatalf("failed GID %s must remain marked after all-failed batch", tuiGID2)
+	if !m.isMarked(tuiID2) {
+		t.Fatalf("failed ID %s must remain marked after all-failed batch", tuiID2)
 	}
 
 	mock.mu.Lock()
 	defer mock.mu.Unlock()
-	if !slices.Equal(mock.deletedFilesGIDs, []string{tuiGID1, tuiGID6}) {
-		t.Fatalf("deletedFilesGIDs = %v, want [%s %s]", mock.deletedFilesGIDs, tuiGID1, tuiGID6)
+	if !slices.Equal(mock.deletedFilesIDs, []string{tuiID1, tuiID6}) {
+		t.Fatalf("deletedFilesIDs = %v, want [%s %s]", mock.deletedFilesIDs, tuiID1, tuiID6)
 	}
-	if !slices.Equal(mock.purgedGIDs, []string{tuiGID6}) {
-		t.Fatalf("purgedGIDs = %v, want [%s]", mock.purgedGIDs, tuiGID6)
+	if !slices.Equal(mock.purgedIDs, []string{tuiID6}) {
+		t.Fatalf("purgedIDs = %v, want [%s]", mock.purgedIDs, tuiID6)
 	}
 }
 
@@ -618,7 +618,7 @@ func TestModelSingleAndBatchPurgeAndRemovedSingleDeleteFiles(t *testing.T) {
 	m.selectedIdx = 3
 	m.clampSelection()
 	m, _ = updateModel(t, m, keyRune('X'))
-	if m.mode != inputModeConfirmDelete || !strings.Contains(m.View().Content, "Purge "+cli.ShortGID(tuiGID4)+" from history?") {
+	if m.mode != inputModeConfirmDelete || !strings.Contains(m.View().Content, "Purge "+cli.ShortTaskID(tuiID4)+" from history?") {
 		t.Fatalf("single purge modal unexpected:\n%s", m.View().Content)
 	}
 	m, _ = updateModel(t, m, keyRune('n'))
@@ -635,7 +635,7 @@ func TestModelSingleAndBatchPurgeAndRemovedSingleDeleteFiles(t *testing.T) {
 	m.selectedIdx = 5
 	m.clampSelection()
 	m, _ = updateModel(t, m, keyRune('D'))
-	if m.mode != inputModeConfirmDelete || !strings.Contains(m.View().Content, "Delete "+cli.ShortGID(tuiGID6)+" AND files from disk?") {
+	if m.mode != inputModeConfirmDelete || !strings.Contains(m.View().Content, "Delete "+cli.ShortTaskID(tuiID6)+" AND files from disk?") {
 		t.Fatalf("single D modal on removed task unexpected:\n%s", m.View().Content)
 	}
 	m, cmd = updateModel(t, m, keyRune('y'))
@@ -654,11 +654,11 @@ func TestModelSingleAndBatchPurgeAndRemovedSingleDeleteFiles(t *testing.T) {
 
 	mock.mu.Lock()
 	defer mock.mu.Unlock()
-	if !slices.Equal(mock.purgedGIDs, []string{tuiGID4, tuiGID6, tuiGID4, tuiGID5, tuiGID6}) {
-		t.Fatalf("purgedGIDs = %v", mock.purgedGIDs)
+	if !slices.Equal(mock.purgedIDs, []string{tuiID4, tuiID6, tuiID4, tuiID5, tuiID6}) {
+		t.Fatalf("purgedIDs = %v", mock.purgedIDs)
 	}
-	if !slices.Equal(mock.deletedFilesGIDs, []string{tuiGID6}) {
-		t.Fatalf("deletedFilesGIDs = %v, want [%s]", mock.deletedFilesGIDs, tuiGID6)
+	if !slices.Equal(mock.deletedFilesIDs, []string{tuiID6}) {
+		t.Fatalf("deletedFilesIDs = %v, want [%s]", mock.deletedFilesIDs, tuiID6)
 	}
 }
 
@@ -682,7 +682,7 @@ func TestBatchActionCmdRespectsCanceledContext(t *testing.T) {
 		client,
 		"",
 		batchActionPause,
-		[]batchTarget{{GID: tuiGID1, State: "active"}, {GID: tuiGID2, State: "active"}},
+		[]batchTarget{{ID: tuiID1, State: "active"}, {ID: tuiID2, State: "active"}},
 		0,
 	)()
 	done, ok := msg.(batchActionDoneMsg)
@@ -694,8 +694,8 @@ func TestBatchActionCmdRespectsCanceledContext(t *testing.T) {
 	}
 	mock.mu.Lock()
 	defer mock.mu.Unlock()
-	if len(mock.pausedGIDs) != 0 {
-		t.Fatalf("canceled batch should not call server, got pausedGIDs=%v", mock.pausedGIDs)
+	if len(mock.pausedIDs) != 0 {
+		t.Fatalf("canceled batch should not call server, got pausedIDs=%v", mock.pausedIDs)
 	}
 }
 

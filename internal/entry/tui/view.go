@@ -107,25 +107,64 @@ func (m Model) View() tea.View {
 }
 
 func (m Model) renderHeader(pal tuiPalette) string {
-	title := m.styler.Bold("Kakera TUI")
-	speeds := fmt.Sprintf(
-		"DL %s  UL %s  Conns %d",
-		m.styler.Accent(cli.FormatSpeed(m.stats.DownloadSpeed)),
-		m.styler.Info(cli.FormatSpeed(m.stats.UploadSpeed)),
-		m.stats.ActiveConnections,
-	)
+	width := m.width
+	if width <= 0 {
+		width = defaultViewWidth
+	}
+	innerWidth := max(max(width-2, 40)-4, 36)
+	line1 := formatHeaderTopLine(m.stats, m.styler, innerWidth)
 	counts := fmt.Sprintf(
 		"Active: %d  Waiting: %d  Stopped: %d",
 		m.stats.NumActive,
 		m.stats.NumWaiting,
 		m.stats.NumStopped,
 	)
-	line1 := fmt.Sprintf("%s   %s", title, speeds)
 	line2 := counts
 	if badges := m.renderHeaderFilterBadges(); len(badges) > 0 {
 		line2 = fmt.Sprintf("%s   %s", line2, strings.Join(badges, " "))
 	}
 	return pal.headerBox.Render(line1 + "\n" + line2)
+}
+
+func formatHeaderTopLine(stats cli.StatsDTO, styler termstyle.Styler, innerWidth int) string {
+	title := styler.Bold("Kakera TUI")
+	dlFull := formatHeaderSpeed(stats.DownloadSpeed, stats.EffectiveDownloadLimit, false)
+	ulFull := formatHeaderSpeed(stats.UploadSpeed, stats.EffectiveUploadLimit, false)
+	full := fmt.Sprintf(
+		"%s   DL %s  UL %s  Conns %d",
+		title,
+		styler.Accent(dlFull),
+		styler.Info(ulFull),
+		stats.ActiveConnections,
+	)
+	if visibleRuneCount(full) <= innerWidth {
+		return full
+	}
+	dlCompact := formatHeaderSpeed(stats.DownloadSpeed, stats.EffectiveDownloadLimit, true)
+	ulCompact := formatHeaderSpeed(stats.UploadSpeed, stats.EffectiveUploadLimit, true)
+	compact := fmt.Sprintf(
+		"%s  DL %s  UL %s  Conns %d",
+		title,
+		styler.Accent(dlCompact),
+		styler.Info(ulCompact),
+		stats.ActiveConnections,
+	)
+	if visibleRuneCount(compact) <= innerWidth {
+		return compact
+	}
+	plain := fmt.Sprintf("Kakera TUI  DL %s  UL %s  Conns %d", dlCompact, ulCompact, stats.ActiveConnections)
+	return truncateText(plain, innerWidth)
+}
+
+func formatHeaderSpeed(speed, limit int64, compact bool) string {
+	base := cli.FormatSpeed(speed)
+	if limit <= 0 {
+		return base
+	}
+	if compact {
+		return base + "/" + cli.FormatSpeed(limit)
+	}
+	return fmt.Sprintf("%s (lim %s)", base, cli.FormatSpeed(limit))
 }
 
 func (m Model) renderTabBar(pal tuiPalette) string {
@@ -148,7 +187,7 @@ func (m Model) renderTabBar(pal tuiPalette) string {
 }
 
 type tableColumnLayout struct {
-	colGID      int
+	colID       int
 	colProto    int
 	colState    int
 	colProgress int
@@ -166,7 +205,7 @@ func computeTableLayout(totalWidth int) tableColumnLayout {
 		compactMinNameCol = 8
 	)
 	lay := tableColumnLayout{
-		colGID:      9,
+		colID:       9,
 		colProto:    6,
 		colState:    12,
 		colProgress: 18,
@@ -177,7 +216,7 @@ func computeTableLayout(totalWidth int) tableColumnLayout {
 	minName := minNameColWidth
 	if totalWidth < compactThreshold {
 		lay = tableColumnLayout{
-			colGID:      8,
+			colID:       8,
 			colProto:    6,
 			colState:    12,
 			colProgress: 12,
@@ -187,7 +226,7 @@ func computeTableLayout(totalWidth int) tableColumnLayout {
 		}
 		minName = compactMinNameCol
 	}
-	fixed := colSel + lay.colGID + lay.colProto + lay.colState + lay.colProgress + lay.colSpeed + lay.colSize + fixedGaps
+	fixed := colSel + lay.colID + lay.colProto + lay.colState + lay.colProgress + lay.colSpeed + lay.colSize + fixedGaps
 	lay.nameWidth = max(totalWidth-fixed, minName)
 	return lay
 }
@@ -196,7 +235,7 @@ func (m Model) renderTable(pal tuiPalette, totalWidth int) string {
 	lay := computeTableLayout(totalWidth)
 
 	headerLine := "SEL  " +
-		padVisibleRight("GID", lay.colGID) + " " +
+		padVisibleRight("ID", lay.colID) + " " +
 		padVisibleRight("PROTO", lay.colProto) + " " +
 		padVisibleRight("STATE", lay.colState) + " " +
 		padVisibleRight("PROGRESS", lay.colProgress) + " " +
@@ -223,21 +262,21 @@ func (m Model) renderTable(pal tuiPalette, totalWidth int) string {
 	for i := start; i < end; i++ {
 		t := m.tasks[i]
 		selected := i == m.selectedIdx
-		marker := rowPrefix(selected, m.isMarked(t.GID))
-		pct := cli.CalcPercent(t.CompletedLength, t.TotalLength)
-		gidCell := cli.ShortGID(t.GID)
+		marker := rowPrefix(selected, m.isMarked(t.ID))
+		pct := cli.CalcPercent(t.Progress.CompletedLength, t.Progress.TotalLength)
+		idCell := cli.ShortTaskID(t.ID)
 		protoCell := truncateText(strings.ToLower(strings.TrimSpace(t.Protocol)), lay.colProto)
 		if protoCell == "" {
 			protoCell = "-"
 		}
 		stateCell := m.styler.StateBadge(t.State)
 		progCell := fmt.Sprintf("%s %5.1f%%", m.styler.ProgressBar(pct, lay.barWidth), pct)
-		speedCell := cli.FormatSpeed(t.DownloadSpeed)
-		sizeCell := cli.FormatBytes(t.TotalLength)
+		speedCell := cli.FormatSpeed(t.Metrics.DownloadSpeed)
+		sizeCell := cli.FormatBytes(t.Progress.TotalLength)
 		nameCell := formatTaskNameWithTaxonomy(t, lay.nameWidth, m.styler, m.token)
 
 		line := marker +
-			padVisibleRight(gidCell, lay.colGID) + " " +
+			padVisibleRight(idCell, lay.colID) + " " +
 			padVisibleRight(protoCell, lay.colProto) + " " +
 			padVisibleRight(stateCell, lay.colState) + " " +
 			padVisibleRight(progCell, lay.colProgress) + " " +
@@ -283,7 +322,7 @@ func (m Model) renderModal(pal tuiPalette) string {
 		return pal.modalBox.Render(body)
 	case inputModeHotSwap:
 		body := fmt.Sprintf("Hot-Swap URL for %s\n> %s_\n%s",
-			cli.ShortGID(m.hotSwapGID),
+			cli.ShortTaskID(m.hotSwapID),
 			sanitizeDisplayText(m.inputBuf, m.token),
 			m.styler.Muted("Enter submit · Esc cancel"),
 		)
@@ -315,8 +354,8 @@ func (m Model) renderConfirmModal(pal tuiPalette) string {
 }
 
 func formatConfirmPrompt(confirm pendingConfirm) string {
-	if confirm.singleDisplayGID != "" {
-		short := cli.ShortGID(confirm.singleDisplayGID)
+	if confirm.singleDisplayID != "" {
+		short := cli.ShortTaskID(confirm.singleDisplayID)
 		switch confirm.kind {
 		case batchActionDeleteFiles:
 			return fmt.Sprintf("Delete %s AND files from disk?", short)
@@ -377,7 +416,7 @@ func taskRowDisplayName(task cli.TaskDTO, token string) string {
 	if len(task.URIs) > 0 {
 		return sanitizeDisplayText(redact.URL(task.URIs[0]), token)
 	}
-	return task.GID
+	return task.ID
 }
 
 func truncateText(s string, maxRunes int) string {

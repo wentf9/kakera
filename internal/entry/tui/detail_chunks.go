@@ -117,8 +117,8 @@ func (m Model) renderDetailChunks(width int) string {
 
 func (m Model) buildChunkLines(width, bodyRows int) []string {
 	t := m.detail.task
-	bf := decodeHexBitfield(t.Bitfield, t.NumPieces)
-	hasGrid := t.NumPieces > 0 && bf.valid && len(bf.nibbles) > 0
+	bf := decodeHexBitfield(t.Progress.Bitfield, t.Progress.NumPieces)
+	hasGrid := t.Progress.NumPieces > 0 && bf.valid && len(bf.nibbles) > 0
 
 	var lines []string
 	if hasGrid {
@@ -127,10 +127,10 @@ func (m Model) buildChunkLines(width, bodyRows int) []string {
 		lines = append(lines, buildChunkFallbackLines(t, m.styler, width)...)
 	}
 
-	if len(t.Segments) > 0 {
+	if len(t.Progress.Segments) > 0 {
 		lines = append(lines, "")
-		lines = append(lines, m.styler.Bold(fmt.Sprintf("Durable Byte Segments (%d):", len(t.Segments))))
-		for _, seg := range t.Segments {
+		lines = append(lines, m.styler.Bold(fmt.Sprintf("Durable Byte Segments (%d):", len(t.Progress.Segments))))
+		for _, seg := range t.Progress.Segments {
 			segLen := max(seg.End-seg.Start, 0)
 			entry := fmt.Sprintf("  [%s - %s) (%s)",
 				cli.FormatBytes(seg.Start), cli.FormatBytes(seg.End), cli.FormatBytes(segLen))
@@ -141,11 +141,11 @@ func (m Model) buildChunkLines(width, bodyRows int) []string {
 }
 
 func buildChunkFallbackLines(t cli.TaskDTO, styler termstyle.Styler, width int) []string {
-	pct := cli.CalcPercent(t.CompletedLength, t.TotalLength)
+	pct := cli.CalcPercent(t.Progress.CompletedLength, t.Progress.TotalLength)
 	barWidth := min(max(width-36, 10), 24)
 	summary := fmt.Sprintf("  %s %5.1f%% (%s / %s)",
 		styler.ProgressBar(pct, barWidth), pct,
-		cli.FormatBytes(t.CompletedLength), cli.FormatBytes(t.TotalLength))
+		cli.FormatBytes(t.Progress.CompletedLength), cli.FormatBytes(t.Progress.TotalLength))
 	return []string{
 		summary,
 		"  " + styler.Muted("No chunk bitfield available yet"),
@@ -158,11 +158,12 @@ func buildBitfieldGridLines(
 	styler termstyle.Styler,
 	width, bodyRows int,
 ) []string {
-	done := bf.countRange(0, t.NumPieces)
-	pct := float64(done) * 100.0 / float64(t.NumPieces)
-	summary := fmt.Sprintf("Pieces: %d / %d (%.1f%%)", done, t.NumPieces, pct)
-	if t.PieceLength > 0 {
-		summary += " · Piece Size: " + cli.FormatBytes(t.PieceLength)
+	numPieces := t.Progress.NumPieces
+	done := bf.countRange(0, numPieces)
+	pct := float64(done) * 100.0 / float64(numPieces)
+	summary := fmt.Sprintf("Pieces: %d / %d (%.1f%%)", done, numPieces, pct)
+	if t.Progress.PieceLength > 0 {
+		summary += " · Piece Size: " + cli.FormatBytes(t.Progress.PieceLength)
 	}
 
 	legend := styler.Accent("█") + " done  " +
@@ -179,14 +180,14 @@ func buildBitfieldGridLines(
 	maxRows := min(max(bodyRows-6, 4), 16)
 	capacity := cols * maxRows
 
-	if t.NumPieces <= capacity {
-		return append(lines, buildExactBitfieldRows(bf, t.NumPieces, cols, styler)...)
+	if numPieces <= capacity {
+		return append(lines, buildExactBitfieldRows(bf, numPieces, cols, styler)...)
 	}
 
-	piecesPerCell := max((t.NumPieces+capacity-1)/capacity, 1)
-	scaleNotice := fmt.Sprintf("Scale: ~%d pieces/cell (downsampled from %d pieces)", piecesPerCell, t.NumPieces)
+	piecesPerCell := max((numPieces+capacity-1)/capacity, 1)
+	scaleNotice := fmt.Sprintf("Scale: ~%d pieces/cell (downsampled from %d pieces)", piecesPerCell, numPieces)
 	lines = append(lines, styler.Muted(truncateText(scaleNotice, width)))
-	return append(lines, buildDownsampledBitfieldRows(bf, t.NumPieces, cols, maxRows, styler)...)
+	return append(lines, buildDownsampledBitfieldRows(bf, numPieces, cols, maxRows, styler)...)
 }
 
 func buildExactBitfieldRows(bf hexBitfield, numPieces, cols int, styler termstyle.Styler) []string {

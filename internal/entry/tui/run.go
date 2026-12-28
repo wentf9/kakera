@@ -96,7 +96,7 @@ func startWatchers(
 	}
 	if client != nil && client.IsValid() {
 		if err := nursery.Go(func(watchCtx context.Context) error {
-			// Intentionally ignore StreamEvents errors: SSE is best-effort and tea.Tick polling provides fallback if /api/v2/events is absent or closes.
+			// Intentionally ignore StreamEvents errors: SSE is best-effort and tea.Tick polling provides fallback if /api/v1/events is absent or closes.
 			_ = client.StreamEvents(watchCtx, func(ev cli.SSEEvent) error {
 				if watchCtx.Err() != nil {
 					return watchCtx.Err()

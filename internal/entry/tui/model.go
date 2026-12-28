@@ -82,10 +82,10 @@ type Model struct {
 	tasks       []cli.TaskDTO
 	totalTasks  int
 	selectedIdx int
-	selectedGID string
+	selectedID  string
 	scrollTop   int
 
-	markedGIDs map[string]struct{}
+	markedIDs map[string]struct{}
 
 	detail detailState
 
@@ -99,7 +99,7 @@ type Model struct {
 	taxonomyTargets []string
 	taxonomyBatch   bool
 	inputBuf        string
-	hotSwapGID      string
+	hotSwapID       string
 	confirm         pendingConfirm
 
 	statusMsg string
@@ -254,7 +254,7 @@ func (m Model) handleTasksLoaded(msg tasksLoadedMsg) Model {
 		}
 		return m
 	}
-	prevGID := m.selectedGID
+	prevID := m.selectedID
 	if inList {
 		m.errMsg = ""
 	}
@@ -267,9 +267,9 @@ func (m Model) handleTasksLoaded(msg tasksLoadedMsg) Model {
 	if msg.tagsLoaded {
 		m.tags = msg.tags
 	}
-	if prevGID != "" {
+	if prevID != "" {
 		for i, t := range m.tasks {
-			if t.GID == prevGID {
+			if t.ID == prevID {
 				m.selectedIdx = i
 				break
 			}
@@ -287,8 +287,8 @@ func (m Model) handleActionDone(msg actionDoneMsg) (Model, tea.Cmd) {
 		return m, nil
 	}
 	label := msg.action
-	if msg.gid != "" {
-		label = fmt.Sprintf("%s %s", msg.action, cli.ShortGID(msg.gid))
+	if msg.id != "" {
+		label = fmt.Sprintf("%s %s", msg.action, cli.ShortTaskID(msg.id))
 	}
 	m.errMsg = ""
 	if len(msg.warnings) > 0 {
@@ -419,7 +419,7 @@ func (m Model) switchTab(next statusTab) (tea.Model, tea.Cmd) {
 	m.listFilterEpoch++
 	m.selectedIdx = 0
 	m.scrollTop = 0
-	m.selectedGID = ""
+	m.selectedID = ""
 	return m, m.refreshSnapshotCmd()
 }
 
@@ -459,7 +459,7 @@ func (m Model) handleNormalEscape() (tea.Model, tea.Cmd) {
 		m.listFilterEpoch++
 		m.selectedIdx = 0
 		m.scrollTop = 0
-		m.selectedGID = ""
+		m.selectedID = ""
 		m.statusMsg = "Search filter cleared"
 		return m, m.refreshSnapshotCmd()
 	}
@@ -469,7 +469,7 @@ func (m Model) handleNormalEscape() (tea.Model, tea.Cmd) {
 		m.listFilterEpoch++
 		m.selectedIdx = 0
 		m.scrollTop = 0
-		m.selectedGID = ""
+		m.selectedID = ""
 		m.statusMsg = "Taxonomy filters cleared"
 		return m, m.refreshSnapshotCmd()
 	}
@@ -483,7 +483,7 @@ func (m Model) enterHotSwapMode() Model {
 		return m
 	}
 	m.mode = inputModeHotSwap
-	m.hotSwapGID = selected.GID
+	m.hotSwapID = selected.ID
 	m.inputBuf = ""
 	m.errMsg = ""
 	return m
@@ -499,7 +499,7 @@ func (m Model) handleConfirmDeleteKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 		if !confirm.kind.IsValid() || len(confirm.targets) == 0 {
 			return m, nil
 		}
-		if confirm.singleDisplayGID != "" {
+		if confirm.singleDisplayID != "" {
 			return m, m.executeSingleConfirm(confirm)
 		}
 		m.statusMsg = fmt.Sprintf("Applying %s to %d task(s)...", confirm.kind.Verb(), len(confirm.targets))
@@ -549,7 +549,7 @@ func (m Model) cancelInputMode() (tea.Model, tea.Cmd) {
 	prevMode := m.mode
 	m.mode = inputModeNormal
 	m.inputBuf = ""
-	m.hotSwapGID = ""
+	m.hotSwapID = ""
 	m.taxonomyTargets = nil
 	m.taxonomyBatch = false
 	if prevMode == inputModeSearch && m.filterQuery != m.prevFilterQuery {
@@ -563,12 +563,12 @@ func (m Model) cancelInputMode() (tea.Model, tea.Cmd) {
 func (m Model) submitInputMode() (tea.Model, tea.Cmd) {
 	activeMode := m.mode
 	raw := strings.TrimSpace(m.inputBuf)
-	targetGID := m.hotSwapGID
+	targetID := m.hotSwapID
 	taxTargets := m.taxonomyTargets
 	taxBatch := m.taxonomyBatch
 	m.mode = inputModeNormal
 	m.inputBuf = ""
-	m.hotSwapGID = ""
+	m.hotSwapID = ""
 	m.taxonomyTargets = nil
 	m.taxonomyBatch = false
 
@@ -578,7 +578,7 @@ func (m Model) submitInputMode() (tea.Model, tea.Cmd) {
 		m.listFilterEpoch++
 		m.selectedIdx = 0
 		m.scrollTop = 0
-		m.selectedGID = ""
+		m.selectedID = ""
 		return m, m.refreshSnapshotCmd()
 	case inputModeAdd:
 		uris := splitModalURIs(raw)
@@ -590,12 +590,12 @@ func (m Model) submitInputMode() (tea.Model, tea.Cmd) {
 		return m, addTaskCmd(m.ctxFn, m.client, uris)
 	case inputModeHotSwap:
 		uris := splitModalURIs(raw)
-		if len(uris) == 0 || targetGID == "" {
+		if len(uris) == 0 || targetID == "" {
 			m.statusMsg = "Hot-swap canceled: empty URI"
 			return m, nil
 		}
-		m.statusMsg = fmt.Sprintf("Hot-swapping %s...", cli.ShortGID(targetGID))
-		return m, hotSwapTaskCmd(m.ctxFn, m.client, targetGID, uris)
+		m.statusMsg = fmt.Sprintf("Hot-swapping %s...", cli.ShortTaskID(targetID))
+		return m, hotSwapTaskCmd(m.ctxFn, m.client, targetID, uris)
 	case inputModeSetCategory:
 		return m.submitSetCategory(raw, taxTargets, taxBatch)
 	case inputModeEditTags:
@@ -648,7 +648,7 @@ func (m *Model) clampSelection() {
 	if len(m.tasks) == 0 {
 		m.selectedIdx = 0
 		m.scrollTop = 0
-		m.selectedGID = ""
+		m.selectedID = ""
 		return
 	}
 	if m.selectedIdx < 0 {
@@ -657,7 +657,7 @@ func (m *Model) clampSelection() {
 	if m.selectedIdx >= len(m.tasks) {
 		m.selectedIdx = len(m.tasks) - 1
 	}
-	m.selectedGID = m.tasks[m.selectedIdx].GID
+	m.selectedID = m.tasks[m.selectedIdx].ID
 	rows := m.tableVisibleRows()
 	if m.selectedIdx < m.scrollTop {
 		m.scrollTop = m.selectedIdx

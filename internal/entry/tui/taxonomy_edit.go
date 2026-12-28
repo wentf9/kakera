@@ -51,7 +51,7 @@ func (op tagEditOp) String() string {
 type taxonomyActionDoneMsg struct {
 	verb             string
 	pastTense        string
-	singleGID        string
+	singleID         string
 	succeeded        []string
 	failed           []batchFailure
 	categories       []cli.CategoryDTO
@@ -71,19 +71,19 @@ func (m Model) enterTaxonomyInputMode(mode inputMode) Model {
 			m.statusMsg = "No task selected"
 			return m
 		}
-		gids := make([]string, len(marked))
+		ids := make([]string, len(marked))
 		for i, t := range marked {
-			gids[i] = t.GID
+			ids[i] = t.ID
 		}
-		m.taxonomyTargets = gids
+		m.taxonomyTargets = ids
 		m.taxonomyBatch = true
 	} else {
 		selected, ok := m.selectedTask()
-		if !ok || selected.GID == "" {
+		if !ok || selected.ID == "" {
 			m.statusMsg = "No task selected"
 			return m
 		}
-		m.taxonomyTargets = []string{selected.GID}
+		m.taxonomyTargets = []string{selected.ID}
 		m.taxonomyBatch = false
 	}
 	m.mode = mode
@@ -93,11 +93,11 @@ func (m Model) enterTaxonomyInputMode(mode inputMode) Model {
 }
 
 func (m Model) enterDetailTaxonomyMode(mode inputMode) Model {
-	if !mode.IsValid() || m.detail.gid == "" || m.detail.notFound {
+	if !mode.IsValid() || m.detail.id == "" || m.detail.notFound {
 		m.statusMsg = "No task selected"
 		return m
 	}
-	m.taxonomyTargets = []string{m.detail.gid}
+	m.taxonomyTargets = []string{m.detail.id}
 	m.taxonomyBatch = false
 	m.mode = mode
 	m.inputBuf = ""
@@ -125,8 +125,8 @@ func (m Model) submitSetCategory(raw string, targets []string, isBatch bool) (te
 		verb = "set category"
 		past = fmt.Sprintf("Set category %q", sanitizeDisplayText(category, m.token))
 	}
-	return m.dispatchTaxonomyMutation(targets, isBatch, verb, past, func(ctx context.Context, client *cli.APIClient, gid string) error {
-		_, err := client.SetTaskCategory(ctx, gid, catOpt)
+	return m.dispatchTaxonomyMutation(targets, isBatch, verb, past, func(ctx context.Context, client *cli.APIClient, id string) error {
+		_, err := client.SetTaskCategory(ctx, id, catOpt)
 		return err
 	})
 }
@@ -143,16 +143,16 @@ func (m Model) submitEditTags(raw string, targets []string, isBatch bool) (tea.M
 		return m, nil
 	}
 	verb, past := tagEditLabels(op, tags)
-	return m.dispatchTaxonomyMutation(targets, isBatch, verb, past, func(ctx context.Context, client *cli.APIClient, gid string) error {
+	return m.dispatchTaxonomyMutation(targets, isBatch, verb, past, func(ctx context.Context, client *cli.APIClient, id string) error {
 		switch op {
 		case tagEditOpAdd:
-			_, callErr := client.AddTaskTags(ctx, gid, tags)
+			_, callErr := client.AddTaskTags(ctx, id, tags)
 			return callErr
 		case tagEditOpRemove:
-			_, callErr := client.RemoveTaskTags(ctx, gid, tags)
+			_, callErr := client.RemoveTaskTags(ctx, id, tags)
 			return callErr
 		case tagEditOpSet:
-			_, callErr := client.SetTaskTags(ctx, gid, tags)
+			_, callErr := client.SetTaskTags(ctx, id, tags)
 			return callErr
 		case tagEditOpInvalid:
 			return fmt.Errorf("%w: invalid tag edit operation", ErrInvalidConfig)
@@ -172,7 +172,7 @@ func (m Model) dispatchTaxonomyMutation(
 	if isBatch {
 		m.statusMsg = fmt.Sprintf("Applying %s to %d task(s)...", verb, len(targets))
 	} else {
-		m.statusMsg = fmt.Sprintf("Applying %s to %s...", verb, cli.ShortGID(targets[0]))
+		m.statusMsg = fmt.Sprintf("Applying %s to %s...", verb, cli.ShortTaskID(targets[0]))
 	}
 	return m, applyTaxonomyCmd(m.ctxFn, m.client, m.token, targets, isBatch, verb, past, fn)
 }
@@ -242,23 +242,23 @@ func applyTaxonomyCmd(
 	verb, pastTense string,
 	fn func(context.Context, *cli.APIClient, string) error,
 ) tea.Cmd {
-	gids := append([]string(nil), targets...)
+	ids := append([]string(nil), targets...)
 	return func() tea.Msg {
 		ctx := resolveCmdContext(ctxFn)
 		res := taxonomyActionDoneMsg{verb: verb, pastTense: pastTense}
-		if !isBatch && len(gids) == 1 {
-			res.singleGID = gids[0]
+		if !isBatch && len(ids) == 1 {
+			res.singleID = ids[0]
 		}
-		for _, gid := range gids {
+		for _, id := range ids {
 			if err := ctx.Err(); err != nil {
-				res.failed = append(res.failed, batchFailure{GID: gid, Err: redactTUIError(err, token)})
+				res.failed = append(res.failed, batchFailure{ID: id, Err: redactTUIError(err, token)})
 				break
 			}
-			if err := fn(ctx, client, gid); err != nil {
-				res.failed = append(res.failed, batchFailure{GID: gid, Err: redactTUIError(err, token)})
+			if err := fn(ctx, client, id); err != nil {
+				res.failed = append(res.failed, batchFailure{ID: id, Err: redactTUIError(err, token)})
 				continue
 			}
-			res.succeeded = append(res.succeeded, gid)
+			res.succeeded = append(res.succeeded, id)
 		}
 		if len(res.succeeded) > 0 && ctx.Err() == nil {
 			if cats, err := client.ListCategories(ctx); err == nil {
@@ -281,14 +281,14 @@ func (m Model) handleTaxonomyActionDone(msg taxonomyActionDoneMsg) (Model, tea.C
 	if msg.tagsLoaded {
 		m.tags = msg.tags
 	}
-	if msg.singleGID == "" {
-		m.removeMarkedGIDs(msg.succeeded)
+	if msg.singleID == "" {
+		m.removeMarkedIDs(msg.succeeded)
 	}
 	succeeded, failed := len(msg.succeeded), len(msg.failed)
 	if failed == 0 {
 		m.errMsg = ""
-		if msg.singleGID != "" {
-			m.statusMsg = fmt.Sprintf("%s %s", msg.pastTense, cli.ShortGID(msg.singleGID))
+		if msg.singleID != "" {
+			m.statusMsg = fmt.Sprintf("%s %s", msg.pastTense, cli.ShortTaskID(msg.singleID))
 		} else {
 			m.statusMsg = fmt.Sprintf("%s on %d task(s)", msg.pastTense, succeeded)
 		}
@@ -303,7 +303,7 @@ func (m Model) handleTaxonomyActionDone(msg taxonomyActionDoneMsg) (Model, tea.C
 	first := msg.failed[0]
 	m.statusMsg = fmt.Sprintf(
 		"%s on %d task(s), %d failed (first %s: %s)",
-		msg.pastTense, succeeded, failed, cli.ShortGID(first.GID), sanitizeDisplayText(first.Err, m.token),
+		msg.pastTense, succeeded, failed, cli.ShortTaskID(first.ID), sanitizeDisplayText(first.Err, m.token),
 	)
 	m.errMsg = errText
 	return m, m.refreshCurrentViewCmd()
@@ -323,9 +323,9 @@ func formatTaxonomyFailure(verb string, failed []batchFailure, token string) str
 	first := failed[0]
 	firstErr := sanitizeDisplayText(first.Err, token)
 	if len(failed) == 1 {
-		return fmt.Sprintf("%s failed for %s: %s", verb, cli.ShortGID(first.GID), firstErr)
+		return fmt.Sprintf("%s failed for %s: %s", verb, cli.ShortTaskID(first.ID), firstErr)
 	}
-	return fmt.Sprintf("%s failed for %d task(s) (first %s: %s)", verb, len(failed), cli.ShortGID(first.GID), firstErr)
+	return fmt.Sprintf("%s failed for %d task(s) (first %s: %s)", verb, len(failed), cli.ShortTaskID(first.ID), firstErr)
 }
 
 func (m Model) renderTaxonomyModal(pal tuiPalette, forCategory bool) string {
@@ -365,39 +365,39 @@ func (m Model) taxonomyModalTitle(forCategory bool) string {
 	if m.taxonomyBatch {
 		return fmt.Sprintf("%s for %d marked task(s)", prefix, len(m.taxonomyTargets))
 	}
-	gid := ""
+	id := ""
 	if len(m.taxonomyTargets) > 0 {
-		gid = m.taxonomyTargets[0]
+		id = m.taxonomyTargets[0]
 	}
-	current := m.lookupTaskForModal(gid)
+	current := m.lookupTaskForModal(id)
 	if forCategory {
 		cat := strings.TrimSpace(sanitizeDisplayText(current.Category, m.token))
 		if cat == "" {
 			cat = "none"
 		}
-		return fmt.Sprintf("%s for %s (current: %s)", prefix, cli.ShortGID(gid), cat)
+		return fmt.Sprintf("%s for %s (current: %s)", prefix, cli.ShortTaskID(id), cat)
 	}
 	tags := sanitizeTaskTags(current.Tags, m.token)
 	if len(tags) == 0 {
-		return fmt.Sprintf("%s for %s (current: none)", prefix, cli.ShortGID(gid))
+		return fmt.Sprintf("%s for %s (current: none)", prefix, cli.ShortTaskID(id))
 	}
 	prefixed := make([]string, len(tags))
 	for i, tg := range tags {
 		prefixed[i] = "#" + tg
 	}
-	return fmt.Sprintf("%s for %s (current: %s)", prefix, cli.ShortGID(gid), strings.Join(prefixed, " "))
+	return fmt.Sprintf("%s for %s (current: %s)", prefix, cli.ShortTaskID(id), strings.Join(prefixed, " "))
 }
 
-func (m Model) lookupTaskForModal(gid string) cli.TaskDTO {
-	if m.effectiveView() == viewKindDetail && (gid == "" || m.detail.task.GID == gid || m.detail.gid == gid) {
+func (m Model) lookupTaskForModal(id string) cli.TaskDTO {
+	if m.effectiveView() == viewKindDetail && (id == "" || m.detail.task.ID == id || m.detail.id == id) {
 		return m.detail.task
 	}
 	for _, t := range m.tasks {
-		if t.GID == gid {
+		if t.ID == id {
 			return t
 		}
 	}
-	return cli.TaskDTO{GID: gid}
+	return cli.TaskDTO{ID: id}
 }
 
 func formatTaxonomyHints(label, prefix string, names []string, maxWidth int, token string) string {
