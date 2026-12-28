@@ -19,24 +19,44 @@ func TestTaxonomy_BundleAndHTTPServing(t *testing.T) {
 		t.Fatalf("NewHandler() error = %v", err)
 	}
 
-	recJS := httptest.NewRecorder()
-	h.ServeHTTP(recJS, httptest.NewRequest(http.MethodGet, "/js/taxonomy.js", nil))
-	if recJS.Code != http.StatusOK {
-		t.Fatalf("GET /js/taxonomy.js status = %d, want 200", recJS.Code)
-	}
-	assertSecurityHeaders(t, recJS.Header())
-	if ct := recJS.Header().Get("Content-Type"); !strings.Contains(ct, "javascript") {
-		t.Errorf("GET /js/taxonomy.js Content-Type = %q, want javascript", ct)
-	}
-	jsBody := recJS.Body.String()
-	for _, token := range []string{
-		"kakera.taxonomy",
-		"/api/v2/categories",
-		"/api/v2/tags",
-		"taxonomy:changed",
+	for _, asset := range []struct {
+		path   string
+		tokens []string
+	}{
+		{
+			path: "/js/taxonomy.js",
+			tokens: []string{
+				"kakera.taxonomy",
+				"/api/v1/categories",
+				"/api/v1/tags",
+				"taxonomy:changed",
+			},
+		},
+		{
+			path: "/js/taxonomy-panel.js",
+			tokens: []string{
+				"kakeraTaxonomyPanel",
+				"data-tax-cat-new",
+				"data-tax-cat-proxy-override",
+				"optionsPatch",
+			},
+		},
 	} {
-		if !strings.Contains(jsBody, token) {
-			t.Errorf("embedded /js/taxonomy.js missing token %q", token)
+		recJS := httptest.NewRecorder()
+		h.ServeHTTP(recJS, httptest.NewRequest(http.MethodGet, asset.path, nil))
+		if recJS.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200", asset.path, recJS.Code)
+		}
+		assertSecurityHeaders(t, recJS.Header())
+		assertEmbeddedCSPHeader(t, recJS.Header())
+		if ct := recJS.Header().Get("Content-Type"); !strings.Contains(ct, "javascript") {
+			t.Errorf("GET %s Content-Type = %q, want javascript", asset.path, ct)
+		}
+		jsBody := recJS.Body.String()
+		for _, token := range asset.tokens {
+			if !strings.Contains(jsBody, token) {
+				t.Errorf("embedded %s missing token %q", asset.path, token)
+			}
 		}
 	}
 
@@ -51,13 +71,17 @@ func TestTaxonomy_BundleAndHTTPServing(t *testing.T) {
 	addIdx := strings.Index(htmlBody, `<script src="/js/add.js" defer></script>`)
 	tasksIdx := strings.Index(htmlBody, `<script src="/js/tasks.js" defer></script>`)
 	detailIdx := strings.Index(htmlBody, `<script src="/js/detail.js" defer></script>`)
-	if appIdx < 0 || taxIdx < 0 || addIdx < 0 || tasksIdx < 0 || detailIdx < 0 {
-		t.Fatalf("index.html missing required script tags (app=%d tax=%d add=%d tasks=%d detail=%d)",
-			appIdx, taxIdx, addIdx, tasksIdx, detailIdx)
+	taxPanelIdx := strings.Index(htmlBody, `<script src="/js/taxonomy-panel.js" defer></script>`)
+	settingsIdx := strings.Index(htmlBody, `<script src="/js/settings.js" defer></script>`)
+	if appIdx < 0 || taxIdx < 0 || addIdx < 0 || tasksIdx < 0 || detailIdx < 0 || taxPanelIdx < 0 || settingsIdx < 0 {
+		t.Fatalf("index.html missing required script tags (app=%d tax=%d add=%d tasks=%d detail=%d panel=%d settings=%d)",
+			appIdx, taxIdx, addIdx, tasksIdx, detailIdx, taxPanelIdx, settingsIdx)
 	}
 	if taxIdx <= appIdx || taxIdx >= addIdx || taxIdx >= tasksIdx || taxIdx >= detailIdx {
-		t.Errorf("index.html must load /js/taxonomy.js after /app.js and before consumer modules (app=%d tax=%d add=%d tasks=%d detail=%d)",
-			appIdx, taxIdx, addIdx, tasksIdx, detailIdx)
+		t.Errorf("index.html must load /js/taxonomy.js after /app.js and before consumer modules")
+	}
+	if taxPanelIdx <= detailIdx || taxPanelIdx >= settingsIdx {
+		t.Errorf("index.html must load /js/taxonomy-panel.js after detail.js and before settings.js")
 	}
 }
 
@@ -73,17 +97,17 @@ func TestTaxonomy_StaticContracts(t *testing.T) {
 			tokens: []string{
 				"hasCategories",
 				"hasTags",
-				`v2Features.includes("categories")`,
-				`v2Features.includes("tags")`,
-				"api.taxonomy.refresh",
+				`featSet.has("categories")`,
+				`featSet.has("tags")`,
+				"taxonomy.refresh",
 			},
 		},
 		{
 			rel: filepath.Join("js", "taxonomy.js"),
 			tokens: []string{
 				"kakera.taxonomy",
-				"/api/v2/categories",
-				"/api/v2/tags",
+				"/api/v1/categories",
+				"/api/v1/tags",
 				"/category",
 				"/tags",
 				"encodeCategoryPath",
@@ -120,10 +144,9 @@ func TestTaxonomy_StaticContracts(t *testing.T) {
 				"add-category",
 				"add-category-preview",
 				"add-tags-input",
-				`"/api/v2/tasks"`,
-				`"/api/v2/tasks/torrent"`,
-				`"aria2.addUri"`,
-				`"aria2.addTorrent"`,
+				`"/api/v1/tasks"`,
+				`"/api/v1/tasks/torrent"`,
+				`"/api/v1/tasks/metalink"`,
 				"formatCategorySummary",
 				"taxonomy:changed",
 			},
@@ -141,11 +164,9 @@ func TestTaxonomy_StaticContracts(t *testing.T) {
 			},
 		},
 		{
-			rel: filepath.Join("js", "settings.js"),
+			rel: filepath.Join("js", "taxonomy-panel.js"),
 			tokens: []string{
-				`"taxonomy"`,
-				"settings.navTaxonomy",
-				"renderTaxonomySection",
+				"kakeraTaxonomyPanel",
 				"data-tax-cat-new",
 				"data-tax-cat-name",
 				"data-tax-cat-save-dir",
@@ -155,6 +176,7 @@ func TestTaxonomy_StaticContracts(t *testing.T) {
 				"data-tax-cat-seed-ratio",
 				"data-tax-cat-seed-time",
 				"data-tax-cat-bt-seq",
+				"data-tax-cat-proxy-override",
 				"data-tax-cat-adv-toggle",
 				"data-tax-clear-field",
 				"data-tax-cat-edit",
@@ -167,8 +189,14 @@ func TestTaxonomy_StaticContracts(t *testing.T) {
 				"deleteCategory",
 				"createTags",
 				"deleteTag",
-				"clear_keys",
 				"affected_tasks",
+			},
+		},
+		{
+			rel: filepath.Join("js", "settings.js"),
+			tokens: []string{
+				`"taxonomy"`,
+				"kakeraTaxonomyPanel",
 			},
 		},
 	}
@@ -193,11 +221,11 @@ func TestTaxonomy_StaticContracts(t *testing.T) {
 		}
 	}
 
-	settingsRaw, err := os.ReadFile(filepath.Join("assets", "js", "settings.js"))
+	panelRaw, err := os.ReadFile(filepath.Join("assets", "js", "taxonomy-panel.js"))
 	if err != nil {
-		t.Fatalf("read assets/js/settings.js: %v", err)
+		t.Fatalf("read assets/js/taxonomy-panel.js: %v", err)
 	}
-	if strings.Contains(string(settingsRaw), "nameInput.maxLength") {
-		t.Error("assets/js/settings.js must not set nameInput.maxLength (HTML maxlength counts UTF-16 code units, not UTF-8 bytes); validate 128 UTF-8 bytes in JS instead")
+	if strings.Contains(string(panelRaw), "nameInput.maxLength") {
+		t.Error("assets/js/taxonomy-panel.js must not set nameInput.maxLength (UTF-16 units); validate 128 UTF-8 bytes in JS")
 	}
 }

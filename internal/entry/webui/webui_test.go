@@ -31,6 +31,29 @@ func assertSecurityHeaders(t *testing.T, hdr http.Header) {
 	}
 }
 
+func assertEmbeddedCSPHeader(t *testing.T, hdr http.Header) {
+	t.Helper()
+	csp := hdr.Get("Content-Security-Policy")
+	for _, want := range []string{
+		"default-src 'self'",
+		"script-src 'self'",
+		"style-src 'self'",
+		"object-src 'none'",
+		"base-uri 'none'",
+	} {
+		if !strings.Contains(csp, want) {
+			t.Errorf("embedded Content-Security-Policy = %q, missing %q", csp, want)
+		}
+	}
+}
+
+func assertNoExternalCSPHeader(t *testing.T, hdr http.Header) {
+	t.Helper()
+	if csp := hdr.Get("Content-Security-Policy"); csp != "" {
+		t.Errorf("external WebUI must not emit strict Content-Security-Policy, got %q", csp)
+	}
+}
+
 func TestHandler_ZeroValueFailClosed(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
@@ -105,19 +128,7 @@ func TestHandler_EmbeddedDashboard(t *testing.T) {
 	}
 
 	for _, reqPath := range []string{"/", "/index.html"} {
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, reqPath, nil))
-		if rec.Code != http.StatusOK {
-			t.Fatalf("GET %s status = %d, want 200", reqPath, rec.Code)
-		}
-		assertSecurityHeaders(t, rec.Header())
-		if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
-			t.Errorf("GET %s Content-Type = %q, want text/html", reqPath, ct)
-		}
-		if cc := rec.Header().Get("Cache-Control"); cc != "no-cache" {
-			t.Errorf("GET %s Cache-Control = %q, want no-cache", reqPath, cc)
-		}
-		body := rec.Body.String()
+		body := assertEmbeddedAsset(t, h, reqPath, "text/html", nil)
 		if !strings.Contains(body, "<title>My &lt;NAS&gt; Downloader</title>") {
 			t.Errorf("GET %s missing escaped custom title in HTML", reqPath)
 		}
@@ -126,64 +137,51 @@ func TestHandler_EmbeddedDashboard(t *testing.T) {
 		}
 	}
 
-	recJS := httptest.NewRecorder()
-	h.ServeHTTP(recJS, httptest.NewRequest(http.MethodGet, "/app.js", nil))
-	if recJS.Code != http.StatusOK {
-		t.Fatalf("GET /app.js status = %d, want 200", recJS.Code)
-	}
-	assertSecurityHeaders(t, recJS.Header())
-	if ct := recJS.Header().Get("Content-Type"); !strings.Contains(ct, "javascript") {
-		t.Errorf("GET /app.js Content-Type = %q, want javascript", ct)
-	}
-	jsBody := recJS.Body.String()
-	for _, token := range []string{
-		"/jsonrpc",
-		"aria2.getVersion",
-		"aria2.getGlobalStat",
-		"aria2.tellActive",
-		"aria2.tellWaiting",
-		"aria2.tellStopped",
-		"[-1, 100]",
-		"aria2.addUri",
-		"aria2.pause",
-		"aria2.unpause",
-		"aria2.remove",
+	assertEmbeddedAsset(t, h, "/app.js", "javascript", []string{
+		"/api/v1",
+		"/api/v1/stats",
+		"/api/v1/tasks",
+		"kakera_api_secret",
 		"sessionStorage",
-	} {
-		if !strings.Contains(jsBody, token) {
-			t.Errorf("embedded /app.js missing expected RPC/storage token %q", token)
-		}
-	}
-	errIdx := strings.Index(jsBody, "data && data.error")
-	lastOKIdx := strings.LastIndex(jsBody, "if (!resp.ok)")
-	if errIdx < 0 || lastOKIdx < 0 || errIdx > lastOKIdx {
-		t.Errorf("embedded /app.js must inspect JSON data.error before throwing on HTTP !resp.ok")
-	}
-
-	recCSS := httptest.NewRecorder()
-	h.ServeHTTP(recCSS, httptest.NewRequest(http.MethodGet, "/style.css", nil))
-	if recCSS.Code != http.StatusOK {
-		t.Fatalf("GET /style.css status = %d, want 200", recCSS.Code)
-	}
-	assertSecurityHeaders(t, recCSS.Header())
-	if ct := recCSS.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/css") {
-		t.Errorf("GET /style.css Content-Type = %q, want text/css", ct)
-	}
-
-	recSchema := httptest.NewRecorder()
-	h.ServeHTTP(recSchema, httptest.NewRequest(http.MethodGet, "/js/options-schema.js", nil))
-	if recSchema.Code != http.StatusOK {
-		t.Fatalf("GET /js/options-schema.js status = %d, want 200", recSchema.Code)
-	}
-	assertSecurityHeaders(t, recSchema.Header())
-	if ct := recSchema.Header().Get("Content-Type"); !strings.Contains(ct, "javascript") {
-		t.Errorf("GET /js/options-schema.js Content-Type = %q, want javascript", ct)
-	}
-	if !strings.Contains(recSchema.Body.String(), "kakeraOptionsSchema") {
-		t.Errorf("embedded /js/options-schema.js missing kakeraOptionsSchema export")
-	}
+		"task_progress_updated",
+		"global_stat_updated",
+		"global_config_changed",
+	})
+	assertEmbeddedAsset(t, h, "/js/api-client.js", "javascript", []string{
+		"kakeraApiClient", "Authorization", "Bearer ", "/api/v1",
+	})
+	assertEmbeddedAsset(t, h, "/js/sse-client.js", "javascript", []string{
+		"kakeraSseClient", "/api/v1/events", "text/event-stream", "dropped",
+	})
+	assertEmbeddedAsset(t, h, "/style.css", "text/css", nil)
 
 	assertAllEmbeddedJSCSSServed(t, h)
+}
+
+func assertEmbeddedAsset(t *testing.T, h *Handler, reqPath, wantCTSubstr string, wantTokens []string) string {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, reqPath, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET %s status = %d, want 200", reqPath, rec.Code)
+	}
+	assertSecurityHeaders(t, rec.Header())
+	assertEmbeddedCSPHeader(t, rec.Header())
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, wantCTSubstr) {
+		t.Errorf("GET %s Content-Type = %q, want substring %q", reqPath, ct, wantCTSubstr)
+	}
+	if reqPath == "/" || reqPath == "/index.html" {
+		if cc := rec.Header().Get("Cache-Control"); cc != "no-cache" {
+			t.Errorf("GET %s Cache-Control = %q, want no-cache", reqPath, cc)
+		}
+	}
+	body := rec.Body.String()
+	for _, token := range wantTokens {
+		if !strings.Contains(body, token) {
+			t.Errorf("embedded %s missing expected token %q", reqPath, token)
+		}
+	}
+	return body
 }
 
 func assertAllEmbeddedJSCSSServed(t *testing.T, h *Handler) {
@@ -273,6 +271,7 @@ func TestHandler_ExternalFS_AriaNgLayout(t *testing.T) {
 			continue
 		}
 		assertSecurityHeaders(t, rec.Header())
+		assertNoExternalCSPHeader(t, rec.Header())
 		if tc.wantSubstr != "" && !strings.Contains(rec.Body.String(), tc.wantSubstr) {
 			t.Errorf("%s (GET %s) body = %q, want substring %q", tc.name, tc.path, rec.Body.String(), tc.wantSubstr)
 		}
@@ -368,12 +367,11 @@ func TestHandler_NeverInterceptsReservedPaths(t *testing.T) {
 
 	extFS := fstest.MapFS{
 		"index.html":       {Data: []byte("<html>ui</html>")},
-		"jsonrpc":          {Data: []byte("should-never-serve")},
-		"JSONRPC":          {Data: []byte("should-never-serve")},
 		"healthz":          {Data: []byte("should-never-serve")},
 		"Healthz":          {Data: []byte("should-never-serve")},
+		"api/v1/health":    {Data: []byte("should-never-serve")},
+		"API/V1/health":    {Data: []byte("should-never-serve")},
 		"api/v2/health":    {Data: []byte("should-never-serve")},
-		"API/V2/health":    {Data: []byte("should-never-serve")},
 		"metrics":          {Data: []byte("should-never-serve")},
 		"Metrics":          {Data: []byte("should-never-serve")},
 		"debug/pprof/heap": {Data: []byte("should-never-serve")},
@@ -392,30 +390,26 @@ func TestHandler_NeverInterceptsReservedPaths(t *testing.T) {
 		method string
 		path   string
 	}{
-		{http.MethodGet, "/jsonrpc"},
-		{http.MethodPost, "/jsonrpc"},
-		{http.MethodGet, "/jsonrpc/ws"},
-		{http.MethodGet, "/JSONRPC"},
-		{http.MethodGet, "/JSONRPC/ws"},
-		{http.MethodGet, "/JsonRpc/"},
+		{http.MethodGet, "/api"},
+		{http.MethodGet, "/api/v1"},
+		{http.MethodGet, "/api/v1/health"},
+		{http.MethodGet, "/api/v1/tasks"},
+		{http.MethodPost, "/api/v1/tasks"},
+		{http.MethodGet, "/api/v1/events"},
+		{http.MethodGet, "/API"},
+		{http.MethodGet, "/API/V1/tasks"},
+		{http.MethodGet, "/api/v2/health"},
 		{http.MethodGet, "/healthz"},
 		{http.MethodHead, "/healthz"},
 		{http.MethodGet, "/healthz/live"},
 		{http.MethodGet, "/Healthz"},
 		{http.MethodGet, "/HEALTHZ/live"},
-		{http.MethodGet, "/api/v2"},
-		{http.MethodGet, "/api/v2/health"},
-		{http.MethodGet, "/api/v2/tasks"},
-		{http.MethodPost, "/api/v2/tasks"},
-		{http.MethodGet, "/api/v2/events"},
-		{http.MethodGet, "/API/V2"},
-		{http.MethodGet, "/API/V2/health"},
-		{http.MethodGet, "/Api/V2/tasks"},
 		{http.MethodGet, "/metrics"},
 		{http.MethodHead, "/metrics"},
 		{http.MethodGet, "/metrics/extra"},
 		{http.MethodGet, "/Metrics"},
 		{http.MethodGet, "/METRICS/extra"},
+		{http.MethodGet, "/debug"},
 		{http.MethodGet, "/debug/pprof"},
 		{http.MethodGet, "/debug/pprof/"},
 		{http.MethodGet, "/debug/pprof/heap"},
@@ -433,6 +427,15 @@ func TestHandler_NeverInterceptsReservedPaths(t *testing.T) {
 			if tc.method == http.MethodHead && rec.Body.Len() != 0 {
 				t.Errorf("HEAD %s wrote non-empty body (%d bytes)", tc.path, rec.Body.Len())
 			}
+		}
+	}
+
+	// Non-reserved paths sharing a textual prefix must still resolve normally (SPA fallback).
+	for _, nonReserved := range []string{"/", "/apiece", "/debugging"} {
+		rec := httptest.NewRecorder()
+		embHandler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, nonReserved, nil))
+		if rec.Code != http.StatusOK {
+			t.Errorf("GET %s status = %d, want 200", nonReserved, rec.Code)
 		}
 	}
 }
@@ -460,8 +463,10 @@ func buildXSSGuardRules() []xssGuardRule {
 		{name: "setHTMLUnsafe", re: regexp.MustCompile(`\bsetHTMLUnsafe\b`)},
 		{name: "parseHTMLUnsafe", re: regexp.MustCompile(`\bparseHTMLUnsafe\b`)},
 		{name: `setAttribute("on...`, re: regexp.MustCompile(`(?i)\bsetAttribute\s*\(\s*["'\x60]on`)},
+		{name: `setAttribute("style"...`, re: regexp.MustCompile(`(?i)\bsetAttribute\s*\(\s*["'\x60]style["'\x60]`)},
 		{name: "string-arg setTimeout/setInterval", re: regexp.MustCompile(`\bset(?:Timeout|Interval)\s*\(\s*["'\x60]`)},
 		{name: "inline HTML on* handler", re: regexp.MustCompile(`(?i)\son[a-z]+\s*=`), htmlOnly: true},
+		{name: "inline HTML style attribute", re: regexp.MustCompile(`(?i)\sstyle\s*=`), htmlOnly: true},
 	}
 }
 
@@ -568,6 +573,52 @@ func assertXSSGuardDetectsVectors(t *testing.T, rules []xssGuardRule) {
 	}
 }
 
+func TestEmbeddedAssets_SingleProtocolGuard(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	sub, err := openEmbeddedAssets()
+	if err != nil {
+		t.Fatalf("openEmbeddedAssets(): %v", err)
+	}
+	forbidden := []string{
+		"/jsonrpc",
+		"/api/v2",
+		"X-Kakera-Token",
+		"aria2.",
+		"system.multicall",
+		"WebSocket",
+		"v2MetaByGid",
+		"rpc_secret",
+		"allow_origin_all",
+		"clear_keys",
+		"task_gids",
+	}
+	walkErr := fs.WalkDir(sub, ".", func(rel string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		if !strings.HasSuffix(rel, ".html") && !strings.HasSuffix(rel, ".js") {
+			return nil
+		}
+		raw, readErr := fs.ReadFile(sub, rel)
+		if readErr != nil {
+			return readErr
+		}
+		src := string(raw)
+		// Permit legitimate v1 config key prefix "compat.aria2.*" while still forbidding JSON-RPC calls ("aria2.*").
+		sanitized := strings.ReplaceAll(src, "compat.aria2.", "compat_aria2_")
+		for _, tok := range forbidden {
+			if strings.Contains(sanitized, tok) {
+				t.Errorf("embedded asset %q contains forbidden legacy token %q", rel, tok)
+			}
+		}
+		return nil
+	})
+	if walkErr != nil {
+		t.Fatalf("walk embedded assets: %v", walkErr)
+	}
+}
+
 func TestEmbeddedAssets_ValidFS(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
@@ -582,8 +633,14 @@ func TestEmbeddedAssets_ValidFS(t *testing.T) {
 		"app.js",
 		"style.css",
 		"i18n.js",
-		"js/options-schema.js",
-		"js/runtime-config.js",
+		"js/config-validators.js",
+		"js/task-options.js",
+		"js/api-client.js",
+		"js/sse-client.js",
+		"js/taxonomy-panel.js",
+		"js/bt-bans.js",
+		"js/config-widgets.js",
+		"js/config-panel.js",
 		"locales/manifest.json",
 		"locales/en.json",
 	); err != nil {

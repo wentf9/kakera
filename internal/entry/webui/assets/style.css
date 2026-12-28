@@ -532,7 +532,7 @@ body {
   color: var(--accent);
 }
 
-.secret-group input#rpc-secret {
+.secret-group input#api-secret {
   border: 0;
   background: transparent;
   padding-block: 0.2rem;
@@ -543,7 +543,7 @@ body {
   transition: inline-size 0.18s ease;
 }
 
-.secret-group input#rpc-secret:focus {
+.secret-group input#api-secret:focus {
   outline: none;
   box-shadow: none;
   inline-size: 9.8rem;
@@ -1683,8 +1683,8 @@ summary:focus-visible {
     flex: 1 1 160px;
   }
 
-  .secret-group input#rpc-secret,
-  .secret-group input#rpc-secret:focus {
+  .secret-group input#api-secret,
+  .secret-group input#api-secret:focus {
     flex: 1;
     inline-size: auto;
     min-inline-size: 0;
@@ -1768,6 +1768,72 @@ summary:focus-visible {
   }
 }
 
+.stat-limit {
+  display: inline-block;
+  margin-block-start: 0.22rem;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+}
+
+dialog.confirm-dialog {
+  max-inline-size: min(28rem, calc(100vw - 2rem));
+  inline-size: 100%;
+  padding: 1.25rem 1.35rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-lg, 0 18px 40px rgba(0, 0, 0, 0.25));
+  overscroll-behavior: contain;
+}
+
+dialog.confirm-dialog::backdrop {
+  background: rgba(15, 23, 42, 0.55);
+  backdrop-filter: blur(2px);
+}
+
+.confirm-title {
+  margin: 0 0 0.5rem;
+  font-size: 1.02rem;
+  font-weight: 650;
+}
+
+.confirm-message {
+  margin: 0 0 0.9rem;
+  font-size: 0.88rem;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.confirm-delete-files {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin-block-end: 0.9rem;
+  font-size: 0.85rem;
+  color: var(--text);
+}
+
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-block-start: 1rem;
+}
+
+.auth-dialog-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.auth-dialog-error {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--danger, #dc2626);
+}
+
 /* ==========================================================================
    Forced Colors (Windows High Contrast) Safety
    ========================================================================== */
@@ -1776,6 +1842,7 @@ summary:focus-visible {
   .stat-card,
   .panel,
   .modal-dialog,
+  dialog.confirm-dialog,
   .toast,
   .badge,
   .chip,

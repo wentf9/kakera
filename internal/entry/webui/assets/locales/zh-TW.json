@@ -4,8 +4,6 @@
     "close": "關閉"
   },
   "topbar": {
-    "rpcSecretLabel": "RPC 密鑰",
-    "rpcSecretPlaceholder": "RPC 密鑰（目前工作階段）",
     "apply": "套用",
     "addDownload": "+ 新增下載",
     "refresh": "重新整理",
@@ -16,7 +14,13 @@
     "theme": "主題：{mode}",
     "themeTitle": "切換主題",
     "languageLabel": "語言",
-    "languageTitle": "選擇介面語言"
+    "languageTitle": "選擇介面語言",
+    "apiSecretLabel": "API 金鑰",
+    "apiSecretPlaceholder": "API 金鑰（目前工作階段）",
+    "authTitle": "需要身分驗證",
+    "authMessage": "請輸入守護行程的 API 金鑰（server.secret）以連線至原生 API v1。",
+    "authSubmit": "連線",
+    "authClear": "清除金鑰"
   },
   "nav": {
     "ariaLabel": "主導覽",
@@ -45,14 +49,17 @@
     "verifying": "驗證中",
     "finalizing": "收尾中",
     "seeding": "做種中",
-    "completed": "已完成"
+    "completed": "已完成",
+    "authRequired": "需要驗證",
+    "apiDisabled": "API 已停用"
   },
   "transport": {
     "sse": "SSE",
-    "ws": "WS",
     "poll": "輪詢",
     "paused": "已暫停",
-    "title": "即時傳輸通道：{mode}"
+    "title": "即時傳輸通道：{mode}",
+    "authRequired": "需要驗證",
+    "offline": "離線"
   },
   "stats": {
     "ariaLabel": "全域統計",
@@ -61,7 +68,9 @@
     "active": "進行中",
     "waiting": "等待中",
     "stopped": "已停止",
-    "connections": "連線數"
+    "connections": "連線數",
+    "limitBadge": "限速：{limit}",
+    "limitUnlimited": "不限速"
   },
   "addPanel": {
     "ariaLabel": "新增下載",
@@ -77,7 +86,7 @@
     "urisPlaceholder": "https://example.com/archive.tar.gz",
     "torrentLabel": "BitTorrent 種子檔案（.torrent）",
     "torrentDropPrompt": "將 .torrent 檔案拖曳至此，或點選瀏覽選取",
-    "torrentSizeHint": "檔案大小上限：{maxSize}（Base64 編碼後不超過 4 MiB JSON-RPC 請求主體上限）",
+    "torrentSizeHint": "最大檔案大小：{maxSize}（Base64 編碼後不超過 4 MiB API 請求上限）",
     "torrentClear": "移除檔案",
     "torrentSelected": "{name}（{size}）",
     "torrentMissing": "請選取要上傳的 .torrent 檔案。",
@@ -95,8 +104,8 @@
     "metalinkEmpty": "所選 Metalink 檔案為空。",
     "metalinkTooLarge": "Metalink 檔案超出 {maxSize} 原始大小上限（目前 {size}）。",
     "metalinkReadError": "讀取 Metalink 檔案失敗：{message}",
-    "metalinkSelectFileLabel": "檔案篩選（選填，1 起編號）",
-    "metalinkSelectFilePlaceholder": "例如 1-3,5",
+    "metalinkSelectFileLabel": "選擇檔案（可選，0 起始：0, 1, 2-4）",
+    "metalinkSelectFilePlaceholder": "0-2,4",
     "outLabel": "輸出檔名（選填）",
     "outPlaceholder": "custom-name.bin",
     "dirLabel": "目標目錄（選填）",
@@ -128,7 +137,11 @@
     "tagsLabel": "標籤（選填）",
     "tagsPlaceholder": "輸入標籤後按 Enter，或以逗號分隔...",
     "tagsAddBtn": "新增標籤",
-    "tagsQuickPick": "快速選取："
+    "tagsQuickPick": "快速選取：",
+    "proxyOverrideLabel": "代理覆蓋（可選）",
+    "proxyOverridePlaceholder": "direct 或 http://127.0.0.1:7890",
+    "seedTimeLabel": "做種時長（可選）",
+    "seedTimePlaceholder": "unlimited、0s、60m、2h"
   },
   "toolbar": {
     "ariaLabel": "任務篩選",
@@ -137,7 +150,7 @@
     "tabWaiting": "等待中",
     "tabStopped": "已停止",
     "searchLabel": "篩選任務",
-    "searchPlaceholder": "依名稱、GID 或狀態篩選...",
+    "searchPlaceholder": "依名稱、ID、狀態篩選...",
     "protocolFilterLabel": "依協定篩選",
     "stateFilterLabel": "依引擎狀態篩選",
     "stateAll": "全部狀態",
@@ -165,7 +178,9 @@
     "pauseAllSuccess": "已暫停所有進行中與等待中的下載任務。",
     "forcePauseAllSuccess": "已強制暫停所有下載任務。",
     "resumeAllSuccess": "已繼續所有已暫停的下載任務。",
-    "purgeSuccess": "已清除所有已停止的下載紀錄。",
+    "purgeSuccess": {
+      "other": "已清理 {count} 筆已停止的下載記錄。"
+    },
     "confirmForcePauseAllTitle": "確認強制暫停全部任務？",
     "confirmForcePauseAllMessage": "確定要立即暫停所有進行中與等待中的下載任務，而不等待 Tracker 或伺服器連線正常清理嗎？",
     "confirmRemoveSelectedTitle": "確認移除所選任務？",
@@ -247,12 +262,11 @@
     "errTooManyTags": "單一任務最多僅能設定 {max} 個標籤。"
   },
   "taxonomySettings": {
-    "title": "分類與標籤（即時 API v2）",
+    "title": "分類與標籤",
     "subtitle": "管理下載分類（儲存目錄、限速、做種規則）與全域任務標籤。",
     "refresh": "重新整理",
     "loading": "正在載入分類與標籤...",
-    "apiV2Disabled": "分類與標籤管理需要 Native API v2（/api/v2/categories、/api/v2/tags），目前背景服務未啟用或無法使用。",
-    "authRequired": "管理分類與標籤需要驗證。請在頂部列輸入 RPC 金鑰後點擊重新整理。",
+    "authRequired": "管理分類與標籤需要身分驗證。請在頂部列輸入 API 金鑰後點擊重新整理。",
     "loadError": "載入分類與標籤失敗：{message}",
     "categoriesTitle": "分類",
     "newCategory": "+ 新增分類",
@@ -284,7 +298,7 @@
     "fieldSeedRatio": "做種比率",
     "fieldSeedRatioPlaceholder": "留空 = 沿用，0 = 不限比率，例如 2.0",
     "fieldSeedTime": "做種時長",
-    "fieldSeedTimePlaceholder": "留空 = 沿用，分鐘數或時長（如 0、60、2h）",
+    "fieldSeedTimePlaceholder": "留空繼承，或填 unlimited、0s、Go 時長（如 60m、2h）",
     "fieldBtSeq": "BT 循序下載",
     "clearField": "清除",
     "undoClear": "保留",
@@ -310,7 +324,7 @@
     "categoryDeleteFailed": "刪除分類失敗：{message}",
     "errInvalidPath": "路徑不可包含「..」片段或控制字元。",
     "errInvalidSeedRatio": "做種比率必須為非負數字（留空代表沿用）。",
-    "errInvalidSeedTime": "做種時長必須為非負分鐘數或 Go 時長格式（如 0、60、30m、2h）。",
+    "errInvalidSeedTime": "做種時長必須為 \"unlimited\"、\"0s\" 或非負 Go 時長（如 30m、2h），留空表示繼承。",
     "errInvalidOption": "選項「{key}」的值無效：{message}",
     "tagsTitle": "標籤",
     "tagsEmpty": "尚未建立任何標籤。可在下方建立，或於任意任務上新增。",
@@ -331,7 +345,10 @@
     "tagDeleted": {
       "other": "已刪除標籤「{name}」（影響 {count} 筆任務）。"
     },
-    "tagDeleteFailed": "刪除標籤失敗：{message}"
+    "tagDeleteFailed": "刪除標籤失敗：{message}",
+    "apiDisabled": "分類與標籤管理需要原生 API v1（/api/v1/categories、/api/v1/tags），目前守護行程已停用或無法使用。",
+    "fieldProxyOverride": "代理覆蓋",
+    "fieldProxyOverridePlaceholder": "留空繼承，或填 direct、http://127.0.0.1:7890"
   },
   "protocol": {
     "all": "全部協定",
@@ -346,15 +363,10 @@
     "unknown": "其他"
   },
   "task": {
-    "fallbackName": "任務 {gid}",
-    "gid": "GID: {gid}",
+    "fallbackName": "任務 {id}",
     "empty": "目前檢視中沒有下載任務。",
     "emptyFiltered": "沒有符合篩選條件的下載任務。",
-    "truncatedWaiting": "僅顯示前 {loaded} 筆等待中任務（共 {total} 筆）。",
-    "truncatedStopped": "僅顯示最近 {loaded} 筆已停止任務（共 {total} 筆）。",
-    "truncatedAll": "目前顯示 {loaded} / 共 {total} 筆任務（等待中與已停止清單各最多載入 100 筆）。",
     "error": "錯誤：{message}",
-    "errorWithCode": "錯誤（{code}）：{message}",
     "selectTask": "選取 {name}",
     "openDetails": "檢視 {name} 的詳細資訊",
     "action": {
@@ -384,7 +396,10 @@
       "seeders": "做種 {count}",
       "ratio": "分享率 {ratio}",
       "verified": "已驗證 {verified}（{pct}%）"
-    }
+    },
+    "id": "ID：{id}",
+    "errorWithKind": "錯誤（{kind}）：{message}",
+    "truncatedList": "顯示 {loaded} / {total} 個任務。"
   },
   "detail": {
     "dialogAriaLabel": "任務詳細資訊",
@@ -393,7 +408,6 @@
     "closeAriaLabel": "關閉任務詳情",
     "refresh": "重新整理",
     "refreshTitle": "重新整理任務詳情",
-    "copyGid": "複製 GID",
     "copyInfoHash": "複製",
     "copyUri": "複製",
     "loading": "正在載入任務詳情...",
@@ -430,11 +444,11 @@
       "servers": "伺服器",
       "peers": "節點",
       "pieces": "片段",
-      "options": "選項"
+      "options": "選項",
+      "trackers": "Tracker"
     },
     "overview": {
       "errorTitle": "任務錯誤",
-      "errorTitleWithCode": "任務錯誤（錯誤碼 {code}）",
       "progress": "傳輸進度",
       "verifying": "正在驗證完整性",
       "details": "任務資訊",
@@ -455,25 +469,18 @@
       "completedAt": "完成時間",
       "btTitle": "BitTorrent 中繼資料",
       "infoHash": "InfoHash",
-      "btMode": "種子模式",
-      "btModeSingle": "單一檔案",
-      "btModeMulti": "多重檔案",
       "seeder": "做種中",
       "seeders": "做種者",
       "shareRatio": "分享率",
-      "creationDate": "建立日期",
-      "comment": "備註",
-      "trackers": "Tracker 清單（{count}）",
-      "noTrackers": "未列出 Tracker。",
-      "tierPrefix": "T{tier}",
       "yes": "是",
-      "no": "否"
+      "no": "否",
+      "errorTitleWithKind": "任務錯誤（{kind}）"
     },
     "files": {
       "empty": "此任務目前尚無檔案中繼資料。",
       "disabledReason": "任務處於「{state}」狀態時無法變更檔案選取。",
       "summary": "已選取 {selected} / {total} 個檔案（{selectedSize} / {totalSize}）",
-      "exprPreview": "select-file: {expr}",
+      "exprPreview": "select_file: {expr}",
       "selectAll": "全選",
       "selectNone": "全不選",
       "invert": "反向選取",
@@ -494,39 +501,18 @@
       "priorityHighest": "最高",
       "priorityAria": "{path} 的優先級",
       "prioritySaved": "已更新檔案優先級。",
-      "prioritySaveFailed": "更新檔案優先級失敗：{message}"
+      "prioritySaveFailed": "更新檔案優先級失敗：{message}",
+      "priorityDisabledReason": "任務處於「{state}」狀態時無法修改檔案優先級。"
     },
     "uris": {
       "currentTitle": "來源 URI",
       "empty": "此任務尚未記錄來源 URI。",
-      "markRemoveAria": "標記移除此 URI",
-      "statusUsed": "使用中",
-      "statusWaiting": "等待中",
-      "changeTitle": "修改 URI（aria2.changeUri）",
       "disabledReason": "任務處於「{state}」狀態時無法修改 URI。",
-      "fileIndexLabel": "檔案編號（從 1 開始）",
-      "positionLabel": "插入位置（選填）",
-      "positionPlaceholder": "附加於尾端",
-      "addLabel": "新增 URI（每行一筆）",
-      "addPlaceholder": "https://mirror.example.com/file.iso",
-      "markedCount": {
-        "other": "已標記移除 {count} 筆 URI"
-      },
-      "applyChange": "套用 URI 變更",
-      "nothingToChange": "請至少選取一筆要移除的 URI，或輸入一筆要新增的 URI。",
-      "lastUriGuard": "非 BitTorrent 任務必須至少保留一筆 URI。",
-      "invalidPosition": "插入位置必須為非負整數。",
-      "changeSuccess": "URI 已更新（移除 {deleted} 筆，新增 {added} 筆）。",
-      "changeFailed": "更新 URI 失敗：{message}",
-      "redactedTag": "已遮罩",
-      "redactedRemoveDisabled": "已遮罩的 URI 無法透過 aria2.changeUri 移除",
-      "redactedRemoveHint": "已遮罩的 URI 無法透過 aria2.changeUri 比對移除。若須替換包含憑證或權杖的網址，請使用下方的原子熱切換。"
+      "redactedTag": "已遮罩"
     },
     "hotswap": {
-      "title": "原子熱切換（API v2）",
-      "badge": "API v2",
+      "title": "原子熱替換",
       "desc": "無須重新啟動下載，即時原子替換已過期的簽章網址與/或 HTTP 標頭。",
-      "unavailable": "原子熱切換需要原生 API v2（api.enabled: true）。目前僅透過 JSON-RPC 連線。",
       "disabledReason": "任務處於「{state}」狀態時無法執行原子熱切換。",
       "urisLabel": "替換網址（選填，每行一筆）",
       "urisPlaceholder": "https://cdn.example.com/file.bin?sig=fresh",
@@ -536,11 +522,11 @@
       "emptyInput": "請至少提供一筆替換網址或標頭。",
       "invalidHeader": "第 {line} 行標頭格式無效，預期格式為「Name: Value」。",
       "success": "任務 URI / 標頭已完成熱切換。",
-      "failed": "熱切換失敗：{message}"
+      "failed": "熱切換失敗：{message}",
+      "prefillCurrent": "填入目前 URL"
     },
     "servers": {
       "empty": "此任務目前沒有作用中的伺服器連線。",
-      "colFile": "檔案 #",
       "colUri": "原始 URI",
       "colCurrentUri": "目前 URI",
       "colSpeed": "下載速度",
@@ -551,7 +537,6 @@
       "totalCount": "節點數：{count}",
       "seederCount": "做種者：{count}",
       "colAddress": "位址",
-      "colClient": "用戶端 / Peer ID",
       "colProgress": "進度",
       "colRole": "角色",
       "colFlags": "阻塞狀態",
@@ -562,7 +547,8 @@
       "amChoking": "本機：阻塞",
       "amUnchoked": "本機：開放",
       "peerChoking": "對方：阻塞",
-      "peerUnchoked": "對方：開放"
+      "peerUnchoked": "對方：開放",
+      "colPeerId": "Peer ID"
     },
     "pieces": {
       "empty": "須先取得下載總大小才能顯示片段分布圖。",
@@ -578,7 +564,7 @@
     },
     "options": {
       "lockedBanner": "任務處於「{state}」狀態時，任務選項為唯讀。",
-      "redactedNote": "敏感欄位（referer、header、all-proxy）在讀取時已遮罩，僅會在您主動修改時送出。",
+      "redactedNote": "敏感欄位（referer、header、proxy_override）在讀取時遮罩，僅在修改後才會提交。",
       "emptySchema": "無法取得任務選項結構定義。",
       "categoryFallback": "任務選項",
       "disabledTerminal": "任務目前處於唯讀狀態。",
@@ -593,20 +579,12 @@
       "saved": "任務選項已更新。",
       "saveFailed": "儲存任務選項失敗：{message}",
       "validationFailed": "選項「{key}」：{message}",
-      "customTitle": "自訂直通選項",
-      "customDesc": "隨此任務儲存的安全小寫 [a-z0-9-] 直通鍵名。憑證與 rpc-* 鍵名將被拒絕。",
-      "customEmpty": "此任務尚未設定任何自訂直通選項。",
-      "customKeyPlaceholder": "custom-option-key",
-      "customValuePlaceholder": "值",
-      "customAdd": "新增",
-      "customRemove": "移除",
-      "customForbiddenKey": "禁止使用鍵名「{key}」（憑證或 rpc-* 鍵名已被封鎖）。",
-      "customKnownKey": "「{key}」為內建選項，請於上方對應分類中編輯。",
-      "customReadonlyKey": "「{key}」為唯讀執行期鍵名，無法在任務上設定。",
-      "customInvalidKey": "鍵名須使用小寫 [a-z0-9-]、不可由 '-' 開頭，且長度不得超過 64 個字元。",
-      "customValueAria": "自訂選項 {key} 的值",
-      "customKeyAria": "自訂選項鍵名",
-      "customNewValueAria": "自訂選項值"
+      "badgeInherited": "繼承",
+      "badgeOverridden": "已覆蓋",
+      "badgeWillReset": "將重設",
+      "effectiveValue": "目前生效：{value}",
+      "resetToInherited": "恢復繼承",
+      "undoReset": "撤銷重設"
     },
     "taxonomy": {
       "title": "分類與標籤",
@@ -623,383 +601,48 @@
       "tagsAdded": "標籤已更新。",
       "tagRemoved": "已移除標籤「{name}」。",
       "tagsFailed": "更新標籤失敗：{message}"
-    }
-  },
-  "opt": {
-    "category": {
-      "files": "目錄與檔案",
-      "filesDesc": "輸出路徑、檔案衝突處理與續傳行為。",
-      "connections": "並行與分段",
-      "connectionsDesc": "並行下載佇列數、單伺服器連線數與區段分割設定。",
-      "speed": "速度與頻寬",
-      "speedDesc": "全域及單任務傳輸速率上限與最低速度門檻。",
-      "network": "HTTP、代理與 TLS",
-      "networkDesc": "User-Agent、Referer、自訂標頭、代理覆寫與 TLS 憑證驗證。",
-      "retries": "重試與逾時",
-      "retriesDesc": "重試原則、退避延遲與網路逾時設定。",
-      "bt": "BitTorrent 與完整性",
-      "btDesc": "循序下載模式、做種目標、檔案選取與總和檢查碼驗證。"
     },
-    "dir": {
-      "label": "下載目錄",
-      "desc": "儲存下載檔案的標準絕對目錄路徑。任務進行中時無法變更。"
-    },
-    "tempDir": {
-      "label": "暫存目錄",
-      "desc": "存放下載中暫存檔的選填絕對目錄。任務進行中時無法變更。"
-    },
-    "out": {
-      "label": "輸出檔名",
-      "desc": "目標目錄內的相對檔案路徑。任務進行中或已有部分資料時無法變更。"
-    },
-    "autoFileRenaming": {
-      "label": "自動重新命名檔案",
-      "desc": "當目標檔案已存在時，自動於檔名後方附加數字編號。"
-    },
-    "allowOverwrite": {
-      "label": "允許覆寫檔案",
-      "desc": "當不存在控制檔時，重新下載並覆寫既有的檔案。"
-    },
-    "continue": {
-      "label": "續傳未完成檔案",
-      "desc": "在伺服器支援時接續下載尚未完成的檔案。"
-    },
-    "maxConcurrentDownloads": {
-      "label": "最大同時下載數",
-      "desc": "並行下載任務數量上限（1 至 1000）。調高後會立即喚醒佇列中的任務。"
-    },
-    "maxConnectionPerServer": {
-      "label": "單伺服器最大連線數",
-      "desc": "單一任務對同一伺服器的同時連線數上限（1 至 256）。"
-    },
-    "split": {
-      "label": "分段數量",
-      "desc": "單一下載任務的並行區段數量（1 至 256）。"
-    },
-    "minSplitSize": {
-      "label": "最小分段大小",
-      "desc": "執行分段下載的最小區段大小（1M 至 1G，例如 2M、4M）。"
-    },
-    "maxOverallDownloadLimit": {
-      "label": "全域最大下載限速",
-      "desc": "所有任務共用的全域下載頻寬上限（0 表示不限速，例如 10M、500K）。"
-    },
-    "maxOverallUploadLimit": {
-      "label": "全域最大上傳限速",
-      "desc": "所有公開與私有種子共用的全域 BitTorrent 上傳頻寬上限（0 表示不限速）。"
-    },
-    "maxDownloadLimit": {
-      "label": "單任務下載限速",
-      "desc": "單一任務的下載速度上限（0 表示不限速，例如 5M、500K）。"
-    },
-    "maxUploadLimit": {
-      "label": "單任務上傳限速",
-      "desc": "單一任務的 BitTorrent 上傳速度上限（0 表示不限速）。"
-    },
-    "lowestSpeedLimit": {
-      "label": "最低速度下限",
-      "desc": "連線速度低於此門檻時中止並重試（0 表示停用）。"
-    },
-    "userAgent": {
-      "label": "User-Agent",
-      "desc": "發起下載請求時傳送的 HTTP User-Agent 字串。"
-    },
-    "referer": {
-      "label": "Referer",
-      "desc": "HTTP Referer 標頭值。敏感查詢參數在讀取時會予以遮罩。"
-    },
-    "header": {
-      "label": "自訂 HTTP 標頭",
-      "desc": "每行一筆「Name: value」標頭。Authorization / Cookie 值在讀取時會予以遮罩。"
-    },
-    "allProxy": {
-      "label": "代理 URL 覆寫",
-      "desc": "HTTP/HTTPS/SOCKS5 代理 URL 覆寫（留空則清除覆寫）。驗證憑證在讀取時會予以遮罩。"
-    },
-    "checkCertificate": {
-      "label": "驗證 TLS 憑證",
-      "desc": "在 HTTPS/FTPS/WebDAVS 連線上驗證遠端 TLS 憑證。"
-    },
-    "maxTries": {
-      "label": "最大重試次數",
-      "desc": "發生暫時性錯誤時的最大重試次數（0 表示無上限，最高 1000000）。"
-    },
-    "retryWait": {
-      "label": "重試等待時間（秒）",
-      "desc": "兩次重試之間的等待秒數（0 至 600）。"
-    },
-    "timeout": {
-      "label": "讀取/傳輸逾時（秒）",
-      "desc": "網路傳輸停滯逾時秒數（1 至 600）。"
-    },
-    "connectTimeout": {
-      "label": "連線逾時（秒）",
-      "desc": "TCP/TLS 建立連線的逾時秒數（1 至 600）。"
-    },
-    "btSequential": {
-      "label": "BitTorrent 循序下載",
-      "desc": "依序從頭到尾下載種子片段，方便串流或預覽。"
-    },
-    "seedRatio": {
-      "label": "做種分享率",
-      "desc": "停止做種前的目標分享率（0 表示忽略分享率直到達到做種時間）。"
-    },
-    "seedTime": {
-      "label": "做種時間（分鐘）",
-      "desc": "下載完成後的做種時間（單位：分鐘；0 表示完成後立即停止做種）。"
-    },
-    "selectFile": {
-      "label": "選取檔案",
-      "desc": "以逗號或範圍表示的從 1 開始檔案編號（例如 1-5,8,9）。驗證或做種期間不可變更。"
-    },
-    "checksum": {
-      "label": "完整性檢查碼",
-      "desc": "以 TYPE=HEX 格式指定的預期摘要（md5、sha-1、sha-224、sha-256、sha-384、sha-512）。"
-    },
-    "readonlyGroup": {
-      "bt": "BitTorrent",
-      "proxy": "代理伺服器",
-      "logging": "日誌"
-    },
-    "readonly": {
-      "listenPort": {
-        "label": "BitTorrent 監聽連接埠",
-        "desc": "接收 BitTorrent Peer 連線的 TCP/UDP 連接埠（0-65535）。"
-      },
-      "enableDht": {
-        "label": "啟用 DHT",
-        "desc": "是否啟用 BitTorrent 分散式雜湊表（DHT）節點探索。"
-      },
-      "enablePeerExchange": {
-        "label": "啟用節點交換（PEX）",
-        "desc": "是否對公開種子啟用 BEP-11 節點交換。"
-      },
-      "btEnableLpd": {
-        "label": "啟用區域網路節點探索（LPD）",
-        "desc": "是否啟用區域網路多點傳送節點探索。"
-      },
-      "peerIdPrefix": {
-        "label": "Peer ID 字首",
-        "desc": "向 BitTorrent Tracker 與節點宣告的用戶端 Peer ID 字首。"
-      },
-      "peerAgent": {
-        "label": "Peer Agent",
-        "desc": "在 BitTorrent 交握中宣告的用戶端 User-Agent 字串。"
-      },
-      "noProxy": {
-        "label": "代理略過清單（no-proxy）",
-        "desc": "以逗號分隔、略過靜態全域代理的主機名稱與 CIDR 網段。"
-      },
-      "logLevel": {
-        "label": "日誌等級",
-        "desc": "目前背景服務的日誌詳細層級（debug、info、warn、error）。"
-      }
-    },
-    "startup": {
-      "storage": {
-        "title": "儲存與狀態 (storage.*)",
-        "desc": "唯讀的 SQLite 狀態檔案路徑與啟動自動續傳行為。可編輯的儲存與磁碟管線設定位於「背景服務設定」。"
-      },
-      "valPlatformDefault": "平台預設"
-    },
-    "unit": {
-      "bytes": "B/K/M/G",
-      "bytesPerSec": "B/K/M/G 每秒",
-      "seconds": "秒",
-      "minutes": "分鐘"
-    },
-    "redactedHint": "讀取時已遮罩",
-    "boolInherit": "預設（繼承）",
-    "boolTrue": "啟用（true）",
-    "boolFalse": "停用（false）",
-    "err": {
-      "required": "此欄位為必填。",
-      "tooLong": "超過最大長度上限（{max} 位元組）。",
-      "controlChars": "不可包含 NUL、CR 或 LF 控制字元。",
-      "invalidAbsPath": "必須是不包含「..」區段的絕對路徑。",
-      "invalidRelPath": "必須是不包含「..」區段的相對路徑。",
-      "invalidInt": "必須為介於 {min} 與 {max} 之間的整數。",
-      "invalidFloat": "必須為大於或等於 {min} 的數字。",
-      "invalidBool": "必須為 true 或 false。",
-      "invalidByteSize": "必須為介於 {min} 與 {max} 之間的有效大小（例如 2M、16M）。",
-      "invalidByteRate": "必須為非負速率值（例如 0、500K、10M）。",
-      "invalidDurationSec": "必須為介於 {min} 與 {max} 之間的整數秒數。",
-      "invalidDurationMin": "必須為非負分鐘數。",
-      "invalidHeader": "每行標頭必須為「Name: value」且包含有效的 HTTP 標頭名稱。",
-      "invalidSelectFile": "請使用從 1 開始的檔案編號或範圍（例如 1-5,8,9）。",
-      "invalidChecksum": "請使用「TYPE=HEX」格式（md5、sha-1、sha-224、sha-256、sha-384、sha-512）並符合精確的十六進位長度。",
-      "redactedNotAllowed": "儲存前請將遮罩預留位置替換為實際值。"
+    "copyId": "複製 ID",
+    "trackers": {
+      "empty": "此 BitTorrent 任務暫無 Tracker 資訊。",
+      "reannounce": "重新回報",
+      "reannouncing": "正在回報...",
+      "colTier": "層級",
+      "colUrl": "Tracker 網址",
+      "colStatus": "狀態",
+      "colPeers": "節點數",
+      "colAnnounce": "回報時間",
+      "colMessage": "訊息",
+      "statusOk": "正常",
+      "statusError": "錯誤",
+      "statusWorking": "更新中",
+      "statusDisabled": "已停用",
+      "statusNotContacted": "未連線",
+      "nextPrefix": "下次：{time}"
     }
   },
   "settings": {
-    "title": "全域設定",
-    "subtitle": "編輯即時全域下載預設值、設定背景服務執行期組態、管理代理路由規則，並檢視唯讀啟動設定。",
-    "refresh": "重新整理設定",
-    "loading": "正在載入全域選項...",
-    "loadFailed": "載入全域選項失敗：{message}",
-    "loadErrorInline": "無法載入全域選項：{message}",
-    "unknownError": "未知錯誤",
-    "navAria": "設定分類",
-    "navGroupOptions": "執行期選項",
-    "navGroupDaemon": "背景服務設定",
-    "navGroupAdvanced": "路由與檢視",
-    "navAutomation": "自動化入佇（監視與 RSS）",
-    "automationUnavailable": "自動化面板模組無法使用。",
+    "title": "設定",
+    "subtitle": "管理執行期設定、自動化規則、分類與標籤、HTTP Cookie 與 BitTorrent 防護。",
+    "navAria": "設定導覽",
+    "groupConfig": "系統設定",
+    "groupOperations": "維運管理",
+    "navAutomation": "監控與 RSS",
     "navTaxonomy": "分類與標籤",
-    "navProxyRules": "代理路由規則",
-    "navHttpCookies": "HTTP Cookie（記憶體）",
-    "cookiesUnavailable": "HTTP Cookie 管理模組無法使用。",
+    "navCookies": "HTTP Cookie",
     "navBtBans": "BT 反吸血封鎖",
-    "navReadonly": "唯讀執行期鍵",
-    "navCustom": "自訂直通",
-    "navStartup": "啟動期組態參考",
-    "catFiles": "檔案與目錄",
-    "catFilesDesc": "預設下載路徑、暫存目錄、重新命名、覆寫與續傳行為。",
-    "catConnections": "連線與分段",
-    "catConnectionsDesc": "全域並行數、單伺服器連線上限與多分段切分門檻。",
-    "catSpeed": "速度與頻寬",
-    "catSpeedDesc": "全域及單任務即時頻寬上限（0 = 不限速）。變更將立即套用於進行中的傳輸。",
-    "catNetwork": "網路、代理與 TLS",
-    "catNetworkDesc": "預設 User-Agent、Referer、自訂 HTTP 標頭、全域代理覆寫與 TLS 憑證驗證。",
-    "catRetries": "重試與逾時",
-    "catRetriesDesc": "重試次數、退避延遲與網路請求逾時（單位：秒）。",
-    "catBt": "BitTorrent 與做種",
-    "catBtDesc": "循序片段模式與停止做種條件（分享率與以分鐘計算的做種時間）。",
-    "noOptionsInCategory": "此分類中未註冊全域選項。",
-    "networkRedactionNotice": "背景服務讀取 referer、header 與 all-proxy 時會自動遮罩敏感資訊。儲存時絕不會重新送出未變更的欄位，僅包含您明確修改過的選項。",
-    "speedPresetsLabel": "快速預設：",
-    "presetUnlimited": "不限速（0）",
-    "seedTimeUnitHint": "單位：分鐘（0 表示下載完成後立即停止做種；留空則保持未設定）。",
-    "toggleEnabled": "已啟用",
-    "headerPlaceholder": "Header-Name: value（每行一筆）",
-    "unitMinutes": "分鐘",
-    "unitSeconds": "秒",
-    "scopeGlobalOnly": "僅限全域",
-    "scopeGlobalDefault": "全域預設",
-    "redactedTag": "讀取時已遮罩",
-    "modifiedBadge": "已修改",
-    "resetField": "重設",
-    "invalidOptionValue": "選項值無效",
-    "errSeedTime": "做種時間必須為非負分鐘數。",
-    "errControlChars": "值不可包含控制字元或換行符號。",
-    "validationFailed": "儲存前請先修正驗證錯誤。",
-    "dirtyBarAria": "未儲存的選項變更",
-    "dirtyCount": {
-      "other": "有 {count} 項未儲存的選項變更"
-    },
-    "discard": "捨棄變更",
-    "save": "儲存變更",
-    "saving": "儲存中...",
-    "saveSuccess": {
-      "other": "已儲存 {count} 項全域選項。"
-    },
-    "saveFailed": "儲存全域選項失敗：{message}",
-    "remoteChangedTitle": "全域選項已由其他用戶端或排程從遠端更新。",
-    "remoteChangedKeys": "已變更鍵：{keys}",
-    "remoteReload": "重新載入設定",
-    "remoteDismiss": "略過",
-    "readonlyTitle": "唯讀執行期鍵",
-    "readonlySubtitle": "這些值透過 aria2.getGlobalOption 公開僅供檢視，不會隨 RPC 選項修補提交。啟用原生 API v2 執行期設定後，請於「背景服務設定」中編輯。",
-    "readonlyBadge": "唯讀 (RPC)",
-    "readonlyNotEmitted": "未設定 / 未啟用",
-    "customTitle": "自訂直通選項",
-    "customSubtitle": "檢視並設定安全的自訂直通鍵名（小寫 [a-z0-9-]，最多 64 字元）。敏感憑證與 rpc-* 鍵名將遭拒絕。",
-    "customKeyLabel": "選項鍵名",
-    "customKeyPlaceholder": "例如 my-custom-flag",
-    "customValLabel": "值",
-    "customValPlaceholder": "值",
-    "customAddBtn": "暫存選項",
-    "customEmpty": "目前未設定任何自訂直通選項。",
-    "customNewBadge": "新增",
-    "customRemoveStaged": "移除",
-    "customErrEmptyKey": "請輸入自訂選項鍵名。",
-    "customErrReadonly": "此鍵在 RPC 中為唯讀。啟用執行期設定後，請於「背景服務設定」中編輯。",
-    "customErrPlane1": "此為內建選項，請改至對應的標準分類中編輯。",
-    "customErrForbidden": "此安全性/RPC 鍵已遭伺服器封鎖。",
-    "customErrInvalidKey": "鍵名須為 1–64 個小寫 ASCII 字母、數字或連字號，且不可由 '-' 開頭。",
-    "customErrInvalidValue": "值不得超過 4096 位元組，且不可包含換行或控制字元。",
-    "startupTitle": "啟動期組態參考",
-    "startupSubtitle": "這些設定透過 YAML 組態檔、KAKERA_* 環境變數或 CLI 參數指定，變更後須重新啟動背景服務。",
-    "startupSearchPlaceholder": "篩選啟動項目鍵名（例如 state_dir、db_name、auto_resume）...",
-    "startupSearchAria": "篩選啟動組態鍵名",
-    "startupExpandAll": "全部展開",
-    "startupCollapseAll": "全部摺疊",
-    "startupRestartBadge": "須重啟生效",
-    "startupNoMatch": "沒有符合篩選條件的啟動組態項目。",
-    "customErrRouted": "此選項由「背景服務設定」管理，無法於自訂透傳中新增。",
-    "startupOnlyBadge": "僅啟動時生效",
-    "startupDefaultBadge": "預設值",
-    "startupDefaultValue": "預設值：{value}",
-    "readonlyGuideTitle": "唯讀執行期鍵已遷移",
-    "readonlyGuideDesc": "這 8 項設定現已可在「背景服務設定」中即時編輯。僅在原生 API v2 執行期設定不可用時才會顯示舊版唯讀清單。",
-    "readonlyGuideOpen": "於背景服務設定中開啟"
-  },
-  "proxy": {
-    "title": "代理路由規則（即時 API v2）",
-    "subtitle": "設定依優先順序排列的網域、關鍵字、CIDR 與預設代理路由規則，無須重啟即刻生效。",
-    "reload": "重新載入規則",
-    "loading": "正在載入代理路由規則...",
-    "loadError": "代理規則錯誤：{message}",
-    "apiV2Disabled": "即時代理路由規則需要原生 API v2（/api/v2/proxy/rules），但目前此背景服務未啟用該功能。",
-    "notConfigured": "此背景服務未啟用動態代理路由規則儲存（501 Not Implemented）。靜態 proxy.all_proxy / proxy.no_proxy 可於「背景服務設定」（可用時）或 YAML 中設定。",
-    "orderAndRedactHint": "規則由上而下依序比對（最先符合者優先）。調整順序或編輯其他規則時，已儲存的代理憑證會自動保留；若須變更某筆規則的憑證，請點選該規則的「替換 URL」。",
-    "empty": "尚未設定代理路由規則。請點選「+ 新增規則」建立規則。",
-    "colKind": "比對類型",
-    "colPattern": "比對模式",
-    "colAction": "動作",
-    "colProxyUrl": "代理 URL",
-    "kindDomainSuffix": "網域字尾",
-    "kindKeyword": "關鍵字",
-    "kindCidr": "CIDR 網段",
-    "kindDefault": "預設（全部符合）",
-    "actionDirect": "直接連線",
-    "actionProxy": "代理",
-    "placeholderDomain": "例如 example.com",
-    "placeholderKeyword": "例如 cdn",
-    "placeholderCidr": "例如 10.0.0.0/8",
-    "placeholderDefault": "（符合其餘所有主機）",
-    "placeholderDirect": "（直接連線）",
-    "placeholderProxyUrl": "http://127.0.0.1:8080",
-    "placeholderReplaceUrl": "輸入新的代理 URL（例如 http://user:pass@host:8080）",
-    "redactedUrlHint": "此代理 URL 中的憑證已由伺服器在讀取時遮罩。",
-    "credentialsSavedBadge": "已儲存憑證",
-    "replaceUrlBtn": "替換 URL",
-    "keepExistingBtn": "保留現有",
-    "replaceUrlHint": "正在替換此規則已儲存的憑證。點選「保留現有」即可維持原有憑證。",
-    "moveUp": "上移",
-    "moveUpTitle": "上移規則（提高優先權）",
-    "moveDown": "下移",
-    "moveDownTitle": "下移規則（降低優先權）",
-    "deleteRule": "刪除",
-    "addRule": "+ 新增規則",
-    "discard": "捨棄",
-    "save": "儲存規則",
-    "saving": "儲存中...",
-    "saveSuccess": "代理路由規則已更新。",
-    "saveFailed": "儲存代理規則失敗：{message}",
-    "validationFailed": "儲存前請先修正無效的代理規則。",
-    "errControlChars": "規則欄位不可包含控制字元或換行符號。",
-    "errInvalidKind": "請選擇有效的規則比對類型。",
-    "errDefaultPattern": "預設規則的比對模式必須為空。",
-    "errPatternRequired": "此比對類型必須填寫比對模式。",
-    "errInvalidAction": "動作必須為直接連線（direct）或代理（proxy）。",
-    "errDirectUrl": "動作為直接連線時，代理 URL 必須為空。",
-    "errProxyUrlRequired": "動作為代理時，必須填寫代理 URL。",
-    "errInvalidCidr": "請輸入有效的 CIDR 網段字首（例如 10.0.0.0/8 或 2001:db8::/32）。",
-    "errInvalidDomainSuffix": "請輸入有效的網域字尾（例如 example.com）。",
-    "errInvalidProxyScheme": "代理 URL 必須以 http://、https://、socks5:// 或 socks5h:// 開頭。",
-    "errInvalidProxyUrl": "請輸入包含協定與主機名稱的有效代理 URL（http://、https://、socks5:// 或 socks5h://）。",
-    "errProxyUrlNoPath": "代理 URL 不可包含路徑、查詢字串或片段識別碼。",
-    "errRedactedUrlNotAllowed": "無法儲存遮罩預留位置憑證（[REDACTED] 或 ***），請輸入實際的代理 URL 與憑證。"
+    "remoteChangedTitle": "設定已被其他用戶端或設定重新載入更新。",
+    "remoteReload": "重新載入",
+    "remoteDismiss": "忽略",
+    "panelUnavailable": "此設定面板無法使用。"
   },
   "btBans": {
-    "title": "BT 反吸血封鎖（即時 API v2）",
+    "title": "BT 反吸血封鎖",
     "subtitle": "檢視作用中的動態與手動對端封鎖、新增暫時手動封鎖，或無需重啟清空封鎖清單。",
     "refresh": "重新整理",
     "retry": "重試",
     "loading": "正在載入 BT 反吸血封鎖清單...",
-    "apiV2Disabled": "BT 反吸血封鎖管理需要原生 API v2（/api/v2/bt/bans），目前常駐程式未啟用或無法使用。",
-    "authRequired": "存取 BT 反吸血封鎖需要驗證。請在頂欄輸入 RPC Secret 後點擊重新整理。",
+    "authRequired": "存取 BT 反吸血封鎖需要身分驗證。請在頂部列輸入 API 金鑰後點擊重新整理。",
     "notConfigured": "目前常駐程式未設定 BT 反吸血封鎖儲存（501 Not Implemented）。",
     "loadError": "載入 BT 反吸血封鎖清單失敗：{message}",
     "banError": "手動封鎖失敗：{message}",
@@ -1103,832 +746,8 @@
       "bannedAt": "封鎖時間",
       "expires": "到期時間",
       "actions": "操作"
-    }
-  },
-  "rt": {
-    "section": {
-      "storage": {
-        "title": "儲存與磁碟寫入管線",
-        "desc": "預設下載與暫存目錄、磁碟寫入緩衝預算、區塊大小與重複下載原則。"
-      },
-      "log": {
-        "title": "日誌與輪替",
-        "desc": "背景服務日誌層級、輸出格式、日誌檔案路徑與輪替上限。"
-      },
-      "server": {
-        "title": "伺服器與 RPC 監聽",
-        "desc": "監聽位址、連接埠、RPC 金鑰、CORS 跨來源原則與 TLS 憑證/私鑰路徑。"
-      },
-      "webuiApi": {
-        "title": "WebUI 與 API v2",
-        "desc": "內建或外部 WebUI 服務、原生 API v2 開關、Prometheus 指標與 pprof 效能分析。"
-      },
-      "proxy": {
-        "title": "靜態全域代理",
-        "desc": "靜態備援代理 URL 與繞過清單。依主機／網域的動態路由規則請在「代理路由規則」中管理。"
-      },
-      "network": {
-        "title": "網路、DNS 與 HTTP/3",
-        "desc": "自訂 DNS 解析器、DNS-over-HTTPS、IP 通訊協定族偏好與 HTTP/3 傳輸。"
-      },
-      "bt": {
-        "title": "BitTorrent 引擎與 Tracker",
-        "desc": "BitTorrent 引擎開關、Peer 監聽與探索設定、用戶端識別與 Tracker 訂閱。"
-      },
-      "btAntiLeech": {
-        "title": "BitTorrent 反吸血",
-        "desc": "公網種子反吸血偵測、動態封鎖、下載期互惠與進度欺騙閾值。私有種子始終硬豁免。"
-      },
-      "extproto": {
-        "title": "外部通訊協定 (S3 / SFTP)",
-        "desc": "預設的 S3 相容物件儲存與 SFTP 驗證設定。"
-      },
-      "compat": {
-        "title": "用戶端相容層 (*arr)",
-        "desc": "面向 Sonarr、Radarr、Prowlarr 及第三方用戶端的 qBittorrent WebUI API v2 與 Transmission RPC 相容介面。"
-      },
-      "automation": {
-        "title": "自動化入佇 (目錄監視 / RSS)",
-        "desc": "透過主機目錄監視與 RSS 訂閱來源實現 7×24 自動化任務入佇。"
-      },
-      "schedule": {
-        "title": "頻寬排程",
-        "desc": "每週循環的全域下載限速時段與預設備援速率。"
-      },
-      "hooks": {
-        "title": "生命週期掛鉤與 Webhook",
-        "desc": "下載事件觸發的 Shell 指令碼掛鉤、逾時設定與非同步 HTTP Webhook。"
-      },
-      "streaming": {
-        "title": "串流媒體 (HLS / DASH)",
-        "desc": "MPEG-DASH 引擎開關、多音軌／字幕選擇策略與 HLS 直播錄製限制。"
-      }
     },
-    "storage": {
-      "dir": {
-        "label": "預設下載目錄",
-        "desc": "背景服務預設回退下載目錄，不會覆寫全域「dir」下載選項。"
-      },
-      "tempDir": {
-        "label": "預設暫存目錄",
-        "desc": "未完成部分檔案的預設回退目錄，不會覆寫全域「temp-dir」下載選項。"
-      },
-      "diskBufferBudget": {
-        "label": "磁碟寫入緩衝預算",
-        "desc": "緩衝磁碟寫入的總記憶體預算（例如 64M），不得小於磁碟區塊大小。"
-      },
-      "diskBlockSize": {
-        "label": "磁碟區塊大小",
-        "desc": "單一緩衝磁碟寫入區塊的大小（例如 512K）。"
-      },
-      "duplicatePolicy": {
-        "label": "重複下載原則",
-        "desc": "新增下載與現有任務重複時的處理方式：reject（拒絕）、skip（略過）或 allow（允許）。"
-      },
-      "historyMaxItems": {
-        "label": "歷史紀錄最大保留筆數",
-        "desc": "最多保留的已停止任務紀錄數（0 表示停用依數量清理）。"
-      },
-      "historyMaxAgeDays": {
-        "label": "歷史紀錄最大保留天數",
-        "desc": "已停止任務紀錄的最大保留天數（0 表示停用依時間清理）。"
-      },
-      "historyCleanupScope": {
-        "label": "歷史紀錄清理範圍",
-        "desc": "自動清理適用的終態任務範圍：completed 或 all_stopped。"
-      },
-      "historyCleanupInterval": {
-        "label": "歷史紀錄清理間隔",
-        "desc": "自動歷史清理的執行週期（時長 >= 1s，例如 1h）。"
-      },
-      "diskSpaceMinFree": {
-        "label": "磁碟最小可用空間",
-        "desc": "可用空間低於此閾值時暫停等待與下載中任務（0 表示停用）。"
-      },
-      "diskSpaceCheckInterval": {
-        "label": "磁碟空間檢查間隔",
-        "desc": "探測磁碟可用空間的週期（時長 >= 1s，例如 30s）。"
-      }
-    },
-    "log": {
-      "level": {
-        "label": "日誌層級",
-        "desc": "背景服務日誌詳細程度：debug、info、warn 或 error。"
-      },
-      "format": {
-        "label": "日誌格式",
-        "desc": "日誌輸出格式：text 或 json。"
-      },
-      "file": {
-        "label": "日誌檔案",
-        "desc": "日誌檔案路徑；留空時僅輸出至 stderr。"
-      },
-      "maxSize": {
-        "label": "單一日誌檔上限",
-        "desc": "日誌檔達到此大小時觸發輪替（例如 50M）。"
-      },
-      "maxBackups": {
-        "label": "最大保留備份數",
-        "desc": "輪替後保留的歷史日誌檔案數量。"
-      }
-    },
-    "source": {
-      "default": "預設",
-      "yaml": "YAML",
-      "db": "已儲存 (DB)",
-      "env": "環境變數",
-      "cli": "命令列",
-      "runtime": "執行期"
-    },
-    "ui": {
-      "configFile": "設定檔：{path}",
-      "noConfigFile": "未使用設定檔",
-      "refresh": "重新整理",
-      "loading": "正在載入背景服務設定...",
-      "apiV2Disabled": "背景服務設定需要原生 API v2（/api/v2/config），但目前此背景服務未啟用該介面。",
-      "authRequired": "請在頂部列輸入 RPC 金鑰以載入背景服務設定。",
-      "notConfigured": "此背景服務未啟用執行期設定 API（/api/v2/config）。",
-      "pending": "等待閒置後套用：{keys}",
-      "lockPrivileged": "受保護欄位：須先於 YAML 設定中設定 server.rpc_secret 後點擊「從設定檔重新載入」，或經環境變數/CLI 設定後重新啟動。",
-      "lockEnvCli": "已被環境變數或命令列參數鎖定。勾選上方「暫時覆寫」可於本次執行期修改。",
-      "valueEmpty": "（空）",
-      "reload": "從設定檔重新載入",
-      "temporaryOverride": "暫時覆寫",
-      "modifiedBadge": "已修改",
-      "undoField": "復原",
-      "resetField": "重設",
-      "resetSection": "重設此分區",
-      "retry409": "以暫時覆寫重試",
-      "saveBarAria": "未儲存的背景服務設定變更",
-      "dirtyCount": {
-        "other": "{count} 項未儲存變更"
-      },
-      "saveBarTempNote": "已啟用暫時覆寫 — 以下 Tier 2 設定僅於本次執行期生效（重啟後還原）：{keys}",
-      "conflictCount": {
-        "other": "儲存前必須先解決 {count} 處衝突。"
-      },
-      "conflictField": "自您開始編輯以來，背景服務上的值已變更為 {value}。",
-      "conflictKeepMine": "保留我的",
-      "conflictUseServer": "使用伺服器值",
-      "discard": "捨棄變更",
-      "save": "儲存變更",
-      "saveTemporary": "暫時儲存",
-      "saving": "正在儲存...",
-      "validationFailed": "請先修正驗證錯誤再儲存。",
-      "summaryApplied": "已套用 {count} 項（{keys}）",
-      "summaryDeferred": "待閒置套用 {count} 項（{keys}）",
-      "summaryRestart": "須重啟套用 {count} 項（{keys}）",
-      "toastSavedSummary": "設定已儲存：{summary}",
-      "toastResetSummary": "設定已重設：{summary}",
-      "toastNoChanges": "未套用任何設定變更。",
-      "toastReloadSummary": "設定檔已重新載入：{summary}",
-      "toastReloadUnchanged": "設定檔已重新載入：無變更。",
-      "forceReload": "強制清除暫時覆寫",
-      "tier1Banner": "Tier 1（僅記憶體生效）：此分區修改僅寫入 runtime 層，重啟後以 YAML/環境變數/CLI 為準。",
-      "boundAddrLabel": "目前繫結位址：",
-      "listenerMovedUrl": "監聽位址已更新，新存取位址：{url}",
-      "listenerMovedReload": "監聽已依設定檔變更，請依設定的位址重新存取。",
-      "webuiDisabledNotice": "WebUI 已停用，重新整理頁面後將無法使用。",
-      "webuiDirImplicitEnable": "提示：設定非空 WebUI 目錄時，除非明確停用，否則會隱含啟用 webui.enabled。",
-      "toastSecretCleared": "RPC 金鑰已清除。17 個受保護欄位現已鎖定，直至重新設定金鑰。",
-      "toastSecretReverted": "背景服務上的 RPC 金鑰已變更，請在頂部列輸入設定檔中的 RPC 金鑰。",
-      "secretSavedBadge": "已儲存（已隱藏）",
-      "secretClearingBadge": "儲存時將清除",
-      "secretReplace": "取代",
-      "secretClear": "清除",
-      "secretKeep": "保留現有",
-      "secretReplacePlaceholder": "輸入新值（或點擊「清除」移除）",
-      "secretEmptyPlaceholder": "請輸入值",
-      "pendingBadge": "等待閒置生效",
-      "proxyCredsSaved": "憑證已儲存",
-      "proxyReplace": "取代 URL",
-      "proxyReplacePlaceholder": "輸入新的代理 URL（例如 http://user:pass@host:7890）",
-      "proxyRulesHint": "需要依主機、網域或 CIDR 分流？請在「代理路由規則」中管理動態規則。",
-      "openProxyRules": "開啟代理路由規則",
-      "btBansHint": "在「BT 反吸血封鎖」中檢視作用中的動態封鎖、新增暫時手動封鎖或解除封鎖。",
-      "openBtBans": "開啟 BT 反吸血封鎖",
-      "windowCount": {
-        "other": "{count} 個時段"
-      },
-      "webhookCount": {
-        "other": "{count} 個 Webhook"
-      },
-      "windowsEmpty": "尚未設定排程時段。",
-      "windowRowTitle": "時段 #{index}",
-      "windowDays": "星期（全不選表示每天）",
-      "windowStart": "開始時間 (HH:MM)",
-      "windowEnd": "結束時間 (HH:MM)",
-      "windowLimit": "限速",
-      "addWindow": "新增時段",
-      "webhooksEmpty": "尚未設定 Webhook。",
-      "webhookRowTitle": "Webhook #{index}",
-      "webhookUrl": "端點 URL",
-      "webhookSecret": "HMAC 金鑰",
-      "webhookReenterBadge": "需重新輸入",
-      "webhookEvents": "事件（全不選表示全部）",
-      "webhookHeaders": "HTTP 標頭",
-      "addHeader": "新增標頭",
-      "headerNamePlaceholder": "標頭名稱（例如 Authorization）",
-      "headerValuePlaceholder": "標頭值",
-      "webhookTimeout": "逾時時間",
-      "webhookMaxRetries": "最大重試次數 (0-100)",
-      "webhookMaxRetriesPlaceholder": "預設 (3)",
-      "webhookRetryBaseWait": "重試基礎等待",
-      "addWebhook": "新增 Webhook",
-      "watchDirCount": "{count} 個監視目錄",
-      "watchDirsEmpty": "尚未設定監視目錄。",
-      "watchDirRowTitle": "監視目錄 #{index}",
-      "watchDirId": "識別 ID",
-      "watchDirPath": "目錄路徑",
-      "watchDirSaveDir": "儲存目錄（選填）",
-      "watchDirCategory": "分類（選填）",
-      "watchDirTags": "標籤（逗號分隔）",
-      "watchDirPatterns": "副檔名",
-      "watchDirOnSuccess": "成功後處理",
-      "watchDirOnError": "失敗後處理",
-      "watchDirEnabled": "啟用",
-      "watchDirRecursive": "遞迴掃描",
-      "watchDirMapSubdirs": "子目錄對應分類",
-      "watchDirAutoCreateCat": "自動建立分類",
-      "watchDirPaused": "暫停狀態入佇",
-      "addWatchDir": "新增監視目錄",
-      "moveUp": "上移",
-      "moveDown": "下移",
-      "remove": "移除"
-    },
-    "err": {
-      "network": "網路錯誤",
-      "badRequest": "背景服務拒絕了該請求",
-      "unauthorized": "需要身分驗證",
-      "forbidden": "受保護欄位修改被拒絕（未設定 RPC 金鑰）",
-      "apiDisabled": "原生 API v2 已停用",
-      "configLocked": "欄位已被環境變數或命令列參數鎖定",
-      "notConfigured": "執行期設定 API 無法使用",
-      "unavailable": "背景服務暫時無法使用",
-      "timeout": "請求逾時",
-      "internal": "背景服務內部錯誤",
-      "invalidResponse": "背景服務傳回無效回應",
-      "tooLong": "超過最大長度 {max} 位元組。",
-      "controlChars": "不可包含 NUL、CR 或 LF 控制字元。",
-      "invalidByteSize": "請輸入正位元組大小（數字加可選 K/M/G 後綴，例如 512K、64M）。",
-      "invalidInt": "請輸入 {min} 到 {max} 之間的整數。",
-      "invalidEnum": "請選擇有效選項。",
-      "bufferBelowBlock": "磁碟寫入緩衝預算必須大於或等於磁碟區塊大小。",
-      "invalidBool": "請選擇啟用或停用。",
-      "redactedNotAllowed": "修改後的值不可包含 [REDACTED]，請輸入真實值或清除該欄位。",
-      "required": "此欄位為必填。",
-      "whitespaceOnly": "值不可僅包含空白字元。",
-      "corsConflict": "「CORS 允許來源」與「允許所有來源」衝突（啟用允許所有來源時須為 *，或僅修改其中一項）。",
-      "tlsPairRequired": "TLS 憑證與 TLS 私鑰必須同時設定或同時留空。",
-      "invalidPathPrefix": "留空或輸入以 '/' 開頭且不以 '/' 結尾的合法 URL 路徑前綴（例如 /qb），且不得與保留路由衝突。",
-      "compatUsernameRequired": "啟用該相容層時使用者名稱不能為空。",
-      "compatUsernameColon": "使用者名稱不能包含 ':' 字元。",
-      "compatPrefixCollision": "同時啟用時 qBittorrent 與 Transmission 的掛載路徑發生衝突。",
-      "rotationTimeout": "請求逾時，結果未知。請重新整理頁面確認目前狀態後再決定是否重試。",
-      "invalidProxyUrl": "請輸入有效的代理 URL（http://、https://、socks5:// 或 socks5h://）。",
-      "invalidHttpUrl": "請輸入有效的 http:// 或 https:// URL。",
-      "invalidDuration": "請輸入正數 Go 時間長度（例如 500ms、30s、6h、24h）。",
-      "invalidByteRate": "請輸入 0（不限速）或附帶選用 K、M、G 後綴的速率（例如 512K、2M、1G）。",
-      "windowInvalidStart": "時段 {row}：開始時間須為 HH:MM（00:00-23:59）。",
-      "windowInvalidEnd": "時段 {row}：結束時間須為 HH:MM（00:00-24:00）。",
-      "windowSameTime": "時段 {row}：開始與結束時間不能相同。",
-      "windowInvalidLimit": "時段 {row}：限速須為 0 或有效速率（例如 512K、2M、1G）。",
-      "webhookInvalidUrl": "Webhook {row}：請輸入有效的 http:// 或 https:// URL。",
-      "webhookReenterCredentials": "Webhook {row}：URL 已變更或與其他項目重複，請重新輸入或清除已儲存的憑證。",
-      "webhookInvalidHeaderName": "Webhook {row}：標頭名稱不得為空，且不得包含 ':' 或控制字元。",
-      "webhookDuplicateHeader": "Webhook {row}：標頭名稱重複（不分大小寫）。",
-      "webhookHeaderReenter": "Webhook {row}：重新命名標頭或變更 URL 後，請重新輸入或清除該遮蔽標頭的值。",
-      "webhookInvalidTimeout": "Webhook {row}：逾時時間須為正數 Go 時間長度（例如 10s）。",
-      "webhookInvalidRetryWait": "Webhook {row}：重試基礎等待須為正數 Go 時間長度（例如 500ms）。",
-      "webhookInvalidRetries": "Webhook {row}：最大重試次數須為 0 到 100 的整數，或留空使用預設值。",
-      "invalidFloat": "請輸入有限的十進位數值。",
-      "invalidFloatRange": "請輸入範圍在 {op}{min}, {max}] 內的有限數值。",
-      "durationOutOfRange": "請輸入 {min} 至 {max} 之間的 Go 時長。",
-      "byteSizeOutOfRange": "請輸入 {min} 至 {max} 之間的位元組大小（純數字或可選 K/M/G 後綴）。",
-      "tooManyItems": "最多允許 {max} 筆。",
-      "itemTooLong": "單項長度不得超過 {max} 位元組。",
-      "invalidIpOrCidr": "請輸入不含 zone 識別的合法 IPv4/IPv6 位址或 CIDR 前綴。",
-      "emptyRegex": "'re:' 後的正規表示式不可為空。",
-      "invalidNonNegDuration": "請輸入 0s 或正數 Go 時間長度（例如 0s、2s、10s）。",
-      "durationBelowMin": "請輸入不少於 {min} 的 Go 時長。",
-      "rssIntervalOrder": "預設 RSS 輪詢間隔必須大於或等於最小 RSS 輪詢間隔。",
-      "watchDirTooMany": "最多允許設定 {max} 個監視目錄。",
-      "watchDirInvalidId": "監視目錄 {row}：ID 不能為空，且僅允許字母、數字、'.'、'_' 或 '-'。",
-      "watchDirDuplicateId": "監視目錄 {row}：ID 與其他項目重複。",
-      "watchDirEmptyPath": "監視目錄 {row}：目錄路徑不能為空且不能包含控制字元。",
-      "watchDirDuplicatePath": "監視目錄 {row}：目錄路徑與其他項目重複。",
-      "watchDirInvalidSaveDir": "監視目錄 {row}：儲存目錄不能僅包含空白或控制字元。",
-      "watchDirInvalidCategory": "監視目錄 {row}：分類名稱格式無效。",
-      "watchDirInvalidTag": "監視目錄 {row}：標籤名稱無效（須非空、不超過 64 位元組、不含逗號或控制字元）。",
-      "watchDirTooManyTags": "監視目錄 {row}：最多允許 {max} 個標籤。",
-      "watchDirInvalidOnSuccess": "監視目錄 {row}：成功後處理策略須為 rename、move、delete 或 keep。",
-      "watchDirInvalidOnError": "監視目錄 {row}：失敗後處理策略須為 rename、move 或 keep。",
-      "watchDirInvalidPattern": "監視目錄 {row}：每項副檔名須以 '.' 開頭且格式合法（例如 .torrent）。",
-      "watchDirTooManyPatterns": "監視目錄 {row}：最多允許 {max} 個副檔名。"
-    },
-    "confirm": {
-      "retry409Title": "以暫時覆寫儲存？",
-      "retry409Message": "暫時覆寫套用於本次儲存的全部欄位。以下 Tier 2 設定將僅在記憶體中生效，重啟後還原：\n{keys}",
-      "retry409Confirm": "暫時儲存",
-      "disableTempTitle": "捨棄已鎖定欄位的變更？",
-      "disableTempMessage": "關閉暫時覆寫將捨棄以下由環境變數/命令列鎖定欄位的未儲存變更：\n{keys}",
-      "disableTempConfirm": "捨棄並關閉",
-      "saveCriticalTitle": "確認修改關鍵伺服器設定？",
-      "saveCriticalMessage": "以下變更會影響身分驗證、監聽位址或介面可用性，可能需要重新連線：\n{keys}",
-      "saveClearSecretTitle": "確認清除 RPC 金鑰並儲存？",
-      "saveClearSecretMessage": "清除 server.rpc_secret 後，17 個受保護欄位將被鎖定，直至經 YAML 重新載入或環境變數/CLI 重啟重新設定金鑰。受影響欄位：\n{keys}",
-      "saveCriticalConfirm": "儲存並套用",
-      "resetCriticalTitle": "確認重設關鍵設定？",
-      "resetCriticalMessage": "重設這些覆寫項目將還原為 YAML/環境變數/CLI 的值，可能變更 RPC 金鑰、監聽位址或停用 API/WebUI：\n{keys}",
-      "resetCriticalConfirm": "確認重設",
-      "reloadForceTitle": "確認強制重新載入並清除執行期覆寫？",
-      "reloadForceMessage": "強制重新載入將清除以下關鍵設定的暫時 runtime 覆寫，還原為 YAML/環境變數/CLI 的值：\n{keys}",
-      "reloadForceConfirm": "強制重新載入"
-    },
-    "server": {
-      "listenAddr": {
-        "label": "監聽位址",
-        "desc": "用於 HTTP、JSON-RPC、WebSocket 與 API v2 的繫結 IP 或主機名稱。"
-      },
-      "listenPort": {
-        "label": "監聽連接埠",
-        "desc": "監聽的 TCP 連接埠（0 表示自動指派暫時連接埠，1-65535）。"
-      },
-      "rpcSecret": {
-        "label": "RPC 金鑰",
-        "desc": "保護 JSON-RPC 與 API v2 的共用金鑰。僅儲存於記憶體中（永不寫入 SQLite）。"
-      },
-      "corsAllowOrigin": {
-        "label": "CORS 允許來源",
-        "desc": "Access-Control-Allow-Origin 回應標頭值（例如 * 或 https://example.com）。單獨修改會自動同步「允許所有來源」。"
-      },
-      "allowOriginAll": {
-        "label": "允許所有來源",
-        "desc": "啟用後回傳 Access-Control-Allow-Origin: *。單獨修改會自動協調「CORS 允許來源」。"
-      },
-      "tlsCert": {
-        "label": "TLS 憑證檔案",
-        "desc": "PEM 格式 TLS 憑證路徑，必須與 TLS 私鑰檔案同時設定或同時留空。"
-      },
-      "tlsKey": {
-        "label": "TLS 私鑰檔案",
-        "desc": "PEM 格式 TLS 私鑰路徑，必須與 TLS 憑證檔案同時設定或同時留空。"
-      }
-    },
-    "webuiApi": {
-      "webuiEnabled": {
-        "label": "啟用 WebUI",
-        "desc": "透過 HTTP 提供 WebUI 服務。停用後重新整理頁面將無法繼續存取。"
-      },
-      "webuiDir": {
-        "label": "外部 WebUI 目錄",
-        "desc": "可選的自訂靜態 WebUI 目錄（例如 AriaNg）。留空則使用內建 WebUI。"
-      },
-      "apiEnabled": {
-        "label": "啟用原生 API v2",
-        "desc": "開放 /api/v2/* 介面與 SSE 事件串流。停用後「背景服務設定」將無法使用，須經 YAML/CLI 重新啟用。"
-      },
-      "enableMetrics": {
-        "label": "啟用 Prometheus 指標",
-        "desc": "開放 /metrics Prometheus 擷取端點。"
-      },
-      "enablePprof": {
-        "label": "啟用 pprof 效能分析",
-        "desc": "開放 /debug/pprof 執行期分析端點。未設定 RPC 金鑰時受保護。"
-      }
-    },
-    "proxy": {
-      "allProxy": {
-        "label": "全域代理 URL",
-        "desc": "無路由規則符合時使用的 HTTP、HTTPS、SOCKS5 或 SOCKS5H 代理 URL。讀取時會遮蔽憑證；留空表示直連。"
-      },
-      "noProxy": {
-        "label": "繞過清單 (no_proxy)",
-        "desc": "繞過靜態全域代理的主機、網域後綴或 CIDR 網段（每行一項）。"
-      }
-    },
-    "network": {
-      "dnsServers": {
-        "label": "DNS 伺服器",
-        "desc": "自訂 DNS 解析器位址（每行一項，例如 1.1.1.1 或 8.8.8.8:53）。留空則使用系統 DNS。"
-      },
-      "dohUrl": {
-        "label": "DNS-over-HTTPS (DoH) URL",
-        "desc": "用於 DNS-over-HTTPS 查詢的選用 HTTPS 端點。"
-      },
-      "ipPreference": {
-        "label": "IP 偏好",
-        "desc": "偏好的 IP 位址族。若有作用中的 BT 任務，切換進或出 ipv4_only 會延遲至閒置後重建 BitTorrent 用戶端。"
-      },
-      "enableHttp3": {
-        "label": "啟用 HTTP/3 (QUIC)",
-        "desc": "允許相容的 HTTPS 下載使用基於 QUIC 的 HTTP/3。"
-      },
-      "cookiesFile": {
-        "label": "Cookie 檔案路徑",
-        "desc": "主機上的 Netscape cookies.txt 或 JSON Cookie 檔案路徑，支援啟動載入與 SIGHUP 熱重載。受特權路徑保護。"
-      },
-      "netrcEnabled": {
-        "label": "啟用 .netrc 驗證",
-        "desc": "允許從 .netrc 載入主機憑證用於 HTTP、HLS、DASH、WebDAV 與 FTP 請求（預設關閉）。"
-      },
-      "netrcPath": {
-        "label": ".netrc 檔案路徑",
-        "desc": "選用的主機 .netrc 檔案路徑（啟用且留空時預設探測 ~/.netrc）。受特權路徑保護。"
-      }
-    },
-    "bt": {
-      "enabled": {
-        "label": "啟用 BitTorrent",
-        "desc": "啟用或停用 BitTorrent 引擎。若目前有作用中的種子，停用會等待現有工作階段排空至閒置後生效。"
-      },
-      "listenPort": {
-        "label": "BitTorrent 監聽連接埠",
-        "desc": "接收 BitTorrent Peer 連線的 TCP/UDP 連接埠（0-65535）。存在作用中 BT 工作階段時延遲至閒置生效。"
-      },
-      "enableDht": {
-        "label": "啟用 DHT",
-        "desc": "啟用分散式雜湊表（DHT）節點探索。存在作用中 BT 工作階段時延遲至閒置生效。"
-      },
-      "enablePex": {
-        "label": "啟用節點交換 (PEX)",
-        "desc": "為公開種子啟用 BEP-11 節點交換。存在作用中 BT 工作階段時延遲至閒置生效。"
-      },
-      "enableLpd": {
-        "label": "啟用區域網路節點探索 (LPD)",
-        "desc": "啟用區域網路多點傳送節點探索。存在作用中 BT 工作階段時延遲至閒置生效。"
-      },
-      "enablePortForwarding": {
-        "label": "啟用 UPnP/NAT-PMP 連接埠轉發",
-        "desc": "自動透過 UPnP/NAT-PMP 映射公網 BitTorrent 監聽連接埠（私有種子始終強制停用）。存在作用中 BT 工作階段時延遲至閒置生效。"
-      },
-      "peerIdPrefix": {
-        "label": "Peer ID 前綴",
-        "desc": "用戶端 Peer ID 前綴（1-20 位元組，原樣保留前後空白）。存在作用中 BT 工作階段時延遲至閒置生效。"
-      },
-      "userAgent": {
-        "label": "BitTorrent User-Agent",
-        "desc": "BitTorrent 交握時宣告的用戶端 User-Agent（0-256 位元組，允許為空）。存在作用中 BT 工作階段時延遲至閒置生效。"
-      },
-      "trackerSubscribeUrls": {
-        "label": "Tracker 訂閱 URL",
-        "desc": "定期擷取 Tracker 清單的 HTTP/HTTPS 位址（每行一項）。"
-      },
-      "trackerRefreshInterval": {
-        "label": "Tracker 重新整理間隔",
-        "desc": "重新整理已訂閱 Tracker 清單的週期（Go 時間長度格式，例如 6h、24h、30m）。"
-      }
-    },
-    "btAntiLeech": {
-      "groupCore": "核心開關與模式",
-      "groupDownload": "下載期防吸血保護",
-      "groupLists": "IP 與用戶端黑白名單",
-      "groupProgress": "進度欺騙偵測",
-      "enabled": {
-        "label": "啟用反吸血",
-        "desc": "立即生效，僅作用於公網種子。關閉後立即清空動態封鎖、進度追蹤與停滯暫停狀態；若作用中 BT 工作階段期間開啟了嚴格互惠，該用戶端層級切換需等待閒置後生效。"
-      },
-      "mode": {
-        "label": "處置模式",
-        "desc": "立即生效。log_only 僅將自動偵測（指紋、進度欺騙與停滯暫停上傳）設為觀察模式；靜態 blocked_cidrs 與手動封鎖依然生效。"
-      },
-      "banTtl": {
-        "label": "動態封鎖時長（TTL）",
-        "desc": "立即生效。自動封鎖與未指定時長的手動封鎖持續時間（Go 時長，範圍 1s–720h，如 24h）。"
-      },
-      "persistBans": {
-        "label": "跨重啟持久化動態封鎖",
-        "desc": "立即生效。將作用中的動態封鎖（自動與手動）儲存至 SQLite，並在啟動時還原未過期項目；關閉時保留記憶體封鎖並寫出待處理變更。"
-      },
-      "useBuiltinRules": {
-        "label": "啟用內建指紋規則",
-        "desc": "立即生效。啟用保守精簡的內建吸血用戶端 Peer ID 與用戶端名稱規則，絕不封鎖空或未知用戶端。"
-      },
-      "ignorePrivateIps": {
-        "label": "忽略私有與本機 IP",
-        "desc": "立即生效。對迴環、私有（RFC1918/fc00::/7）、連結本機與未指定位址免封鎖（不含電信商 CGNAT 100.64.0.0/10）。"
-      },
-      "strictTitForTat": {
-        "label": "下載期嚴格互惠（Tit-for-Tat）",
-        "desc": "僅在公網種子下載期關閉激進上傳，使無所需區塊的節點獲得 0 位元組。作用中 BT 工作階段期間變更需等待閒置後生效。"
-      },
-      "stallUploadPauseEnabled": {
-        "label": "下載停滯時暫停上傳",
-        "desc": "立即生效。公網下載期連續逾時無有效進度且累計上傳達標時暫停該種子上傳（log_only 模式下僅記錄觀察）。"
-      },
-      "stallUploadTimeout": {
-        "label": "下載停滯逾時",
-        "desc": "立即生效。觸發暫停上傳前連續無有效下載進度的時長（Go 時長，範圍 1s–24h，如 10m）。"
-      },
-      "stallUploadMinBytes": {
-        "label": "停滯暫停最小上傳量",
-        "desc": "立即生效。停滯期間觸發暫停上傳的累計上傳門檻（16K–1024G；僅支援純整數或 K/M/G 後綴）。"
-      },
-      "allowedCidrs": {
-        "label": "IP / CIDR 白名單",
-        "desc": "立即生效。最高優先級豁免，覆蓋靜態黑名單、自動封鎖與手動封鎖（每行一個 IP 或任意合法前綴長度 CIDR，最多 4096 筆，禁 IPv6 zone）。"
-      },
-      "blockedCidrs": {
-        "label": "靜態 IP / CIDR 黑名單",
-        "desc": "立即生效。啟用反吸血期間長期生效且無 TTL，log_only 模式下依然攔截（每行一個 IP 或 CIDR，最多 4096 筆，禁 IPv6 zone）。"
-      },
-      "allowedPeerIds": {
-        "label": "Peer ID 白名單",
-        "desc": "立即生效。僅豁免指紋規則，絕不豁免進度欺騙（每行一筆，最多 512 筆，單項 <= 256B；區分大小寫前綴或 re: Go RE2 正規表示式）。"
-      },
-      "blockedPeerIds": {
-        "label": "Peer ID 黑名單",
-        "desc": "立即生效。額外封鎖的 Peer ID 規則（每行一筆，最多 512 筆，單項 <= 256B；區分大小寫前綴或 re: Go RE2 正規表示式）。"
-      },
-      "allowedClientNames": {
-        "label": "用戶端名稱白名單",
-        "desc": "立即生效。用戶端白名單僅豁免指紋規則，絕不豁免進度欺騙（每行一筆，最多 512 筆，單項 <= 256B；忽略大小寫子字串或 re: Go RE2 正規表示式）。"
-      },
-      "blockedClientNames": {
-        "label": "用戶端名稱黑名單",
-        "desc": "立即生效。額外封鎖的 BEP-10 用戶端名稱規則（每行一筆，最多 512 筆，單項 <= 256B；忽略大小寫子字串或 re: Go RE2 正規表示式）。"
-      },
-      "ruleSubscribeUrls": {
-        "label": "規則訂閱 URL",
-        "desc": "立即生效。定期擷取的外部 HTTP/HTTPS 反吸血規則集 URL（每行一個，最多 16 筆）。"
-      },
-      "ruleRefreshInterval": {
-        "label": "規則重新整理間隔",
-        "desc": "立即生效。定期重新整理已訂閱反吸血規則集的週期（Go 時長，範圍 1m–720h，如 6h）。"
-      },
-      "progressCheatEnabled": {
-        "label": "啟用進度欺騙偵測",
-        "desc": "立即生效。跨重連偵測進度倒退、未回報上傳停滯與過高上傳倍率。"
-      },
-      "minTorrentSize": {
-        "label": "最小種子體積",
-        "desc": "立即生效。小於該體積的種子跳過進度欺騙偵測（16K–1024G；僅支援純整數或 K/M/G 後綴）。"
-      },
-      "minUploadBytes": {
-        "label": "最小偵測上傳量",
-        "desc": "立即生效。對單節點累計上傳達到該門檻後才評估進度欺騙（16K–1024G；僅支援純整數或 K/M/G 後綴）。"
-      },
-      "maxUnreportedBytes": {
-        "label": "最大未回報上傳量",
-        "desc": "立即生效。大種子情境下允許未回報上傳量的絕對上限（16K–1024G；僅支援純整數或 K/M/G 後綴）。"
-      },
-      "maxProgressDiff": {
-        "label": "最大進度差比例",
-        "desc": "立即生效。未回報上傳量相對種子體積的允許比例，範圍 (0, 1]（預設 0.10）。"
-      },
-      "maxRewindDiff": {
-        "label": "最大進度倒退比例",
-        "desc": "立即生效。上傳後允許對端回報進度回落的最大比例，範圍 (0, 1]（預設 0.05）。"
-      },
-      "maxUploadRatio": {
-        "label": "最大上傳倍率",
-        "desc": "立即生效。單節點單種子累計上傳超過該倍率即觸發封鎖，範圍 [1.0, 100.0]（預設 1.10）。"
-      }
-    },
-    "extproto": {
-      "groupS3": "S3 物件儲存",
-      "groupSftp": "SFTP",
-      "s3Endpoint": {
-        "label": "S3 端點 URL",
-        "desc": "自訂 S3 相容服務（例如 MinIO、R2）的選用 HTTP/HTTPS 端點 URL。"
-      },
-      "s3Region": {
-        "label": "S3 區域",
-        "desc": "AWS/S3 簽章區域（例如 us-east-1）。"
-      },
-      "s3AccessKeyId": {
-        "label": "S3 Access Key ID",
-        "desc": "用於 S3 要求簽章的存取金鑰 ID。"
-      },
-      "s3SecretAccessKey": {
-        "label": "S3 Secret Access Key",
-        "desc": "用於 S3 要求簽章的私密存取金鑰。讀取時已遮蔽。"
-      },
-      "s3UsePathStyle": {
-        "label": "使用路徑風格定址",
-        "desc": "使用 https://endpoint/bucket/key 而非虛擬主機子網域方式存取儲存貯體。"
-      },
-      "s3SkipVerifyTls": {
-        "label": "略過 TLS 憑證驗證",
-        "desc": "略過驗證 S3 端點的 TLS 憑證。僅於受信任環境中使用。"
-      },
-      "sftpKnownHostsFile": {
-        "label": "Known Hosts 檔案",
-        "desc": "用於驗證 SFTP 伺服器主機金鑰的 OpenSSH known_hosts 檔案路徑。"
-      },
-      "sftpUsername": {
-        "label": "SFTP 使用者名稱",
-        "desc": "URL 中未指定時使用的預設 SSH/SFTP 使用者名稱。"
-      },
-      "sftpPassword": {
-        "label": "SFTP 密碼",
-        "desc": "預設 SSH/SFTP 密碼。讀取時已遮蔽。"
-      },
-      "sftpPrivateKeyFile": {
-        "label": "SFTP 私鑰檔案",
-        "desc": "用於公鑰驗證的 SSH 私鑰檔案路徑。"
-      },
-      "sftpPassphrase": {
-        "label": "私鑰密碼片語",
-        "desc": "加密 SFTP 私鑰檔案的解密密碼片語。讀取時已遮蔽。"
-      }
-    },
-    "compat": {
-      "groupQbittorrent": "qBittorrent WebUI API v2",
-      "groupTransmission": "Transmission RPC",
-      "qbEnabled": {
-        "label": "啟用 qBittorrent API v2",
-        "desc": "於主 HTTP/TLS 監聽器上開放 qBittorrent WebUI API v2 端點。"
-      },
-      "qbPathPrefix": {
-        "label": "qBittorrent URL 路徑前綴",
-        "desc": "掛載於 /api/v2/* 之前的選用 URL 基礎路徑（例如 /qb）。留空時直接掛載於 /api/v2/*。"
-      },
-      "qbUsername": {
-        "label": "qBittorrent 使用者名稱",
-        "desc": "用於 /api/v2/auth/login 登入的使用者名稱（預設 admin）。啟用時必填。"
-      },
-      "qbPassword": {
-        "label": "qBittorrent 密碼",
-        "desc": "專用登入密碼。留空時自動回退驗證 server.rpc_secret。讀取時已遮蔽。"
-      },
-      "trEnabled": {
-        "label": "啟用 Transmission RPC",
-        "desc": "於主 HTTP/TLS 監聽器上開放 Transmission RPC（/transmission/rpc）端點。"
-      },
-      "trPathPrefix": {
-        "label": "Transmission URL 路徑前綴",
-        "desc": "掛載於 /transmission/rpc 之前的選用 URL 基礎路徑（例如 /tr）。留空時直接掛載於 /transmission/rpc。"
-      },
-      "trUsername": {
-        "label": "Transmission 使用者名稱",
-        "desc": "用於 /transmission/rpc HTTP Basic 驗證的使用者名稱（預設 admin）。啟用時必填。"
-      },
-      "trPassword": {
-        "label": "Transmission 密碼",
-        "desc": "專用 HTTP Basic 驗證密碼。留空時自動回退驗證 server.rpc_secret。讀取時已遮蔽。"
-      }
-    },
-    "automation": {
-      "groupGeneral": "一般",
-      "groupWatch": "目錄監視",
-      "groupRss": "RSS 訂閱",
-      "enabled": {
-        "label": "啟用自動化入佇",
-        "desc": "總開關，控制目錄監視掃描與 RSS 訂閱輪詢是否執行。"
-      },
-      "watchEnabled": {
-        "label": "啟用目錄監視",
-        "desc": "週期性掃描設定的主機目錄，自動入佇 .torrent、.magnet 與 URL 清單檔案。"
-      },
-      "watchPollInterval": {
-        "label": "目錄輪詢間隔",
-        "desc": "掃描監視目錄的時間間隔（須 >= 1s，預設 10s）。"
-      },
-      "watchSettleDelay": {
-        "label": "檔案寫入防抖時長",
-        "desc": "要求檔案大小與修改時間保持穩定的等待視窗，避免半寫入誤讀（須 >= 0s，預設 2s）。"
-      },
-      "watchMaxFileSize": {
-        "label": "監視檔案大小上限",
-        "desc": "單一監視檔案允許讀取的最大位元組數（1B 至 32M，預設 10M）。"
-      },
-      "watchDirs": {
-        "label": "監視目錄清單",
-        "desc": "用於自動入佇的主機目錄設定。屬於 Tier 1 特權欄位（僅記憶體生效，遠端修改須設定 server.rpc_secret）。"
-      },
-      "rssEnabled": {
-        "label": "啟用 RSS 訂閱",
-        "desc": "週期性拉取已設定的 RSS/Atom 訂閱來源並依規則自動入佇符合項目。"
-      },
-      "rssDefaultInterval": {
-        "label": "預設 RSS 輪詢間隔",
-        "desc": "未單獨設定間隔的訂閱來源預設輪詢週期（須 >= 1m 且 >= 最小間隔，預設 15m）。"
-      },
-      "rssMinInterval": {
-        "label": "最小 RSS 輪詢間隔",
-        "desc": "所有 RSS 訂閱來源允許設定的最小輪詢週期下限（須 >= 30s，預設 1m）。"
-      },
-      "rssFetchTimeout": {
-        "label": "RSS 抓取逾時",
-        "desc": "拉取 RSS 訂閱來源或下載種子中繼資料的 HTTP 逾時時長（須 >= 1s，預設 30s）。"
-      },
-      "rssMaxFeedBytes": {
-        "label": "RSS 回應大小上限",
-        "desc": "單次拉取 RSS/Atom 訂閱來源允許讀取的最大回應主體大小（1B 至 16M，預設 4M）。"
-      },
-      "rssMaxConcurrentFetches": {
-        "label": "RSS 最大並行抓取數",
-        "desc": "同時並行抓取 RSS 訂閱來源的最大數量（1 至 16，預設 3）。"
-      },
-      "rssMaxItemsPerFeed": {
-        "label": "單來源最大解析項目數",
-        "desc": "單次 RSS/Atom 回應最多解析的項目數量上限（1 至 2000，預設 200）。"
-      },
-      "rssSeenRetentionDays": {
-        "label": "歷史紀錄保留天數",
-        "desc": "RSS 已見項目與目錄監視歷史的保留天數，逾期自動清理（1 至 3650，預設 90）。"
-      }
-    },
-    "schedule": {
-      "enabled": {
-        "label": "啟用頻寬排程",
-        "desc": "依下方設定的時間視窗自動切換全域下載限速。"
-      },
-      "defaultLimit": {
-        "label": "預設限速",
-        "desc": "不在任何生效時段內使用的全域下載限速。0 表示不限速，支援二進位後綴（K、M、G）。"
-      },
-      "windows": {
-        "label": "排程時段",
-        "desc": "每週生效的 HH:MM 時間段。開始時間為 00:00-23:59，結束時間為 00:00-24:00，允許跨夜（開始 > 結束）。"
-      }
-    },
-    "hooks": {
-      "onDownloadStart": {
-        "label": "下載開始時 (on_download_start)",
-        "desc": "下載開始時執行的指令碼路徑。留空表示停用。"
-      },
-      "onDownloadPause": {
-        "label": "下載暫停時 (on_download_pause)",
-        "desc": "下載暫停時執行的指令碼路徑。留空表示停用。"
-      },
-      "onDownloadStop": {
-        "label": "下載停止時 (on_download_stop)",
-        "desc": "下載停止或移除時執行的指令碼路徑。留空表示停用。"
-      },
-      "onDownloadComplete": {
-        "label": "下載完成時 (on_download_complete)",
-        "desc": "下載完成時執行的指令碼路徑。留空表示停用。"
-      },
-      "onDownloadError": {
-        "label": "下載錯誤時 (on_download_error)",
-        "desc": "下載失敗時執行的指令碼路徑。留空表示停用。"
-      },
-      "onBtDownloadComplete": {
-        "label": "BT 下載完成時 (on_bt_download_complete)",
-        "desc": "BitTorrent 下載完成時執行的指令碼路徑。留空表示停用。"
-      },
-      "shellTimeout": {
-        "label": "Shell 掛鉤逾時",
-        "desc": "單一 Shell 掛鉤指令碼的最長執行時間（正數 Go 時間長度，例如 30s）。"
-      },
-      "webhooks": {
-        "label": "Webhooks",
-        "desc": "非同步 HTTP Webhook 端點。已儲存的金鑰與敏感標頭在讀取時保持遮蔽，除非手動取代或清除。"
-      }
-    },
-    "weekday": {
-      "sunday": "週日",
-      "monday": "週一",
-      "tuesday": "週二",
-      "wednesday": "週三",
-      "thursday": "週四",
-      "friday": "週五",
-      "saturday": "週六"
-    },
-    "event": {
-      "onDownloadStart": "下載開始",
-      "onDownloadPause": "下載暫停",
-      "onDownloadStop": "下載停止",
-      "onDownloadComplete": "下載完成",
-      "onDownloadError": "下載錯誤",
-      "onBtDownloadComplete": "BT 下載完成"
-    },
-    "streaming": {
-      "dashEnabled": {
-        "label": "啟用 MPEG-DASH (.mpd)",
-        "desc": "啟用靜態點播 MPEG-DASH 通訊協定引擎，支援 dash+http(s):// 與 .mpd 連結。"
-      },
-      "trackSelection": {
-        "label": "軌道選擇模式",
-        "desc": "HLS 與 DASH 多軌道選擇策略：default（預設擇優）、all（全部軌道）或 video_only（僅視訊軌）。"
-      },
-      "audioLanguages": {
-        "label": "偏好音軌語言",
-        "desc": "外掛音軌優先比對的 BCP-47 語言標籤（每行一項，例如 en、ja、zh-TW，或 * 表示全部）。"
-      },
-      "subtitleLanguages": {
-        "label": "偏好字幕語言",
-        "desc": "字幕軌道篩選比對的 BCP-47 語言標籤（每行一項，例如 zh-TW、en，或 * 表示全部）。"
-      },
-      "hlsLiveMaxDuration": {
-        "label": "HLS 直播最大錄製時長",
-        "desc": "HLS 直播錄製達到該時長後自動優雅停止並交付（0s 表示不限，例如 2h）。"
-      },
-      "hlsLiveMaxBytes": {
-        "label": "HLS 直播最大錄製大小",
-        "desc": "HLS 直播錄製寫入達到該位元組數後自動優雅停止並交付（0 表示不限，例如 4G）。"
-      },
-      "hlsLiveStallTimeout": {
-        "label": "HLS 直播停更逾時",
-        "desc": "超過該時長未收到新媒體分片時自動收尾交付目前已錄內容（>= 5s，預設 60s）。"
-      },
-      "hlsLiveFromStart": {
-        "label": "HLS 直播從視窗起點錄製",
-        "desc": "啟用後從目前直播播放清單視窗中最早的分片開始錄製，而非從最新直播邊緣開始。"
-      }
-    }
+    "apiDisabled": "BT 反吸血封鎖管理需要原生 API v1（/api/v1/bt/bans），目前守護行程已停用或無法使用。"
   },
   "automation": {
     "title": "自動化入佇（目錄監視與 RSS）",
@@ -1961,8 +780,7 @@
       "link": "連結"
     },
     "unknownError": "未知錯誤",
-    "apiV2Disabled": "自動化管理需要原生 API v2（/api/v2/watch/*、/api/v2/rss/*），目前背景服務未啟用或無法使用。",
-    "authRequired": "管理監視目錄與 RSS 自動化需要身分驗證，請在頂端列輸入 RPC 密鑰並點選「套用」。",
+    "authRequired": "管理監控目錄與 RSS 自動化需要身分驗證。請在頂部列輸入 API 金鑰後點擊套用。",
     "notConfigured": "目前背景服務尚未設定自動化儲存服務。請在背景服務設定中啟用自動化或檢查啟動組態。",
     "openConfigBtn": "前往自動化設定",
     "retry": "重試",
@@ -1977,7 +795,7 @@
     "disabled": "已停用",
     "defaultLabel": "預設",
     "addPaused": "暫停入佇",
-    "inspectTaskTitle": "檢視任務 {gid} 詳情",
+    "inspectTaskTitle": "檢視任務 {id}",
     "showingRange": "顯示第 {start}-{end} 筆，共 {total} 筆",
     "prevPage": "上一頁",
     "nextPage": "下一頁",
@@ -2199,11 +1017,12 @@
     "errSizeBounds": "最小大小不可大於最大大小。",
     "errInvalidMaxPerPoll": "單輪最大入佇數必須為非負整數（0 表示不限）。",
     "errTooManySamples": "範例項目數量超過上限（最多 {max} 筆）。",
-    "errSamplesRequired": "請至少輸入一筆範例標題（每行一筆）。"
+    "errSamplesRequired": "請至少輸入一筆範例標題（每行一筆）。",
+    "apiDisabled": "自動化管理需要原生 API v1（/api/v1/watch/*、/api/v1/rss/*），目前守護行程已停用或無法使用。"
   },
   "diag": {
     "title": "服務狀態與診斷",
-    "subtitle": "檢視背景服務能力、即時傳輸通道、10 態引擎統計、Prometheus 指標與 RPC 方法。",
+    "subtitle": "檢視守護行程能力、SSE 即時傳輸狀態、10 狀態引擎分佈與 Prometheus 指標。",
     "refresh": "重新整理診斷",
     "unknownError": "未知錯誤",
     "identityTitle": "伺服器識別與能力",
@@ -2212,24 +1031,14 @@
     "healthChecking": "正在檢查 /healthz...",
     "healthFailed": "/healthz 無法連線",
     "healthUnknown": "/healthz --",
-    "rpcVersion": "JSON-RPC 版本",
-    "apiV2Version": "API v2 建置版本",
-    "apiV2Status": "原生 API v2",
-    "apiV2Enabled": "已啟用",
-    "apiV2Disabled": "已停用（僅 RPC）",
     "healthCheckedAt": "健康檢查時間",
-    "enabledFeatures": "已啟用功能（aria2.getVersion）",
-    "v2Protocols": "支援協定（/api/v2/version）",
-    "v2Features": "API v2 功能",
     "noneReported": "未回報",
     "transportTitle": "即時傳輸診斷",
     "activeTransport": "使用中的傳輸方式",
-    "transportSse": "SSE（原生 API v2）",
-    "transportWs": "WebSocket（/jsonrpc）",
+    "transportSse": "SSE（原生 API v1）",
     "transportPoll": "HTTP 輪詢",
     "transportPaused": "已暫停",
-    "sseStream": "SSE 事件串流（/api/v2/events）",
-    "wsStream": "WebSocket（/jsonrpc）",
+    "sseStream": "SSE 事件串流（/api/v1/events）",
     "linkAuthed": "已連線（已驗證）",
     "linkConnected": "已連線",
     "linkConnecting": "連線中",
@@ -2253,8 +1062,6 @@
     "persistenceManualSave": "手動儲存工作階段",
     "persistenceNotRequired": "無須手動操作（自動儲存）",
     "stateBreakdownTitle": "10 態引擎任務分布",
-    "stateSourceV2": "API v2 /api/v2/stats",
-    "stateSourceRpc": "JSON-RPC 備援",
     "summaryDlSpeed": "下載速度",
     "summaryUlSpeed": "上傳速度",
     "summaryConnections": "作用中連線數",
@@ -2262,7 +1069,6 @@
     "bucketActive": "進行中",
     "bucketWaiting": "等待 / 暫停",
     "bucketStopped": "已停止",
-    "stateFallbackNotice": "原生 API v2 已停用或無法使用，目前顯示來自 aria2.getGlobalStat 的 3 類彙總統計。",
     "stateBarAria": "依引擎狀態劃分的任務比例分布",
     "metricsTitle": "Prometheus /metrics 診斷",
     "metricsUpdatedAt": "擷取時間 {time}",
@@ -2308,31 +1114,16 @@
     "copyRawMetrics": "複製原始指標",
     "copySuccess": "已將原始 /metrics 複製到剪貼簿。",
     "copyFailed": "複製到剪貼簿失敗。",
-    "rpcTitle": "JSON-RPC 介面內省",
-    "rpcLoad": "載入 RPC 方法",
-    "rpcReload": "重新載入方法",
-    "rpcLoading": "載入中...",
-    "rpcLoadFailed": "載入 RPC 方法失敗：{message}",
-    "rpcError": "RPC 介面內省失敗：{message}",
-    "rpcPrompt": "點選「載入 RPC 方法」依需求查詢 system.listMethods 與 system.listNotifications。",
-    "rpcFilterPlaceholder": "篩選 RPC 方法或推播通知...",
-    "rpcFilterAria": "篩選 RPC 方法與通知",
-    "rpcMethodsHeading": "RPC 方法（{count} / {total}）",
-    "rpcNotifsHeading": "WebSocket 推播通知（{count} / {total}）",
-    "rpcNoMatch": "沒有符合的項目。",
-    "dangerTitle": "背景服務控制（危險區域）",
-    "dangerDesc": "停止 Kakera 背景服務將中斷進行中的傳輸並中斷此 WebUI 連線。正常關閉會等待處理中的磁碟寫入完成；強制關閉則會立即結束程式。",
-    "shutdownBtn": "正常關閉",
-    "shutdownTitle": "正常關閉背景服務？",
-    "shutdownMessage": "確定要在完成目前磁碟寫入後正常停止 Kakera 背景服務嗎？此 WebUI 將會中斷連線。",
-    "shutdownConfirm": "關閉服務",
-    "shutdownSent": "已送出正常關閉請求，背景服務正在停止。",
-    "forceShutdownBtn": "強制關閉",
-    "forceShutdownTitle": "強制關閉背景服務？",
-    "forceShutdownMessage": "強制關閉將立即終止 Kakera，不會等待作用中的連線關閉。確定要繼續嗎？",
-    "forceShutdownConfirm": "強制關閉",
-    "forceShutdownSent": "已送出強制關閉請求，背景服務正在停止。",
-    "shutdownFailed": "{method} 執行失敗：{message}"
+    "apiVersion": "API v1 版本",
+    "apiStatus": "原生 API v1",
+    "apiEnabled": "已啟用",
+    "apiDisabled": "已停用",
+    "protocols": "支援協定（/api/v1/version）",
+    "features": "API v1 能力特性",
+    "sseReconnects": "SSE 重連次數",
+    "sseDropped": "SSE 丟棄事件數",
+    "stateSourceV1": "API v1 /api/v1/stats",
+    "effectiveLimits": "目前生效限速"
   },
   "confirm": {
     "defaultTitle": "確認操作",
@@ -2342,8 +1133,8 @@
     "deleteFilesLabel": "同時刪除磁碟上的檔案"
   },
   "toast": {
-    "secretSaved": "已為目前工作階段更新 RPC 密鑰。",
-    "secretCleared": "已清除 RPC 密鑰。",
+    "secretSaved": "已更新目前工作階段的 API 金鑰。",
+    "secretCleared": "已清除 API 金鑰。",
     "copied": "已複製到剪貼簿。",
     "copyFailed": "複製失敗。",
     "actionSuccess": "{method} 執行成功。",
@@ -2352,7 +1143,9 @@
     "recheckFailed": "無法啟動校驗：{message}",
     "finishRecordingStarted": "正在停止直播錄製並儲存檔案...",
     "finishRecordingNotLive": "目前任務並非進行中的直播錄製任務。",
-    "finishRecordingFailed": "結束直播錄製失敗：{message}"
+    "finishRecordingFailed": "結束直播錄製失敗：{message}",
+    "reannounceSuccess": "已請求重新向 Tracker 回報。",
+    "reannounceFailed": "重新向 Tracker 回報失敗：{message}"
   },
   "cookies": {
     "title": "HTTP Cookie（記憶體管理）",
@@ -2360,8 +1153,8 @@
     "openNetworkConfig": "設定 cookies_file",
     "refresh": "重新整理",
     "memoryOnlyNotice": "透過此頁面匯入的 Cookie 僅駐留記憶體，Kakera 重啟後自動清空；如需持久化請透過設定檔設定 network.cookies_file。",
-    "apiUnavailable": "Native API v2 無法使用，HTTP Cookie 管理需要啟用 Native API v2。",
-    "unauthorized": "需要驗證，請在頂部輸入有效的 RPC 密鑰後再管理 HTTP Cookie。",
+    "apiUnavailable": "原生 API v1 無法使用。HTTP Cookie 管理需要啟用原生 API v1。",
+    "unauthorized": "需要身分驗證。請在頂部列輸入有效的 API 金鑰以管理 HTTP Cookie。",
     "notConfigured": "目前伺服器端未啟用 HTTP Cookie 儲存。",
     "loading": "正在載入 HTTP Cookie 摘要...",
     "loadError": "載入 HTTP Cookie 摘要失敗：{message}",
@@ -2417,23 +1210,1148 @@
     "hoursMinutes": "{h}小時 {m}分"
   },
   "footer": {
-    "rpcEndpoint": "RPC：{endpoint}",
     "features": "支援功能：{features}",
     "neverUpdated": "尚未更新",
-    "updatedAt": "已更新 {time}"
+    "updatedAt": "已更新 {time}",
+    "apiEndpoint": "API：{endpoint}"
   },
   "error": {
-    "rpcHttp": "RPC HTTP 錯誤 {status}",
-    "invalidJsonRpc": "無效的 JSON-RPC 回應",
-    "rpcGeneric": "RPC 錯誤",
-    "rpcGenericWithCode": "RPC 錯誤 [{code}]",
-    "rpcConnection": "RPC 連線錯誤：{message}",
     "actionFailed": "{method} 執行失敗：{message}",
     "emptyUri": "請至少輸入一筆下載連結。",
     "addDownloadFailed": "新增下載失敗：{message}",
     "purgeFailed": "清除失敗：{message}",
     "apiHttp": "API HTTP 錯誤 {status}",
     "invalidJson": "無效的 JSON 回應",
-    "rpcBodyTooLarge": "請求酬載大小（{size}）超過 {max} 上限。"
+    "apiConnection": "API 連線錯誤：{message}",
+    "apiDisabled": "此守護行程已停用原生 API v1。",
+    "authRequired": "需要身分驗證，請輸入 API 金鑰後繼續。",
+    "bodyTooLarge": "請求內容大小（{size}）超出 {max} 上限。"
+  },
+  "cfg": {
+    "section": {
+      "api": {
+        "title": "原生 API v1",
+        "desc": "控制原生 API v1 端點（/api/v1/*）、Prometheus /metrics 指標與 Go pprof 效能分析。"
+      },
+      "automation": {
+        "title": "自動化入佇 (目錄監視 / RSS)",
+        "desc": "透過主機目錄監視與 RSS 訂閱來源實現 7×24 自動化任務入佇。"
+      },
+      "bt": {
+        "title": "BitTorrent 與反吸血",
+        "desc": "BitTorrent 引擎開關、節點探索、Tracker 訂閱與公開種子反吸血保護。"
+      },
+      "compat": {
+        "title": "協定相容層",
+        "desc": "設定 aria2 JSON-RPC、qBittorrent Web API 與 Transmission RPC 相容端點。"
+      },
+      "download": {
+        "title": "下載預設項",
+        "desc": "全域預設限速、並發與分段數、HTTP 標頭、重試逾時與 BitTorrent 做種參數。"
+      },
+      "extproto": {
+        "title": "外部通訊協定 (S3 / SFTP)",
+        "desc": "預設的 S3 相容物件儲存與 SFTP 驗證設定。"
+      },
+      "hooks": {
+        "title": "生命週期掛鉤與 Webhook",
+        "desc": "下載事件觸發的 Shell 指令碼掛鉤、逾時設定與非同步 HTTP Webhook。"
+      },
+      "log": {
+        "title": "日誌與輪替",
+        "desc": "背景服務日誌層級、輸出格式、日誌檔案路徑與輪替上限。"
+      },
+      "network": {
+        "title": "網路、DNS 與 HTTP/3",
+        "desc": "自訂 DNS 解析器、DNS-over-HTTPS、IP 通訊協定族偏好與 HTTP/3 傳輸。"
+      },
+      "proxy": {
+        "title": "代理與路由",
+        "desc": "靜態全域代理、略過清單（no_proxy）與依順序比對的依主機代理路由規則。"
+      },
+      "schedule": {
+        "title": "頻寬排程",
+        "desc": "每週循環的全域下載限速時段與預設備援速率。"
+      },
+      "server": {
+        "title": "伺服器與監聽",
+        "desc": "繫結位址、連接埠、API 金鑰、CORS 來源原則與 TLS 憑證/私鑰路徑。"
+      },
+      "storage": {
+        "title": "儲存與磁碟寫入管線",
+        "desc": "預設下載與暫存目錄、磁碟寫入緩衝預算、區塊大小與重複下載原則。"
+      },
+      "streaming": {
+        "title": "串流媒體 (HLS / DASH)",
+        "desc": "MPEG-DASH 引擎開關、多音軌／字幕選擇策略與 HLS 直播錄製限制。"
+      },
+      "webui": {
+        "title": "WebUI 介面",
+        "desc": "啟用內建 WebUI，或指定外部靜態 WebUI 目錄。"
+      }
+    },
+    "field": {
+      "api": {
+        "enable_metrics": {
+          "label": "啟用 Prometheus 指標",
+          "desc": "開放 /metrics Prometheus 擷取端點。"
+        },
+        "enable_pprof": {
+          "label": "啟用 pprof 效能分析",
+          "desc": "暴露 /debug/pprof 執行期效能分析端點。未設定 API 金鑰（server.secret）時受保護不可遠端修改。"
+        },
+        "enabled": {
+          "label": "啟用原生 API v1",
+          "desc": "暴露 /api/v1/* 端點與 SSE 事件串流。關閉後將無法線上修改設定，需透過 YAML 或命令列重新啟用。"
+        }
+      },
+      "automation": {
+        "enabled": {
+          "label": "啟用自動化入佇",
+          "desc": "總開關，控制目錄監視掃描與 RSS 訂閱輪詢是否執行。"
+        },
+        "rss": {
+          "default_interval": {
+            "label": "預設 RSS 輪詢間隔",
+            "desc": "未單獨設定間隔的訂閱來源預設輪詢週期（須 >= 1m 且 >= 最小間隔，預設 15m）。"
+          },
+          "enabled": {
+            "label": "啟用 RSS 訂閱",
+            "desc": "週期性拉取已設定的 RSS/Atom 訂閱來源並依規則自動入佇符合項目。"
+          },
+          "fetch_timeout": {
+            "label": "RSS 抓取逾時",
+            "desc": "拉取 RSS 訂閱來源或下載種子中繼資料的 HTTP 逾時時長（須 >= 1s，預設 30s）。"
+          },
+          "max_concurrent_fetches": {
+            "label": "RSS 最大並行抓取數",
+            "desc": "同時並行抓取 RSS 訂閱來源的最大數量（1 至 16，預設 3）。"
+          },
+          "max_feed_bytes": {
+            "label": "RSS 回應大小上限",
+            "desc": "單次拉取 RSS/Atom 訂閱來源允許讀取的最大回應主體大小（1B 至 16M，預設 4M）。"
+          },
+          "max_items_per_feed": {
+            "label": "單來源最大解析項目數",
+            "desc": "單次 RSS/Atom 回應最多解析的項目數量上限（1 至 2000，預設 200）。"
+          },
+          "min_interval": {
+            "label": "最小 RSS 輪詢間隔",
+            "desc": "所有 RSS 訂閱來源允許設定的最小輪詢週期下限（須 >= 30s，預設 1m）。"
+          },
+          "seen_retention_days": {
+            "label": "歷史紀錄保留天數",
+            "desc": "RSS 已見項目與目錄監視歷史的保留天數，逾期自動清理（1 至 3650，預設 90）。"
+          }
+        },
+        "watch": {
+          "dirs": {
+            "label": "監控目錄",
+            "desc": "自動監聽並匯入下載任務的主機目錄。Tier 1 特權欄位（僅記憶體生效，遠端編輯需先設定 server.secret）。"
+          },
+          "enabled": {
+            "label": "啟用目錄監視",
+            "desc": "週期性掃描設定的主機目錄，自動入佇 .torrent、.magnet 與 URL 清單檔案。"
+          },
+          "max_file_size": {
+            "label": "監視檔案大小上限",
+            "desc": "單一監視檔案允許讀取的最大位元組數（1B 至 32M，預設 10M）。"
+          },
+          "poll_interval": {
+            "label": "目錄輪詢間隔",
+            "desc": "掃描監視目錄的時間間隔（須 >= 1s，預設 10s）。"
+          },
+          "settle_delay": {
+            "label": "檔案寫入防抖時長",
+            "desc": "要求檔案大小與修改時間保持穩定的等待視窗，避免半寫入誤讀（須 >= 0s，預設 2s）。"
+          }
+        }
+      },
+      "bt": {
+        "anti_leech": {
+          "allowed_cidrs": {
+            "label": "IP / CIDR 白名單",
+            "desc": "立即生效。最高優先級豁免，覆蓋靜態黑名單、自動封鎖與手動封鎖（每行一個 IP 或任意合法前綴長度 CIDR，最多 4096 筆，禁 IPv6 zone）。"
+          },
+          "allowed_client_names": {
+            "label": "用戶端名稱白名單",
+            "desc": "立即生效。用戶端白名單僅豁免指紋規則，絕不豁免進度欺騙（每行一筆，最多 512 筆，單項 <= 256B；忽略大小寫子字串或 re: Go RE2 正規表示式）。"
+          },
+          "allowed_peer_ids": {
+            "label": "Peer ID 白名單",
+            "desc": "立即生效。僅豁免指紋規則，絕不豁免進度欺騙（每行一筆，最多 512 筆，單項 <= 256B；區分大小寫前綴或 re: Go RE2 正規表示式）。"
+          },
+          "ban_ttl": {
+            "label": "動態封鎖時長（TTL）",
+            "desc": "立即生效。自動封鎖與未指定時長的手動封鎖持續時間（Go 時長，範圍 1s–720h，如 24h）。"
+          },
+          "blocked_cidrs": {
+            "label": "靜態 IP / CIDR 黑名單",
+            "desc": "立即生效。啟用反吸血期間長期生效且無 TTL，log_only 模式下依然攔截（每行一個 IP 或 CIDR，最多 4096 筆，禁 IPv6 zone）。"
+          },
+          "blocked_client_names": {
+            "label": "用戶端名稱黑名單",
+            "desc": "立即生效。額外封鎖的 BEP-10 用戶端名稱規則（每行一筆，最多 512 筆，單項 <= 256B；忽略大小寫子字串或 re: Go RE2 正規表示式）。"
+          },
+          "blocked_peer_ids": {
+            "label": "Peer ID 黑名單",
+            "desc": "立即生效。額外封鎖的 Peer ID 規則（每行一筆，最多 512 筆，單項 <= 256B；區分大小寫前綴或 re: Go RE2 正規表示式）。"
+          },
+          "enabled": {
+            "label": "啟用反吸血",
+            "desc": "立即生效，僅作用於公網種子。關閉後立即清空動態封鎖、進度追蹤與停滯暫停狀態；若作用中 BT 工作階段期間開啟了嚴格互惠，該用戶端層級切換需等待閒置後生效。"
+          },
+          "ignore_private_ips": {
+            "label": "忽略私有與本機 IP",
+            "desc": "立即生效。對迴環、私有（RFC1918/fc00::/7）、連結本機與未指定位址免封鎖（不含電信商 CGNAT 100.64.0.0/10）。"
+          },
+          "max_progress_diff": {
+            "label": "最大進度差比例",
+            "desc": "立即生效。未回報上傳量相對種子體積的允許比例，範圍 (0, 1]（預設 0.10）。"
+          },
+          "max_rewind_diff": {
+            "label": "最大進度倒退比例",
+            "desc": "立即生效。上傳後允許對端回報進度回落的最大比例，範圍 (0, 1]（預設 0.05）。"
+          },
+          "max_unreported_bytes": {
+            "label": "最大未回報上傳量",
+            "desc": "立即生效。大種子情境下允許未回報上傳量的絕對上限（16K–1024G；僅支援純整數或 K/M/G 後綴）。"
+          },
+          "max_upload_ratio": {
+            "label": "最大上傳倍率",
+            "desc": "立即生效。單節點單種子累計上傳超過該倍率即觸發封鎖，範圍 [1.0, 100.0]（預設 1.10）。"
+          },
+          "min_torrent_size": {
+            "label": "最小種子體積",
+            "desc": "立即生效。小於該體積的種子跳過進度欺騙偵測（16K–1024G；僅支援純整數或 K/M/G 後綴）。"
+          },
+          "min_upload_bytes": {
+            "label": "最小偵測上傳量",
+            "desc": "立即生效。對單節點累計上傳達到該門檻後才評估進度欺騙（16K–1024G；僅支援純整數或 K/M/G 後綴）。"
+          },
+          "mode": {
+            "label": "處置模式",
+            "desc": "立即生效。log_only 僅將自動偵測（指紋、進度欺騙與停滯暫停上傳）設為觀察模式；靜態 blocked_cidrs 與手動封鎖依然生效。"
+          },
+          "persist_bans": {
+            "label": "跨重啟持久化動態封鎖",
+            "desc": "立即生效。將作用中的動態封鎖（自動與手動）儲存至 SQLite，並在啟動時還原未過期項目；關閉時保留記憶體封鎖並寫出待處理變更。"
+          },
+          "progress_cheat_enabled": {
+            "label": "啟用進度欺騙偵測",
+            "desc": "立即生效。跨重連偵測進度倒退、未回報上傳停滯與過高上傳倍率。"
+          },
+          "rule_refresh_interval": {
+            "label": "規則重新整理間隔",
+            "desc": "立即生效。定期重新整理已訂閱反吸血規則集的週期（Go 時長，範圍 1m–720h，如 6h）。"
+          },
+          "rule_subscribe_urls": {
+            "label": "規則訂閱 URL",
+            "desc": "立即生效。定期擷取的外部 HTTP/HTTPS 反吸血規則集 URL（每行一個，最多 16 筆）。"
+          },
+          "stall_upload_min_bytes": {
+            "label": "停滯暫停最小上傳量",
+            "desc": "立即生效。停滯期間觸發暫停上傳的累計上傳門檻（16K–1024G；僅支援純整數或 K/M/G 後綴）。"
+          },
+          "stall_upload_pause_enabled": {
+            "label": "下載停滯時暫停上傳",
+            "desc": "立即生效。公網下載期連續逾時無有效進度且累計上傳達標時暫停該種子上傳（log_only 模式下僅記錄觀察）。"
+          },
+          "stall_upload_timeout": {
+            "label": "下載停滯逾時",
+            "desc": "立即生效。觸發暫停上傳前連續無有效下載進度的時長（Go 時長，範圍 1s–24h，如 10m）。"
+          },
+          "strict_tit_for_tat": {
+            "label": "下載期嚴格互惠（Tit-for-Tat）",
+            "desc": "僅在公網種子下載期關閉激進上傳，使無所需區塊的節點獲得 0 位元組。作用中 BT 工作階段期間變更需等待閒置後生效。"
+          },
+          "use_builtin_rules": {
+            "label": "啟用內建指紋規則",
+            "desc": "立即生效。啟用保守精簡的內建吸血用戶端 Peer ID 與用戶端名稱規則，絕不封鎖空或未知用戶端。"
+          }
+        },
+        "enable_dht": {
+          "label": "啟用 DHT",
+          "desc": "啟用分散式雜湊表（DHT）節點探索。存在作用中 BT 工作階段時延遲至閒置生效。"
+        },
+        "enable_lpd": {
+          "label": "啟用區域網路節點探索 (LPD)",
+          "desc": "啟用區域網路多點傳送節點探索。存在作用中 BT 工作階段時延遲至閒置生效。"
+        },
+        "enable_pex": {
+          "label": "啟用節點交換 (PEX)",
+          "desc": "為公開種子啟用 BEP-11 節點交換。存在作用中 BT 工作階段時延遲至閒置生效。"
+        },
+        "enable_port_forwarding": {
+          "label": "啟用 UPnP/NAT-PMP 連接埠轉發",
+          "desc": "自動透過 UPnP/NAT-PMP 映射公網 BitTorrent 監聽連接埠（私有種子始終強制停用）。存在作用中 BT 工作階段時延遲至閒置生效。"
+        },
+        "enabled": {
+          "label": "啟用 BitTorrent",
+          "desc": "啟用或停用 BitTorrent 引擎。若目前有作用中的種子，停用會等待現有工作階段排空至閒置後生效。"
+        },
+        "listen_port": {
+          "label": "BitTorrent 監聽連接埠",
+          "desc": "接收 BitTorrent Peer 連線的 TCP/UDP 連接埠（0-65535）。存在作用中 BT 工作階段時延遲至閒置生效。"
+        },
+        "peer_id_prefix": {
+          "label": "Peer ID 前綴",
+          "desc": "用戶端 Peer ID 前綴（1-20 位元組，原樣保留前後空白）。存在作用中 BT 工作階段時延遲至閒置生效。"
+        },
+        "tracker_refresh_interval": {
+          "label": "Tracker 重新整理間隔",
+          "desc": "重新整理已訂閱 Tracker 清單的週期（Go 時間長度格式，例如 6h、24h、30m）。"
+        },
+        "tracker_subscribe_urls": {
+          "label": "Tracker 訂閱 URL",
+          "desc": "定期擷取 Tracker 清單的 HTTP/HTTPS 位址（每行一項）。"
+        },
+        "user_agent": {
+          "label": "BitTorrent User-Agent",
+          "desc": "BitTorrent 交握時宣告的用戶端 User-Agent（0-256 位元組，允許為空）。存在作用中 BT 工作階段時延遲至閒置生效。"
+        }
+      },
+      "compat": {
+        "aria2": {
+          "allow_shutdown": {
+            "label": "允許 aria2 遠端關機指令",
+            "desc": "允許 aria2.shutdown 與 aria2.forceShutdown 停止守護行程。預設停用；屬於 Tier 1 特權設定。"
+          },
+          "enabled": {
+            "label": "啟用 aria2 JSON-RPC 相容層",
+            "desc": "在指定路徑前綴上暴露 aria2 JSON-RPC 相容端點。"
+          },
+          "path_prefix": {
+            "label": "aria2 路徑前綴",
+            "desc": "aria2 JSON-RPC 的必填非空 URL 路徑前綴（預設 /compat/aria2），且不可與其他相容層前綴重疊。"
+          },
+          "secret": {
+            "label": "aria2 RPC 金鑰",
+            "desc": "aria2 JSON-RPC 專用金鑰（獨立於 server.secret；在非迴路位址監聽且啟用時必須設定）。讀取時自動遮罩。"
+          }
+        },
+        "qbittorrent": {
+          "enabled": {
+            "label": "啟用 qBittorrent API v2",
+            "desc": "於主 HTTP/TLS 監聽器上開放 qBittorrent WebUI API v2 端點。"
+          },
+          "password": {
+            "label": "qBittorrent 密碼",
+            "desc": "專用登入密碼（獨立於 server.secret；在非迴路位址監聽且啟用時必須設定）。讀取時自動遮罩。"
+          },
+          "path_prefix": {
+            "label": "qBittorrent 路徑前綴",
+            "desc": "必填的非空 URL 路徑前綴（預設 /compat/qbittorrent），掛載於 /api/v2/* 之前，且不可與其他相容層前綴重疊。"
+          },
+          "username": {
+            "label": "qBittorrent 使用者名稱",
+            "desc": "用於 /api/v2/auth/login 登入的使用者名稱（預設 admin）。啟用時必填。"
+          }
+        },
+        "transmission": {
+          "enabled": {
+            "label": "啟用 Transmission RPC",
+            "desc": "於主 HTTP/TLS 監聽器上開放 Transmission RPC（<prefix>/rpc）端點。"
+          },
+          "password": {
+            "label": "Transmission 密碼",
+            "desc": "專用 HTTP Basic 驗證密碼（獨立於 server.secret；在非迴路位址監聽且啟用時必須設定）。讀取時自動遮罩。"
+          },
+          "path_prefix": {
+            "label": "Transmission 路徑前綴",
+            "desc": "必填的非空 URL 路徑前綴（預設 /compat/transmission），掛載於 /rpc 之前，且不可與其他相容層前綴重疊。"
+          },
+          "username": {
+            "label": "Transmission 使用者名稱",
+            "desc": "用於 Transmission RPC HTTP Basic 驗證的使用者名稱（預設 admin）。啟用時必填。"
+          }
+        }
+      },
+      "download": {
+        "allow_overwrite": {
+          "label": "允許覆寫檔案",
+          "desc": "當不存在控制檔時，重新下載並覆寫既有的檔案。"
+        },
+        "auto_file_renaming": {
+          "label": "自動重新命名檔案",
+          "desc": "當目標檔案已存在時，自動於檔名後方附加數字編號。"
+        },
+        "bt_sequential": {
+          "label": "BitTorrent 循序下載",
+          "desc": "依序從頭到尾下載種子片段，方便串流或預覽。"
+        },
+        "check_certificate": {
+          "label": "驗證 TLS 憑證",
+          "desc": "在 HTTPS/FTPS/WebDAVS 連線上驗證遠端 TLS 憑證。"
+        },
+        "connect_timeout": {
+          "label": "連線逾時（秒）",
+          "desc": "TCP/TLS 建立連線的逾時秒數（1 至 600）。"
+        },
+        "continue": {
+          "label": "續傳未完成檔案",
+          "desc": "在伺服器支援時接續下載尚未完成的檔案。"
+        },
+        "header": {
+          "label": "自訂 HTTP 標頭",
+          "desc": "每行一筆「Name: value」標頭。Authorization / Cookie 值在讀取時會予以遮罩。"
+        },
+        "lowest_speed_limit": {
+          "label": "最低速度下限",
+          "desc": "連線速度低於此門檻時中止並重試（0 表示停用）。"
+        },
+        "max_concurrent_downloads": {
+          "label": "最大同時下載數",
+          "desc": "並行下載任務數量上限（1 至 1000）。調高後會立即喚醒佇列中的任務。"
+        },
+        "max_connection_per_server": {
+          "label": "單伺服器最大連線數",
+          "desc": "單一任務對同一伺服器的同時連線數上限（1 至 256）。"
+        },
+        "max_download_limit": {
+          "label": "單任務下載限速",
+          "desc": "單一任務的下載速度上限（0 表示不限速，例如 5M、500K）。"
+        },
+        "max_overall_download_limit": {
+          "label": "全域最大下載限速",
+          "desc": "所有任務共用的全域下載頻寬上限（0 表示不限速，例如 10M、500K）。"
+        },
+        "max_overall_upload_limit": {
+          "label": "全域最大上傳限速",
+          "desc": "所有公開與私有種子共用的全域 BitTorrent 上傳頻寬上限（0 表示不限速）。"
+        },
+        "max_tries": {
+          "label": "最大重試次數",
+          "desc": "發生暫時性錯誤時的最大重試次數（0 表示無上限，最高 1000000）。"
+        },
+        "max_upload_limit": {
+          "label": "單任務上傳限速",
+          "desc": "單一任務的 BitTorrent 上傳速度上限（0 表示不限速）。"
+        },
+        "min_split_size": {
+          "label": "最小分段大小",
+          "desc": "執行分段下載的最小區段大小（1M 至 1G，例如 2M、4M）。"
+        },
+        "referer": {
+          "label": "Referer",
+          "desc": "HTTP Referer 標頭值。敏感查詢參數在讀取時會予以遮罩。"
+        },
+        "retry_wait": {
+          "label": "重試等待時間（秒）",
+          "desc": "兩次重試之間的等待秒數（0 至 600）。"
+        },
+        "seed_ratio": {
+          "label": "做種分享率",
+          "desc": "停止做種前的目標分享率（0 表示忽略分享率限制，直至達到 seed_time）。"
+        },
+        "seed_time": {
+          "label": "做種時長",
+          "desc": "下載完成後的做種時長：\"unlimited\"（不限時長）、\"0s\"（完成後立即停止）或 Go 時長格式（如 60m、2h）。"
+        },
+        "split": {
+          "label": "分段數量",
+          "desc": "單一下載任務的並行區段數量（1 至 256）。"
+        },
+        "timeout": {
+          "label": "讀取/傳輸逾時（秒）",
+          "desc": "網路傳輸停滯逾時秒數（1 至 600）。"
+        },
+        "user_agent": {
+          "label": "User-Agent",
+          "desc": "發起下載請求時傳送的 HTTP User-Agent 字串。"
+        }
+      },
+      "extproto": {
+        "s3": {
+          "access_key_id": {
+            "label": "S3 Access Key ID",
+            "desc": "用於 S3 要求簽章的存取金鑰 ID。"
+          },
+          "endpoint": {
+            "label": "S3 端點 URL",
+            "desc": "自訂 S3 相容服務（例如 MinIO、R2）的選用 HTTP/HTTPS 端點 URL。"
+          },
+          "region": {
+            "label": "S3 區域",
+            "desc": "AWS/S3 簽章區域（例如 us-east-1）。"
+          },
+          "secret_access_key": {
+            "label": "S3 Secret Access Key",
+            "desc": "用於 S3 要求簽章的私密存取金鑰。讀取時已遮蔽。"
+          },
+          "skip_verify_tls": {
+            "label": "略過 TLS 憑證驗證",
+            "desc": "略過驗證 S3 端點的 TLS 憑證。僅於受信任環境中使用。"
+          },
+          "use_path_style": {
+            "label": "使用路徑風格定址",
+            "desc": "使用 https://endpoint/bucket/key 而非虛擬主機子網域方式存取儲存貯體。"
+          }
+        },
+        "sftp": {
+          "known_hosts_file": {
+            "label": "Known Hosts 檔案",
+            "desc": "用於驗證 SFTP 伺服器主機金鑰的 OpenSSH known_hosts 檔案路徑。"
+          },
+          "passphrase": {
+            "label": "私鑰密碼片語",
+            "desc": "加密 SFTP 私鑰檔案的解密密碼片語。讀取時已遮蔽。"
+          },
+          "password": {
+            "label": "SFTP 密碼",
+            "desc": "預設 SSH/SFTP 密碼。讀取時已遮蔽。"
+          },
+          "private_key_file": {
+            "label": "SFTP 私鑰檔案",
+            "desc": "用於公鑰驗證的 SSH 私鑰檔案路徑。"
+          },
+          "username": {
+            "label": "SFTP 使用者名稱",
+            "desc": "URL 中未指定時使用的預設 SSH/SFTP 使用者名稱。"
+          }
+        }
+      },
+      "hooks": {
+        "on_bt_download_complete": {
+          "label": "BT 下載完成時 (on_bt_download_complete)",
+          "desc": "BitTorrent 下載完成時執行的指令碼路徑。留空表示停用。"
+        },
+        "on_download_complete": {
+          "label": "下載完成時 (on_download_complete)",
+          "desc": "下載完成時執行的指令碼路徑。留空表示停用。"
+        },
+        "on_download_error": {
+          "label": "下載錯誤時 (on_download_error)",
+          "desc": "下載失敗時執行的指令碼路徑。留空表示停用。"
+        },
+        "on_download_pause": {
+          "label": "下載暫停時 (on_download_pause)",
+          "desc": "下載暫停時執行的指令碼路徑。留空表示停用。"
+        },
+        "on_download_start": {
+          "label": "下載開始時 (on_download_start)",
+          "desc": "下載開始時執行的指令碼路徑。留空表示停用。"
+        },
+        "on_download_stop": {
+          "label": "下載停止時 (on_download_stop)",
+          "desc": "下載停止或移除時執行的指令碼路徑。留空表示停用。"
+        },
+        "shell_timeout": {
+          "label": "Shell 掛鉤逾時",
+          "desc": "單一 Shell 掛鉤指令碼的最長執行時間（正數 Go 時間長度，例如 30s）。"
+        },
+        "webhooks": {
+          "label": "Webhooks",
+          "desc": "非同步 HTTP Webhook 端點。已儲存的金鑰與敏感標頭在讀取時保持遮蔽，除非手動取代或清除。"
+        }
+      },
+      "log": {
+        "file": {
+          "label": "日誌檔案",
+          "desc": "日誌檔案路徑；留空時僅輸出至 stderr。"
+        },
+        "format": {
+          "label": "日誌格式",
+          "desc": "日誌輸出格式：text 或 json。"
+        },
+        "level": {
+          "label": "日誌層級",
+          "desc": "背景服務日誌詳細程度：debug、info、warn 或 error。"
+        },
+        "max_backups": {
+          "label": "最大保留備份數",
+          "desc": "輪替後保留的歷史日誌檔案數量。"
+        },
+        "max_size": {
+          "label": "單一日誌檔上限",
+          "desc": "日誌檔達到此大小時觸發輪替（例如 50M）。"
+        }
+      },
+      "network": {
+        "cookies_file": {
+          "label": "Cookie 檔案路徑",
+          "desc": "主機上的 Netscape cookies.txt 或 JSON Cookie 檔案路徑，支援啟動載入與 SIGHUP 熱重載。受特權路徑保護。"
+        },
+        "dns_servers": {
+          "label": "DNS 伺服器",
+          "desc": "自訂 DNS 解析器位址（每行一項，例如 1.1.1.1 或 8.8.8.8:53）。留空則使用系統 DNS。"
+        },
+        "doh_url": {
+          "label": "DNS-over-HTTPS (DoH) URL",
+          "desc": "用於 DNS-over-HTTPS 查詢的選用 HTTPS 端點。"
+        },
+        "enable_http3": {
+          "label": "啟用 HTTP/3 (QUIC)",
+          "desc": "允許相容的 HTTPS 下載使用基於 QUIC 的 HTTP/3。"
+        },
+        "ip_preference": {
+          "label": "IP 偏好",
+          "desc": "偏好的 IP 位址族。若有作用中的 BT 任務，切換進或出 ipv4_only 會延遲至閒置後重建 BitTorrent 用戶端。"
+        },
+        "netrc_enabled": {
+          "label": "啟用 .netrc 驗證",
+          "desc": "允許從 .netrc 載入主機憑證用於 HTTP、HLS、DASH、WebDAV 與 FTP 請求（預設關閉）。"
+        },
+        "netrc_path": {
+          "label": ".netrc 檔案路徑",
+          "desc": "選用的主機 .netrc 檔案路徑（啟用且留空時預設探測 ~/.netrc）。受特權路徑保護。"
+        }
+      },
+      "proxy": {
+        "all_proxy": {
+          "label": "全域代理 URL",
+          "desc": "無路由規則符合時使用的 HTTP、HTTPS、SOCKS5 或 SOCKS5H 代理 URL。讀取時會遮蔽憑證；留空表示直連。"
+        },
+        "no_proxy": {
+          "label": "繞過清單 (no_proxy)",
+          "desc": "繞過靜態全域代理的主機、網域後綴或 CIDR 網段（每行一項）。"
+        },
+        "rules": {
+          "label": "代理路由規則",
+          "desc": "依順序由上而下比對的依主機代理路由規則（首次命中生效）。代理 URL 中的憑證在讀取時會自動遮罩。"
+        }
+      },
+      "schedule": {
+        "default_limit": {
+          "label": "預設限速",
+          "desc": "不在任何生效時段內使用的全域下載限速。0 表示不限速，支援二進位後綴（K、M、G）。"
+        },
+        "enabled": {
+          "label": "啟用頻寬排程",
+          "desc": "依下方設定的時間視窗自動切換全域下載限速。"
+        },
+        "windows": {
+          "label": "排程時段",
+          "desc": "每週生效的 HH:MM 時間段。開始時間為 00:00-23:59，結束時間為 00:00-24:00，允許跨夜（開始 > 結束）。"
+        }
+      },
+      "server": {
+        "cors_allow_origin": {
+          "label": "CORS 允許來源",
+          "desc": "允許的 Access-Control-Allow-Origin 回應標頭值（例如 * 或 https://example.com）。留空則拒絕跨來源請求。"
+        },
+        "listen_addr": {
+          "label": "監聽位址",
+          "desc": "用於 HTTP/TLS、原生 API v1、SSE、WebUI 與已啟用相容層的繫結 IP 或主機名稱。"
+        },
+        "listen_port": {
+          "label": "監聽連接埠",
+          "desc": "監聽的 TCP 連接埠（0 表示自動指派暫時連接埠，1-65535）。"
+        },
+        "secret": {
+          "label": "API 金鑰",
+          "desc": "保護原生 API v1 與特權執行期設定的共享 Bearer 權杖。僅保存在記憶體中（不會寫入 SQLite）。"
+        },
+        "tls_cert": {
+          "label": "TLS 憑證檔案",
+          "desc": "PEM 格式 TLS 憑證路徑，必須與 TLS 私鑰檔案同時設定或同時留空。"
+        },
+        "tls_key": {
+          "label": "TLS 私鑰檔案",
+          "desc": "PEM 格式 TLS 私鑰路徑，必須與 TLS 憑證檔案同時設定或同時留空。"
+        }
+      },
+      "storage": {
+        "auto_resume": {
+          "label": "啟動時自動恢復任務",
+          "desc": "守護行程啟動時自動從 SQLite 恢復未完成的下載任務。僅啟動時生效的唯讀設定。"
+        },
+        "db_name": {
+          "label": "SQLite 資料庫檔名",
+          "desc": "狀態目錄內嵌入式 SQLite WAL 狀態資料庫的檔名。執行期唯讀。"
+        },
+        "dir": {
+          "label": "預設下載目錄",
+          "desc": "當任務與分類皆未指定目錄時，新下載任務的預設儲存目錄。"
+        },
+        "disk_block_size": {
+          "label": "磁碟區塊大小",
+          "desc": "單一緩衝磁碟寫入區塊的大小（例如 512K）。"
+        },
+        "disk_buffer_budget": {
+          "label": "磁碟寫入緩衝預算",
+          "desc": "緩衝磁碟寫入的總記憶體預算（例如 64M），不得小於磁碟區塊大小。"
+        },
+        "disk_space_check_interval": {
+          "label": "磁碟空間檢查間隔",
+          "desc": "探測磁碟可用空間的週期（時長 >= 1s，例如 30s）。"
+        },
+        "disk_space_min_free": {
+          "label": "磁碟最小可用空間",
+          "desc": "可用空間低於此閾值時暫停等待與下載中任務（0 表示停用）。"
+        },
+        "duplicate_policy": {
+          "label": "重複下載原則",
+          "desc": "新增下載與現有任務重複時的處理方式：reject（拒絕）、skip（略過）或 allow（允許）。"
+        },
+        "history_cleanup_interval": {
+          "label": "歷史紀錄清理間隔",
+          "desc": "自動歷史清理的執行週期（時長 >= 1s，例如 1h）。"
+        },
+        "history_cleanup_scope": {
+          "label": "歷史紀錄清理範圍",
+          "desc": "自動清理適用的終態任務範圍：completed 或 all_stopped。"
+        },
+        "history_max_age_days": {
+          "label": "歷史紀錄最大保留天數",
+          "desc": "已停止任務紀錄的最大保留天數（0 表示停用依時間清理）。"
+        },
+        "history_max_items": {
+          "label": "歷史紀錄最大保留筆數",
+          "desc": "最多保留的已停止任務紀錄數（0 表示停用依數量清理）。"
+        },
+        "part_suffix": {
+          "label": "未完成檔案後綴",
+          "desc": "附加在未完成下載檔案末尾的暫存後綴（例如 .part），完成後自動移除。執行期唯讀。"
+        },
+        "state_dir": {
+          "label": "狀態目錄",
+          "desc": "存放 SQLite 狀態資料庫與守護行程中繼資料的目錄（留空則使用平台預設目錄）。執行期唯讀。"
+        },
+        "temp_dir": {
+          "label": "預設暫存目錄",
+          "desc": "下載完成前用於存放未完成暫存分片檔案的預設暫存目錄。"
+        }
+      },
+      "streaming": {
+        "audio_languages": {
+          "label": "偏好音軌語言",
+          "desc": "外掛音軌優先比對的 BCP-47 語言標籤（每行一項，例如 en、ja、zh-TW，或 * 表示全部）。"
+        },
+        "dash_enabled": {
+          "label": "啟用 MPEG-DASH (.mpd)",
+          "desc": "啟用靜態點播 MPEG-DASH 通訊協定引擎，支援 dash+http(s):// 與 .mpd 連結。"
+        },
+        "hls_live_from_start": {
+          "label": "HLS 直播從視窗起點錄製",
+          "desc": "啟用後從目前直播播放清單視窗中最早的分片開始錄製，而非從最新直播邊緣開始。"
+        },
+        "hls_live_max_bytes": {
+          "label": "HLS 直播最大錄製大小",
+          "desc": "HLS 直播錄製寫入達到該位元組數後自動優雅停止並交付（0 表示不限，例如 4G）。"
+        },
+        "hls_live_max_duration": {
+          "label": "HLS 直播最大錄製時長",
+          "desc": "HLS 直播錄製達到該時長後自動優雅停止並交付（0s 表示不限，例如 2h）。"
+        },
+        "hls_live_stall_timeout": {
+          "label": "HLS 直播停更逾時",
+          "desc": "超過該時長未收到新媒體分片時自動收尾交付目前已錄內容（>= 5s，預設 60s）。"
+        },
+        "subtitle_languages": {
+          "label": "偏好字幕語言",
+          "desc": "字幕軌道篩選比對的 BCP-47 語言標籤（每行一項，例如 zh-TW、en，或 * 表示全部）。"
+        },
+        "track_selection": {
+          "label": "軌道選擇模式",
+          "desc": "HLS 與 DASH 多軌道選擇策略：default（預設擇優）、all（全部軌道）或 video_only（僅視訊軌）。"
+        }
+      },
+      "webui": {
+        "dir": {
+          "label": "外部 WebUI 目錄",
+          "desc": "可選的主機自訂靜態 WebUI 目錄。留空則提供內建 WebUI。"
+        },
+        "enabled": {
+          "label": "啟用 WebUI",
+          "desc": "透過 HTTP 提供 WebUI 服務。停用後重新整理頁面將無法繼續存取。"
+        }
+      }
+    },
+    "subgroup": {
+      "bt": {
+        "engine": "引擎與 Tracker",
+        "antiLeech": "BitTorrent 反吸血"
+      },
+      "btAntiLeech": {
+        "core": "核心開關與模式",
+        "download": "下載階段保護",
+        "lists": "IP 與用戶端黑白名單",
+        "progress": "虛假進度偵測"
+      },
+      "compat": {
+        "aria2": "aria2 JSON-RPC 相容層",
+        "qbittorrent": "qBittorrent Web API 相容層",
+        "transmission": "Transmission RPC 相容層"
+      },
+      "download": {
+        "speed": "速度與頻寬",
+        "connections": "並發與分段",
+        "files": "檔案與續傳",
+        "network": "HTTP、標頭與 TLS",
+        "retries": "重試與逾時",
+        "bt": "BitTorrent 預設項"
+      },
+      "extproto": {
+        "s3": "Amazon S3 / S3 相容儲存",
+        "sftp": "SFTP（SSH 檔案傳輸）"
+      },
+      "automation": {
+        "general": "一般",
+        "watch": "監控目錄",
+        "rss": "RSS 訂閱"
+      }
+    },
+    "source": {
+      "default": "預設",
+      "yaml": "YAML",
+      "db": "已儲存 (DB)",
+      "env": "環境變數",
+      "cli": "命令列",
+      "runtime": "執行期"
+    },
+    "weekday": {
+      "sunday": "週日",
+      "monday": "週一",
+      "tuesday": "週二",
+      "wednesday": "週三",
+      "thursday": "週四",
+      "friday": "週五",
+      "saturday": "週六"
+    },
+    "event": {
+      "onDownloadStart": "下載開始",
+      "onDownloadPause": "下載暫停",
+      "onDownloadStop": "下載停止",
+      "onDownloadComplete": "下載完成",
+      "onDownloadError": "下載錯誤",
+      "onBtDownloadComplete": "BT 下載完成"
+    },
+    "badge": {
+      "envVarTitle": "環境變數：{env}",
+      "readOnly": "唯讀",
+      "startupOnly": "僅啟動時生效",
+      "tier1": "Tier 1",
+      "tier1Title": "僅限執行期/YAML/環境變數/CLI 生效（不持久化至 SQLite）",
+      "privileged": "特權",
+      "privilegedTitle": "需要設定 server.secret 方可透過 API 修改",
+      "deferredBt": "BT 閒置生效",
+      "deferredBtTitle": "存在活躍 BitTorrent 工作階段時將延遲至閒置後生效"
+    },
+    "reset": {
+      "scopeAria": "重設範圍",
+      "scopeAll": "重設全部覆蓋",
+      "scopeDb": "僅重設持久化覆蓋",
+      "scopeRuntime": "僅重設臨時覆蓋"
+    },
+    "ui": {
+      "configFile": "設定檔：{path}",
+      "noConfigFile": "未使用設定檔",
+      "refresh": "重新整理",
+      "loading": "正在載入背景服務設定...",
+      "lockEnvCli": "已被環境變數或命令列參數鎖定。勾選上方「暫時覆寫」可於本次執行期修改。",
+      "valueEmpty": "（空）",
+      "reload": "從設定檔重新載入",
+      "temporaryOverride": "暫時覆寫",
+      "modifiedBadge": "已修改",
+      "undoField": "復原",
+      "resetField": "重設",
+      "resetSection": "重設此分區",
+      "retry409": "以暫時覆寫重試",
+      "conflictField": "自您開始編輯以來，背景服務上的值已變更為 {value}。",
+      "conflictKeepMine": "保留我的",
+      "conflictUseServer": "使用伺服器值",
+      "discard": "捨棄變更",
+      "save": "儲存變更",
+      "saveTemporary": "暫時儲存",
+      "saving": "正在儲存...",
+      "validationFailed": "請先修正驗證錯誤再儲存。",
+      "summaryApplied": "已套用 {count} 項（{keys}）",
+      "summaryDeferred": "待閒置套用 {count} 項（{keys}）",
+      "summaryRestart": "須重啟套用 {count} 項（{keys}）",
+      "toastSavedSummary": "設定已儲存：{summary}",
+      "toastResetSummary": "設定已重設：{summary}",
+      "toastNoChanges": "未套用任何設定變更。",
+      "toastReloadSummary": "設定檔已重新載入：{summary}",
+      "toastReloadUnchanged": "設定檔已重新載入：無變更。",
+      "forceReload": "強制清除暫時覆寫",
+      "listenerMovedUrl": "監聽位址已更新，新存取位址：{url}",
+      "listenerMovedReload": "監聽已依設定檔變更，請依設定的位址重新存取。",
+      "webuiDisabledNotice": "WebUI 已停用，重新整理頁面後將無法使用。",
+      "webuiDirImplicitEnable": "提示：設定非空 WebUI 目錄時，除非明確停用，否則會隱含啟用 webui.enabled。",
+      "secretSavedBadge": "已儲存（已隱藏）",
+      "secretClearingBadge": "儲存時將清除",
+      "secretReplace": "取代",
+      "secretClear": "清除",
+      "secretKeep": "保留現有",
+      "secretReplacePlaceholder": "輸入新值（或點擊「清除」移除）",
+      "secretEmptyPlaceholder": "請輸入值",
+      "pendingBadge": "等待閒置生效",
+      "proxyCredsSaved": "憑證已儲存",
+      "proxyReplace": "取代 URL",
+      "proxyReplacePlaceholder": "輸入新的代理 URL（例如 http://user:pass@host:7890）",
+      "openBtBans": "開啟 BT 反吸血封鎖",
+      "windowCount": {
+        "other": "{count} 個時段"
+      },
+      "webhookCount": {
+        "other": "{count} 個 Webhook"
+      },
+      "windowsEmpty": "尚未設定排程時段。",
+      "windowRowTitle": "時段 #{index}",
+      "windowDays": "星期（全不選表示每天）",
+      "windowStart": "開始時間 (HH:MM)",
+      "windowEnd": "結束時間 (HH:MM)",
+      "windowLimit": "限速",
+      "addWindow": "新增時段",
+      "webhooksEmpty": "尚未設定 Webhook。",
+      "webhookRowTitle": "Webhook #{index}",
+      "webhookUrl": "端點 URL",
+      "webhookSecret": "HMAC 金鑰",
+      "webhookReenterBadge": "需重新輸入",
+      "webhookEvents": "事件（全不選表示全部）",
+      "webhookHeaders": "HTTP 標頭",
+      "addHeader": "新增標頭",
+      "headerNamePlaceholder": "標頭名稱（例如 Authorization）",
+      "headerValuePlaceholder": "標頭值",
+      "webhookTimeout": "逾時時間",
+      "webhookMaxRetries": "最大重試次數 (0-100)",
+      "webhookMaxRetriesPlaceholder": "預設 (3)",
+      "webhookRetryBaseWait": "重試基礎等待",
+      "addWebhook": "新增 Webhook",
+      "watchDirCount": "{count} 個監視目錄",
+      "watchDirsEmpty": "尚未設定監視目錄。",
+      "watchDirRowTitle": "監視目錄 #{index}",
+      "watchDirId": "識別 ID",
+      "watchDirPath": "目錄路徑",
+      "watchDirSaveDir": "儲存目錄（選填）",
+      "watchDirCategory": "分類（選填）",
+      "watchDirTags": "標籤（逗號分隔）",
+      "watchDirPatterns": "副檔名",
+      "watchDirOnSuccess": "成功後處理",
+      "watchDirOnError": "失敗後處理",
+      "watchDirEnabled": "啟用",
+      "watchDirRecursive": "遞迴掃描",
+      "watchDirMapSubdirs": "子目錄對應分類",
+      "watchDirAutoCreateCat": "自動建立分類",
+      "watchDirPaused": "暫停狀態入佇",
+      "addWatchDir": "新增監視目錄",
+      "apiDisabled": "此守護行程已停用原生 API v1。請啟用 api.enabled 以編輯執行期設定。",
+      "notAvailable": "此守護行程未啟用執行期設定 API。",
+      "retryLoad": "重試載入設定",
+      "clearAllHeaders": "清空所有標頭",
+      "headerRedactedNote": "未修改的 [REDACTED] 標頭行在儲存時會自動保留原值。",
+      "defaultValue": "預設值：{value}",
+      "tlsPairHint": "PEM 憑證與私鑰路徑必須同時填寫或同時留空。",
+      "lockReadOnly": "唯讀設定：守護行程執行期間無法修改。",
+      "lockStartupOnly": "僅啟動時生效的設定：請透過 YAML、環境變數或 CLI 參數設定並重啟守護行程。",
+      "lockPrivileged": "受保護欄位：請在 YAML 設定中設定 server.secret 並點擊重新載入，或透過環境變數/CLI 設定後重啟。",
+      "privilegedBanner": "未設定 API 金鑰（server.secret）。全部 {count} 項特權設定已鎖定，請透過 YAML 重新載入、環境變數或 CLI 設定 server.secret 後解鎖。",
+      "toastSecretCleared": "API 金鑰已清除。全部 {count} 項受保護設定現已鎖定，直至重新設定金鑰。",
+      "toastSecretReverted": "守護行程的 API 金鑰已變更，請在頂部列輸入目前設定的 API 金鑰。",
+      "secretShow": "顯示",
+      "secretHide": "隱藏",
+      "secretShowAria": "顯示金鑰內容",
+      "secretHideAria": "隱藏金鑰內容",
+      "openAutomationPanel": "開啟監控與 RSS 狀態",
+      "presetUnlimited": "0（不限）",
+      "speedPresets": "常用限速：",
+      "seedTimePresets": "常用時長：",
+      "searchPlaceholder": "依設定鍵、名稱、說明或環境變數篩選全部設定...",
+      "searchAria": "篩選全部設定項",
+      "searchClear": "清空",
+      "searchSummary": "顯示 {count} / {total} 項設定",
+      "searchEmpty": "沒有符合篩選條件的設定項。",
+      "unsavedCount": {
+        "other": "{count} 項未儲存變更"
+      },
+      "conflictSummary": {
+        "other": "{count} 項衝突待解決"
+      },
+      "temporaryBadge": "臨時生效（僅記憶體）",
+      "validationAnnounce": "存在 {count} 項驗證錯誤：{message}",
+      "proxyRulesEmpty": "尚未設定代理路由規則。",
+      "proxyRuleRowTitle": "規則 #{index}",
+      "proxyRuleCount": {
+        "other": "{count} 條規則"
+      },
+      "proxyKind": "比對類型",
+      "proxyKindDomainSuffix": "網域後綴",
+      "proxyKindKeyword": "關鍵字",
+      "proxyKindCidr": "CIDR 網段",
+      "proxyKindDefault": "預設（預設規則）",
+      "proxyPattern": "比對模式",
+      "proxyPatternNotUsed": "預設規則無需填寫模式",
+      "proxyAction": "動作",
+      "proxyActionDirect": "直連",
+      "proxyActionProxy": "代理",
+      "proxyUrl": "代理 URL",
+      "addProxyRule": "新增規則",
+      "moveUp": "上移",
+      "moveDown": "下移",
+      "remove": "刪除"
+    },
+    "confirm": {
+      "retry409Title": "以暫時覆寫儲存？",
+      "retry409Message": "暫時覆寫套用於本次儲存的全部欄位。以下 Tier 2 設定將僅在記憶體中生效，重啟後還原：\n{keys}",
+      "retry409Confirm": "暫時儲存",
+      "disableTempTitle": "捨棄已鎖定欄位的變更？",
+      "disableTempMessage": "關閉暫時覆寫將捨棄以下由環境變數/命令列鎖定欄位的未儲存變更：\n{keys}",
+      "disableTempConfirm": "捨棄並關閉",
+      "saveCriticalTitle": "確認修改關鍵伺服器設定？",
+      "saveCriticalConfirm": "儲存並套用",
+      "resetCriticalTitle": "確認重設關鍵設定？",
+      "resetCriticalConfirm": "確認重設",
+      "reloadForceTitle": "確認強制重新載入並清除執行期覆寫？",
+      "reloadForceMessage": "強制重新載入將清除以下關鍵設定的暫時 runtime 覆寫，還原為 YAML/環境變數/CLI 的值：\n{keys}",
+      "reloadForceConfirm": "強制重新載入",
+      "saveClearSecretTitle": "清除 API 金鑰並儲存變更？",
+      "saveClearSecretMessage": "清除 server.secret 將鎖定全部 {count} 項受保護欄位，直至透過 YAML 重新載入或環境變數/CLI 重啟重新設定金鑰。受影響的設定：\n{keys}",
+      "saveCriticalMessage": "以下變更涉及驗證、監聽繫結、端點可用性或遠端關機權限，可能導致連線中斷或需要重新連線：\n{keys}",
+      "resetCriticalMessage": "重設以下覆蓋將恢復為 YAML/環境變數/CLI 預設值，可能會變更 API 金鑰、監聽位址或停用 API/WebUI：\n{keys}"
+    },
+    "err": {
+      "network": "網路錯誤",
+      "badRequest": "背景服務拒絕了該請求",
+      "unauthorized": "需要身分驗證",
+      "configLocked": "欄位已被環境變數或命令列參數鎖定",
+      "notConfigured": "執行期設定 API 無法使用",
+      "unavailable": "背景服務暫時無法使用",
+      "timeout": "請求逾時",
+      "internal": "背景服務內部錯誤",
+      "invalidResponse": "背景服務傳回無效回應",
+      "tooLong": "超過最大長度 {max} 位元組。",
+      "controlChars": "不可包含 NUL、CR 或 LF 控制字元。",
+      "invalidByteSize": "請輸入正位元組大小（數字加可選 K/M/G 後綴，例如 512K、64M）。",
+      "invalidInt": "請輸入 {min} 到 {max} 之間的整數。",
+      "invalidEnum": "請選擇有效選項。",
+      "bufferBelowBlock": "磁碟寫入緩衝預算必須大於或等於磁碟區塊大小。",
+      "invalidBool": "請選擇啟用或停用。",
+      "redactedNotAllowed": "修改後的值不可包含 [REDACTED]，請輸入真實值或清除該欄位。",
+      "required": "此欄位為必填。",
+      "whitespaceOnly": "值不可僅包含空白字元。",
+      "tlsPairRequired": "TLS 憑證與 TLS 私鑰必須同時設定或同時留空。",
+      "compatUsernameRequired": "啟用該相容層時使用者名稱不能為空。",
+      "compatUsernameColon": "使用者名稱不能包含 ':' 字元。",
+      "rotationTimeout": "請求逾時，結果未知。請重新整理頁面確認目前狀態後再決定是否重試。",
+      "invalidProxyUrl": "請輸入有效的代理 URL（http://、https://、socks5:// 或 socks5h://）。",
+      "invalidHttpUrl": "請輸入有效的 http:// 或 https:// URL。",
+      "invalidDuration": "請輸入正數 Go 時間長度（例如 500ms、30s、6h、24h）。",
+      "invalidByteRate": "請輸入 0（不限速）或附帶選用 K、M、G 後綴的速率（例如 512K、2M、1G）。",
+      "windowInvalidStart": "時段 {row}：開始時間須為 HH:MM（00:00-23:59）。",
+      "windowInvalidEnd": "時段 {row}：結束時間須為 HH:MM（00:00-24:00）。",
+      "windowSameTime": "時段 {row}：開始與結束時間不能相同。",
+      "windowInvalidLimit": "時段 {row}：限速須為 0 或有效速率（例如 512K、2M、1G）。",
+      "webhookInvalidUrl": "Webhook {row}：請輸入有效的 http:// 或 https:// URL。",
+      "webhookReenterCredentials": "Webhook {row}：URL 已變更或與其他項目重複，請重新輸入或清除已儲存的憑證。",
+      "webhookInvalidHeaderName": "Webhook {row}：標頭名稱不得為空，且不得包含 ':' 或控制字元。",
+      "webhookDuplicateHeader": "Webhook {row}：標頭名稱重複（不分大小寫）。",
+      "webhookHeaderReenter": "Webhook {row}：重新命名標頭或變更 URL 後，請重新輸入或清除該遮蔽標頭的值。",
+      "webhookInvalidTimeout": "Webhook {row}：逾時時間須為正數 Go 時間長度（例如 10s）。",
+      "webhookInvalidRetryWait": "Webhook {row}：重試基礎等待須為正數 Go 時間長度（例如 500ms）。",
+      "webhookInvalidRetries": "Webhook {row}：最大重試次數須為 0 到 100 的整數，或留空使用預設值。",
+      "invalidFloat": "請輸入有限的十進位數值。",
+      "invalidFloatRange": "請輸入範圍在 {op}{min}, {max}] 內的有限數值。",
+      "durationOutOfRange": "請輸入 {min} 至 {max} 之間的 Go 時長。",
+      "byteSizeOutOfRange": "請輸入 {min} 至 {max} 之間的位元組大小（純數字或可選 K/M/G 後綴）。",
+      "tooManyItems": "最多允許 {max} 筆。",
+      "itemTooLong": "單項長度不得超過 {max} 位元組。",
+      "invalidIpOrCidr": "請輸入不含 zone 識別的合法 IPv4/IPv6 位址或 CIDR 前綴。",
+      "emptyRegex": "'re:' 後的正規表示式不可為空。",
+      "invalidNonNegDuration": "請輸入 0s 或正數 Go 時間長度（例如 0s、2s、10s）。",
+      "durationBelowMin": "請輸入不少於 {min} 的 Go 時長。",
+      "rssIntervalOrder": "預設 RSS 輪詢間隔必須大於或等於最小 RSS 輪詢間隔。",
+      "watchDirTooMany": "最多允許設定 {max} 個監視目錄。",
+      "watchDirInvalidId": "監視目錄 {row}：ID 不能為空，且僅允許字母、數字、'.'、'_' 或 '-'。",
+      "watchDirDuplicateId": "監視目錄 {row}：ID 與其他項目重複。",
+      "watchDirEmptyPath": "監視目錄 {row}：目錄路徑不能為空且不能包含控制字元。",
+      "watchDirDuplicatePath": "監視目錄 {row}：目錄路徑與其他項目重複。",
+      "watchDirInvalidSaveDir": "監視目錄 {row}：儲存目錄不能僅包含空白或控制字元。",
+      "watchDirInvalidCategory": "監視目錄 {row}：分類名稱格式無效。",
+      "watchDirInvalidTag": "監視目錄 {row}：標籤名稱無效（須非空、不超過 64 位元組、不含逗號或控制字元）。",
+      "watchDirTooManyTags": "監視目錄 {row}：最多允許 {max} 個標籤。",
+      "watchDirInvalidOnSuccess": "監視目錄 {row}：成功後處理策略須為 rename、move、delete 或 keep。",
+      "watchDirInvalidOnError": "監視目錄 {row}：失敗後處理策略須為 rename、move 或 keep。",
+      "watchDirInvalidPattern": "監視目錄 {row}：每項副檔名須以 '.' 開頭且格式合法（例如 .torrent）。",
+      "watchDirTooManyPatterns": "監視目錄 {row}：最多允許 {max} 個副檔名。",
+      "apiDisabled": "原生 API v1 已停用",
+      "forbidden": "受保護欄位修改被拒絕（未設定 API 金鑰）",
+      "unsupportedKind": "不支援的欄位類型：{kind}",
+      "invalidFloatMin": "數值不能小於 {min}。",
+      "invalidSeedTime": "請輸入 \"unlimited\"、\"0s\" 或非負 Go 時長（如 60m、2h）。",
+      "invalidProxyOverride": "請輸入 \"direct\" 或有效的 http/https/socks5/socks5h 代理 URL（僅主機與連接埠，不含路徑）。",
+      "invalidSelectFile": "請使用從 0 開始的檔案索引或區間（例如 0-4,7,8）。",
+      "invalidChecksum": "請使用 '演算法=十六進位' 格式（支援 md5、sha-1、sha-224、sha-256、sha-384、sha-512）且長度準確。",
+      "invalidHeader": "每行標頭必須為合法的 'Name: value' 格式。",
+      "invalidJson": "請輸入有效的 JSON。",
+      "compatPrefixRequired": "路徑前綴為必填項（例如 /compat/aria2、/compat/qbittorrent、/compat/transmission）。",
+      "invalidPathPrefix": "必須以 '/' 開頭（不能以 '/' 結尾、不能含 '..'，不可使用保留前綴 /api、/healthz、/metrics、/debug）。",
+      "compatPrefixCollision": "各協定相容層的 URL 路徑前綴不能相互重疊。",
+      "compatAria2SecretNonLoopback": "在非迴路位址監聽時，啟用 aria2 相容層必須設定 compat.aria2.secret。",
+      "compatPasswordNonLoopback": "在非迴路位址監聽時，啟用該相容層必須設定獨立密碼。",
+      "proxyInvalidKind": "規則 {row}：請選擇有效的比對類型。",
+      "proxyDefaultPattern": "規則 {row}：預設規則的模式必須為空。",
+      "proxyPatternRequired": "規則 {row}：必須填寫比對模式。",
+      "proxyInvalidCidr": "規則 {row}：請輸入有效的 CIDR 網段（例如 10.0.0.0/8）。",
+      "proxyInvalidDomainSuffix": "規則 {row}：請輸入有效的網域後綴（例如 example.com）。",
+      "proxyInvalidAction": "規則 {row}：動作必須為直連或代理。",
+      "proxyDirectUrl": "規則 {row}：動作為直連時代理 URL 必須為空。",
+      "proxyUrlRequired": "規則 {row}：動作為代理時必須填寫代理 URL。"
+    },
+    "boolTrue": "啟用 (true)",
+    "boolFalse": "停用 (false)",
+    "headerPlaceholder": "Header-Name: value（每行一條）"
+  },
+  "taskOpt": {
+    "boolInherit": "預設（繼承）",
+    "redactedHint": "讀取時遮罩",
+    "category": {
+      "files": "目錄與檔案",
+      "filesDesc": "輸出路徑、重名處理與斷點續傳行為。",
+      "connections": "並發與分段",
+      "connectionsDesc": "單伺服器連線數與檔案分段策略。",
+      "speed": "速度與頻寬",
+      "speedDesc": "單任務傳輸速率上限與最低速度閾值。",
+      "network": "HTTP、代理與 TLS",
+      "networkDesc": "User-Agent、Referer、自訂標頭、代理覆蓋與 TLS 憑證驗證。",
+      "retries": "重試與逾時",
+      "retriesDesc": "重試次數、退避等待與網路逾時。",
+      "bt": "BitTorrent 與校驗",
+      "btDesc": "順序下載、做種目標、檔案選擇與校驗和驗證。"
+    },
+    "dir": {
+      "label": "儲存目錄",
+      "desc": "下載完成檔案的儲存目錄。"
+    },
+    "temp_dir": {
+      "label": "暫存目錄",
+      "desc": "下載進行中暫存分片檔案的存放目錄。"
+    },
+    "out": {
+      "label": "輸出檔名",
+      "desc": "單檔案下載的相對儲存路徑或檔名。"
+    },
+    "proxy_override": {
+      "label": "代理覆蓋",
+      "desc": "覆蓋全域代理路由：填寫 \"direct\" 強制直連，或填寫代理 URL（http/https/socks5/socks5h）。讀取時遮罩。"
+    },
+    "select_file": {
+      "label": "選擇檔案（0 起始）",
+      "desc": "以逗號分隔的 0 起始檔案索引或區間（例如 0,1,2-4），適用於多檔案種子或 Metalink。"
+    },
+    "checksum": {
+      "label": "檔案校驗和",
+      "desc": "預期檔案雜湊值，格式為 '演算法=十六進位'（支援 md5、sha-1、sha-224、sha-256、sha-384、sha-512）。"
+    },
+    "err": {
+      "invalidPath": "路徑不能包含 '..' 段。",
+      "invalidRelPath": "必須為不含 '..' 的相對路徑。"
+    }
+  },
+  "errorKind": {
+    "unknown": "未知錯誤",
+    "timeout": "逾時",
+    "not_found": "找不到資源",
+    "network": "網路錯誤",
+    "source_changed": "來源檔案已變更",
+    "insufficient_space": "磁碟空間不足",
+    "file_conflict": "檔案衝突",
+    "disk_io": "磁碟讀寫錯誤",
+    "remote_fatal": "遠端伺服器錯誤",
+    "auth_failed": "身分驗證失敗",
+    "protocol": "協定錯誤",
+    "invalid_input": "無效輸入",
+    "checksum_mismatch": "校驗和不符",
+    "canceled": "已取消"
   }
 }

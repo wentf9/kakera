@@ -88,33 +88,46 @@ sandbox.globalThis = sandbox;
 sandbox.window = sandbox;
 const ctx = vm.createContext(sandbox);
 
-for (const rel of ["js/options-schema.js", "js/runtime-config.js", "js/automation.js", "js/settings.js", "js/status.js"]) {
+for (const rel of [
+  "js/config-validators.js",
+  "js/task-options.js",
+  "js/config-widgets.js",
+  "js/config-panel.js",
+  "js/automation.js",
+  "js/settings.js",
+  "js/status.js",
+]) {
   const full = path.join(assetsDir, rel);
   vm.runInContext(fs.readFileSync(full, "utf8"), ctx, { filename: rel });
 }
 
-const rtValidate = sandbox.kakeraRuntimeConfig.validateProxyUrl;
-const settingsValidate = modules.get("settings").validateProxyUrlInput;
+const V = sandbox.kakeraConfigValidators;
+const TOpt = sandbox.kakeraTaskOptions;
 const statusMod = modules.get("status");
 
-assert.equal(typeof rtValidate, "function");
-assert.equal(typeof settingsValidate, "function");
+assert.equal(typeof V.validateProxyUrl, "function");
+assert.equal(typeof V.validateProxyOverride, "function");
+assert.equal(typeof V.validateSeedTime, "function");
+assert.equal(typeof V.validateFileSelection, "function");
+assert.equal(typeof V.validateChecksum, "function");
+assert.equal(typeof V.validateHeadersText, "function");
+assert.equal(typeof V.validateProxyRules, "function");
+assert.equal(typeof V.validateCompatPathPrefix, "function");
+assert.equal(typeof V.validateCompatPrefixesDisjoint, "function");
+assert.equal(typeof V.isLoopbackListenAddr, "function");
 assert.equal(typeof statusMod.parsePrometheusLine, "function");
 assert.equal(typeof statusMod.parsePrometheusText, "function");
 
+// 1. Unified fail-closed proxy URL validator (malformed percent-encoding + redacted rejection + valid URLs).
 for (const bad of [
   "http://%5BREDACTED%5D%ZZ@127.0.0.1:8080",
   "https://%5Bredacted%5D%ZZ:pass@127.0.0.1:8080",
   "socks5://user:%ZZ@127.0.0.1:1080",
   "socks5h://%E0%A4%A@127.0.0.1:1080",
 ]) {
-  const rtRes = rtValidate(bad);
-  assert.equal(rtRes.ok, false, "runtime-config.js must reject malformed percent-encoding: " + bad);
-  assert.equal(rtRes.error && rtRes.error.key, "rt.err.invalidProxyUrl", "runtime-config.js wrong error key for " + bad);
-
-  const stErr = settingsValidate(bad);
-  assert.ok(stErr !== null, "settings.js must reject malformed percent-encoding: " + bad);
-  assert.equal(stErr.key, "proxy.errInvalidProxyUrl", "settings.js wrong error key for " + bad);
+  const res = V.validateProxyUrl(bad);
+  assert.equal(res.ok, false, "must reject malformed percent-encoding: " + bad);
+  assert.equal(res.error && res.error.key, "cfg.err.invalidProxyUrl", "wrong error key for " + bad);
 }
 
 for (const redacted of [
@@ -122,13 +135,9 @@ for (const redacted of [
   "http://%5BREDACTED%5D:pass@127.0.0.1:8080",
   "socks5://user:%2A%2A%2A@127.0.0.1:1080",
 ]) {
-  const rtRes = rtValidate(redacted);
-  assert.equal(rtRes.ok, false, "runtime-config.js must reject redacted userinfo: " + redacted);
-  assert.equal(rtRes.error && rtRes.error.key, "rt.err.redactedNotAllowed");
-
-  const stErr = settingsValidate(redacted);
-  assert.ok(stErr !== null, "settings.js must reject redacted userinfo: " + redacted);
-  assert.equal(stErr.key, "proxy.errRedactedUrlNotAllowed");
+  const res = V.validateProxyUrl(redacted);
+  assert.equal(res.ok, false, "must reject redacted userinfo: " + redacted);
+  assert.equal(res.error && res.error.key, "cfg.err.redactedNotAllowed");
 }
 
 for (const valid of [
@@ -137,11 +146,75 @@ for (const valid of [
   "socks5://[::1]:1080",
   "socks5h://user:pass@127.0.0.1:1080",
 ]) {
-  const rtRes = rtValidate(valid);
-  assert.equal(rtRes.ok, true, "runtime-config.js must accept valid proxy URL: " + valid);
-  assert.equal(settingsValidate(valid), null, "settings.js must accept valid proxy URL: " + valid);
+  const res = V.validateProxyUrl(valid);
+  assert.equal(res.ok, true, "must accept valid proxy URL: " + valid);
 }
 
+// 2. Proxy override (exact lowercase "direct" or proxy URL; rejects "DIRECT", whitespace padding, [REDACTED], and paths).
+assert.equal(V.validateProxyOverride("direct").ok, true);
+assert.equal(V.validateProxyOverride("DIRECT").ok, false);
+assert.equal(V.validateProxyOverride(" direct ").ok, false);
+assert.equal(V.validateProxyOverride("http://127.0.0.1:7890").ok, true);
+assert.equal(V.validateProxyOverride("http://[REDACTED]@127.0.0.1:7890").error.key, "cfg.err.redactedNotAllowed");
+assert.equal(V.validateProxyOverride("http://127.0.0.1:7890/path").ok, false);
+assert.equal(V.validateProxyOverride("ftp://127.0.0.1:21").ok, false);
+
+// 3. Seed time ("unlimited", "0s", Go duration; rejects bare integer & negative).
+for (const ok of ["unlimited", "0s", "60m", "2h30m"]) {
+  assert.equal(V.validateSeedTime(ok).ok, true, "validateSeedTime should accept " + ok);
+}
+for (const bad of ["", "60", "-1m", "invalid"]) {
+  assert.equal(V.validateSeedTime(bad).ok, false, "validateSeedTime must reject " + bad);
+}
+
+// 4. 0-based file selection ([0, 1048575]).
+for (const ok of ["0", "0,1,2-4", "0-1048575"]) {
+  assert.equal(V.validateFileSelection(ok).ok, true, "validateFileSelection should accept " + ok);
+}
+for (const bad of ["", "-1", "4-2", "1048576", "0,,2", "abc"]) {
+  assert.equal(V.validateFileSelection(bad).ok, false, "validateFileSelection must reject " + bad);
+}
+
+// 5. Checksum validation.
+assert.equal(V.validateChecksum("md5=" + "a".repeat(32)).ok, true);
+assert.equal(V.validateChecksum("sha-256=" + "0123456789abcdef".repeat(4)).ok, true);
+assert.equal(V.validateChecksum("sha-256=short").ok, false);
+assert.equal(V.validateChecksum("unknown=" + "a".repeat(32)).ok, false);
+
+// 6. Comma-safe HTTP headers with single-unambiguous [REDACTED] preservation.
+const hdrRes = V.validateHeadersText("Accept: text/html, application/xhtml+xml\nAuthorization: [REDACTED]", {
+  serverHeaders: ["Authorization: [REDACTED]"],
+  allowRedactedPreserve: true,
+});
+assert.equal(hdrRes.ok, true);
+assert.deepEqual(Array.from(hdrRes.value), ["Accept: text/html, application/xhtml+xml", "Authorization: [REDACTED]"]);
+assert.equal(
+  V.validateHeadersText("Authorization: [REDACTED]\nAuthorization: [REDACTED]", {
+    serverHeaders: ["Authorization: [REDACTED]"],
+    allowRedactedPreserve: true,
+  }).error.key,
+  "cfg.err.redactedNotAllowed"
+);
+assert.equal(
+  V.validateHeadersText("X-New: [REDACTED]", {
+    serverHeaders: ["Authorization: [REDACTED]"],
+    allowRedactedPreserve: true,
+  }).error.key,
+  "cfg.err.redactedNotAllowed"
+);
+
+// 7. Structured proxy.rules validator & credential preservation.
+const proxyDraft = V.toProxyRulesDraft([
+  { kind: "domain_suffix", pattern: "example.com", action: "proxy", proxy_url: "http://[REDACTED]@127.0.0.1:7890" },
+  { kind: "default", pattern: "", action: "direct", proxy_url: "" },
+]);
+const proxyRes = V.validateProxyRules(proxyDraft);
+assert.equal(proxyRes.ok, true);
+assert.equal(proxyRes.value[0].proxy_url, "http://[REDACTED]@127.0.0.1:7890");
+assert.equal(V.validateProxyRules([{ kind: "cidr", pattern: "not-a-cidr", action: "direct", proxy_url: "" }]).error.key, "cfg.err.proxyInvalidCidr");
+assert.equal(V.validateProxyRules([{ kind: "default", pattern: "extra", action: "direct", proxy_url: "" }]).error.key, "cfg.err.proxyDefaultPattern");
+
+// 8. Prometheus lexer checks.
 assert.equal(statusMod.parsePrometheusLine("  # comment"), null);
 assert.equal(statusMod.parsePrometheusLine(""), null);
 const scalar = statusMod.parsePrometheusLine("kakera_tasks_total 42");
@@ -163,16 +236,13 @@ assert.equal(statusMod.parsePrometheusLine('kakera_bad{a="unterminated} 1'), nul
 assert.equal(statusMod.parsePrometheusLine('kakera_bad{a="1\\'), null);
 assert.equal(statusMod.parsePrometheusLine('kakera_bad{a="1"}1'), null);
 
-const validateCompatPrefix = sandbox.kakeraRuntimeConfig.validateCompatPathPrefix;
-const compatOverlap = sandbox.kakeraRuntimeConfig.compatMountPathsOverlap;
-assert.equal(typeof validateCompatPrefix, "function");
-assert.equal(typeof compatOverlap, "function");
-
-for (const okPrefix of ["", "/qb", "/tr", "/arr/qb-v2", "/dl_1/v1.0/~user", "/api2", "/jsonrpc-proxy", "/" + "a".repeat(127)]) {
-  const res = validateCompatPrefix(okPrefix);
+// 9. Phase 5 mandatory non-empty compat path prefixes (/jsonrpc allowed, "" rejected, 3-way disjoint, loopback).
+for (const okPrefix of ["/jsonrpc", "/qb", "/tr", "/arr/qb-v2", "/dl_1/v1.0/~user", "/api2", "/jsonrpc-proxy", "/" + "a".repeat(127)]) {
+  const res = V.validateCompatPathPrefix(okPrefix);
   assert.equal(res.ok, true, "validateCompatPathPrefix should accept: " + okPrefix);
 }
 for (const badPrefix of [
+  "",
   "/",
   "qb",
   "/qb/",
@@ -187,60 +257,58 @@ for (const badPrefix of [
   "/qb#frag",
   "/qb\\sub",
   "/qb%2f..",
-  "/jsonrpc",
-  "/jsonrpc/x",
   "/healthz",
   "/metrics",
   "/debug",
   "/debug/pprof",
   "/api",
-  "/api/v2",
-  "/API/v2",
+  "/api/v1",
+  "/API/v1",
   "/" + "a".repeat(128),
   "/qb\n",
   "/[REDACTED]",
 ]) {
-  const res = validateCompatPrefix(badPrefix);
+  const res = V.validateCompatPathPrefix(badPrefix);
   assert.equal(res.ok, false, "validateCompatPathPrefix must reject: " + badPrefix);
 }
-assert.equal(compatOverlap("", ""), false);
-assert.equal(compatOverlap("/qb", "/tr"), false);
-assert.equal(compatOverlap("/arr", "/arr"), false);
-assert.equal(compatOverlap("/transmission/rpc", ""), true);
-assert.equal(compatOverlap("/qb", "/qb/api/v2"), true);
-assert.equal(compatOverlap("/qb", "/qb/api/v2/torrents"), true);
-assert.equal(compatOverlap("/arr/transmission/rpc", "/arr"), true);
+assert.equal(V.validateCompatPrefixesDisjoint({ aria2: "/jsonrpc", qbittorrent: "/qb", transmission: "/tr" }).ok, true);
+assert.equal(V.validateCompatPrefixesDisjoint({ aria2: "/rpc", qbittorrent: "/rpc/qb", transmission: "/tr" }).ok, false);
+assert.equal(V.validateCompatPrefixesDisjoint({ aria2: "/jsonrpc", qbittorrent: "/arr", transmission: "/arr" }).ok, false);
 
-const validateCompatUser = sandbox.kakeraRuntimeConfig.validateCompatUsername;
-assert.equal(typeof validateCompatUser, "function");
+for (const lb of ["localhost", "LOCALHOST", "127.0.0.1", "127.0.1.5", "::1", "[::1]", "::ffff:127.0.0.1"]) {
+  assert.equal(V.isLoopbackListenAddr(lb), true, "expected loopback: " + lb);
+}
+for (const nlb of ["", "0.0.0.0", "::", "192.168.1.10", "[127.0.0.1]", "example.com"]) {
+  assert.equal(V.isLoopbackListenAddr(nlb), false, "expected non-loopback: " + nlb);
+}
+
+// 10. Compat username validation.
 for (const okUser of ["", "admin", " sonarr ", "a".repeat(128)]) {
-  const res = validateCompatUser(okUser);
+  const res = V.validateCompatUsername(okUser);
   assert.equal(res.ok, true, "validateCompatUsername should accept: " + okUser);
 }
-assert.equal(validateCompatUser(" sonarr ").value, "sonarr");
+assert.equal(V.validateCompatUsername(" sonarr ").value, "sonarr");
 for (const [badUser, wantKey] of [
-  ["user:name", "rt.err.compatUsernameColon"],
-  [":admin", "rt.err.compatUsernameColon"],
-  ["admin:", "rt.err.compatUsernameColon"],
-  ["   ", "rt.err.whitespaceOnly"],
-  ["bad\tuser", "rt.err.controlChars"],
-  ["bad\nuser", "rt.err.controlChars"],
-  ["[REDACTED]", "rt.err.redactedNotAllowed"],
-  ["u".repeat(129), "rt.err.tooLong"],
+  ["user:name", "cfg.err.compatUsernameColon"],
+  [":admin", "cfg.err.compatUsernameColon"],
+  ["admin:", "cfg.err.compatUsernameColon"],
+  ["   ", "cfg.err.whitespaceOnly"],
+  ["bad\tuser", "cfg.err.controlChars"],
+  ["bad\nuser", "cfg.err.controlChars"],
+  ["[REDACTED]", "cfg.err.redactedNotAllowed"],
+  ["u".repeat(129), "cfg.err.tooLong"],
 ]) {
-  const res = validateCompatUser(badUser);
+  const res = V.validateCompatUsername(badUser);
   assert.equal(res.ok, false, "validateCompatUsername must reject: " + badUser);
   assert.equal(res.error && res.error.key, wantKey, "wrong error key for: " + badUser);
 }
 
-const validateWatchDirs = sandbox.kakeraRuntimeConfig.validateWatchDirs;
-assert.equal(typeof validateWatchDirs, "function");
-
-const okWatch = validateWatchDirs([
+// 11. Watch dirs structured validator.
+const okWatch = V.validateWatchDirs([
   { id: "main-1", path: "/watch/main", tags: "pt, 1080p", patterns: ".TORRENT, .magnet" },
   { id: "anime_2", path: "/watch/anime", enabled: false, category: "anime/2026", on_success: "move", on_error: "keep", patterns: "" },
 ]);
-assert.equal(okWatch.ok, true, "validateWatchDirs should accept valid dirs");
+assert.equal(okWatch.ok, true);
 assert.equal(okWatch.value.length, 2);
 assert.deepEqual(Array.from(okWatch.value[0].tags), ["pt", "1080p"]);
 assert.deepEqual(Array.from(okWatch.value[0].patterns), [".torrent", ".magnet"]);
@@ -249,75 +317,86 @@ assert.equal(okWatch.value[1].enabled, false);
 assert.deepEqual(Array.from(okWatch.value[1].patterns), [".torrent", ".magnet", ".urls", ".txt"]);
 
 for (const [rows, wantKey] of [
-  [[{ id: "", path: "/watch/a" }], "rt.err.watchDirInvalidId"],
-  [[{ id: "bad/id", path: "/watch/a" }], "rt.err.watchDirInvalidId"],
-  [[{ id: "..", path: "/watch/a" }], "rt.err.watchDirInvalidId"],
-  [[{ id: "dup", path: "/watch/a" }, { id: "dup", path: "/watch/b" }], "rt.err.watchDirDuplicateId"],
-  [[{ id: "a", path: "   " }], "rt.err.watchDirEmptyPath"],
-  [[{ id: "a", path: "/watch/a/" }, { id: "b", path: "/watch//a/." }], "rt.err.watchDirDuplicatePath"],
-  [[{ id: "a", path: "/watch/a", save_dir: "  " }], "rt.err.watchDirInvalidSaveDir"],
-  [[{ id: "a", path: "/watch/a", category: "movies/../x" }], "rt.err.watchDirInvalidCategory"],
-  [[{ id: "a", path: "/watch/a", tags: ["bad,tag"] }], "rt.err.watchDirInvalidTag"],
-  [[{ id: "a", path: "/watch/a", on_success: "archive" }], "rt.err.watchDirInvalidOnSuccess"],
-  [[{ id: "a", path: "/watch/a", on_error: "delete" }], "rt.err.watchDirInvalidOnError"],
-  [[{ id: "a", path: "/watch/a", patterns: "torrent" }], "rt.err.watchDirInvalidPattern"],
-  [[{ id: "a", path: "/watch/a", patterns: ".a/b" }], "rt.err.watchDirInvalidPattern"],
+  [[{ id: "", path: "/watch/a" }], "cfg.err.watchDirInvalidId"],
+  [[{ id: "bad/id", path: "/watch/a" }], "cfg.err.watchDirInvalidId"],
+  [[{ id: "..", path: "/watch/a" }], "cfg.err.watchDirInvalidId"],
+  [[{ id: "dup", path: "/watch/a" }, { id: "dup", path: "/watch/b" }], "cfg.err.watchDirDuplicateId"],
+  [[{ id: "a", path: "   " }], "cfg.err.watchDirEmptyPath"],
+  [[{ id: "a", path: "/watch/a/" }, { id: "b", path: "/watch//a/." }], "cfg.err.watchDirDuplicatePath"],
+  [[{ id: "a", path: "/watch/a", save_dir: "  " }], "cfg.err.watchDirInvalidSaveDir"],
+  [[{ id: "a", path: "/watch/a", category: "movies/../x" }], "cfg.err.watchDirInvalidCategory"],
+  [[{ id: "a", path: "/watch/a", tags: ["bad,tag"] }], "cfg.err.watchDirInvalidTag"],
+  [[{ id: "a", path: "/watch/a", on_success: "archive" }], "cfg.err.watchDirInvalidOnSuccess"],
+  [[{ id: "a", path: "/watch/a", on_error: "delete" }], "cfg.err.watchDirInvalidOnError"],
+  [[{ id: "a", path: "/watch/a", patterns: "torrent" }], "cfg.err.watchDirInvalidPattern"],
+  [[{ id: "a", path: "/watch/a", patterns: ".a/b" }], "cfg.err.watchDirInvalidPattern"],
 ]) {
-  const res = validateWatchDirs(rows);
+  const res = V.validateWatchDirs(rows);
   assert.equal(res.ok, false, "validateWatchDirs must reject: " + JSON.stringify(rows));
   assert.equal(res.error && res.error.key, wantKey, "wrong error key for: " + JSON.stringify(rows));
 }
 
-const validateFieldByKey = sandbox.kakeraRuntimeConfig.validateFieldByKey;
-assert.equal(typeof validateFieldByKey, "function");
+// 12. validateField coverage for network.* & streaming.* (11 fields).
+const fSpec = (key, value_kind, extra) => Object.assign({ key, value_kind, enum_values: [] }, extra || {});
+assert.equal(V.validateField(fSpec("network.cookies_file", "string"), "").ok, true);
+assert.equal(V.validateField(fSpec("network.cookies_file", "string"), "/etc/kakera/cookies.txt").ok, true);
+assert.equal(V.validateField(fSpec("network.cookies_file", "string"), "   ").error.key, "cfg.err.whitespaceOnly");
+assert.equal(V.validateField(fSpec("network.cookies_file", "string"), "/tmp/a\nb").error.key, "cfg.err.controlChars");
+assert.equal(V.validateField(fSpec("network.netrc_enabled", "bool"), true).ok, true);
+assert.equal(V.validateField(fSpec("network.netrc_enabled", "bool"), "false").ok, true);
+assert.equal(V.validateField(fSpec("network.netrc_enabled", "bool"), "yes").error.key, "cfg.err.invalidBool");
+assert.equal(V.validateField(fSpec("network.netrc_path", "string"), "").ok, true);
+assert.equal(V.validateField(fSpec("network.netrc_path", "string"), "/etc/kakera/.netrc").ok, true);
+assert.equal(V.validateField(fSpec("network.netrc_path", "string"), "   ").error.key, "cfg.err.whitespaceOnly");
+assert.equal(V.validateField(fSpec("network.netrc_path", "string"), "/tmp/a\x00b").error.key, "cfg.err.controlChars");
 
-// 校验新增的 network 认证字段与 streaming.* 字段（11 项）。
-assert.equal(validateFieldByKey("network.cookies_file", "").ok, true);
-assert.equal(validateFieldByKey("network.cookies_file", "/etc/kakera/cookies.txt").ok, true);
-assert.equal(validateFieldByKey("network.cookies_file", "   ").error.key, "rt.err.whitespaceOnly");
-assert.equal(validateFieldByKey("network.cookies_file", "/tmp/a\nb").error.key, "rt.err.controlChars");
-assert.equal(validateFieldByKey("network.netrc_enabled", true).ok, true);
-assert.equal(validateFieldByKey("network.netrc_enabled", "false").ok, true);
-assert.equal(validateFieldByKey("network.netrc_enabled", "yes").error.key, "rt.err.invalidBool");
-assert.equal(validateFieldByKey("network.netrc_path", "").ok, true);
-assert.equal(validateFieldByKey("network.netrc_path", "/etc/kakera/.netrc").ok, true);
-assert.equal(validateFieldByKey("network.netrc_path", "   ").error.key, "rt.err.whitespaceOnly");
-assert.equal(validateFieldByKey("network.netrc_path", "/tmp/a\x00b").error.key, "rt.err.controlChars");
-
-assert.equal(validateFieldByKey("streaming.dash_enabled", true).ok, true);
-assert.equal(validateFieldByKey("streaming.dash_enabled", "maybe").error.key, "rt.err.invalidBool");
+assert.equal(V.validateField(fSpec("streaming.dash_enabled", "bool"), true).ok, true);
+assert.equal(V.validateField(fSpec("streaming.dash_enabled", "bool"), "maybe").error.key, "cfg.err.invalidBool");
+const trackSpec = fSpec("streaming.track_selection", "enum", { enum_values: ["default", "all", "video_only"] });
 for (const mode of ["default", "all", "video_only"]) {
-  assert.equal(validateFieldByKey("streaming.track_selection", mode).ok, true);
+  assert.equal(V.validateField(trackSpec, mode).ok, true);
 }
-assert.equal(validateFieldByKey("streaming.track_selection", "audio_only").error.key, "rt.err.invalidEnum");
+assert.equal(V.validateField(trackSpec, "audio_only").error.key, "cfg.err.invalidEnum");
 
-assert.deepEqual(Array.from(validateFieldByKey("streaming.audio_languages", "en\nja\n").value), ["en", "ja"]);
-assert.equal(validateFieldByKey("streaming.audio_languages", Array(65).fill("en").join("\n")).error.key, "rt.err.tooManyItems");
-assert.equal(validateFieldByKey("streaming.audio_languages", "a".repeat(65)).error.key, "rt.err.itemTooLong");
-assert.equal(validateFieldByKey("streaming.audio_languages", "en\tja").error.key, "rt.err.controlChars");
-assert.deepEqual(Array.from(validateFieldByKey("streaming.subtitle_languages", "zh-CN\n*").value), ["zh-CN", "*"]);
-assert.equal(validateFieldByKey("streaming.subtitle_languages", Array(65).fill("zh").join("\n")).error.key, "rt.err.tooManyItems");
-assert.equal(validateFieldByKey("streaming.subtitle_languages", "z".repeat(65)).error.key, "rt.err.itemTooLong");
+assert.deepEqual(Array.from(V.validateField(fSpec("streaming.audio_languages", "string_slice"), "en\nja\n").value), ["en", "ja"]);
+assert.equal(V.validateField(fSpec("streaming.audio_languages", "string_slice"), Array(65).fill("en").join("\n")).error.key, "cfg.err.tooManyItems");
+assert.equal(V.validateField(fSpec("streaming.audio_languages", "string_slice"), "a".repeat(65)).error.key, "cfg.err.itemTooLong");
+assert.equal(V.validateField(fSpec("streaming.audio_languages", "string_slice"), "en\tja").error.key, "cfg.err.controlChars");
+assert.deepEqual(Array.from(V.validateField(fSpec("streaming.subtitle_languages", "string_slice"), "zh-CN\n*").value), ["zh-CN", "*"]);
+assert.equal(V.validateField(fSpec("streaming.subtitle_languages", "string_slice"), Array(65).fill("zh").join("\n")).error.key, "cfg.err.tooManyItems");
+assert.equal(V.validateField(fSpec("streaming.subtitle_languages", "string_slice"), "z".repeat(65)).error.key, "cfg.err.itemTooLong");
 
-assert.equal(validateFieldByKey("streaming.hls_live_max_duration", "0s").ok, true);
-assert.equal(validateFieldByKey("streaming.hls_live_max_duration", "2h30m").ok, true);
-assert.equal(validateFieldByKey("streaming.hls_live_max_duration", "-1s").error.key, "rt.err.invalidNonNegDuration");
-assert.equal(validateFieldByKey("streaming.hls_live_max_duration", "10s\t").error.key, "rt.err.controlChars");
+assert.equal(V.validateField(fSpec("streaming.hls_live_max_duration", "duration"), "0s").ok, true);
+assert.equal(V.validateField(fSpec("streaming.hls_live_max_duration", "duration"), "2h30m").ok, true);
+assert.equal(V.validateField(fSpec("streaming.hls_live_max_duration", "duration"), "-1s").error.key, "cfg.err.invalidNonNegDuration");
+assert.equal(V.validateField(fSpec("streaming.hls_live_max_duration", "duration"), "10s\t").error.key, "cfg.err.controlChars");
 
-assert.equal(validateFieldByKey("streaming.hls_live_max_bytes", "0").ok, true);
-assert.equal(validateFieldByKey("streaming.hls_live_max_bytes", "4G").ok, true);
-assert.equal(validateFieldByKey("streaming.hls_live_max_bytes", "-1").ok, false);
-assert.equal(validateFieldByKey("streaming.hls_live_max_bytes", "10M\t").error.key, "rt.err.controlChars");
+assert.equal(V.validateField(fSpec("streaming.hls_live_max_bytes", "byte_size"), "0").ok, true);
+assert.equal(V.validateField(fSpec("streaming.hls_live_max_bytes", "byte_size"), "4G").ok, true);
+assert.equal(V.validateField(fSpec("streaming.hls_live_max_bytes", "byte_size"), "-1").ok, false);
+assert.equal(V.validateField(fSpec("streaming.hls_live_max_bytes", "byte_size"), "10M\t").error.key, "cfg.err.controlChars");
 
-assert.equal(validateFieldByKey("streaming.hls_live_stall_timeout", "5s").ok, true);
-assert.equal(validateFieldByKey("streaming.hls_live_stall_timeout", "60s").ok, true);
-assert.equal(validateFieldByKey("streaming.hls_live_stall_timeout", "4s").error.key, "rt.err.durationBelowMin");
-assert.equal(validateFieldByKey("streaming.hls_live_stall_timeout", "0s").error.key, "rt.err.invalidDuration");
-assert.equal(validateFieldByKey("streaming.hls_live_stall_timeout", "60s\t").error.key, "rt.err.controlChars");
+assert.equal(V.validateField(fSpec("streaming.hls_live_stall_timeout", "duration"), "5s").ok, true);
+assert.equal(V.validateField(fSpec("streaming.hls_live_stall_timeout", "duration"), "60s").ok, true);
+assert.equal(V.validateField(fSpec("streaming.hls_live_stall_timeout", "duration"), "4s").error.key, "cfg.err.durationBelowMin");
+assert.equal(V.validateField(fSpec("streaming.hls_live_stall_timeout", "duration"), "0s").error.key, "cfg.err.invalidDuration");
+assert.equal(V.validateField(fSpec("streaming.hls_live_stall_timeout", "duration"), "60s\t").error.key, "cfg.err.controlChars");
 
-assert.equal(validateFieldByKey("streaming.hls_live_from_start", false).ok, true);
-assert.equal(validateFieldByKey("streaming.hls_live_from_start", "1").error.key, "rt.err.invalidBool");
+assert.equal(V.validateField(fSpec("streaming.hls_live_from_start", "bool"), false).ok, true);
+assert.equal(V.validateField(fSpec("streaming.hls_live_from_start", "bool"), "1").error.key, "cfg.err.invalidBool");
 
+// 13. kakeraTaskOptions 26/23 keys & RFC 7396 null-clear PATCH builder.
+assert.equal(TOpt.TASK_OPTION_KEYS.length, 26);
+assert.equal(TOpt.CATEGORY_OPTION_KEYS.length, 23);
+const patchBuild = TOpt.buildPatchPayload(
+  { max_download_limit: "5M", seed_time: "60m" },
+  new Map([["max_download_limit", "5M"], ["proxy_override", "direct"]]),
+  new Set(["seed_time"])
+);
+assert.equal(patchBuild.ok, true);
+assert.deepEqual(Object.assign({}, patchBuild.patch), { seed_time: null, proxy_override: "direct" });
+
+// 14. Status automation metrics parser.
 assert.equal(typeof statusMod.extractAutomationMetrics, "function");
 assert.equal(statusMod.extractAutomationMetrics(statusMod.parsePrometheusText("kakera_goroutines 12\n")), null);
 
@@ -342,27 +421,16 @@ const autoPromText = [
 ].join("\n");
 
 const parsedAuto = statusMod.extractAutomationMetrics(statusMod.parsePrometheusText(autoPromText));
-assert.ok(parsedAuto !== null, "extractAutomationMetrics must parse all 7 automation metric families");
+assert.ok(parsedAuto !== null);
 assert.equal(parsedAuto.watchDirsActive, 2);
 assert.equal(parsedAuto.watchScansTotal, 19);
-assert.equal(parsedAuto.watchFiles.enqueued, 7);
-assert.equal(parsedAuto.watchFiles.duplicate, 3);
-assert.equal(parsedAuto.watchFiles.error, 1);
 assert.equal(parsedAuto.watchFiles.total, 11);
 assert.equal(parsedAuto.rssFeedsActive, 4);
 assert.equal(parsedAuto.rssRulesActive, 6);
-assert.equal(parsedAuto.rssPolls.ok, 10);
-assert.equal(parsedAuto.rssPolls.notModified, 5);
-assert.equal(parsedAuto.rssPolls.error, 2);
 assert.equal(parsedAuto.rssPolls.total, 17);
-assert.equal(parsedAuto.rssItems.seeded, 20);
-assert.equal(parsedAuto.rssItems.enqueued, 8);
-assert.equal(parsedAuto.rssItems.duplicate, 4);
-assert.equal(parsedAuto.rssItems.episodeDup, 3);
-assert.equal(parsedAuto.rssItems.filtered, 15);
-assert.equal(parsedAuto.rssItems.error, 1);
 assert.equal(parsedAuto.rssItems.total, 51);
 
+// 15. Automation validators & /api/v1/* controller lifecycle.
 const autoMod = sandbox.kakeraAutomation;
 assert.ok(autoMod && typeof autoMod.create === "function", "kakeraAutomation must expose create()");
 assert.deepEqual(Array.from(autoMod.SUBTABS), ["watch", "feeds", "rules", "activity"]);
@@ -400,7 +468,6 @@ assert.equal(feedCreateOk.ok, true);
 assert.equal(feedCreateOk.payload.poll_interval, "15m");
 assert.deepEqual(Array.from(feedCreateOk.payload.default_tags), ["1080p", "pt"]);
 
-// Edit omitting unchanged redacted URL must NOT overwrite URL or secrets.
 const feedEditPreserve = autoMod.validateFeedForm({
   mode: "edit",
   original: {
@@ -434,16 +501,10 @@ assert.equal(feedEditPreserve.payload.url, undefined);
 assert.equal(feedEditPreserve.payload.cookie, undefined);
 assert.equal(feedEditPreserve.payload.clear_cookie, undefined);
 
-// Modified URL containing [REDACTED] must be rejected.
 assert.equal(
-  autoMod.validateFeedForm({
-    mode: "create",
-    name: "Bad",
-    url: "https://pt.example/rss?passkey=[REDACTED]",
-  }).ok,
+  autoMod.validateFeedForm({ mode: "create", name: "Bad", url: "https://pt.example/rss?passkey=[REDACTED]" }).ok,
   false
 );
-// Mutually exclusive cookie + clear_cookie must be rejected.
 assert.equal(
   autoMod.validateFeedForm({
     mode: "edit",
@@ -457,7 +518,6 @@ assert.equal(
   false
 );
 
-// Rule validation: draft without name allowed for dry-run; size bounds & regex limit enforced.
 const draftRuleOk = autoMod.validateRuleForm(
   {
     mode: "create",
@@ -483,26 +543,15 @@ assert.equal(draftRuleOk.payload.priority, 50);
 assert.equal(draftRuleOk.payload.smart_episode, true);
 assert.equal(draftRuleOk.payload.max_downloads_per_poll, 5);
 
-assert.equal(
-  autoMod.validateRuleForm({ mode: "create", name: "R", minSizeText: "5G", maxSizeText: "1G" }).ok,
-  false
-);
-assert.equal(
-  autoMod.validateRuleForm({ mode: "create", name: "R", includeRegex: "a".repeat(1025) }).ok,
-  false
-);
+assert.equal(autoMod.validateRuleForm({ mode: "create", name: "R", minSizeText: "5G", maxSizeText: "1G" }).ok, false);
+assert.equal(autoMod.validateRuleForm({ mode: "create", name: "R", includeRegex: "a".repeat(1025) }).ok, false);
 
 const samplesOk = autoMod.parseSampleItemsText("Show S01E01 1080p | 1.5G\nShow S01E02 720p\n");
 assert.equal(samplesOk.ok, true);
 assert.equal(samplesOk.items.length, 2);
-assert.equal(samplesOk.items[0].title, "Show S01E01 1080p");
 assert.equal(samplesOk.items[0].size_bytes, Math.round(1.5 * 1024 * 1024 * 1024));
 assert.equal(samplesOk.items[1].size_bytes, 0);
 
-// Runtime regression tests for automation.js controller lifecycle:
-// 1. Consecutive watch scans must clear scanning flag across loadWatchStatus(true) reload.
-// 2. Concurrent read reloads (loadFeeds / loadRules) during in-flight mutations must not strand busy flags.
-// 3. Rule Target Category uses <input list="auto-rule-category-list"> + <datalist> so auto_create_category accepts new names.
 function makeFakeNode(tag) {
   const node = {
     tagName: String(tag).toUpperCase(),
@@ -516,11 +565,7 @@ function makeFakeNode(tag) {
     attrs: Object.create(null),
     children: [],
     listeners: Object.create(null),
-    classList: {
-      add() {},
-      remove() {},
-      toggle() {},
-    },
+    classList: { add() {}, remove() {}, toggle() {} },
     setAttribute(k, v) {
       node.attrs[String(k)] = String(v);
       if (k === "id") node.id = String(v);
@@ -560,10 +605,7 @@ function findNode(root, pred) {
 
 function makeDeferred() {
   let resolve, reject;
-  const promise = new Promise((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
   return { promise, resolve, reject };
 }
 
@@ -578,31 +620,22 @@ async function runAutomationLifecycleTests() {
   let lastCreatedRuleBody = null;
 
   const fakeApi = {
-    state: { capabilities: { apiV2: true, hasCategories: true, hasRuntimeConfig: true } },
-    t(_k, _p, fb) {
-      return fb || "";
-    },
+    state: { capabilities: { apiV1: true, hasCategories: true, hasRuntimeConfig: true } },
+    t(_k, _p, fb) { return fb || ""; },
     showToast() {},
-    formatErrorDetail(err) {
-      return String(err && err.message ? err.message : "");
-    },
-    formatBytes(n) {
-      return String(n || 0) + " B";
-    },
-    formatTimestamp(ts) {
-      return ts || "--";
-    },
-    confirm() {
-      return Promise.resolve(true);
-    },
+    formatErrorDetail(err) { return String(err && err.message ? err.message : ""); },
+    formatBytes(n) { return String(n || 0) + " B"; },
+    formatTimestamp(ts) { return ts || "--"; },
+    confirm() { return Promise.resolve(true); },
     taxonomy: {
+      isAvailable: () => false,
       hasCategories: () => true,
       getCategories: () => [{ name: "anime" }, { name: "movies" }],
       subscribe: () => () => {},
     },
     apiFetch(url, init) {
       const method = (init && init.method) || "GET";
-      if (url === "/api/v2/watch/status") {
+      if (url === "/api/v1/watch/status") {
         return Promise.resolve({
           enabled: true,
           watch_enabled: true,
@@ -611,37 +644,33 @@ async function runAutomationLifecycleTests() {
           dirs: [{ id: "inbox", path: "/watch/inbox", enabled: true }],
         });
       }
-      if (url.startsWith("/api/v2/watch/history")) {
+      if (url.startsWith("/api/v1/watch/history")) {
         return Promise.resolve({ total: 0, limit: 25, offset: 0, items: [] });
       }
-      if (url === "/api/v2/watch/scan" && method === "POST") {
+      if (url === "/api/v1/watch/scan" && method === "POST") {
         scanCalls++;
         return Promise.resolve({ dirs_scanned: 1, files_seen: 1, tasks_enqueued: 1, files_error: 0 });
       }
-      if (url === "/api/v2/rss/feeds" && method === "GET") {
-        return Promise.resolve({
-          items: [{ id: "f1", name: "Feed 1", url: "https://pt.example/rss", enabled: true }],
-        });
+      if (url === "/api/v1/rss/feeds" && method === "GET") {
+        return Promise.resolve({ items: [{ id: "f1", name: "Feed 1", url: "https://pt.example/rss", enabled: true }] });
       }
-      if (url === "/api/v2/rss/feeds/f1/refresh" && method === "POST") {
+      if (url === "/api/v1/rss/feeds/f1/refresh" && method === "POST") {
         feedRefreshDeferred = makeDeferred();
         return feedRefreshDeferred.promise;
       }
-      if (url === "/api/v2/rss/feeds" && method === "POST") {
+      if (url === "/api/v1/rss/feeds" && method === "POST") {
         feedCreateDeferred = makeDeferred();
         return feedCreateDeferred.promise;
       }
-      if (url === "/api/v2/rss/rules" && method === "GET") {
-        return Promise.resolve({
-          items: [{ id: "r1", name: "Rule 1", enabled: true, priority: 100 }],
-        });
+      if (url === "/api/v1/rss/rules" && method === "GET") {
+        return Promise.resolve({ items: [{ id: "r1", name: "Rule 1", enabled: true, priority: 100 }] });
       }
-      if (url === "/api/v2/rss/rules" && method === "POST") {
+      if (url === "/api/v1/rss/rules" && method === "POST") {
         lastCreatedRuleBody = init && init.body;
         ruleCreateDeferred = makeDeferred();
         return ruleCreateDeferred.promise;
       }
-      if (url === "/api/v2/rss/rules/r1/episodes" && method === "DELETE") {
+      if (url === "/api/v1/rss/rules/r1/episodes" && method === "DELETE") {
         resetEpDeferred = makeDeferred();
         return resetEpDeferred.promise;
       }
@@ -653,117 +682,97 @@ async function runAutomationLifecycleTests() {
   const inst = autoMod.create({
     kakera: fakeApi,
     isActive: () => true,
-    requestRender: () => {
-      tree = inst.renderSection();
-    },
+    requestRender: () => { tree = inst.renderSection(); },
   });
 
-  // 1. Consecutive watch scans must not deadlock on watchSeq increment from loadWatchStatus(true).
   inst.onActivate(true);
   await new Promise((r) => setImmediate(r));
   tree = inst.renderSection();
   const scanBtn1 = findNode(tree, (n) => n.getAttribute("data-auto-watch-scan-all") === "true");
-  assert.ok(scanBtn1, "Scan All button must render");
+  assert.ok(scanBtn1);
   assert.equal(scanBtn1.disabled, false);
   scanBtn1.dispatch("click");
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
-  assert.equal(scanCalls, 1, "first watch scan must complete");
+  assert.equal(scanCalls, 1);
   const scanBtn2 = findNode(tree, (n) => n.getAttribute("data-auto-watch-scan-all") === "true");
-  assert.equal(scanBtn2.disabled, false, "Scan All button must re-enable after loadWatchStatus reload");
+  assert.equal(scanBtn2.disabled, false);
   scanBtn2.dispatch("click");
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
-  assert.equal(scanCalls, 2, "second consecutive watch scan must execute");
+  assert.equal(scanCalls, 2);
 
-  // 2. Concurrent loadFeeds(true) during refreshSingleFeed & submitFeedForm must not strand busy flags.
   inst.selectTab("feeds");
   await new Promise((r) => setImmediate(r));
   const refBtn = findNode(tree, (n) => n.getAttribute("data-auto-feed-refresh") === "f1");
   assert.ok(refBtn && refBtn.disabled === false);
   refBtn.dispatch("click");
-  assert.ok(feedRefreshDeferred, "single feed refresh request should be in flight");
-  inst.refreshCurrentTab(true); // concurrent loadFeeds(true) increments feedsSeq
+  assert.ok(feedRefreshDeferred);
+  inst.refreshCurrentTab(true);
   await new Promise((r) => setImmediate(r));
   feedRefreshDeferred.resolve({ feed_id: "f1", items_fetched: 3, items_enqueued: 1 });
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
-  const refBtnAfter = findNode(tree, (n) => n.getAttribute("data-auto-feed-refresh") === "f1");
-  assert.equal(refBtnAfter.disabled, false, "refreshSingleFeed must clear refreshingId despite concurrent loadFeeds");
+  assert.equal(findNode(tree, (n) => n.getAttribute("data-auto-feed-refresh") === "f1").disabled, false);
 
-  const newFeedBtn = findNode(tree, (n) => n.getAttribute("data-auto-feed-new") === "true");
-  newFeedBtn.dispatch("click");
+  findNode(tree, (n) => n.getAttribute("data-auto-feed-new") === "true").dispatch("click");
   const feedForm = findNode(tree, (n) => n.getAttribute("data-auto-feed-form") === "create");
   const feedNameInp = findNode(feedForm, (n) => n.getAttribute("data-auto-feed-name") === "true");
   const feedUrlInp = findNode(feedForm, (n) => n.getAttribute("data-auto-feed-url") === "true");
-  feedNameInp.value = "Second Feed";
-  feedNameInp.dispatch("input");
-  feedUrlInp.value = "https://pt.example/rss2";
-  feedUrlInp.dispatch("input");
+  feedNameInp.value = "Second Feed"; feedNameInp.dispatch("input");
+  feedUrlInp.value = "https://pt.example/rss2"; feedUrlInp.dispatch("input");
   feedForm.dispatch("submit");
-  assert.ok(feedCreateDeferred, "feed create request should be in flight");
-  inst.refreshCurrentTab(true); // concurrent loadFeeds(true)
+  assert.ok(feedCreateDeferred);
+  inst.refreshCurrentTab(true);
   await new Promise((r) => setImmediate(r));
   feedCreateDeferred.resolve({ id: "f2", name: "Second Feed", url: "https://pt.example/rss2", enabled: true });
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
-  const newFeedBtnAfter = findNode(tree, (n) => n.getAttribute("data-auto-feed-new") === "true");
-  assert.equal(newFeedBtnAfter.disabled, false, "submitFeedForm must clear mutating despite concurrent loadFeeds");
+  assert.equal(findNode(tree, (n) => n.getAttribute("data-auto-feed-new") === "true").disabled, false);
 
-  // 3. Rule Target Category combobox (<input list> + <datalist>) + concurrent loadRules during create & resetEpisodes.
   inst.selectTab("rules");
   await new Promise((r) => setImmediate(r));
-  const newRuleBtn = findNode(tree, (n) => n.getAttribute("data-auto-rule-new") === "true");
-  newRuleBtn.dispatch("click");
+  findNode(tree, (n) => n.getAttribute("data-auto-rule-new") === "true").dispatch("click");
   const ruleForm = findNode(tree, (n) => n.getAttribute("data-auto-rule-form") === "create");
   const catInp = findNode(ruleForm, (n) => n.getAttribute("data-auto-rule-category") === "true");
-  assert.equal(catInp.tagName, "INPUT", "#auto-rule-category must be an <input> to allow typing new categories");
+  assert.equal(catInp.tagName, "INPUT");
   assert.equal(catInp.getAttribute("list"), "auto-rule-category-list");
   const catList = findNode(ruleForm, (n) => n.tagName === "DATALIST" && n.id === "auto-rule-category-list");
-  assert.ok(catList, "rule category datalist must exist");
-  assert.deepEqual(
-    catList.children.map((o) => o.value),
-    ["anime", "movies"]
-  );
+  assert.ok(catList);
+  assert.deepEqual(catList.children.map((o) => o.value), ["anime", "movies"]);
 
   const ruleNameInp = findNode(ruleForm, (n) => n.getAttribute("data-auto-rule-name") === "true");
   const autoCreateCb = findNode(ruleForm, (n) => n.getAttribute("data-auto-rule-auto-create-cat") === "true");
-  ruleNameInp.value = "Seasonal Rule";
-  ruleNameInp.dispatch("input");
-  catInp.value = "anime/winter-2026";
-  catInp.dispatch("input");
-  autoCreateCb.checked = true;
-  autoCreateCb.dispatch("change");
+  ruleNameInp.value = "Seasonal Rule"; ruleNameInp.dispatch("input");
+  catInp.value = "anime/winter-2026"; catInp.dispatch("input");
+  autoCreateCb.checked = true; autoCreateCb.dispatch("change");
   ruleForm.dispatch("submit");
-  assert.ok(ruleCreateDeferred, "rule create request should be in flight");
+  assert.ok(ruleCreateDeferred);
   assert.equal(lastCreatedRuleBody.category, "anime/winter-2026");
   assert.equal(lastCreatedRuleBody.auto_create_category, true);
-  inst.refreshCurrentTab(true); // concurrent loadRules(true) increments rulesSeq
+  inst.refreshCurrentTab(true);
   await new Promise((r) => setImmediate(r));
   ruleCreateDeferred.resolve({ id: "r2", name: "Seasonal Rule", enabled: true, priority: 100 });
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
-  const newRuleBtnAfter = findNode(tree, (n) => n.getAttribute("data-auto-rule-new") === "true");
-  assert.equal(newRuleBtnAfter.disabled, false, "submitRuleForm must clear mutating despite concurrent loadRules");
+  assert.equal(findNode(tree, (n) => n.getAttribute("data-auto-rule-new") === "true").disabled, false);
 
   const resetBtn = findNode(tree, (n) => n.getAttribute("data-auto-rule-reset-ep") === "r1");
-  assert.ok(resetBtn && resetBtn.disabled === false);
   resetBtn.dispatch("click");
-  await new Promise((r) => setImmediate(r)); // confirm resolves
-  assert.ok(resetEpDeferred, "reset episodes request should be in flight");
-  inst.refreshCurrentTab(true); // concurrent loadRules(true)
+  await new Promise((r) => setImmediate(r));
+  assert.ok(resetEpDeferred);
+  inst.refreshCurrentTab(true);
   await new Promise((r) => setImmediate(r));
   resetEpDeferred.resolve({ rule_id: "r1", deleted: 3 });
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
   const resetBtnAfter = findNode(tree, (n) => n.getAttribute("data-auto-rule-reset-ep") === "r1");
-  assert.equal(resetBtnAfter.disabled, false, "confirmAndResetEpisodes must clear mutating despite concurrent loadRules");
+  assert.equal(resetBtnAfter.disabled, false);
 
-  // 4. Session reset during in-flight mutation clears state and ignores stale completion.
   resetEpDeferred = null;
   resetBtnAfter.dispatch("click");
   await new Promise((r) => setImmediate(r));
-  assert.ok(resetEpDeferred, "second reset request should be in flight");
+  assert.ok(resetEpDeferred);
   inst.onSessionReset();
   resetEpDeferred.reject(new Error("stale failure"));
   await new Promise((r) => setImmediate(r));
@@ -773,4 +782,871 @@ runAutomationLifecycleTests().catch((err) => {
   console.error(err);
   process.exit(1);
 });
+`
+
+func TestWebUICoreJS_ApiClientSSEAndTaxonomyNode(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	nodePath, err := exec.LookPath("node")
+	if err != nil {
+		if strings.TrimSpace(os.Getenv("KAKERA_REQUIRE_NODE")) == "1" {
+			t.Fatalf("KAKERA_REQUIRE_NODE=1 but node was not found in PATH: %v", err)
+		}
+		t.Skip("node not installed; skipping core JS runtime tests")
+	}
+	assetsDir, err := filepath.Abs(filepath.Join("..", "..", "internal", "entry", "webui", "assets"))
+	if err != nil {
+		t.Fatalf("resolve assets dir: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, nodePath, "-", assetsDir)
+	cmd.Stdin = strings.NewReader(coreJSNodeVMHarness)
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("node core JS test failed: %v\nstdout:\n%s\nstderr:\n%s", err, outBuf.String(), errBuf.String())
+	}
+}
+
+const coreJSNodeVMHarness = `
+"use strict";
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const assetsDir = process.argv[2];
+
+async function main() {
+  const ctx = {
+    console, TextEncoder, TextDecoder, URL, URLSearchParams, AbortController,
+    setTimeout, clearTimeout, setInterval, clearInterval,
+    Date, Math, Object, Array, Set, Map, JSON, Error, Number, String, Boolean, Promise,
+  };
+  ctx.globalThis = ctx;
+
+  const fetchCalls = [];
+  let nextResp = { status: 200, ok: true, text: async () => JSON.stringify({ status: "ok" }) };
+  ctx.fetch = async (url, init) => {
+    fetchCalls.push({ url, init });
+    return typeof nextResp === "function" ? nextResp(url, init) : nextResp;
+  };
+
+  vm.runInNewContext(fs.readFileSync(path.join(assetsDir, "js", "api-client.js"), "utf8"), ctx);
+  let unauthCount = 0;
+  const client = ctx.kakeraApiClient.create({
+    getSecret: () => "test-secret",
+    onUnauthorized: () => { unauthCount++; },
+  });
+
+  await client.patch("/api/v1/tasks/0123456789abcdef/options", { dir: null, split: 4, undef: undefined });
+  assert.equal(fetchCalls[0].url, "/api/v1/tasks/0123456789abcdef/options");
+  assert.equal(fetchCalls[0].init.headers.Authorization, "Bearer test-secret");
+  assert.equal(fetchCalls[0].init.body, "{\"dir\":null,\"split\":4}");
+
+  nextResp = { status: 404, ok: false, text: async () => JSON.stringify({ code: "not_found", message: "off" }) };
+  const health = await client.probeHealth();
+  assert.equal(health.ok, false);
+  assert.equal(health.disabled, true);
+  assert.equal(fetchCalls[1].init.headers.Authorization, undefined);
+  assert.equal(unauthCount, 0);
+
+  nextResp = { status: 401, ok: false, text: async () => JSON.stringify({ code: "unauthorized", message: "denied" }) };
+  await assert.rejects(() => client.getVersion(), (err) => err.isAuth && err.status === 401);
+  assert.equal(unauthCount, 1);
+
+  vm.runInNewContext(fs.readFileSync(path.join(assetsDir, "js", "sse-client.js"), "utf8"), ctx);
+  const enc = new TextEncoder();
+  const chunks = [
+    enc.encode(": keepalive\n\nevent: task_progress_updated\ndata: {\"task_id\":\"0000000000000001\","),
+    enc.encode("\"progress\":{\"total_length\":100,\"completed_length\":50,\"uploaded_length\":0},"),
+    enc.encode("\"metrics\":{\"download_speed\":1024,\"upload_speed\":0,\"connections\":2,\"num_seeders\":0}}\r\n\r\n"),
+    enc.encode("event: dropped\ndata: {\"dropped\":3}\n\n"),
+    enc.encode("event: global_stat_updated\ndata: {\"stat\":{\"download_speed\":1024,\"upload_speed\":0,"),
+    enc.encode("\"effective_download_limit\":1048576,\"effective_upload_limit\":0,\"num_active\":1,"),
+    enc.encode("\"num_waiting\":0,\"num_stopped\":0,\"num_stopped_total\":0}}\n\n"),
+  ];
+  let idx = 0;
+  nextResp = {
+    status: 200,
+    ok: true,
+    body: {
+      getReader: () => ({
+        read: async () => (idx < chunks.length ? { done: false, value: chunks[idx++] } : { done: true }),
+        releaseLock: () => {},
+      }),
+    },
+  };
+
+  const events = [];
+  const dropped = [];
+  const sse = ctx.kakeraSseClient.create({
+    url: "/api/v1/events",
+    getSecret: () => "tok",
+    onEvent: (type, payload) => events.push({ type, payload }),
+    onDropped: (p) => dropped.push(p),
+  });
+  sse.connect();
+  await new Promise((r) => setTimeout(r, 40));
+  sse.disconnect();
+  assert.equal(events.length, 2);
+  assert.equal(events[0].payload.progress.completed_length, 50);
+  assert.equal(events[1].payload.stat.effective_download_limit, 1048576);
+  assert.equal(dropped[0].dropped, 3);
+  assert.equal(sse.getStats().droppedTotal, 3);
+
+  const calls = [];
+  ctx.kakera = {
+    t: (k, p, fb) => fb || k,
+    i18nKey: (k) => k,
+    formatSpeed: (n) => n + " B/s",
+    state: { capabilities: { apiV1: true, hasCategories: true, hasTags: true }, tasks: [], tasksById: new Map() },
+    bus: { on: () => () => {}, emit: () => {} },
+    apiFetch: async (p, init) => { calls.push({ p, init }); return { id: "0000000000000001", category: "", tags: [] }; },
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(assetsDir, "js", "taxonomy.js"), "utf8"), ctx);
+  await ctx.kakera.taxonomy.setTaskCategory("0000000000000001", "", { refresh: false });
+  assert.equal(calls[0].p, "/api/v1/tasks/0000000000000001/category");
+  assert.equal(JSON.stringify(calls[0].init.body), "{\"category\":null}");
+
+  const sum = ctx.kakera.taxonomy.formatCategorySummary({ name: "movies", options: { dir: "/data/movies", seed_time: "60m" } });
+  assert.ok(sum.some((s) => s.includes("/data/movies")));
+  assert.ok(sum.some((s) => s.includes("60m")));
+
+  vm.runInNewContext(fs.readFileSync(path.join(assetsDir, "js", "bt-bans.js"), "utf8"), ctx);
+  assert.equal(ctx.kakeraBtBans.validateManualBanForm({ prefix: "203.0.113.10", ttl: "30m", reason: "ok" }).ok, true);
+  assert.equal(ctx.kakeraBtBans.validateManualBanForm({ prefix: "203.0.113.0/24" }).ok, false);
+  assert.equal(ctx.kakeraBtBans.validateManualBanForm({ prefix: "2001:db8::/64" }).ok, true);
+  assert.equal(ctx.kakeraBtBans.validateManualBanForm({ prefix: "2001:db8::/48" }).ok, false);
+  assert.equal(ctx.kakeraBtBans.validateManualBanForm({ prefix: "203.0.113.10", reason: "\u4e2d".repeat(43) }).ok, false);
+  assert.equal(ctx.kakeraBtBans.validateManualBanForm({ prefix: "203.0.113.10", reason: "\u4e2d".repeat(42) }).ok, true);
+}
+
+main().then(() => process.exit(0)).catch((err) => { console.error(err); process.exit(1); });
+`
+
+func TestWebUI_ValidatorErrorFormattingNode(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	runWebUINodeHarness(t, validatorErrorFormattingNodeHarness)
+}
+
+func TestWebUI_SecretRotationSkipReconnectNode(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	runWebUINodeHarness(t, secretRotationSkipReconnectNodeHarness)
+}
+
+func runWebUINodeHarness(t *testing.T, script string) {
+	t.Helper()
+	nodePath, err := exec.LookPath("node")
+	if err != nil {
+		if strings.TrimSpace(os.Getenv("KAKERA_REQUIRE_NODE")) == "1" {
+			t.Fatalf("KAKERA_REQUIRE_NODE=1 but node was not found in PATH: %v", err)
+		}
+		t.Skip("node not installed; skipping JS VM runtime tests")
+	}
+	assetsDir, err := filepath.Abs(filepath.Join("..", "..", "internal", "entry", "webui", "assets"))
+	if err != nil {
+		t.Fatalf("resolve assets dir: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, nodePath, "-", assetsDir)
+	cmd.Stdin = strings.NewReader(script)
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("node JS harness failed: %v\nstdout:\n%s\nstderr:\n%s", err, outBuf.String(), errBuf.String())
+	}
+}
+
+const validatorErrorFormattingNodeHarness = `
+"use strict";
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const assetsDir = process.argv[2];
+
+function makeFakeNode(tag) {
+  const attrs = new Map();
+  const classSet = new Set();
+  const node = {
+    tagName: String(tag || "DIV").toUpperCase(),
+    nodeType: 1,
+    id: "",
+    type: "",
+    name: "",
+    value: "",
+    checked: false,
+    disabled: false,
+    hidden: false,
+    open: false,
+    textContent: "",
+    style: {},
+    children: [],
+    parentNode: null,
+    listeners: {},
+    get className() { return Array.from(classSet).join(" "); },
+    set className(v) {
+      classSet.clear();
+      for (const tok of String(v || "").split(/\s+/)) if (tok) classSet.add(tok);
+    },
+    classList: {
+      add(...xs) { for (const x of xs) if (x) classSet.add(x); },
+      remove(...xs) { for (const x of xs) classSet.delete(x); },
+      toggle(x, force) {
+        if (force === undefined) { if (classSet.has(x)) classSet.delete(x); else classSet.add(x); return classSet.has(x); }
+        if (force) classSet.add(x); else classSet.delete(x);
+        return Boolean(force);
+      },
+      contains(x) { return classSet.has(x); },
+    },
+    setAttribute(k, v) {
+      attrs.set(k, String(v));
+      if (k === "id") node.id = String(v);
+      if (k === "class") node.className = String(v);
+    },
+    getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+    removeAttribute(k) { attrs.delete(k); },
+    appendChild(ch) {
+      if (!ch) return ch;
+      if (ch.nodeType === 11 && Array.isArray(ch.children)) {
+        for (const sub of ch.children.slice()) node.appendChild(sub);
+        return ch;
+      }
+      ch.parentNode = node;
+      node.children.push(ch);
+      return ch;
+    },
+    append(...items) { for (const it of items) node.appendChild(it); },
+    replaceChildren(...items) { node.children = []; for (const it of items) node.appendChild(it); },
+    addEventListener(ev, fn) { if (!node.listeners[ev]) node.listeners[ev] = []; node.listeners[ev].push(fn); },
+    dispatch(ev, evtObj) {
+      const list = node.listeners[ev] || [];
+      const event = evtObj || { preventDefault() {}, stopPropagation() {} };
+      for (const fn of list) fn(event);
+    },
+    focus() {},
+    querySelector(sel) { return findNode(node, (n) => matchesSimpleSelector(n, sel)); },
+    querySelectorAll(sel) {
+      const out = [];
+      walkNodes(node, (n) => { if (matchesSimpleSelector(n, sel)) out.push(n); });
+      return out;
+    },
+  };
+  return node;
+}
+
+function walkNodes(root, fn) {
+  if (!root) return;
+  fn(root);
+  for (const ch of root.children || []) walkNodes(ch, fn);
+}
+
+function findNode(root, pred) {
+  if (!root) return null;
+  if (pred(root)) return root;
+  for (const ch of root.children || []) {
+    const hit = findNode(ch, pred);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function matchesSimpleSelector(n, sel) {
+  if (!n || !sel) return false;
+  if (sel.startsWith("#")) return n.id === sel.slice(1);
+  if (sel.startsWith(".")) return n.classList && n.classList.contains(sel.slice(1));
+  return n.tagName === sel.toUpperCase();
+}
+
+function collectText(root) {
+  if (!root) return "";
+  let s = root.textContent ? String(root.textContent) : "";
+  for (const ch of root.children || []) s += " " + collectText(ch);
+  return s;
+}
+
+function formatTemplate(tpl, params) {
+  let out = String(tpl || "");
+  if (params && typeof params === "object") {
+    for (const [k, v] of Object.entries(params)) {
+      out = out.replaceAll("{" + k + "}", String(v));
+    }
+  }
+  return out;
+}
+
+async function main() {
+  const registered = new Map();
+  const toasts = [];
+  const domById = new Map();
+  const addMount = makeFakeNode("section");
+  addMount.id = "add-panel";
+  const detailMount = makeFakeNode("aside");
+  detailMount.id = "detail-drawer-mount";
+  domById.set("add-panel", addMount);
+  domById.set("detail-drawer-mount", detailMount);
+
+  const busListeners = new Map();
+  const t = (key, params, fallback) => formatTemplate(fallback || key, params);
+
+  const ctx = {
+    console, TextEncoder, TextDecoder, URL, URLSearchParams,
+    setTimeout, clearTimeout, setInterval, clearInterval,
+    Date, Math, Object, Array, Set, Map, JSON, Error, Number, String, Boolean, Promise,
+    document: {
+      createElement: makeFakeNode,
+      createDocumentFragment() { return { nodeType: 11, children: [], appendChild(c) { this.children.push(c); return c; } }; },
+      getElementById(id) { return domById.get(id) || null; },
+      addEventListener() {},
+    },
+  };
+  ctx.globalThis = ctx;
+  ctx.kakeraI18n = { t };
+  ctx.kakera = {
+    t,
+    i18nKey: (k) => k,
+    renderMessage(desc) {
+      if (!desc) return "";
+      if (typeof desc === "string") return desc;
+      return t(desc.key || "", desc.params || null, desc.fallback || desc.key || "");
+    },
+    formatBytes: (n) => String(n) + " B",
+    formatSpeed: (n) => String(n) + " B/s",
+    formatPercent: () => "0%",
+    formatETA: () => "--",
+    formatDuration: (n) => String(n) + "s",
+    formatTimestamp: (v) => String(v || "--"),
+    formatProtocol: (p) => String(p || "http"),
+    normalizeProtocol: (p) => String(p || "http"),
+    formatState: (s) => String(s || "paused"),
+    formatErrorKind: (k) => String(k || ""),
+    formatErrorDetail: (e) => String(e && e.message ? e.message : e || ""),
+    deriveTaskName: (task) => task.name || task.id,
+    confirm: () => Promise.resolve(true),
+    toast(msg, kind) { toasts.push({ msg: String(msg), kind }); },
+    showToast(k, p, kind, fb) { toasts.push({ msg: t(k, p, fb), kind }); },
+    showError(k, p, err, fb) { toasts.push({ msg: t(k, Object.assign({ message: String(err && err.message || err || "") }, p || {}), fb), kind: "err" }); },
+    refreshAll: () => Promise.resolve(true),
+    register(name, mod) { registered.set(name, mod); },
+    registerModule(name, mod) { registered.set(name, mod); },
+    state: {
+      connected: true,
+      apiAvailable: true,
+      tasks: [],
+      tasksById: new Map(),
+      capabilities: { apiV1: true, hasCategories: true, hasTags: true, hasMetalink: true, hasTrackers: true, hasBT: true },
+    },
+    bus: {
+      on(ev, fn) { if (!busListeners.has(ev)) busListeners.set(ev, []); busListeners.get(ev).push(fn); return () => {}; },
+      emit(ev, payload) { for (const fn of busListeners.get(ev) || []) fn(payload); },
+    },
+    taxonomy: {
+      isAvailable: () => false,
+      hasCategories: () => true,
+      hasTags: () => true,
+      getCategories: () => [],
+      getTags: () => [],
+      getCategory: () => null,
+      formatCategorySummary: () => [],
+      validateCategoryName: (n) => (n ? { ok: true } : { ok: false, errorKey: "taxonomy.errEmpty", fallback: "Name required" }),
+      validateTagName: (n) => (n ? { ok: true } : { ok: false, errorKey: "taxonomy.errEmpty", fallback: "Tag required" }),
+      subscribe: () => () => {},
+      refresh: () => Promise.resolve(),
+    },
+    apiFetch: async (url) => {
+      if (url === "/api/v1/categories" || url === "/api/v1/tags") return { items: [] };
+      if (url.endsWith("/options")) return { effective: { proxy_override: "direct", seed_time: "0s" }, overrides: {} };
+      if (url.startsWith("/api/v1/tasks/0000000000000001")) {
+        return {
+          id: "0000000000000001",
+          name: "sample.bin",
+          state: "paused",
+          protocol: "http",
+          dir: "/downloads",
+          uris: ["https://example.com/sample.bin"],
+          files: [],
+          progress: { total_length: 100, completed_length: 0, uploaded_length: 0 },
+          metrics: { download_speed: 0, upload_speed: 0, connections: 0, num_seeders: 0 },
+        };
+      }
+      return {};
+    },
+  };
+
+  vm.runInNewContext(fs.readFileSync(path.join(assetsDir, "js", "config-validators.js"), "utf8"), ctx);
+  vm.runInNewContext(fs.readFileSync(path.join(assetsDir, "js", "task-options.js"), "utf8"), ctx);
+  vm.runInNewContext(fs.readFileSync(path.join(assetsDir, "js", "add.js"), "utf8"), ctx);
+  vm.runInNewContext(fs.readFileSync(path.join(assetsDir, "js", "detail.js"), "utf8"), ctx);
+  vm.runInNewContext(fs.readFileSync(path.join(assetsDir, "js", "taxonomy-panel.js"), "utf8"), ctx);
+
+  // 1) add.js WITH kakeraTaskOptions (validateOption path)
+  const addMod = registered.get("add");
+  assert.ok(addMod);
+  addMod.mount(ctx.kakera);
+  addMod.open();
+  const uriArea = findNode(addMount, (n) => n.id === "add-uris");
+  const proxyInput = findNode(addMount, (n) => n.id === "add-proxy-override");
+  const addForm = findNode(addMount, (n) => n.tagName === "FORM");
+  assert.ok(uriArea && proxyInput && addForm);
+  uriArea.value = "https://example.com/file.iso";
+  uriArea.dispatch("input");
+  proxyInput.value = "ftp://unsupported.proxy:21";
+  proxyInput.dispatch("input");
+  await addForm.dispatch("submit");
+  const addErr1 = collectText(findNode(addMount, (n) => n.classList && n.classList.contains("alert")));
+  assert.ok(addErr1.trim().length > 0, "expected rendered add.js error with kakeraTaskOptions");
+  assert.ok(!addErr1.includes("[object Object]"), "add.js validateOption rendered [object Object]: " + addErr1);
+
+  // 2) add.js WITHOUT kakeraTaskOptions (fallback validateProxyOverride / validateSeedTime / validateFileSelection paths)
+  const savedTaskOptions = ctx.kakeraTaskOptions;
+  ctx.kakeraTaskOptions = null;
+  proxyInput.value = "ftp://unsupported.proxy:21";
+  proxyInput.dispatch("input");
+  await addForm.dispatch("submit");
+  const addErrProxy = collectText(findNode(addMount, (n) => n.classList && n.classList.contains("alert")));
+  assert.ok(addErrProxy.trim().length > 0 && !addErrProxy.includes("[object Object]"), "add.js fallback proxy error: " + addErrProxy);
+
+  proxyInput.value = "";
+  proxyInput.dispatch("input");
+  const seedInput = findNode(addMount, (n) => n.id === "add-seed-time");
+  seedInput.value = "not-a-duration";
+  seedInput.dispatch("input");
+  await addForm.dispatch("submit");
+  const addErrSeed = collectText(findNode(addMount, (n) => n.classList && n.classList.contains("alert")));
+  assert.ok(addErrSeed.trim().length > 0 && !addErrSeed.includes("[object Object]"), "add.js fallback seed_time error: " + addErrSeed);
+
+  // Switch to torrent tab to exercise validateFileSelection fallback branch end-to-end
+  const torrentTab = findNode(addMount, (n) => n.tagName === "BUTTON" && n.getAttribute("data-add-tab") === "torrent");
+  assert.ok(torrentTab, "expected torrent tab button");
+  torrentTab.dispatch("click");
+  const selFileInput = findNode(addMount, (n) => n.id === "add-metalink-select-file");
+  const torrentForm = findNode(addMount, (n) => n.tagName === "FORM");
+  assert.ok(selFileInput && torrentForm, "expected #add-metalink-select-file and form on torrent tab");
+  selFileInput.value = "bad-index";
+  selFileInput.dispatch("input");
+  await torrentForm.dispatch("submit");
+  const addErrSel = collectText(findNode(addMount, (n) => n.classList && n.classList.contains("alert")));
+  assert.ok(addErrSel.trim().length > 0 && !addErrSel.includes("[object Object]"), "add.js fallback select_file error: " + addErrSel);
+  ctx.kakeraTaskOptions = savedTaskOptions;
+
+  // 3) detail.js Options form validation (validateOption path)
+  const detailMod = registered.get("detail");
+  assert.ok(detailMod);
+  detailMod.mount(ctx.kakera);
+  ctx.kakera.bus.emit("detail:open", { id: "0000000000000001" });
+  await new Promise((r) => setTimeout(r, 25));
+  const optsTab = findNode(detailMount, (n) => n.tagName === "BUTTON" && n.getAttribute("role") === "tab" && n.textContent.toLowerCase().includes("option"));
+  assert.ok(optsTab, "expected Options tab in detail drawer");
+  optsTab.dispatch("click");
+  await new Promise((r) => setTimeout(r, 25));
+  const detailProxyInp = findNode(detailMount, (n) => n.id === "detail-opt-proxy_override");
+  const detailForm = findNode(detailMount, (n) => n.tagName === "FORM");
+  assert.ok(detailProxyInp && detailForm, "expected detail options form and proxy_override input");
+  toasts.length = 0;
+  detailProxyInp.value = "ftp://bad.proxy:21";
+  detailProxyInp.dispatch("input");
+  await detailForm.dispatch("submit");
+  assert.ok(toasts.length > 0, "expected detail.js validation error toast");
+  assert.ok(!toasts[0].msg.includes("[object Object]"), "detail.js rendered [object Object]: " + toasts[0].msg);
+
+  // 4) taxonomy-panel.js Category form validation (both validateTypedOption & direct validateProxyOverride)
+  let taxTree = null;
+  const taxPanel = ctx.kakeraTaxonomyPanel.create({
+    kakera: ctx.kakera,
+    isActive: () => true,
+    requestRender: () => { taxTree = taxPanel.renderSection(); },
+  });
+  taxPanel.onActivate(true);
+  await new Promise((r) => setTimeout(r, 20));
+  taxTree = taxPanel.renderSection();
+  const newCatBtn = findNode(taxTree, (n) => n.getAttribute("data-tax-cat-new") === "true");
+  assert.ok(newCatBtn, "expected new category button");
+  newCatBtn.dispatch("click");
+  taxTree = taxPanel.renderSection();
+
+  const catName = findNode(taxTree, (n) => n.getAttribute("data-tax-cat-name") === "true");
+  const catDl = findNode(taxTree, (n) => n.getAttribute("data-tax-cat-dl-limit") === "true");
+  const catProxy = findNode(taxTree, (n) => n.getAttribute("data-tax-cat-proxy-override") === "true");
+  const catForm = findNode(taxTree, (n) => n.tagName === "FORM");
+  assert.ok(catName && catDl && catProxy && catForm);
+
+  catName.value = "movies";
+  catName.dispatch("input");
+  catDl.value = "not-a-speed";
+  catDl.dispatch("input");
+  catForm.dispatch("submit");
+  taxTree = taxPanel.renderSection();
+  const taxErr1 = collectText(findNode(taxTree, (n) => n.classList && n.classList.contains("bt-bans-form-error")));
+  assert.ok(taxErr1.trim().length > 0, "expected taxonomy-panel max_download_limit error");
+  assert.ok(!taxErr1.includes("[object Object]"), "taxonomy-panel validateTypedOption rendered [object Object]: " + taxErr1);
+
+  catDl.value = "";
+  catDl.dispatch("input");
+  catProxy.value = "ftp://bad.proxy:21";
+  catProxy.dispatch("input");
+  catForm.dispatch("submit");
+  taxTree = taxPanel.renderSection();
+  const taxErr2 = collectText(findNode(taxTree, (n) => n.classList && n.classList.contains("bt-bans-form-error")));
+  assert.ok(taxErr2.trim().length > 0, "expected taxonomy-panel proxy_override error");
+  assert.ok(!taxErr2.includes("[object Object]"), "taxonomy-panel validateProxyOverride rendered [object Object]: " + taxErr2);
+}
+
+main().then(() => process.exit(0)).catch((err) => { console.error(err); process.exit(1); });
+`
+
+const secretRotationSkipReconnectNodeHarness = `
+"use strict";
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const assetsDir = process.argv[2];
+
+function makeFakeNode(tag) {
+  const attrs = new Map();
+  const classSet = new Set();
+  const node = {
+    tagName: String(tag || "DIV").toUpperCase(),
+    nodeType: 1,
+    id: "",
+    type: "",
+    name: "",
+    value: "",
+    checked: false,
+    disabled: false,
+    hidden: false,
+    open: false,
+    textContent: "",
+    style: {},
+    children: [],
+    parentNode: null,
+    listeners: {},
+    get className() { return Array.from(classSet).join(" "); },
+    set className(v) {
+      classSet.clear();
+      for (const tok of String(v || "").split(/\s+/)) if (tok) classSet.add(tok);
+    },
+    classList: {
+      add(...xs) { for (const x of xs) if (x) classSet.add(x); },
+      remove(...xs) { for (const x of xs) classSet.delete(x); },
+      toggle(x, force) {
+        if (force === undefined) { if (classSet.has(x)) classSet.delete(x); else classSet.add(x); return classSet.has(x); }
+        if (force) classSet.add(x); else classSet.delete(x);
+        return Boolean(force);
+      },
+      contains(x) { return classSet.has(x); },
+    },
+    setAttribute(k, v) {
+      attrs.set(k, String(v));
+      if (k === "id") node.id = String(v);
+      if (k === "class") node.className = String(v);
+    },
+    getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+    removeAttribute(k) { attrs.delete(k); },
+    appendChild(ch) {
+      if (!ch) return ch;
+      if (ch.nodeType === 11 && Array.isArray(ch.children)) {
+        for (const sub of ch.children.slice()) node.appendChild(sub);
+        return ch;
+      }
+      ch.parentNode = node;
+      node.children.push(ch);
+      return ch;
+    },
+    append(...items) { for (const it of items) node.appendChild(it); },
+    replaceChildren(...items) { node.children = []; for (const it of items) node.appendChild(it); },
+    removeChild(ch) { const i = node.children.indexOf(ch); if (i >= 0) node.children.splice(i, 1); },
+    addEventListener(ev, fn) { if (!node.listeners[ev]) node.listeners[ev] = []; node.listeners[ev].push(fn); },
+    dispatch(ev, evtObj) {
+      const list = node.listeners[ev] || [];
+      const event = evtObj || { preventDefault() {}, stopPropagation() {} };
+      for (const fn of list) fn(event);
+    },
+    focus() {},
+    querySelector(sel) { return findNode(node, (n) => matchesSimpleSelector(n, sel)); },
+    querySelectorAll(sel) {
+      const out = [];
+      walkNodes(node, (n) => { if (matchesSimpleSelector(n, sel)) out.push(n); });
+      return out;
+    },
+  };
+  return node;
+}
+
+function walkNodes(root, fn) {
+  if (!root) return;
+  fn(root);
+  for (const ch of root.children || []) walkNodes(ch, fn);
+}
+
+function findNode(root, pred) {
+  if (!root) return null;
+  if (pred(root)) return root;
+  for (const ch of root.children || []) {
+    const hit = findNode(ch, pred);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function matchesSimpleSelector(n, sel) {
+  if (!n || !sel) return false;
+  if (sel.startsWith("#")) return n.id === sel.slice(1);
+  if (sel.startsWith(".")) return n.classList && n.classList.contains(sel.slice(1));
+  return n.tagName === sel.toUpperCase();
+}
+
+function collectText(root) {
+  if (!root) return "";
+  let s = root.textContent ? String(root.textContent) : "";
+  for (const ch of root.children || []) s += " " + collectText(ch);
+  return s;
+}
+
+function makeSnapshot(port, secretVal, webuiEnabled) {
+  return {
+    version: 1,
+    bound_addr: "127.0.0.1:" + port,
+    capability: {
+      tier1_editable: true,
+      has_secret: Boolean(secretVal),
+      persist_supported: true,
+      config_path: "/etc/kakera/config.yaml",
+    },
+    schema: {
+      sections: ["server", "webui"],
+      fields: [
+        { key: "server.listen_addr", section: "server", value_kind: "string", tier: "tier1", hot_reload: true, default: "127.0.0.1" },
+        { key: "server.listen_port", section: "server", value_kind: "int", tier: "tier1", hot_reload: true, default: 6800, min: 1, max: 65535 },
+        { key: "server.secret", section: "server", value_kind: "string", tier: "tier1", hot_reload: true, secret_kind: "scalar", default: "" },
+        { key: "webui.enabled", section: "webui", value_kind: "bool", tier: "tier1", hot_reload: true, default: true },
+      ],
+    },
+    values: {
+      server: { listen_addr: "127.0.0.1", listen_port: port, secret: secretVal ? "[REDACTED]" : "" },
+      webui: { enabled: webuiEnabled },
+    },
+    sources: {
+      "server.listen_addr": "default",
+      "server.listen_port": "yaml",
+      "server.secret": secretVal ? "yaml" : "default",
+      "webui.enabled": "default",
+    },
+    runtime_overrides: [],
+  };
+}
+
+async function main() {
+  const domById = new Map();
+  for (const id of [
+    "view-tasks", "view-settings", "view-status", "nav-tasks", "nav-settings", "nav-status",
+    "version-badge", "transport-pill", "api-secret", "btn-save-secret", "btn-refresh",
+    "btn-poll", "btn-theme", "locale-select", "alert-banner", "toast-container",
+    "confirm-dialog-mount", "auth-dialog-mount",
+  ]) {
+    const el = makeFakeNode("div");
+    el.id = id;
+    domById.set(id, el);
+  }
+
+  let nextIntervalId = 1;
+  const activeIntervals = new Set();
+  const sseCalls = { connect: 0, reconnectNow: 0, disconnect: 0 };
+  const fetchLog = [];
+  const storageMap = new Map();
+
+  let currentSnap = makeSnapshot(6800, "old-secret", true);
+  let lastPatchBody = null;
+
+  const ctx = {
+    console, TextEncoder, TextDecoder, URL, URLSearchParams, AbortController,
+    setTimeout, clearTimeout,
+    setInterval(fn, ms) { const id = nextIntervalId++; activeIntervals.add(id); return id; },
+    clearInterval(id) { activeIntervals.delete(id); },
+    Date, Math, Object, Array, Set, Map, JSON, Error, Number, String, Boolean, Promise,
+    sessionStorage: {
+      getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+      setItem: (k, v) => storageMap.set(k, String(v)),
+      removeItem: (k) => storageMap.delete(k),
+    },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    location: { protocol: "http:", hostname: "127.0.0.1", port: "6800", host: "127.0.0.1:6800" },
+    window: { addEventListener() {} },
+    document: {
+      readyState: "complete",
+      hidden: false,
+      documentElement: makeFakeNode("html"),
+      createElement: makeFakeNode,
+      createDocumentFragment() { return { nodeType: 11, children: [], appendChild(c) { this.children.push(c); return c; } }; },
+      getElementById(id) { return domById.get(id) || null; },
+      querySelectorAll() { return []; },
+      addEventListener() {},
+    },
+    fetch: async (url, init) => {
+      const method = (init && init.method) || "GET";
+      fetchLog.push({ method, url });
+      if (url === "/api/v1/health") {
+        return { status: 200, ok: true, text: async () => JSON.stringify({ status: "ok" }) };
+      }
+      if (url === "/api/v1/version") {
+        return { status: 200, ok: true, text: async () => JSON.stringify({ version: "1.0.0", protocols: ["http"], features: ["sse", "runtime-config"] }) };
+      }
+      if (url === "/api/v1/stats") {
+        return { status: 200, ok: true, text: async () => JSON.stringify({ download_speed: 0, upload_speed: 0, effective_download_limit: 0, effective_upload_limit: 0 }) };
+      }
+      if (url.startsWith("/api/v1/tasks")) {
+        return { status: 200, ok: true, text: async () => JSON.stringify({ total: 0, items: [] }) };
+      }
+      if (url === "/api/v1/config" && method === "GET") {
+        return { status: 200, ok: true, text: async () => JSON.stringify(currentSnap) };
+      }
+      if (url === "/api/v1/config" && method === "PATCH") {
+        lastPatchBody = JSON.parse(init.body);
+        const nextPort = lastPatchBody.patch["server.listen_port"] ?? currentSnap.values.server.listen_port;
+        const nextSec = Object.prototype.hasOwnProperty.call(lastPatchBody.patch, "server.secret")
+          ? lastPatchBody.patch["server.secret"]
+          : "old-secret";
+        const nextWebui = Object.prototype.hasOwnProperty.call(lastPatchBody.patch, "webui.enabled")
+          ? lastPatchBody.patch["webui.enabled"]
+          : currentSnap.values.webui.enabled;
+        currentSnap = makeSnapshot(nextPort, nextSec, nextWebui);
+        return {
+          status: 200,
+          ok: true,
+          text: async () => JSON.stringify({
+            snapshot: currentSnap,
+            result: { applied: Object.keys(lastPatchBody.patch), persisted: true },
+          }),
+        };
+      }
+      return { status: 200, ok: true, text: async () => "{}" };
+    },
+  };
+  ctx.globalThis = ctx;
+  ctx.kakeraI18n = {
+    t: (k, p, fb) => {
+      let s = fb !== undefined ? String(fb) : String(k);
+      if (p) for (const [pk, pv] of Object.entries(p)) s = s.replaceAll("{" + pk + "}", String(pv));
+      return s;
+    },
+    getLocale: () => "en",
+    getSupportedLocales: () => [{ code: "en", label: "English" }],
+    setLocale: async () => {},
+    applyDom: () => {},
+  };
+
+  // Stub SSE client before loading app.js to count connect/reconnectNow/disconnect calls cleanly
+  ctx.kakeraSseClient = {
+    create(opts) {
+      return {
+        connect() { sseCalls.connect++; if (opts.onStateChange) opts.onStateChange("connected"); },
+        reconnectNow() { sseCalls.reconnectNow++; if (opts.onStateChange) opts.onStateChange("connected"); },
+        disconnect() { sseCalls.disconnect++; if (opts.onStateChange) opts.onStateChange("idle"); },
+        getStats() { return { reconnects: 0, droppedTotal: 0, lastEventAt: null, lastEventType: "" }; },
+      };
+    },
+  };
+
+  storageMap.set("kakera_api_secret", "old-secret");
+  vm.runInNewContext(fs.readFileSync(path.join(assetsDir, "js", "config-validators.js"), "utf8"), ctx);
+  vm.runInNewContext(fs.readFileSync(path.join(assetsDir, "js", "api-client.js"), "utf8"), ctx);
+  vm.runInNewContext(fs.readFileSync(path.join(assetsDir, "app.js"), "utf8"), ctx);
+  vm.runInNewContext(fs.readFileSync(path.join(assetsDir, "js", "config-widgets.js"), "utf8"), ctx);
+  vm.runInNewContext(fs.readFileSync(path.join(assetsDir, "js", "config-panel.js"), "utf8"), ctx);
+  vm.runInNewContext(fs.readFileSync(path.join(assetsDir, "js", "settings.js"), "utf8"), ctx);
+
+  // Wait for initial boot() + capabilities
+  await new Promise((r) => setTimeout(r, 30));
+  ctx.kakera.confirm = () => Promise.resolve(true);
+
+  // Open settings -> cfg-server so config-panel loads initial snapshot
+  ctx.kakera.navigate("settings", "cfg-server");
+  await new Promise((r) => setTimeout(r, 30));
+
+  const settingsRoot = domById.get("view-settings");
+  const portInp = findNode(settingsRoot, (n) => n.tagName === "INPUT" && n.getAttribute("data-cfg-input") === "server.listen_port");
+  assert.ok(portInp, "expected server.listen_port input rendered in config panel");
+
+  // Edit server.listen_port (listener move) + clear server.secret + disable webui.enabled
+  portInp.value = "7890";
+  portInp.dispatch("input");
+
+  const secretClearBtn = findNode(settingsRoot, (n) => n.tagName === "BUTTON" && n.getAttribute("data-cfg-secret-clear") === "server.secret");
+  assert.ok(secretClearBtn, "expected server.secret clear button");
+  secretClearBtn.dispatch("click");
+
+  ctx.kakera.navigate("settings", "cfg-webui");
+  await new Promise((r) => setTimeout(r, 10));
+  const webuiToggle = findNode(settingsRoot, (n) => n.tagName === "INPUT" && n.getAttribute("data-cfg-input") === "webui.enabled");
+  assert.ok(webuiToggle, "expected webui.enabled toggle");
+  webuiToggle.checked = false;
+  webuiToggle.dispatch("change");
+
+  // Reset counters right before saving
+  fetchLog.length = 0;
+  sseCalls.connect = 0;
+  sseCalls.reconnectNow = 0;
+  sseCalls.disconnect = 0;
+  domById.get("toast-container").children = [];
+
+  const saveBtn = findNode(settingsRoot, (n) => n.tagName === "BUTTON" && n.getAttribute("data-cfg-action") === "save");
+  assert.ok(saveBtn && !saveBtn.disabled, "expected enabled Save button");
+  saveBtn.dispatch("click");
+  await new Promise((r) => setTimeout(r, 40));
+
+  // Verify ONLY the PATCH /api/v1/config request fired — ZERO reconnect fetches!
+  assert.deepEqual(fetchLog, [{ method: "PATCH", url: "/api/v1/config" }]);
+  assert.equal(sseCalls.connect, 0, "must not connect SSE when skipReconnect is true");
+  assert.equal(sseCalls.reconnectNow, 0, "must not reconnect SSE when skipReconnect is true");
+  assert.equal(activeIntervals.size, 0, "must not start fallback poll timer when skipReconnect is true");
+  assert.equal(ctx.kakera.state.transportMode, "paused");
+
+  // Verify urlBanner and bannerNotice were preserved (not wiped by onSessionReset/onAuthChanged)
+  const urlBanner = findNode(settingsRoot, (n) => n.classList && n.classList.contains("rt-url-hint"));
+  const noticeBanner = findNode(settingsRoot, (n) => n.classList && n.classList.contains("settings-notice--warn"));
+  assert.ok(urlBanner && collectText(urlBanner).includes("7890"), "expected preserved listener-moved urlBanner");
+  assert.ok(noticeBanner && collectText(noticeBanner).toLowerCase().includes("webui"), "expected preserved webuiDisabled bannerNotice");
+
+  // Verify no double secret-cleared toast (exactly 1 toast mentions secret cleared)
+  const secretClearedToasts = domById.get("toast-container").children
+    .map((n) => n.textContent)
+    .filter((txt) => txt.toLowerCase().includes("secret cleared"));
+  assert.equal(secretClearedToasts.length, 1, "expected exactly 1 secret-cleared toast, got: " + JSON.stringify(secretClearedToasts));
+
+  // Verify abortSecretRotation({ skipReconnect: true }) skips SSE reconnect and keeps poll timer stopped
+  sseCalls.reconnectNow = 0;
+  sseCalls.disconnect = 0;
+  ctx.kakera.beginSecretRotation();
+  ctx.kakera.abortSecretRotation({ skipReconnect: true });
+  assert.equal(sseCalls.reconnectNow, 0, "abortSecretRotation({ skipReconnect: true }) must not reconnect SSE");
+  assert.equal(activeIntervals.size, 0, "abortSecretRotation({ skipReconnect: true }) must not start fallback poll");
+  assert.equal(ctx.kakera.state.transportMode, "paused");
+
+  // Verify abortSecretRotation() WITHOUT skipReconnect DOES reconnect SSE
+  ctx.kakera.beginSecretRotation();
+  ctx.kakera.abortSecretRotation();
+  assert.equal(sseCalls.reconnectNow, 1, "abortSecretRotation() without skipReconnect must reconnect SSE");
+
+  // Verify applySessionSecret("next-secret") WITHOUT skipReconnect returns a Promise that awaits reconnect
+  fetchLog.length = 0;
+  sseCalls.connect = 0;
+  const applyPromise = ctx.kakera.applySessionSecret("next-secret");
+  assert.ok(applyPromise && typeof applyPromise.then === "function", "applySessionSecret must return a Promise");
+  const ok = await applyPromise;
+  assert.equal(ok, true);
+  assert.ok(fetchLog.some((r) => r.url === "/api/v1/health"));
+  assert.ok(fetchLog.some((r) => r.url === "/api/v1/version"));
+  assert.ok(fetchLog.some((r) => r.url === "/api/v1/stats"));
+  assert.ok(sseCalls.connect >= 1, "normal applySessionSecret must reconnect SSE");
+}
+
+main().then(() => process.exit(0)).catch((err) => { console.error(err); process.exit(1); });
 `

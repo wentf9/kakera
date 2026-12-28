@@ -48,13 +48,10 @@
   let metricsTimerId = null;
   let metricsInFlight = false;
   let healthInFlight = false;
-  let rpcInFlight = false;
-  let shutdownInFlight = false;
   let rawDetailsOpen = false;
   let lastMetricsCapKey = "";
   let lastHasMetricsCap = false;
   let metricsLoadSeq = 0;
-  let rpcLoadSeq = 0;
 
   const localState = {
     health: {
@@ -70,14 +67,6 @@
       rawText: "",
       parsed: null,
       updatedAt: null,
-    },
-    rpc: {
-      loading: false,
-      loaded: false,
-      error: null,
-      methods: [],
-      notifications: [],
-      filter: "",
     },
   };
 
@@ -209,8 +198,8 @@
   }
 
   function formatEngineStateLabel(stateName) {
-    if (kakera && typeof kakera.formatStateLabel === "function") {
-      const lbl = kakera.formatStateLabel(stateName);
+    if (kakera && typeof kakera.formatState === "function") {
+      const lbl = kakera.formatState(stateName);
       if (lbl && lbl !== stateName) return lbl;
     }
     const s = String(stateName || "");
@@ -220,9 +209,7 @@
   function formatTransportLabel(mode) {
     switch (mode) {
       case "sse":
-        return t("diag.transportSse", null, "SSE (Native API v2)");
-      case "ws":
-        return t("diag.transportWs", null, "WebSocket (/jsonrpc)");
+        return t("diag.transportSse", null, "SSE (/api/v1/events)");
       case "poll":
         return t("diag.transportPoll", null, "HTTP Polling");
       case "paused":
@@ -633,13 +620,6 @@
 
   function resetSessionData() {
     resetMetricsState();
-    rpcLoadSeq++;
-    rpcInFlight = false;
-    localState.rpc.loading = false;
-    localState.rpc.loaded = false;
-    localState.rpc.error = null;
-    localState.rpc.methods = [];
-    localState.rpc.notifications = [];
   }
 
   async function checkHealthz() {
@@ -686,7 +666,7 @@
 
   async function fetchMetrics(manual) {
     const caps = getCapabilities();
-    if (!caps.apiV2 || !caps.hasMetrics) {
+    if (!caps.apiV1 || !caps.hasMetrics) {
       renderMetricsSection();
       return;
     }
@@ -698,7 +678,7 @@
       renderMetricsSection();
     }
     try {
-      const text = await kakera.apiFetchText("/metrics", { method: "GET" });
+      const text = await kakera.api.getText("/metrics");
       if (seq !== metricsLoadSeq) return;
       localState.metrics.rawText = String(text || "");
       localState.metrics.parsed = parsePrometheusText(localState.metrics.rawText);
@@ -721,94 +701,12 @@
     }
   }
 
-  async function loadRpcIntrospection() {
-    if (rpcInFlight || !kakera) return;
-    const seq = ++rpcLoadSeq;
-    rpcInFlight = true;
-    localState.rpc.loading = true;
-    localState.rpc.error = null;
-    renderRpcSection();
-
-    try {
-      const [methods, notifications] = await Promise.all([
-        kakera.rpcCall("system.listMethods", []),
-        kakera.rpcCall("system.listNotifications", []),
-      ]);
-      if (seq !== rpcLoadSeq) return;
-      localState.rpc.methods = Array.isArray(methods) ? methods.map(String) : [];
-      localState.rpc.notifications = Array.isArray(notifications) ? notifications.map(String) : [];
-      localState.rpc.loaded = true;
-      localState.rpc.error = null;
-    } catch (err) {
-      if (seq !== rpcLoadSeq) return;
-      localState.rpc.error = makeErrorDesc(
-        i18nKey("diag.rpcError"),
-        null,
-        "RPC introspection failed: {message}",
-        err
-      );
-      showError("diag.rpcLoadFailed", null, err, "Failed to load RPC methods: {message}");
-    } finally {
-      if (seq !== rpcLoadSeq) return;
-      localState.rpc.loading = false;
-      rpcInFlight = false;
-      renderRpcSection();
-    }
-  }
-
-  async function handleShutdown(force) {
-    if (shutdownInFlight || !kakera) return;
-    const confirmed = await kakera.confirm(
-      force
-        ? {
-            titleKey: "diag.forceShutdownTitle",
-            titleFallback: "Force Shutdown Daemon",
-            messageKey: "diag.forceShutdownMessage",
-            messageFallback: "Force shutdown terminates Kakera immediately without waiting for active connections to close. Continue?",
-            confirmKey: "diag.forceShutdownConfirm",
-            confirmFallback: "Force Shutdown",
-            danger: true,
-          }
-        : {
-            titleKey: "diag.shutdownTitle",
-            titleFallback: "Graceful Shutdown Daemon",
-            messageKey: "diag.shutdownMessage",
-            messageFallback: "Gracefully stop the Kakera daemon after flushing active disk writes? This WebUI will disconnect.",
-            confirmKey: "diag.shutdownConfirm",
-            confirmFallback: "Shutdown",
-            danger: true,
-          }
-    );
-    if (!confirmed) return;
-
-    const method = force ? "aria2.forceShutdown" : "aria2.shutdown";
-    shutdownInFlight = true;
-    renderDangerSection();
-    try {
-      await kakera.rpcCall(method, []);
-      stopMetricsTimer();
-      if (typeof kakera.markDaemonShuttingDown === "function") {
-        kakera.markDaemonShuttingDown();
-      }
-      if (force) {
-        showToast("diag.forceShutdownSent", null, "warn", "Force shutdown requested. Daemon is stopping.");
-      } else {
-        showToast("diag.shutdownSent", null, "warn", "Graceful shutdown requested. Daemon is stopping.");
-      }
-    } catch (err) {
-      showError("diag.shutdownFailed", { method: method }, err, "{method} failed: {message}");
-    } finally {
-      shutdownInFlight = false;
-      renderDangerSection();
-    }
-  }
-
   function startMetricsTimer() {
     stopMetricsTimer();
     metricsTimerId = setInterval(() => {
       const st = getAppState();
       const caps = getCapabilities();
-      if (isActive && !document.hidden && st.polling !== false && caps.apiV2 && caps.hasMetrics) {
+      if (isActive && !document.hidden && st.pollEnabled !== false && caps.apiV1 && caps.hasMetrics) {
         fetchMetrics(false);
       }
     }, METRICS_REFRESH_MS);
@@ -837,7 +735,7 @@
     refs.btnRefreshAll.type = "button";
     refs.btnRefreshAll.addEventListener("click", () => {
       if (kakera && typeof kakera.refreshAll === "function") {
-        kakera.refreshAll();
+        kakera.refreshAll(false);
       }
       checkHealthz();
       fetchMetrics(true);
@@ -852,20 +750,13 @@
     refs.topGrid.append(refs.identityCard, refs.transportCard, refs.persistenceCard);
 
     refs.stateCard = makeEl("section", "diag-card");
-
     refs.metricsCard = makeEl("section", "diag-card");
-
-    refs.rpcCard = makeEl("section", "diag-card");
-
-    refs.dangerCard = makeEl("section", "diag-card diag-danger-zone");
 
     shell.append(
       header,
       refs.topGrid,
       refs.stateCard,
-      refs.metricsCard,
-      refs.rpcCard,
-      refs.dangerCard
+      refs.metricsCard
     );
 
     rootEl.appendChild(shell);
@@ -877,7 +768,7 @@
     refs.subtitle.textContent = t(
       "diag.subtitle",
       null,
-      "Inspect daemon capabilities, live transport, 10-state engine counts, Prometheus metrics, and RPC methods."
+      "Inspect daemon capabilities, live SSE transport, 10-state engine counts, and Prometheus metrics."
     );
     refs.btnRefreshAll.textContent = t("diag.refresh", null, "Refresh Diagnostics");
   }
@@ -916,18 +807,14 @@
     refs.identityCard.appendChild(head);
 
     const kv = makeEl("div", "diag-kv-list");
-    const rpcVer = st.version || t("common.unknown", null, "unknown");
-    kv.appendChild(makeKvRow(t("diag.rpcVersion", null, "JSON-RPC Version"), rpcVer, true));
+    const ver = st.version || t("common.unknown", null, "unknown");
+    kv.appendChild(makeKvRow(t("diag.apiVersion", null, "Kakera Version"), ver, true));
 
-    if (caps.apiV2 && caps.v2Version) {
-      kv.appendChild(makeKvRow(t("diag.apiV2Version", null, "API v2 Build"), String(caps.v2Version), true));
-    }
-
-    const v2Badge = makeEl("span", caps.apiV2 ? "badge badge-ok" : "badge badge-warn");
-    v2Badge.textContent = caps.apiV2
-      ? t("diag.apiV2Enabled", null, "Enabled")
-      : t("diag.apiV2Disabled", null, "Disabled (RPC-only)");
-    kv.appendChild(makeKvRow(t("diag.apiV2Status", null, "Native API v2"), v2Badge));
+    const apiBadge = makeEl("span", caps.apiV1 ? "badge badge-ok" : "badge badge-warn");
+    apiBadge.textContent = caps.apiV1
+      ? t("diag.apiEnabled", null, "Enabled")
+      : t("diag.apiDisabled", null, "Disabled");
+    kv.appendChild(makeKvRow(t("diag.apiStatus", null, "Native API v1"), apiBadge));
 
     if (localState.health.checkedAt) {
       kv.appendChild(
@@ -936,40 +823,27 @@
     }
     refs.identityCard.appendChild(kv);
 
-    const rpcFeatBlock = makeEl("div", "diag-subblock");
-    rpcFeatBlock.appendChild(makeEl("div", "diag-subblock-label", t("diag.enabledFeatures", null, "Enabled Features (aria2.getVersion)")));
-    rpcFeatBlock.appendChild(
+    const protoBlock = makeEl("div", "diag-subblock");
+    protoBlock.appendChild(makeEl("div", "diag-subblock-label", t("diag.protocols", null, "Supported Protocols")));
+    protoBlock.appendChild(
       makeChipList(
-        Array.isArray(st.features) ? st.features : [],
+        Array.isArray(caps.protocols) ? caps.protocols : [],
+        "diag-chip--proto",
+        t("diag.noneReported", null, "None reported")
+      )
+    );
+    refs.identityCard.appendChild(protoBlock);
+
+    const featBlock = makeEl("div", "diag-subblock");
+    featBlock.appendChild(makeEl("div", "diag-subblock-label", t("diag.features", null, "API v1 Capabilities")));
+    featBlock.appendChild(
+      makeChipList(
+        Array.isArray(caps.features) ? caps.features : [],
         "diag-chip--feature",
         t("diag.noneReported", null, "None reported")
       )
     );
-    refs.identityCard.appendChild(rpcFeatBlock);
-
-    if (caps.apiV2) {
-      const protoBlock = makeEl("div", "diag-subblock");
-      protoBlock.appendChild(makeEl("div", "diag-subblock-label", t("diag.v2Protocols", null, "Supported Protocols (/api/v2/version)")));
-      protoBlock.appendChild(
-        makeChipList(
-          Array.isArray(caps.v2Protocols) ? caps.v2Protocols : [],
-          "diag-chip--proto",
-          t("diag.noneReported", null, "None reported")
-        )
-      );
-      refs.identityCard.appendChild(protoBlock);
-
-      const v2FeatBlock = makeEl("div", "diag-subblock");
-      v2FeatBlock.appendChild(makeEl("div", "diag-subblock-label", t("diag.v2Features", null, "API v2 Capabilities")));
-      v2FeatBlock.appendChild(
-        makeChipList(
-          Array.isArray(caps.v2Features) ? caps.v2Features : [],
-          "",
-          t("diag.noneReported", null, "None reported")
-        )
-      );
-      refs.identityCard.appendChild(v2FeatBlock);
-    }
+    refs.identityCard.appendChild(featBlock);
   }
 
   function renderTransportSection() {
@@ -978,15 +852,19 @@
 
     const st = getAppState();
     const caps = getCapabilities();
+    const sseStats = st.sseStats || {};
 
     const head = makeEl("div", "diag-card-head");
     head.appendChild(makeEl("h3", "diag-card-title", t("diag.transportTitle", null, "Live Transport Diagnostics")));
 
     const connBadge = makeEl("span", "badge badge-muted");
-    if (st.connectionState === "connected") {
+    if (st.connected) {
       connBadge.className = "badge badge-ok";
       connBadge.textContent = t("diag.linkConnected", null, "Connected");
-    } else if (st.connectionState === "disconnected") {
+    } else if (st.authRequired) {
+      connBadge.className = "badge badge-warn";
+      connBadge.textContent = t("diag.linkUnauthorized", null, "Unauthorized");
+    } else if (st.lastUpdated !== null || !st.apiAvailable) {
       connBadge.className = "badge badge-err";
       connBadge.textContent = t("diag.linkDisconnected", null, "Disconnected");
     } else {
@@ -996,22 +874,23 @@
     refs.transportCard.appendChild(head);
 
     const kv = makeEl("div", "diag-kv-list");
-    kv.appendChild(makeKvRow(t("diag.activeTransport", null, "Active Transport"), formatTransportLabel(st.transport)));
+    kv.appendChild(makeKvRow(t("diag.activeTransport", null, "Active Transport"), formatTransportLabel(st.transportMode)));
     kv.appendChild(
       makeKvRow(
-        t("diag.sseStream", null, "SSE Stream (/api/v2/events)"),
-        caps.hasSSE
+        t("diag.sseStream", null, "SSE Stream (/api/v1/events)"),
+        caps.sse
           ? formatLinkStateLabel(st.sseState)
           : st.sseState === "unauthorized"
             ? formatLinkStateLabel("unauthorized")
             : t("diag.linkUnavailable", null, "Unavailable")
       )
     );
-    kv.appendChild(makeKvRow(t("diag.wsStream", null, "WebSocket (/jsonrpc)"), formatLinkStateLabel(st.wsState)));
+    kv.appendChild(makeKvRow(t("diag.sseReconnects", null, "SSE Reconnects"), formatInt(sseStats.reconnects || 0), true));
+    kv.appendChild(makeKvRow(t("diag.sseDropped", null, "Dropped-Event Resyncs"), formatInt(sseStats.droppedTotal || 0), true));
     kv.appendChild(
       makeKvRow(
         t("diag.liveUpdates", null, "Live Auto-Refresh"),
-        st.polling !== false ? t("diag.enabled", null, "Enabled") : t("diag.paused", null, "Paused")
+        st.pollEnabled !== false ? t("diag.enabled", null, "Enabled") : t("diag.paused", null, "Paused")
       )
     );
     kv.appendChild(
@@ -1023,7 +902,7 @@
     kv.appendChild(
       makeKvRow(
         t("diag.lastSync", null, "Last State Sync"),
-        st.lastUpdatedAt ? formatTimeValue(st.lastUpdatedAt) : "--"
+        st.lastUpdated ? formatTimeValue(st.lastUpdated) : "--"
       )
     );
     refs.transportCard.appendChild(kv);
@@ -1064,26 +943,30 @@
 
     const st = getAppState();
     const gs = st.globalStat || {};
-    const caps = getCapabilities();
-    const counts = gs.stateCounts && typeof gs.stateCounts === "object" ? gs.stateCounts : null;
+    const counts = gs.counts && typeof gs.counts === "object" && Object.keys(gs.counts).length > 0 ? gs.counts : null;
 
     const head = makeEl("div", "diag-card-head");
     head.appendChild(makeEl("h3", "diag-card-title", t("diag.stateBreakdownTitle", null, "10-State Engine Breakdown")));
-    const modeBadge = makeEl("span", counts ? "badge badge-active" : "badge badge-muted");
-    modeBadge.textContent = counts
-      ? t("diag.stateSourceV2", null, "API v2 /api/v2/stats")
-      : t("diag.stateSourceRpc", null, "JSON-RPC Fallback");
+    const modeBadge = makeEl("span", "badge badge-active");
+    modeBadge.textContent = t("diag.stateSourceV1", null, "API v1 /api/v1/stats");
     head.appendChild(modeBadge);
     refs.stateCard.appendChild(head);
 
     const summaryGrid = makeEl("div", "state-bar-summary");
-    summaryGrid.appendChild(makeMetricCard(t("diag.summaryDlSpeed", null, "Download Speed"), formatSpeed(gs.downloadSpeed)));
-    summaryGrid.appendChild(makeMetricCard(t("diag.summaryUlSpeed", null, "Upload Speed"), formatSpeed(gs.uploadSpeed)));
+    summaryGrid.appendChild(makeMetricCard(t("diag.summaryDlSpeed", null, "Download Speed"), formatSpeed(gs.download_speed)));
+    summaryGrid.appendChild(makeMetricCard(t("diag.summaryUlSpeed", null, "Upload Speed"), formatSpeed(gs.upload_speed)));
+    const fmtLim = (v) => (kakera && typeof kakera.formatEffectiveLimit === "function" ? kakera.formatEffectiveLimit(v) : (Number(v) > 0 ? formatSpeed(v) : t("stats.limitUnlimited", null, "Unlimited")));
+    summaryGrid.appendChild(
+      makeMetricCard(
+        t("diag.effectiveLimits", null, "Effective Speed Limits (DL / UL)"),
+        fmtLim(gs.effective_download_limit) + " / " + fmtLim(gs.effective_upload_limit)
+      )
+    );
     const connVal =
-      gs.activeConnections !== undefined &&
-      gs.activeConnections !== null &&
-      Number.isFinite(Number(gs.activeConnections))
-        ? formatInt(gs.activeConnections)
+      gs.active_connections !== undefined &&
+      gs.active_connections !== null &&
+      Number.isFinite(Number(gs.active_connections))
+        ? formatInt(gs.active_connections)
         : "--";
     summaryGrid.appendChild(makeMetricCard(t("diag.summaryConnections", null, "Active Connections"), connVal));
 
@@ -1091,19 +974,20 @@
     let totalTasks = 0;
 
     if (counts) {
-      for (const stateName of TEN_STATES) {
+      for (let i = 0; i < TEN_STATES.length; i++) {
+        const stateName = TEN_STATES[i];
         const count = parseNum(counts[stateName]);
         totalTasks += count;
         entries.push({
           key: stateName,
           label: formatEngineStateLabel(stateName),
-          count: count,
+          count,
         });
       }
     } else {
-      const numActive = parseNum(gs.numActive);
-      const numWaiting = parseNum(gs.numWaiting);
-      const numStopped = parseNum(gs.numStoppedTotal !== undefined ? gs.numStoppedTotal : gs.numStopped);
+      const numActive = parseNum(gs.num_active);
+      const numWaiting = parseNum(gs.num_waiting);
+      const numStopped = parseNum(gs.num_stopped_total !== undefined ? gs.num_stopped_total : gs.num_stopped);
       totalTasks = numActive + numWaiting + numStopped;
       entries = [
         { key: "active", label: t("diag.bucketActive", null, "Active"), count: numActive },
@@ -1115,27 +999,14 @@
     summaryGrid.appendChild(makeMetricCard(t("diag.summaryTotalTasks", null, "Total Tasks"), formatInt(totalTasks)));
     refs.stateCard.appendChild(summaryGrid);
 
-    if (!counts) {
-      refs.stateCard.appendChild(
-        makeEl(
-          "div",
-          "diag-notice",
-          t(
-            "diag.stateFallbackNotice",
-            null,
-            "Native API v2 is disabled or unavailable. Showing 3-bucket summary from aria2.getGlobalStat."
-          )
-        )
-      );
-    }
-
     const barWrap = makeEl("div", "state-bar-wrap");
     const bar = makeEl("div", "state-bar");
     bar.setAttribute("role", "img");
     bar.setAttribute("aria-label", t("diag.stateBarAria", null, "Proportional task distribution by engine state"));
 
     if (totalTasks > 0) {
-      for (const item of entries) {
+      for (let i = 0; i < entries.length; i++) {
+        const item = entries[i];
         if (item.count <= 0) continue;
         const pct = (item.count / totalTasks) * 100;
         const seg = makeEl("div", "state-bar-seg state-bar-seg--" + item.key);
@@ -1147,7 +1018,8 @@
     barWrap.appendChild(bar);
 
     const legend = makeEl("div", "state-bar-legend");
-    for (const item of entries) {
+    for (let i = 0; i < entries.length; i++) {
+      const item = entries[i];
       const cell = makeEl("div", "state-bar-item");
       const left = makeEl("span", "state-bar-item-left");
       left.appendChild(makeEl("span", "state-bar-dot state-bar-dot--" + item.key));
@@ -1167,12 +1039,12 @@
     refs.metricsCard.replaceChildren();
 
     const caps = getCapabilities();
-    lastMetricsCapKey = String(Boolean(caps.apiV2)) + ":" + String(Boolean(caps.hasMetrics));
+    lastMetricsCapKey = String(Boolean(caps.apiV1)) + ":" + String(Boolean(caps.hasMetrics));
     const head = makeEl("div", "diag-card-head");
     head.appendChild(makeEl("h3", "diag-card-title", t("diag.metricsTitle", null, "Prometheus /metrics Diagnostics")));
 
     const actions = makeEl("div", "diag-card-actions");
-    if (caps.apiV2 && caps.hasMetrics && localState.metrics.updatedAt) {
+    if (caps.apiV1 && caps.hasMetrics && localState.metrics.updatedAt) {
       actions.appendChild(
         makeEl(
           "span",
@@ -1181,7 +1053,7 @@
         )
       );
     }
-    if (caps.apiV2 && caps.hasMetrics) {
+    if (caps.apiV1 && caps.hasMetrics) {
       const btnRefresh = makeEl("button", "btn btn-secondary btn-sm", t("diag.metricsRefresh", null, "Refresh Metrics"));
       btnRefresh.type = "button";
       btnRefresh.disabled = localState.metrics.loading;
@@ -1191,7 +1063,7 @@
     head.appendChild(actions);
     refs.metricsCard.appendChild(head);
 
-    if (!caps.apiV2 || !caps.hasMetrics) {
+    if (!caps.apiV1 || !caps.hasMetrics) {
       refs.metricsCard.appendChild(
         makeEl(
           "div",
@@ -1495,151 +1367,6 @@
     refs.metricsCard.appendChild(rawDetails);
   }
 
-  function renderRpcChipsContainer(container) {
-    container.replaceChildren();
-    const q = localState.rpc.filter.trim().toLowerCase();
-
-    const filteredMethods = q
-      ? localState.rpc.methods.filter((m) => m.toLowerCase().includes(q))
-      : localState.rpc.methods;
-    const filteredNotifs = q
-      ? localState.rpc.notifications.filter((n) => n.toLowerCase().includes(q))
-      : localState.rpc.notifications;
-
-    const methodSec = makeEl("div", "diag-rpc-section");
-    methodSec.appendChild(
-      makeEl(
-        "h4",
-        "diag-rpc-heading",
-        t(
-          "diag.rpcMethodsHeading",
-          { count: filteredMethods.length, total: localState.rpc.methods.length },
-          "RPC Methods (" + filteredMethods.length + " / " + localState.rpc.methods.length + ")"
-        )
-      )
-    );
-    methodSec.appendChild(
-      makeChipList(filteredMethods, "diag-chip--method", t("diag.rpcNoMatch", null, "No matching entries."))
-    );
-
-    const notifSec = makeEl("div", "diag-rpc-section");
-    notifSec.appendChild(
-      makeEl(
-        "h4",
-        "diag-rpc-heading",
-        t(
-          "diag.rpcNotifsHeading",
-          { count: filteredNotifs.length, total: localState.rpc.notifications.length },
-          "WebSocket Push Notifications (" + filteredNotifs.length + " / " + localState.rpc.notifications.length + ")"
-        )
-      )
-    );
-    notifSec.appendChild(
-      makeChipList(filteredNotifs, "diag-chip--notif", t("diag.rpcNoMatch", null, "No matching entries."))
-    );
-
-    container.append(methodSec, notifSec);
-  }
-
-  function renderRpcSection() {
-    if (!refs.rpcCard) return;
-    refs.rpcCard.replaceChildren();
-
-    const head = makeEl("div", "diag-card-head");
-    head.appendChild(makeEl("h3", "diag-card-title", t("diag.rpcTitle", null, "JSON-RPC Introspection")));
-
-    const actions = makeEl("div", "diag-card-actions");
-    const btnLoad = makeEl(
-      "button",
-      "btn btn-secondary btn-sm",
-      localState.rpc.loading
-        ? t("diag.rpcLoading", null, "Loading...")
-        : localState.rpc.loaded
-          ? t("diag.rpcReload", null, "Reload Methods")
-          : t("diag.rpcLoad", null, "Load RPC Methods")
-    );
-    btnLoad.type = "button";
-    btnLoad.disabled = localState.rpc.loading;
-    btnLoad.addEventListener("click", loadRpcIntrospection);
-    actions.appendChild(btnLoad);
-    head.appendChild(actions);
-    refs.rpcCard.appendChild(head);
-
-    if (localState.rpc.error) {
-      refs.rpcCard.appendChild(
-        makeEl("div", "diag-notice diag-notice--error", renderDescriptor(localState.rpc.error))
-      );
-    }
-
-    if (!localState.rpc.loaded) {
-      refs.rpcCard.appendChild(
-        makeEl(
-          "div",
-          "diag-notice",
-          t(
-            "diag.rpcPrompt",
-            null,
-            "Click \"Load RPC Methods\" to query system.listMethods and system.listNotifications on demand."
-          )
-        )
-      );
-      return;
-    }
-
-    const toolbar = makeEl("div", "diag-rpc-toolbar");
-    const searchInput = document.createElement("input");
-    searchInput.type = "search";
-    searchInput.className = "diag-rpc-search";
-    searchInput.value = localState.rpc.filter;
-    searchInput.placeholder = t("diag.rpcFilterPlaceholder", null, "Filter RPC methods or notifications...");
-    searchInput.setAttribute("aria-label", t("diag.rpcFilterAria", null, "Filter RPC methods and notifications"));
-    toolbar.appendChild(searchInput);
-
-    const chipsHost = makeEl("div", "diag-rpc-section");
-    searchInput.addEventListener("input", () => {
-      localState.rpc.filter = searchInput.value;
-      renderRpcChipsContainer(chipsHost);
-    });
-
-    refs.rpcCard.append(toolbar, chipsHost);
-    renderRpcChipsContainer(chipsHost);
-  }
-
-  function renderDangerSection() {
-    if (!refs.dangerCard) return;
-    refs.dangerCard.replaceChildren();
-
-    const head = makeEl("div", "diag-card-head");
-    head.appendChild(makeEl("h3", "diag-card-title diag-danger-title", t("diag.dangerTitle", null, "Daemon Controls (Danger Zone)")));
-    refs.dangerCard.appendChild(head);
-
-    refs.dangerCard.appendChild(
-      makeEl(
-        "p",
-        "diag-danger-desc",
-        t(
-          "diag.dangerDesc",
-          null,
-          "Stopping the Kakera daemon terminates active transfers and disconnects this WebUI. Graceful shutdown waits for in-flight disk writes to flush; force shutdown exits immediately."
-        )
-      )
-    );
-
-    const actions = makeEl("div", "diag-danger-actions");
-    const btnGraceful = makeEl("button", "btn btn-danger", t("diag.shutdownBtn", null, "Graceful Shutdown"));
-    btnGraceful.type = "button";
-    btnGraceful.disabled = shutdownInFlight;
-    btnGraceful.addEventListener("click", () => handleShutdown(false));
-
-    const btnForce = makeEl("button", "btn btn-danger", t("diag.forceShutdownBtn", null, "Force Shutdown"));
-    btnForce.type = "button";
-    btnForce.disabled = shutdownInFlight;
-    btnForce.addEventListener("click", () => handleShutdown(true));
-
-    actions.append(btnGraceful, btnForce);
-    refs.dangerCard.appendChild(actions);
-  }
-
   function renderAll() {
     if (!isMounted || !rootEl) return;
     renderHeader();
@@ -1648,13 +1375,11 @@
     renderPersistenceSection();
     renderStateBreakdownSection();
     renderMetricsSection();
-    renderRpcSection();
-    renderDangerSection();
   }
 
   function mount(apiOrContainer) {
     kakera =
-      (apiOrContainer && typeof apiOrContainer.rpcCall === "function" ? apiOrContainer : null) ||
+      (apiOrContainer && typeof apiOrContainer.apiFetch === "function" ? apiOrContainer : null) ||
       globalThis.kakera ||
       null;
     rootEl = apiOrContainer instanceof Element ? apiOrContainer : document.getElementById("view-status");
@@ -1663,38 +1388,31 @@
     buildShell();
     isMounted = true;
     const initialCaps = getCapabilities();
-    lastHasMetricsCap = Boolean(initialCaps.apiV2 && initialCaps.hasMetrics);
+    lastHasMetricsCap = Boolean(initialCaps.apiV1 && initialCaps.hasMetrics);
     renderAll();
 
     if (kakera && kakera.bus && typeof kakera.bus.on === "function") {
       kakera.bus.on("session:reset", () => {
         resetSessionData();
-        lastHasMetricsCap = Boolean(getCapabilities().apiV2 && getCapabilities().hasMetrics);
+        lastHasMetricsCap = Boolean(getCapabilities().apiV1 && getCapabilities().hasMetrics);
         if (isMounted) {
           renderMetricsSection();
-          renderRpcSection();
         }
       });
 
       kakera.bus.on("auth:changed", () => {
         resetSessionData();
         const caps = getCapabilities();
-        lastHasMetricsCap = Boolean(caps.apiV2 && caps.hasMetrics);
+        lastHasMetricsCap = Boolean(caps.apiV1 && caps.hasMetrics);
         if (isMounted) {
           renderAll();
         }
         if (isActive) {
           checkHealthz();
-          if (caps.apiV2 && caps.hasMetrics) {
+          if (caps.apiV1 && caps.hasMetrics) {
             fetchMetrics(true);
           }
         }
-      });
-
-      kakera.bus.on("state:updated", () => {
-        if (!isMounted || !isActive) return;
-        renderTransportSection();
-        renderStateBreakdownSection();
       });
     }
   }
@@ -1707,8 +1425,8 @@
     renderStateBreakdownSection();
 
     const caps = getCapabilities();
-    const hasMetricsNow = Boolean(caps.apiV2 && caps.hasMetrics);
-    const capKey = String(Boolean(caps.apiV2)) + ":" + String(Boolean(caps.hasMetrics));
+    const hasMetricsNow = Boolean(caps.apiV1 && caps.hasMetrics);
+    const capKey = String(Boolean(caps.apiV1)) + ":" + String(Boolean(caps.hasMetrics));
     const metricsBecameAvailable = hasMetricsNow && !lastHasMetricsCap;
     lastHasMetricsCap = hasMetricsNow;
 
@@ -1743,7 +1461,7 @@
     isActive = true;
     if (!isMounted) return;
     const caps = getCapabilities();
-    lastHasMetricsCap = Boolean(caps.apiV2 && caps.hasMetrics);
+    lastHasMetricsCap = Boolean(caps.apiV1 && caps.hasMetrics);
     renderAll();
     checkHealthz();
     fetchMetrics(true);

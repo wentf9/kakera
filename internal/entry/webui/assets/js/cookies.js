@@ -152,8 +152,8 @@
     }
 
     function getMaxBodyBytes() {
-      if (kakera && typeof kakera.MAX_RPC_BODY_BYTES === "number" && kakera.MAX_RPC_BODY_BYTES > BODY_RESERVE_BYTES) {
-        return kakera.MAX_RPC_BODY_BYTES;
+      if (kakera && kakera.api && typeof kakera.api.MAX_BODY_BYTES === "number" && kakera.api.MAX_BODY_BYTES > BODY_RESERVE_BYTES) {
+        return kakera.api.MAX_BODY_BYTES;
       }
       return DEFAULT_MAX_BODY_BYTES;
     }
@@ -162,8 +162,8 @@
       return (kakera && kakera.state && kakera.state.capabilities) || {};
     }
 
-    function hasApiV2() {
-      return Boolean(getCaps().apiV2);
+    function hasApiV1() {
+      return Boolean(getCaps().apiV1);
     }
 
     function requestRender() {
@@ -175,7 +175,7 @@
     function resetState() {
       state.sessionGen++;
       state.loadSeq++;
-      state.status = hasApiV2() ? PANEL_STATUS.IDLE : PANEL_STATUS.DISABLED;
+      state.status = hasApiV1() ? PANEL_STATUS.IDLE : PANEL_STATUS.DISABLED;
       state.summary = normalizeSummary(null);
       state.errorDesc = null;
       state.importContent = "";
@@ -186,7 +186,7 @@
 
     async function loadSummary(force) {
       if (!kakera) return;
-      if (!hasApiV2()) {
+      if (!hasApiV1()) {
         state.status = PANEL_STATUS.DISABLED;
         state.summary = normalizeSummary(null);
         state.errorDesc = null;
@@ -201,7 +201,7 @@
       requestRender();
 
       try {
-        const res = await kakera.apiFetch("/api/v2/http/cookies", { cache: "no-cache" });
+        const res = await kakera.apiFetch("/api/v1/http/cookies", { cache: "no-cache" });
         if (seq !== state.loadSeq || gen !== state.sessionGen) return;
         state.summary = normalizeSummary(res);
         state.status = PANEL_STATUS.READY;
@@ -264,7 +264,7 @@
       requestRender();
 
       try {
-        const res = await kakera.apiFetch("/api/v2/http/cookies/import", {
+        const res = await kakera.apiFetch("/api/v1/http/cookies/import", {
           method: "POST",
           body: payload,
         });
@@ -338,8 +338,8 @@
 
       try {
         const endpoint = isDomain
-          ? "/api/v2/http/cookies?domain=" + encodeURIComponent(domain)
-          : "/api/v2/http/cookies";
+          ? "/api/v1/http/cookies?domain=" + encodeURIComponent(domain)
+          : "/api/v1/http/cookies";
         const res = await kakera.apiFetch(endpoint, { method: "DELETE" });
         if (gen !== state.sessionGen) return;
         const cleared = Math.max(0, Number(res && res.cleared) || 0);
@@ -524,7 +524,7 @@
         const cfgBtn = makeEl("button", "btn btn-secondary btn-sm", t("cookies.openNetworkConfig", null, "Configure cookies_file"));
         cfgBtn.type = "button";
         cfgBtn.setAttribute("data-cookies-open-config", "true");
-        cfgBtn.addEventListener("click", () => host.navigateSection("rt-network"));
+        cfgBtn.addEventListener("click", () => host.navigateSection("cfg-network"));
         headActions.appendChild(cfgBtn);
       }
       const refreshBtn = makeEl("button", "btn btn-secondary btn-sm", t("cookies.refresh", null, "Refresh"));
@@ -553,11 +553,11 @@
       sec.appendChild(notice);
 
       if (state.status === PANEL_STATUS.DISABLED) {
-        sec.appendChild(makeEl("div", "settings-empty", t("cookies.apiUnavailable", null, "Native API v2 is unavailable. HTTP cookie management requires Native API v2.")));
+        sec.appendChild(makeEl("div", "settings-empty", t("cookies.apiUnavailable", null, "Native API v1 is unavailable. HTTP cookie management requires Native API v1.")));
         return sec;
       }
       if (state.status === PANEL_STATUS.UNAUTHORIZED) {
-        sec.appendChild(makeEl("div", "settings-empty", t("cookies.unauthorized", null, "Authentication required. Apply a valid RPC Secret in the top bar to manage HTTP cookies.")));
+        sec.appendChild(makeEl("div", "settings-empty", t("cookies.unauthorized", null, "Authentication required. Apply a valid API Secret in the top bar to manage HTTP cookies.")));
         return sec;
       }
       if (state.status === PANEL_STATUS.NOT_CONFIGURED) {
@@ -761,6 +761,7 @@
       ];
       for (const colTitle of cols) {
         const th = document.createElement("th");
+        th.scope = "col";
         th.textContent = colTitle;
         headRow.appendChild(th);
       }
@@ -782,7 +783,7 @@
     }
 
     function onActivate(force) {
-      if (!hasApiV2()) {
+      if (!hasApiV1()) {
         state.status = PANEL_STATUS.DISABLED;
         requestRender();
         return;
@@ -801,7 +802,7 @@
     }
 
     function onStateChange() {
-      const apiReady = hasApiV2();
+      const apiReady = hasApiV1();
       if (!apiReady && state.status !== PANEL_STATUS.DISABLED) {
         state.loadSeq++;
         state.status = PANEL_STATUS.DISABLED;

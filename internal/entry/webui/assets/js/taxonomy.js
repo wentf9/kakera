@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const kakera = window.kakera;
+  const kakera = globalThis.kakera;
   if (!kakera || typeof kakera !== "object") {
     return;
   }
@@ -95,7 +95,8 @@
       };
     }
     const segs = s.split("/");
-    for (const seg of segs) {
+    for (let i = 0; i < segs.length; i++) {
+      const seg = segs[i];
       if (seg === "" || seg === "." || seg === "..") {
         return {
           ok: false,
@@ -149,8 +150,8 @@
     const seen = new Set();
     const out = [];
     if (Array.isArray(existingTags)) {
-      for (const existing of existingTags) {
-        const clean = String(existing || "").trim();
+      for (let i = 0; i < existingTags.length; i++) {
+        const clean = String(existingTags[i] || "").trim();
         if (clean && !seen.has(clean)) {
           seen.add(clean);
           out.push(clean);
@@ -158,8 +159,8 @@
       }
     }
     const parts = String(raw || "").split(",");
-    for (const part of parts) {
-      const trimmed = part.trim();
+    for (let i = 0; i < parts.length; i++) {
+      const trimmed = parts[i].trim();
       if (!trimmed) continue;
       const check = validateTagName(trimmed);
       if (!check.ok) {
@@ -204,12 +205,12 @@
 
   function hasCategories() {
     const caps = kakera.state && kakera.state.capabilities;
-    return Boolean(caps && caps.apiV2 && caps.hasCategories);
+    return Boolean(caps && caps.apiV1 && caps.hasCategories);
   }
 
   function hasTags() {
     const caps = kakera.state && kakera.state.capabilities;
-    return Boolean(caps && caps.apiV2 && caps.hasTags);
+    return Boolean(caps && caps.apiV1 && caps.hasTags);
   }
 
   function isAvailable() {
@@ -241,7 +242,8 @@
     });
     store.categories = list;
     store.categoriesByName = new Map();
-    for (const item of list) {
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
       if (item && item.name) {
         store.categoriesByName.set(String(item.name), item);
       }
@@ -257,7 +259,8 @@
     });
     store.tags = list;
     store.tagsByName = new Map();
-    for (const item of list) {
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
       if (item && item.name) {
         store.tagsByName.set(String(item.name), item);
       }
@@ -296,50 +299,29 @@
   }
 
   function getTaskTaxonomy(task) {
-    let category = "";
-    let tags = [];
     if (!task || typeof task !== "object") {
-      return { category: category, tags: tags };
+      return { category: "", tags: [] };
     }
-    const gid = task.gid ? String(task.gid) : "";
-    const byGid = kakera.state && kakera.state.tasks && kakera.state.tasks.v2MetaByGid;
-    const meta = gid && byGid
-      ? (byGid instanceof Map ? byGid.get(gid) : byGid[gid])
-      : null;
-
-    if (meta && typeof meta.category === "string") {
-      category = meta.category;
-    } else if (typeof task.category === "string") {
-      category = task.category;
-    }
-
-    if (meta && Array.isArray(meta.tags)) {
-      tags = meta.tags.map((tg) => String(tg)).filter(Boolean);
-    } else if (Array.isArray(task.tags)) {
-      tags = task.tags.map((tg) => String(tg)).filter(Boolean);
-    }
-    return { category: category, tags: tags };
+    const category = typeof task.category === "string" ? task.category : "";
+    const tags = Array.isArray(task.tags)
+      ? task.tags.map((tg) => String(tg)).filter(Boolean)
+      : [];
+    return { category, tags };
   }
 
-  function updateCachedTaskMeta(taskDto) {
-    if (!taskDto || !taskDto.gid) return;
-    const tasksState = kakera.state && kakera.state.tasks;
-    if (!tasksState) return;
-    const gid = String(taskDto.gid);
-    if (!tasksState.v2MetaByGid) {
-      tasksState.v2MetaByGid = {};
-    }
-    const prev =
-      tasksState.v2MetaByGid instanceof Map
-        ? (tasksState.v2MetaByGid.get(gid) || {})
-        : (tasksState.v2MetaByGid[gid] || {});
-    const next = Object.assign({}, prev, taskDto);
-    next.category = typeof taskDto.category === "string" ? taskDto.category : "";
-    next.tags = Array.isArray(taskDto.tags) ? taskDto.tags.slice() : [];
-    if (tasksState.v2MetaByGid instanceof Map) {
-      tasksState.v2MetaByGid.set(gid, next);
-    } else {
-      tasksState.v2MetaByGid[gid] = next;
+  function updateCachedTask(taskDto) {
+    if (!taskDto || !taskDto.id || !kakera.state) return;
+    const id = String(taskDto.id);
+    if (kakera.state.tasksById instanceof Map) {
+      const existing = kakera.state.tasksById.get(id);
+      const merged = existing ? Object.assign({}, existing, taskDto) : taskDto;
+      kakera.state.tasksById.set(id, merged);
+      if (Array.isArray(kakera.state.tasks)) {
+        const idx = kakera.state.tasks.findIndex((item) => item && item.id === id);
+        if (idx >= 0) {
+          kakera.state.tasks[idx] = merged;
+        }
+      }
     }
   }
 
@@ -362,8 +344,8 @@
     const run = (async () => {
       try {
         const [catsRes, tagsRes] = await Promise.allSettled([
-          wantCats ? kakera.apiFetch("/api/v2/categories", { cache: "no-cache" }) : Promise.resolve(null),
-          wantTags ? kakera.apiFetch("/api/v2/tags", { cache: "no-cache" }) : Promise.resolve(null),
+          wantCats ? kakera.apiFetch("/api/v1/categories") : Promise.resolve(null),
+          wantTags ? kakera.apiFetch("/api/v1/tags") : Promise.resolve(null),
         ]);
         if (seq !== store.refreshSeq) {
           return { categories: store.categories.slice(), tags: store.tags.slice() };
@@ -404,7 +386,7 @@
   }
 
   async function listCategories() {
-    const resp = await kakera.apiFetch("/api/v2/categories", { cache: "no-cache" });
+    const resp = await kakera.apiFetch("/api/v1/categories");
     const items = resp && Array.isArray(resp.items) ? resp.items : [];
     setCategoriesCache(items);
     store.loaded = true;
@@ -413,11 +395,11 @@
   }
 
   async function getCategoryRemote(name) {
-    return kakera.apiFetch("/api/v2/categories/" + encodeCategoryPath(name), { cache: "no-cache" });
+    return kakera.apiFetch("/api/v1/categories/" + encodeCategoryPath(name));
   }
 
   async function createCategory(payload) {
-    const created = await kakera.apiFetch("/api/v2/categories", {
+    const created = await kakera.apiFetch("/api/v1/categories", {
       method: "POST",
       body: payload,
     });
@@ -426,7 +408,7 @@
   }
 
   async function updateCategory(name, payload) {
-    const updated = await kakera.apiFetch("/api/v2/categories/" + encodeCategoryPath(name), {
+    const updated = await kakera.apiFetch("/api/v1/categories/" + encodeCategoryPath(name), {
       method: "PUT",
       body: payload,
     });
@@ -435,7 +417,7 @@
   }
 
   async function patchCategory(name, payload) {
-    const updated = await kakera.apiFetch("/api/v2/categories/" + encodeCategoryPath(name), {
+    const updated = await kakera.apiFetch("/api/v1/categories/" + encodeCategoryPath(name), {
       method: "PATCH",
       body: payload,
     });
@@ -444,7 +426,7 @@
   }
 
   async function deleteCategory(name) {
-    const res = await kakera.apiFetch("/api/v2/categories/" + encodeCategoryPath(name), {
+    const res = await kakera.apiFetch("/api/v1/categories/" + encodeCategoryPath(name), {
       method: "DELETE",
     });
     await refresh({ force: true }).catch(() => {});
@@ -452,7 +434,7 @@
   }
 
   async function listTags() {
-    const resp = await kakera.apiFetch("/api/v2/tags", { cache: "no-cache" });
+    const resp = await kakera.apiFetch("/api/v1/tags");
     const items = resp && Array.isArray(resp.items) ? resp.items : [];
     setTagsCache(items);
     store.loaded = true;
@@ -463,90 +445,93 @@
   async function createTags(names) {
     const arr = Array.isArray(names) ? names : [names];
     const body = arr.length === 1 ? { name: String(arr[0]) } : { tags: arr.map((s) => String(s)) };
-    const res = await kakera.apiFetch("/api/v2/tags", {
+    const res = await kakera.apiFetch("/api/v1/tags", {
       method: "POST",
-      body: body,
+      body,
     });
     await refresh({ force: true }).catch(() => {});
     return res;
   }
 
   async function deleteTag(name) {
-    const res = await kakera.apiFetch("/api/v2/tags/" + encodeTagPath(name), {
+    const res = await kakera.apiFetch("/api/v1/tags/" + encodeTagPath(name), {
       method: "DELETE",
     });
     await refresh({ force: true }).catch(() => {});
     return res;
   }
 
-  async function setTaskCategory(gid, category, opts) {
+  async function setTaskCategory(id, category, opts) {
+    const clean = category !== undefined && category !== null && String(category).trim() !== ""
+      ? String(category)
+      : null;
     const dto = await kakera.apiFetch(
-      "/api/v2/tasks/" + encodeURIComponent(String(gid)) + "/category",
+      "/api/v1/tasks/" + encodeURIComponent(String(id)) + "/category",
       {
         method: "PUT",
-        body: { category: category ? String(category) : "" },
+        body: { category: clean },
       }
     );
-    updateCachedTaskMeta(dto);
+    updateCachedTask(dto);
     if (!opts || opts.refresh !== false) {
       await refresh({ force: true }).catch(() => {});
     }
     return dto;
   }
 
-  async function setTaskTags(gid, tags, opts) {
+  async function setTaskTags(id, tags, opts) {
     const dto = await kakera.apiFetch(
-      "/api/v2/tasks/" + encodeURIComponent(String(gid)) + "/tags",
+      "/api/v1/tasks/" + encodeURIComponent(String(id)) + "/tags",
       {
         method: "PUT",
         body: { tags: Array.isArray(tags) ? tags.map((s) => String(s)) : [] },
       }
     );
-    updateCachedTaskMeta(dto);
+    updateCachedTask(dto);
     if (!opts || opts.refresh !== false) {
       await refresh({ force: true }).catch(() => {});
     }
     return dto;
   }
 
-  async function addTaskTags(gid, tags, opts) {
+  async function addTaskTags(id, tags, opts) {
     const dto = await kakera.apiFetch(
-      "/api/v2/tasks/" + encodeURIComponent(String(gid)) + "/tags",
+      "/api/v1/tasks/" + encodeURIComponent(String(id)) + "/tags",
       {
         method: "POST",
         body: { tags: Array.isArray(tags) ? tags.map((s) => String(s)) : [] },
       }
     );
-    updateCachedTaskMeta(dto);
+    updateCachedTask(dto);
     if (!opts || opts.refresh !== false) {
       await refresh({ force: true }).catch(() => {});
     }
     return dto;
   }
 
-  async function removeTaskTags(gid, tags, opts) {
+  async function removeTaskTags(id, tags, opts) {
     const dto = await kakera.apiFetch(
-      "/api/v2/tasks/" + encodeURIComponent(String(gid)) + "/tags",
+      "/api/v1/tasks/" + encodeURIComponent(String(id)) + "/tags",
       {
         method: "DELETE",
         body: { tags: Array.isArray(tags) ? tags.map((s) => String(s)) : [] },
       }
     );
-    updateCachedTaskMeta(dto);
+    updateCachedTask(dto);
     if (!opts || opts.refresh !== false) {
       await refresh({ force: true }).catch(() => {});
     }
     return dto;
   }
 
-  async function removeTaskTag(gid, tagName, opts) {
+  async function removeTaskTag(id, tagName, opts) {
     const dto = await kakera.apiFetch(
-      "/api/v2/tasks/" + encodeURIComponent(String(gid)) + "/tags/" + encodeTagPath(tagName),
+      "/api/v1/tasks/" + encodeURIComponent(String(id)) + "/tags/" + encodeTagPath(tagName),
       {
         method: "DELETE",
       }
     );
-    updateCachedTaskMeta(dto);
+    updateCachedTask(dto);
     if (!opts || opts.refresh !== false) {
       await refresh({ force: true }).catch(() => {});
     }
@@ -567,29 +552,30 @@
 
   function formatCategorySummary(cat) {
     if (!cat || typeof cat !== "object") return [];
+    const opts = cat.options && typeof cat.options === "object" ? cat.options : {};
     const parts = [];
-    if (cat.save_dir !== undefined && cat.save_dir !== null && cat.save_dir !== "") {
-      parts.push(t("taxonomy.previewSaveDir", { dir: String(cat.save_dir) }, "Save Dir: " + cat.save_dir));
+    if (opts.dir !== undefined && opts.dir !== null && opts.dir !== "") {
+      parts.push(t("taxonomy.previewSaveDir", { dir: String(opts.dir) }, "Save Dir: " + opts.dir));
     }
-    if (cat.temp_dir !== undefined && cat.temp_dir !== null && cat.temp_dir !== "") {
-      parts.push(t("taxonomy.previewTempDir", { dir: String(cat.temp_dir) }, "Temp Dir: " + cat.temp_dir));
+    if (opts.temp_dir !== undefined && opts.temp_dir !== null && opts.temp_dir !== "") {
+      parts.push(t("taxonomy.previewTempDir", { dir: String(opts.temp_dir) }, "Temp Dir: " + opts.temp_dir));
     }
-    if (cat.max_download_limit !== undefined && cat.max_download_limit !== null) {
-      const rate = formatRateDisplay(cat.max_download_limit);
-      parts.push(t("taxonomy.previewDlLimit", { rate: rate }, "DL Limit: " + rate));
+    if (opts.max_download_limit !== undefined && opts.max_download_limit !== null) {
+      const rate = formatRateDisplay(opts.max_download_limit);
+      parts.push(t("taxonomy.previewDlLimit", { rate }, "DL Limit: " + rate));
     }
-    if (cat.max_upload_limit !== undefined && cat.max_upload_limit !== null) {
-      const rate = formatRateDisplay(cat.max_upload_limit);
-      parts.push(t("taxonomy.previewUlLimit", { rate: rate }, "UL Limit: " + rate));
+    if (opts.max_upload_limit !== undefined && opts.max_upload_limit !== null) {
+      const rate = formatRateDisplay(opts.max_upload_limit);
+      parts.push(t("taxonomy.previewUlLimit", { rate }, "UL Limit: " + rate));
     }
-    if (cat.seed_ratio !== undefined && cat.seed_ratio !== null) {
-      parts.push(t("taxonomy.previewSeedRatio", { ratio: String(cat.seed_ratio) }, "Seed Ratio: " + cat.seed_ratio));
+    if (opts.seed_ratio !== undefined && opts.seed_ratio !== null) {
+      parts.push(t("taxonomy.previewSeedRatio", { ratio: String(opts.seed_ratio) }, "Seed Ratio: " + opts.seed_ratio));
     }
-    if (cat.seed_time !== undefined && cat.seed_time !== null && cat.seed_time !== "") {
-      parts.push(t("taxonomy.previewSeedTime", { time: String(cat.seed_time) }, "Seed Time: " + cat.seed_time));
+    if (opts.seed_time !== undefined && opts.seed_time !== null && opts.seed_time !== "") {
+      parts.push(t("taxonomy.previewSeedTime", { time: String(opts.seed_time) }, "Seed Time: " + opts.seed_time));
     }
-    if (typeof cat.bt_sequential === "boolean") {
-      const st = cat.bt_sequential
+    if (typeof opts.bt_sequential === "boolean") {
+      const st = opts.bt_sequential
         ? t("taxonomy.on", null, "On")
         : t("taxonomy.off", null, "Off");
       parts.push(t("taxonomy.previewBtSeq", { state: st }, "BT Sequential: " + st));

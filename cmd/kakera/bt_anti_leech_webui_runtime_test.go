@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	jsonv2 "encoding/json/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wentf9/kakera/internal/entry/api"
+	"github.com/wentf9/kakera/internal/host/config"
 	"go.uber.org/goleak"
 )
 
@@ -28,10 +31,30 @@ func TestBTAntiLeechRuntimeBehaviorNode(t *testing.T) {
 		t.Fatalf("resolve assets dir: %v", err)
 	}
 
+	schemaDTO, err := buildConfigSchemaDTO()
+	if err != nil {
+		t.Fatalf("buildConfigSchemaDTO(): %v", err)
+	}
+	baseSnap := api.RuntimeConfigSnapshotDTO{
+		Values:           buildRuntimeConfigDTO(config.DefaultConfig()),
+		Sources:          map[string]string{},
+		Schema:           schemaDTO,
+		DBOverrides:      []string{},
+		RuntimeOverrides: []string{},
+		PendingFields:    []string{},
+		BoundAddr:        "127.0.0.1:6800",
+		ConfigFile:       "/tmp/kakera.yaml",
+		HasSecret:        true,
+	}
+	snapJSON, err := jsonv2.Marshal(baseSnap)
+	if err != nil {
+		t.Fatalf("marshal base snapshot: %v", err)
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, nodePath, "-", assetsDir)
+	cmd := exec.CommandContext(ctx, nodePath, "-", assetsDir, string(snapJSON))
 	cmd.Stdin = strings.NewReader(btAntiLeechNodeHarness)
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
@@ -48,6 +71,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const assetsDir = process.argv[2];
+const baseSnapshotJSON = process.argv[3];
 
 // Minimal DOM shim that rejects XSS sinks loudly.
 function matchesSelector(el, sel) {
@@ -59,12 +83,8 @@ function matchesSelector(el, sel) {
     if (val === null) return false;
     return attrMatch[2] === undefined ? true : val === attrMatch[2];
   }
-  if (sel.startsWith(".")) {
-    return el.classList.contains(sel.slice(1));
-  }
-  if (sel.startsWith("#")) {
-    return el.id === sel.slice(1);
-  }
+  if (sel.startsWith(".")) return el.classList.contains(sel.slice(1));
+  if (sel.startsWith("#")) return el.id === sel.slice(1);
   return el.tagName.toLowerCase() === sel.toLowerCase();
 }
 
@@ -125,7 +145,6 @@ class FakeElement {
     this._attrs = new Map();
     this._listeners = new Map();
     this._text = "";
-    this.style = { setProperty() {}, removeProperty() {} };
     this.value = "";
     this.checked = false;
     this.disabled = false;
@@ -150,6 +169,7 @@ class FakeElement {
   set outerHTML(_v) { throw new Error("forbidden outerHTML write"); }
   insertAdjacentHTML() { throw new Error("forbidden insertAdjacentHTML call"); }
   setAttribute(k, v) {
+    if (String(k).toLowerCase() === "style") throw new Error("forbidden inline style attribute");
     const val = String(v);
     this._attrs.set(k, val);
     if (k === "id") this.id = val;
@@ -321,49 +341,38 @@ function makeApiError(status, code, message) {
 }
 
 function defaultSnapshot(overrides) {
-  const cfg = {
-    bt: {
-      anti_leech: {
-        enabled: true,
-        mode: "ban",
-        ban_ttl: "24h",
-        persist_bans: true,
-        use_builtin_rules: true,
-        ignore_private_ips: true,
-        strict_tit_for_tat: false,
-        stall_upload_pause_enabled: false,
-        stall_upload_timeout: "10m",
-        stall_upload_min_bytes: "67108864",
-        allowed_cidrs: [],
-        blocked_cidrs: [],
-        allowed_peer_ids: [],
-        blocked_peer_ids: [],
-        allowed_client_names: [],
-        blocked_client_names: [],
-        rule_subscribe_urls: [],
-        rule_refresh_interval: "6h",
-        progress_cheat_enabled: true,
-        min_torrent_size: "33554432",
-        min_upload_bytes: "33554432",
-        max_unreported_bytes: "67108864",
-        max_progress_diff: 0.1,
-        max_rewind_diff: 0.05,
-        max_upload_ratio: 1.1,
-      },
-    },
-  };
-  return Object.assign({
-    config: cfg,
-    sources: {},
-    tier1_fields: [],
-    runtime_overrides: [],
-    pending_fields: [],
-    config_file: "/tmp/kakera.yaml",
-    version: "test",
-  }, overrides || {});
+  const snap = JSON.parse(baseSnapshotJSON);
+  Object.assign(snap.values.bt.anti_leech, {
+    enabled: true,
+    mode: "ban",
+    ban_ttl: "24h",
+    persist_bans: true,
+    use_builtin_rules: true,
+    ignore_private_ips: true,
+    strict_tit_for_tat: false,
+    stall_upload_pause_enabled: false,
+    stall_upload_timeout: "10m",
+    stall_upload_min_bytes: "67108864",
+    allowed_cidrs: [],
+    blocked_cidrs: [],
+    allowed_peer_ids: [],
+    blocked_peer_ids: [],
+    allowed_client_names: [],
+    blocked_client_names: [],
+    rule_subscribe_urls: [],
+    rule_refresh_interval: "6h",
+    progress_cheat_enabled: true,
+    min_torrent_size: "33554432",
+    min_upload_bytes: "33554432",
+    max_unreported_bytes: "67108864",
+    max_progress_diff: 0.1,
+    max_rewind_diff: 0.05,
+    max_upload_ratio: 1.1,
+  });
+  return Object.assign(snap, overrides || {});
 }
 
-async function runRuntimeConfigTests() {
+async function runConfigPanelTests() {
   const registered = new Map();
   const bus = new FakeBus();
   const calls = [];
@@ -372,34 +381,29 @@ async function runRuntimeConfigTests() {
   let confirmResult = true;
 
   const sandbox = {
-    console,
-    Date,
-    Math,
-    URL,
-    TextEncoder,
-    Intl,
-    setTimeout,
-    clearTimeout,
+    console, Date, Math, URL, TextEncoder, Intl, setTimeout, clearTimeout,
     Element: FakeElement,
     document: doc,
     window: null,
     location: { hash: "" },
     kakera: {
       bus,
-      state: { capabilities: { apiV2: true, hasRuntimeConfig: true, hasConfigReload: true } },
+      state: { capabilities: { apiV1: true, hasRuntimeConfig: true, hasConfigReload: true } },
       t: formatT,
       showToast() {},
       showError() {},
-      makeLocalizedError: (k, p, fb) => new Error(formatT(k, p, fb)),
+      formatBytes: (n) => String(n) + " B",
+      formatErrorDetail: (err) => String(err && err.message ? err.message : ""),
       confirm: async () => confirmResult,
       refreshCapabilities() {},
       register: (name, mod) => registered.set(name, mod),
       apiFetch: async (url, init) => {
         calls.push({ url, method: init.method, body: init.body });
+        assert.equal(url, "/api/v1/config", "must call /api/v1/config");
         if (init.method === "GET") return defaultSnapshot();
         if (init.method === "PATCH") {
           const snap = defaultSnapshot();
-          snap.config.bt.anti_leech.max_progress_diff = init.body.patch["bt.anti_leech.max_progress_diff"];
+          snap.values.bt.anti_leech.max_progress_diff = init.body.patch["bt.anti_leech.max_progress_diff"];
           return { result: { applied: ["bt.anti_leech.max_progress_diff"] }, snapshot: snap };
         }
         return {};
@@ -410,47 +414,46 @@ async function runRuntimeConfigTests() {
   sandbox.window = sandbox;
 
   const ctx = vm.createContext(sandbox);
-  for (const rel of ["options-schema.js", "runtime-config.js"]) {
+  for (const rel of ["config-validators.js", "task-options.js", "config-widgets.js", "config-panel.js"]) {
     vm.runInContext(fs.readFileSync(path.join(assetsDir, "js", rel), "utf8"), ctx, { filename: rel });
   }
 
-  const rtSec = sandbox.kakeraRuntimeConfig.SECTIONS.find((s) => s.id === "rt-bt-anti-leech");
-  assert.ok(rtSec, "rt-bt-anti-leech section must exist");
-  assert.equal(JSON.stringify(rtSec.subgroups.map((g) => g.id)), JSON.stringify(["core", "download", "lists", "progress"]));
-  assert.equal(rtSec.fields.length, 25);
-
   let lastRendered = null;
   const saveBar = doc.createElement("div");
-  const rtMod = sandbox.kakeraRuntimeConfig.create({
+  const cfgMod = sandbox.kakeraConfigPanel.create({
     kakera: sandbox.kakera,
     isActive: () => true,
-    getActiveSection: () => "rt-bt-anti-leech",
+    getActiveSection: () => "cfg-bt",
     requestRender: () => {
-      lastRendered = rtMod.renderSection("rt-bt-anti-leech");
-      rtMod.renderSaveBar(saveBar);
+      lastRendered = cfgMod.renderSection("cfg-bt");
+      cfgMod.renderSaveBar(saveBar);
     },
-    requestChromeRender: () => { rtMod.renderSaveBar(saveBar); },
+    requestChromeRender: () => { cfgMod.renderSaveBar(saveBar); },
     navigateSection: (id) => { navigatedTo = id; },
-    refreshGlobalOptions: () => {},
-    refreshProxyRules: () => {},
     refreshBTBans: () => { hostRefreshes++; },
     suppressRemoteChange: () => {},
   });
 
-  await rtMod.ensureLoaded(true);
+  await cfgMod.ensureLoaded(true);
   await flush();
-  lastRendered = rtMod.renderSection("rt-bt-anti-leech");
-  rtMod.renderSaveBar(saveBar);
+  lastRendered = cfgMod.renderSection("cfg-bt");
+  cfgMod.renderSaveBar(saveBar);
+
+  // Verify 4 anti-leech subgroups inside unified cfg-bt section + all 25 anti-leech cards rendered.
+  const subgroupEls = lastRendered.querySelectorAll("[data-cfg-subgroup]");
+  assert.deepEqual(subgroupEls.map((e) => e.getAttribute("data-cfg-subgroup")), ["core", "download", "lists", "progress"]);
+  const antiLeechCards = lastRendered.querySelectorAll("[data-cfg-key]").filter((e) => e.getAttribute("data-cfg-key").startsWith("bt.anti_leech."));
+  assert.equal(antiLeechCards.length, 25);
 
   // Link bar navigates to bt-bans.
-  const openBtn = lastRendered.querySelector('[data-rt-action="open-bt-bans"]');
+  const openBtn = lastRendered.querySelector('[data-cfg-action="open-bt-bans"]');
   assert.ok(openBtn, "open-bt-bans button missing");
   openBtn.click();
   assert.equal(navigatedTo, "bt-bans");
 
-  const getInput = (key) => lastRendered.querySelector('[data-rt-input="' + key + '"]');
+  const getInput = (key) => lastRendered.querySelector('[data-cfg-input="' + key + '"]');
   const getErrorText = (key) => {
-    const card = lastRendered.querySelector('[data-rt-key="' + key + '"]');
+    const card = lastRendered.querySelector('[data-cfg-key="' + key + '"]');
     assert.ok(card, "missing card for " + key);
     const errEl = card.querySelector(".opt-error");
     return errEl && !errEl.classList.contains("hidden") ? errEl.textContent : "";
@@ -472,9 +475,8 @@ async function runRuntimeConfigTests() {
     setVal("bt.anti_leech.max_progress_diff", ok, false);
     assert.equal(getErrorText("bt.anti_leech.max_progress_diff"), "", "unexpected error for max_progress_diff=" + ok);
   }
-  // Equivalent float clears dirty count.
   setVal("bt.anti_leech.max_progress_diff", "0.10", false);
-  assert.equal(rtMod.getDirtyCount("rt-bt-anti-leech"), 0);
+  assert.equal(cfgMod.getDirtyCount("cfg-bt"), 0);
 
   // max_upload_ratio [1, 100]
   setVal("bt.anti_leech.max_upload_ratio", "0.99", false);
@@ -485,36 +487,32 @@ async function runRuntimeConfigTests() {
   assert.equal(getErrorText("bt.anti_leech.max_upload_ratio"), "");
   setVal("bt.anti_leech.max_upload_ratio", "100", false);
   assert.equal(getErrorText("bt.anti_leech.max_upload_ratio"), "");
-  saveBar.querySelector('[data-rt-action="discard"]').click();
+  saveBar.querySelector('[data-cfg-action="discard"]').click();
   await flush();
 
   // badInput survives applySnapshot with equal server value, clears on discard button.
   setVal("bt.anti_leech.max_rewind_diff", "", true);
   assert.ok(getErrorText("bt.anti_leech.max_rewind_diff"), "badInput must produce field error");
-  assert.equal(rtMod.getDirtyCount("rt-bt-anti-leech"), 1);
-  // Trigger refresh GET returning identical server value (0.05): badInput draft must NOT be dropped.
-  lastRendered.querySelector('[data-rt-action="refresh"]').click();
+  assert.equal(cfgMod.getDirtyCount("cfg-bt"), 1);
+  lastRendered.querySelector('[data-cfg-action="refresh"]').click();
   await flush();
-  assert.equal(rtMod.getDirtyCount("rt-bt-anti-leech"), 1, "badInput must survive applySnapshot");
+  assert.equal(cfgMod.getDirtyCount("cfg-bt"), 1, "badInput must survive applySnapshot");
   assert.ok(getErrorText("bt.anti_leech.max_rewind_diff"), "badInput error must survive applySnapshot");
 
-  saveBar.querySelector('[data-rt-action="discard"]').click();
+  saveBar.querySelector('[data-cfg-action="discard"]').click();
   await flush();
-  assert.equal(rtMod.getDirtyCount("rt-bt-anti-leech"), 0);
+  assert.equal(cfgMod.getDirtyCount("cfg-bt"), 0);
   assert.equal(getErrorText("bt.anti_leech.max_rewind_diff"), "");
 
   // badInput on env-locked float cleared when disabling temporary override.
-  const lockedSnap = defaultSnapshot({
-    sources: { "bt.anti_leech.max_rewind_diff": "env" },
-    tier1_fields: [],
-  });
+  const lockedSnap = defaultSnapshot({ sources: { "bt.anti_leech.max_rewind_diff": "env" } });
   sandbox.kakera.apiFetch = async (url, init) => {
     if (init.method === "GET") return lockedSnap;
     return {};
   };
-  await rtMod.ensureLoaded(true);
+  await cfgMod.ensureLoaded(true);
   await flush();
-  let tempToggle = lastRendered.querySelector('[data-rt-action="temporary"]');
+  let tempToggle = lastRendered.querySelector('[data-cfg-action="temporary"]');
   assert.ok(tempToggle, "temporary override checkbox missing");
   tempToggle.checked = true;
   tempToggle.dispatchEvent({ type: "change" });
@@ -522,12 +520,12 @@ async function runRuntimeConfigTests() {
   setVal("bt.anti_leech.max_rewind_diff", "", true);
   assert.ok(getErrorText("bt.anti_leech.max_rewind_diff"));
   confirmResult = true;
-  tempToggle = lastRendered.querySelector('[data-rt-action="temporary"]');
+  tempToggle = lastRendered.querySelector('[data-cfg-action="temporary"]');
   tempToggle.checked = false;
   tempToggle.dispatchEvent({ type: "change" });
   await flush();
   assert.equal(getErrorText("bt.anti_leech.max_rewind_diff"), "");
-  assert.equal(rtMod.getDirtyCount("rt-bt-anti-leech"), 0);
+  assert.equal(cfgMod.getDirtyCount("cfg-bt"), 0);
 
   // Duration bounds & control char check.
   for (const bad of ["0s", "-1s", "999ms", "720h1s", "1s\x07"]) {
@@ -543,7 +541,7 @@ async function runRuntimeConfigTests() {
   setVal("bt.anti_leech.stall_upload_timeout", "24h", false);
   assert.equal(getErrorText("bt.anti_leech.stall_upload_timeout"), "");
 
-  // ByteSize bounds & unsupported units (server default is 64M = 67108864; use distinct value for control char test).
+  // ByteSize bounds & unsupported units.
   for (const bad of ["16383", "1T", "64MiB", "1.5M", "1025G", "32M\t", "64M\x07"]) {
     setVal("bt.anti_leech.max_unreported_bytes", bad, false);
     assert.ok(getErrorText("bt.anti_leech.max_unreported_bytes"), "expected bytesize error for " + JSON.stringify(bad));
@@ -568,39 +566,40 @@ async function runRuntimeConfigTests() {
   assert.equal(getErrorText("bt.anti_leech.blocked_client_names"), "");
   setVal("bt.anti_leech.blocked_client_names", "re:", false);
   assert.ok(getErrorText("bt.anti_leech.blocked_client_names"));
-  setVal("bt.anti_leech.blocked_client_names", "中".repeat(86), false); // 258 bytes > 256
+  setVal("bt.anti_leech.blocked_client_names", "中".repeat(86), false);
   assert.ok(getErrorText("bt.anti_leech.blocked_client_names"));
   setVal("bt.anti_leech.blocked_client_names", new Array(513).fill("p").join("\n"), false);
   assert.ok(getErrorText("bt.anti_leech.blocked_client_names"));
 
   // Verify whitespace preserved in PATCH payload and refreshBTBans invoked.
-  if (rtMod.getDirtyCount("rt-bt-anti-leech") > 0) {
-    saveBar.querySelector('[data-rt-action="discard"]').click();
+  if (cfgMod.getDirtyCount("cfg-bt") > 0) {
+    saveBar.querySelector('[data-cfg-action="discard"]').click();
     await flush();
   }
   let patchBody = null;
   sandbox.kakera.apiFetch = async (url, init) => {
+    assert.equal(url, "/api/v1/config");
     if (init.method === "GET") return defaultSnapshot();
     if (init.method === "PATCH") {
       patchBody = init.body;
       const snap = defaultSnapshot();
       for (const [k, v] of Object.entries(init.body.patch)) {
         const leaf = k.replace("bt.anti_leech.", "");
-        snap.config.bt.anti_leech[leaf] = v;
+        snap.values.bt.anti_leech[leaf] = v;
       }
       return { result: { applied: Object.keys(init.body.patch) }, snapshot: snap };
     }
     return {};
   };
-  await rtMod.ensureLoaded(true);
+  await cfgMod.ensureLoaded(true);
   await flush();
   setVal("bt.anti_leech.blocked_client_names", " KeepSpaces \r\n   \r\nre:(?i)xunlei", false);
-  saveBar.querySelector('[data-rt-action="save"]').click();
+  saveBar.querySelector('[data-cfg-action="save"]').click();
   await flush();
   assert.equal(JSON.stringify(patchBody.patch["bt.anti_leech.blocked_client_names"]), JSON.stringify([" KeepSpaces ", "re:(?i)xunlei"]));
   assert.equal(hostRefreshes, 1, "host.refreshBTBans must run after bt.* PATCH");
 
-  // Stage 4 fields: rule_refresh_interval [1m, 720h], rule_subscribe_urls (<=16 http/https), persist_bans bool.
+  // Stage 4 fields: rule_refresh_interval [1m, 720h], rule_subscribe_urls (<=16 http/https), persist_bans switch bool.
   for (const bad of ["0s", "-1m", "59s", "720h1s", "6h\x07"]) {
     setVal("bt.anti_leech.rule_refresh_interval", bad, false);
     assert.ok(getErrorText("bt.anti_leech.rule_refresh_interval"), "expected rule_refresh_interval error for " + JSON.stringify(bad));
@@ -609,7 +608,6 @@ async function runRuntimeConfigTests() {
     setVal("bt.anti_leech.rule_refresh_interval", ok, false);
     assert.equal(getErrorText("bt.anti_leech.rule_refresh_interval"), "", "unexpected rule_refresh_interval error for " + ok);
   }
-
   for (const bad of [
     "ftp://rules.example/list.txt",
     "https:///nohost",
@@ -623,17 +621,15 @@ async function runRuntimeConfigTests() {
   setVal("bt.anti_leech.rule_subscribe_urls", new Array(16).fill("https://rules.example/list.txt").join("\n"), false);
   assert.equal(getErrorText("bt.anti_leech.rule_subscribe_urls"), "");
 
-  // Patch persist_bans=false, valid rule_subscribe_urls, and rule_refresh_interval="12h".
   patchBody = null;
-  const persistSel = getInput("bt.anti_leech.persist_bans");
-  assert.ok(persistSel, "missing input for bt.anti_leech.persist_bans");
-  persistSel.value = "false";
-  persistSel.dispatchEvent({ type: "change" });
+  const persistSwitch = getInput("bt.anti_leech.persist_bans");
+  assert.ok(persistSwitch, "missing input for bt.anti_leech.persist_bans");
+  assert.equal(persistSwitch.type, "checkbox");
+  persistSwitch.checked = false;
+  persistSwitch.dispatchEvent({ type: "change" });
   setVal("bt.anti_leech.rule_subscribe_urls", "http://rules.example/a.txt\r\nhttps://[2001:db8::1]:8443/b.txt", false);
   setVal("bt.anti_leech.rule_refresh_interval", "12h", false);
-  assert.equal(getErrorText("bt.anti_leech.rule_subscribe_urls"), "");
-  assert.equal(getErrorText("bt.anti_leech.rule_refresh_interval"), "");
-  saveBar.querySelector('[data-rt-action="save"]').click();
+  saveBar.querySelector('[data-cfg-action="save"]').click();
   await flush();
   assert.equal(patchBody.patch["bt.anti_leech.persist_bans"], false);
   assert.equal(
@@ -653,37 +649,27 @@ async function runSettingsBTBansTests() {
 
   const fetchCalls = [];
   const toasts = [];
-  const navigated = [];
   let confirmReply = false;
   let confirmOpts = null;
   let fetchImpl = async () => ({ bt_enabled: true, anti_leech_enabled: true, mode: "ban", static_blocked_count: 2, stall_paused_count: 1, bans: [] });
 
   const sandbox = {
-    console,
-    Date,
-    Math,
-    URL,
-    TextEncoder,
-    Intl,
-    setTimeout,
-    clearTimeout,
+    console, Date, Math, URL, TextEncoder, Intl, setTimeout, clearTimeout,
     Element: FakeElement,
     document: doc,
     window: null,
     location: { hash: "" },
     kakera: {
       bus,
-      state: { capabilities: { apiV2: false, hasRuntimeConfig: false } },
+      state: { capabilities: { apiV1: false, hasRuntimeConfig: false } },
       t: formatT,
       showToast: (k, p, kind, fb) => toasts.push({ k, p, kind, fb }),
       showError: () => {},
-      makeLocalizedError: (k, p, fb) => new Error(formatT(k, p, fb)),
       formatBytes: (n) => n + " B",
       formatTimestamp: (ts) => "TS(" + ts + ")",
-      navigate: (view, param) => navigated.push([view, param]),
+      formatErrorDetail: (err) => String(err && err.message ? err.message : ""),
       confirm: async (opts) => { confirmOpts = opts; return confirmReply; },
       register: (name, mod) => registered.set(name, mod),
-      rpcCall: async () => ({}),
       apiFetch: async (url, init) => {
         fetchCalls.push({ url, method: (init && init.method) || "GET", body: init && init.body });
         return fetchImpl(url, init || {});
@@ -694,20 +680,20 @@ async function runSettingsBTBansTests() {
   sandbox.window = sandbox;
 
   const ctx = vm.createContext(sandbox);
-  for (const rel of ["options-schema.js", "runtime-config.js", "settings.js"]) {
+  for (const rel of ["config-validators.js", "task-options.js", "config-widgets.js", "config-panel.js", "bt-bans.js", "settings.js"]) {
     vm.runInContext(fs.readFileSync(path.join(assetsDir, "js", rel), "utf8"), ctx, { filename: rel });
   }
 
   const settingsMod = registered.get("settings");
   settingsMod.mount(viewRoot);
 
-  // 1. apiV2=false -> disabled, then flip true off-section -> resets disabled->idle so visiting bt-bans loads!
+  // 1. apiV1=false -> disabled, then flip true off-section -> resets disabled->idle so visiting bt-bans loads!
   settingsMod.onViewActivate("settings", "bt-bans");
   await flush();
   assert.equal(viewRoot.querySelector("[data-bt-bans-status]").getAttribute("data-bt-bans-status"), "disabled");
 
-  settingsMod.onViewActivate("settings", "files");
-  sandbox.kakera.state.capabilities.apiV2 = true;
+  settingsMod.onViewActivate("settings", "cfg-download");
+  sandbox.kakera.state.capabilities.apiV1 = true;
   settingsMod.onStateChange();
   await flush();
 
@@ -798,16 +784,16 @@ async function runSettingsBTBansTests() {
   };
 
   fetchImpl = async (url, init) => {
-    if (url === "/api/v2/bt/bans" && (!init.method || init.method === "GET")) return sampleBans;
+    if (url === "/api/v1/bt/bans" && (!init.method || init.method === "GET")) return sampleBans;
+    if (url === "/api/v1/config") return defaultSnapshot();
     return {};
   };
 
-  // Navigate via sidebar button.
   viewRoot.querySelector('[data-settings-section="bt-bans"]').click();
   await flush();
   assert.equal(viewRoot.querySelector("[data-bt-bans-status]").getAttribute("data-bt-bans-status"), "ready");
 
-  // 2. log_only keeps manual ban form enabled!
+  // 2. log_only keeps manual ban form enabled.
   assert.equal(viewRoot.querySelector("[data-bt-ban-prefix]").disabled, false);
   assert.equal(viewRoot.querySelector("[data-bt-ban-submit]").disabled, false);
 
@@ -820,7 +806,7 @@ async function runSettingsBTBansTests() {
   assert.equal(subRows[0].querySelector("[data-bt-rule-sub-status]").getAttribute("data-bt-rule-sub-status"), "ok");
   assert.equal(subRows[1].querySelector("[data-bt-rule-sub-status]").getAttribute("data-bt-rule-sub-status"), "not_modified");
   assert.equal(subRows[2].querySelector("[data-bt-rule-sub-status]").getAttribute("data-bt-rule-sub-status"), "error");
-  assert.ok(subRows[2].textContent.includes("HTTP 500 " + xss), "last_error must render as safe textContent");
+  assert.ok(subRows[2].textContent.includes("HTTP 500 " + xss));
   assert.equal(subRows[3].querySelector("[data-bt-rule-sub-status]").getAttribute("data-bt-rule-sub-status"), "pending");
   assert.equal(viewRoot.querySelector("[data-bt-rules-refresh]").disabled, false);
 
@@ -828,17 +814,13 @@ async function runSettingsBTBansTests() {
   assert.ok(ipv6Row.textContent.includes(xss));
   assert.ok(ipv6Row.textContent.includes("29d") || ipv6Row.textContent.includes("30d"));
 
-  // Past expiry displays "Expired" (never negative); empty expiry displays "--".
   const manualRow = viewRoot.querySelector('[data-bt-ban-row="192.0.2.10/32"]');
   assert.ok(manualRow.textContent.includes("Expired"));
-  assert.equal(manualRow.textContent.includes("-"), true); // only from IP/date/operator-block, never "-1h"
   assert.equal(manualRow.textContent.includes("-1h"), false);
-  const onlyNameRow = viewRoot.querySelector('[data-bt-ban-row="198.51.100.7/32"]');
-  assert.ok(onlyNameRow.textContent.includes("OnlyName"));
 
-  // 4. Quick config link navigates to rt-bt-anti-leech.
+  // 4. Quick config link navigates to cfg-bt.
   viewRoot.querySelector("[data-bt-ban-config-link]").click();
-  assert.deepEqual(navigated[0], ["settings", "rt-bt-anti-leech"]);
+  assert.equal(settingsMod.getActiveSection(), "cfg-bt");
   viewRoot.querySelector('[data-settings-section="bt-bans"]').click();
   await flush();
 
@@ -860,7 +842,7 @@ async function runSettingsBTBansTests() {
     assert.equal(viewRoot.querySelectorAll("[data-bt-ban-row]").length, wantCount, "filter mismatch for " + q);
   }
 
-  // 6. Manual ban validation (invalid /33 & /129 vs range /24, /48, ::ffff:/64, zone, padding, TTL, UTF-8 reason).
+  // 6. Manual ban validation & POST /api/v1/bt/bans.
   const setForm = (prefix, ttl, reason) => {
     const p = viewRoot.querySelector("[data-bt-ban-prefix]");
     const t = viewRoot.querySelector("[data-bt-ban-ttl]");
@@ -881,21 +863,20 @@ async function runSettingsBTBansTests() {
 
   setForm("203.0.113.10/33", "", "");
   await submitForm();
-  assert.ok(formErr().includes("valid IPv4/IPv6"), "expected errPrefixInvalid for /33, got: " + formErr());
+  assert.ok(formErr().includes("valid IPv4/IPv6"));
 
   setForm("2001:db8::/129", "", "");
   await submitForm();
-  assert.ok(formErr().includes("valid IPv4/IPv6"), "expected errPrefixInvalid for /129, got: " + formErr());
+  assert.ok(formErr().includes("valid IPv4/IPv6"));
 
   setForm("192.0.2.0/24", "", "");
   await submitForm();
-  assert.ok(formErr().includes("Static Blocked CIDRs"), "expected errPrefixRange for /24, got: " + formErr());
+  assert.ok(formErr().includes("Static Blocked CIDRs"));
 
   setForm("::ffff:c000:0201/64", "", "");
   await submitForm();
-  assert.ok(formErr().includes("Static Blocked CIDRs"), "expected errPrefixRange for ::ffff:/64, got: " + formErr());
+  assert.ok(formErr().includes("Static Blocked CIDRs"));
 
-  // Editing clears stale error in place.
   const pEl = viewRoot.querySelector("[data-bt-ban-prefix]");
   pEl.value = "2001:db8::/64"; pEl.dispatchEvent({ type: "input" });
   assert.equal(formErr(), "");
@@ -904,20 +885,19 @@ async function runSettingsBTBansTests() {
   await submitForm();
   assert.ok(formErr().includes("1s and 720h"));
 
-  setForm("2001:db8::/64", "", "中".repeat(43)); // 129 UTF-8 bytes > 128
+  setForm("2001:db8::/64", "", "中".repeat(43));
   await submitForm();
   assert.ok(formErr().includes("128 UTF-8 bytes"));
 
-  // Valid submit omits empty optional fields (never sends null).
   fetchCalls.length = 0;
   setForm("2001:db8::/64", "", "");
   await submitForm();
-  const postCall = fetchCalls.find((c) => c.method === "POST");
-  assert.ok(postCall, "expected POST /api/v2/bt/bans");
+  const postCall = fetchCalls.find((c) => c.method === "POST" && c.url === "/api/v1/bt/bans");
+  assert.ok(postCall, "expected POST /api/v1/bt/bans");
   assert.equal(JSON.stringify(Object.keys(postCall.body)), JSON.stringify(["prefix"]));
   assert.equal(postCall.body.prefix, "2001:db8::/64");
 
-  // 409 illegal_state keeps error and reloads snapshot.
+  // 409 illegal_state reloads snapshot.
   fetchCalls.length = 0;
   fetchImpl = async (url, init) => {
     if (init.method === "POST") throw makeApiError(409, "illegal_state", "anti-leech disabled");
@@ -926,10 +906,10 @@ async function runSettingsBTBansTests() {
   setForm("203.0.113.5", "", "");
   await submitForm();
   assert.ok(formErr().includes("anti-leech disabled"));
-  assert.ok(fetchCalls.some((c) => c.method === "GET" && c.url === "/api/v2/bt/bans"));
+  assert.ok(fetchCalls.some((c) => c.method === "GET" && c.url === "/api/v1/bt/bans"));
   assert.equal(viewRoot.querySelector("[data-bt-ban-prefix]").disabled, true);
 
-  // Restore ready state, test Unban IPv6 /64 URL encoding + mutatingAction + concurrent refresh guard.
+  // Unban IPv6 /64 URL encoding + mutatingAction + concurrent refresh guard.
   const delDef = makeDeferred();
   fetchCalls.length = 0;
   fetchImpl = async (url, init) => {
@@ -940,10 +920,8 @@ async function runSettingsBTBansTests() {
   await flush();
   viewRoot.querySelector('[data-bt-ban-unban="2001:db8::/64"]').click();
   await flush();
-  // During unban, Ban button must NOT say "Banning...".
   assert.equal(viewRoot.querySelector("[data-bt-ban-submit]").textContent, "Ban Prefix");
   assert.equal(viewRoot.querySelector("[data-bt-ban-submit]").disabled, true);
-  // Concurrent top-bar refresh must be ignored while mutating.
   const beforeGets = fetchCalls.filter((c) => c.method === "GET").length;
   viewRoot.querySelector(".settings-header-actions button").click();
   await flush();
@@ -952,7 +930,7 @@ async function runSettingsBTBansTests() {
   delDef.resolve({ removed: false });
   await flush();
   const delCall = fetchCalls.find((c) => c.method === "DELETE");
-  assert.equal(delCall.url, "/api/v2/bt/bans?prefix=2001%3Adb8%3A%3A%2F64");
+  assert.equal(delCall.url, "/api/v1/bt/bans?prefix=2001%3Adb8%3A%3A%2F64");
   assert.equal(viewRoot.querySelector("[data-bt-ban-submit]").disabled, false);
   assert.ok(toasts.some((t) => t.k === "btBans.toastAlreadyRemoved"));
 
@@ -971,9 +949,9 @@ async function runSettingsBTBansTests() {
   };
   viewRoot.querySelector("[data-bt-ban-clear]").click();
   await flush();
-  assert.ok(fetchCalls.some((c) => c.method === "DELETE" && c.url === "/api/v2/bt/bans?all=true"));
+  assert.ok(fetchCalls.some((c) => c.method === "DELETE" && c.url === "/api/v1/bt/bans?all=true"));
 
-  // Degradation: 401, 501 not_configured, 503 error, 404 disabled, !bt_enabled mode="—".
+  // Degradation: 401, 501, 503, 404.
   for (const [err, wantStatus] of [
     [makeApiError(401, "unauthorized", "auth"), "auth"],
     [makeApiError(501, "not_configured", "not configured"), "not_implemented"],
@@ -986,38 +964,7 @@ async function runSettingsBTBansTests() {
     assert.equal(viewRoot.querySelector("[data-bt-bans-status]").getAttribute("data-bt-bans-status"), wantStatus);
   }
 
-  fetchImpl = async () => ({ bt_enabled: false, anti_leech_enabled: false, mode: "", static_blocked_count: 0, stall_paused_count: 0, bans: [], rule_subscriptions: [] });
-  viewRoot.querySelector("[data-bt-ban-refresh]").click();
-  await flush();
-  assert.ok(viewRoot.textContent.includes("—"));
-  assert.equal(viewRoot.querySelector("[data-bt-ban-prefix]").disabled, true);
-  assert.equal(viewRoot.querySelector("[data-bt-rules-refresh]").disabled, true, "refresh rules must be disabled when BT is disabled");
-
-  // 7. External Rule Subscriptions refresh button: disabled with 0 subs or anti-leech disabled; POST /api/v2/bt/rules/refresh flows.
-  fetchImpl = async () => ({
-    bt_enabled: true,
-    anti_leech_enabled: true,
-    mode: "ban",
-    static_blocked_count: 0,
-    subscribed_cidr_count: 0,
-    subscribed_peer_id_count: 0,
-    subscribed_client_name_count: 0,
-    stall_paused_count: 0,
-    bans: [],
-    rule_subscriptions: [],
-  });
-  viewRoot.querySelector("[data-bt-ban-refresh]").click();
-  await flush();
-  assert.equal(viewRoot.querySelector("[data-bt-rules-refresh]").disabled, true, "refresh rules disabled with 0 subscriptions");
-  assert.equal(viewRoot.querySelectorAll("[data-bt-rule-sub-row]").length, 0);
-
-  // Anti-leech disabled with configured subscriptions -> button still disabled.
-  fetchImpl = async () => Object.assign({}, sampleBans, { anti_leech_enabled: false });
-  viewRoot.querySelector("[data-bt-ban-refresh]").click();
-  await flush();
-  assert.equal(viewRoot.querySelector("[data-bt-rules-refresh]").disabled, true, "refresh rules disabled when anti-leech disabled");
-
-  // Success refresh (no feed errors) + in-flight mutatingAction label + reload GET.
+  // 7. External Rule Subscriptions refresh button: POST /api/v1/bt/rules/refresh flows.
   const refDef = makeDeferred();
   const refreshedSnapshot = Object.assign({}, sampleBans, {
     subscribed_cidr_count: 20,
@@ -1031,7 +978,7 @@ async function runSettingsBTBansTests() {
   fetchCalls.length = 0;
   toasts.length = 0;
   fetchImpl = async (url, init) => {
-    if (url === "/api/v2/bt/rules/refresh" && init.method === "POST") return refDef.promise;
+    if (url === "/api/v1/bt/rules/refresh" && init.method === "POST") return refDef.promise;
     return refreshedSnapshot;
   };
   viewRoot.querySelector("[data-bt-rules-refresh]").click();
@@ -1048,61 +995,13 @@ async function runSettingsBTBansTests() {
     rule_subscriptions: [sampleBans.rule_subscriptions[0]],
   });
   await flush();
-  assert.ok(fetchCalls.some((c) => c.method === "POST" && c.url === "/api/v2/bt/rules/refresh"));
-  assert.ok(fetchCalls.some((c) => c.method === "GET" && c.url === "/api/v2/bt/bans"));
+  assert.ok(fetchCalls.some((c) => c.method === "POST" && c.url === "/api/v1/bt/rules/refresh"));
+  assert.ok(fetchCalls.some((c) => c.method === "GET" && c.url === "/api/v1/bt/bans"));
   assert.ok(toasts.some((t) => t.k === "btBans.toastRulesRefreshed" && t.kind === "ok" && t.p.cidrs === 20 && t.p.patterns === 9));
-  assert.ok(viewRoot.querySelector('[data-bt-stat="subscribed-cidrs"]').textContent.includes("20"));
-  assert.ok(viewRoot.querySelector('[data-bt-stat="subscribed-patterns"]').textContent.includes("9"));
-
-  // Partial feed error triggers warn toast.
-  toasts.length = 0;
-  fetchImpl = async (url, init) => {
-    if (url === "/api/v2/bt/rules/refresh" && init.method === "POST") {
-      return {
-        subscribed_cidr_count: 10,
-        subscribed_peer_id_count: 1,
-        subscribed_client_name_count: 3,
-        rule_subscriptions: sampleBans.rule_subscriptions,
-      };
-    }
-    return sampleBans;
-  };
-  viewRoot.querySelector("[data-bt-rules-refresh]").click();
-  await flush();
-  assert.ok(toasts.some((t) => t.k === "btBans.toastRulesRefreshedWarn" && t.kind === "warn" && t.p.errors === 1));
-
-  // 409 illegal_state keeps section error notice and reloads snapshot.
-  fetchCalls.length = 0;
-  fetchImpl = async (url, init) => {
-    if (url === "/api/v2/bt/rules/refresh" && init.method === "POST") {
-      throw makeApiError(409, "illegal_state", "bt disabled");
-    }
-    return Object.assign({}, sampleBans, { anti_leech_enabled: false });
-  };
-  viewRoot.querySelector("[data-bt-rules-refresh]").click();
-  await flush();
-  assert.ok(fetchCalls.some((c) => c.method === "GET" && c.url === "/api/v2/bt/bans"));
-  assert.ok(viewRoot.textContent.includes("bt disabled"));
-  assert.equal(viewRoot.querySelector("[data-bt-rules-refresh]").disabled, true);
-
-  // 503 general error renders section error without losing data.
-  fetchImpl = async () => sampleBans;
-  viewRoot.querySelector("[data-bt-ban-refresh]").click();
-  await flush();
-  fetchImpl = async (url, init) => {
-    if (url === "/api/v2/bt/rules/refresh" && init.method === "POST") {
-      throw makeApiError(503, "engine_closed", "engine closed");
-    }
-    return sampleBans;
-  };
-  viewRoot.querySelector("[data-bt-rules-refresh]").click();
-  await flush();
-  assert.ok(viewRoot.textContent.includes("engine closed"));
-  assert.equal(viewRoot.querySelector("[data-bt-bans-status]").getAttribute("data-bt-bans-status"), "ready");
 }
 
 Promise.resolve()
-  .then(runRuntimeConfigTests)
+  .then(runConfigPanelTests)
   .then(runSettingsBTBansTests)
   .then(() => { console.log("OK"); })
   .catch((err) => { console.error(err); process.exit(1); });

@@ -57,12 +57,12 @@
 
       <div class="topbar-controls">
         <div class="secret-group">
-          <label class="sr-only" for="rpc-secret" data-i18n="topbar.rpcSecretLabel">RPC Secret</label>
+          <label class="sr-only" for="api-secret" data-i18n="topbar.apiSecretLabel">API Secret</label>
           <svg class="secret-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
             <circle cx="7.25" cy="10" r="3.25" stroke="currentColor" stroke-width="1.6"/>
             <path d="M10.5 10h6m-2 0v2.25m2-2.25v1.75" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
-          <input id="rpc-secret" type="password" autocomplete="off" spellcheck="false" data-i18n-placeholder="topbar.rpcSecretPlaceholder" placeholder="RPC Secret (session)">
+          <input id="api-secret" type="password" autocomplete="current-password" spellcheck="false" data-i18n-placeholder="topbar.apiSecretPlaceholder" placeholder="API Secret (session)">
           <button id="btn-save-secret" class="btn btn-secondary secret-apply-btn" type="button" data-i18n="topbar.apply">Apply</button>
         </div>
 
@@ -108,6 +108,7 @@
             </span>
           </div>
           <strong id="stat-dl-speed" class="stat-value">0 B/s</strong>
+          <span id="stat-dl-limit" class="stat-limit hidden"></span>
         </article>
         <article class="stat-card stat-card--ul">
           <div class="stat-head">
@@ -119,6 +120,7 @@
             </span>
           </div>
           <strong id="stat-ul-speed" class="stat-value">0 B/s</strong>
+          <span id="stat-ul-limit" class="stat-limit hidden"></span>
         </article>
         <article class="stat-card stat-card--active">
           <div class="stat-head">
@@ -160,24 +162,31 @@
 
   <div id="detail-drawer-mount"></div>
   <div id="confirm-dialog-mount"></div>
+  <div id="auth-dialog-mount"></div>
   <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="false"></div>
 
   <footer class="footer">
     <div class="footer-inner">
-      <span id="rpc-endpoint-label" class="footer-endpoint">RPC: /jsonrpc</span>
+      <span id="api-endpoint-label" class="footer-endpoint">API: /api/v1</span>
       <span id="features-label" class="footer-features"></span>
       <span id="last-updated" class="footer-updated">Never updated</span>
     </div>
   </footer>
 
   <script src="/i18n.js" defer></script>
-  <script src="/js/options-schema.js" defer></script>
+  <script src="/js/config-validators.js" defer></script>
+  <script src="/js/task-options.js" defer></script>
+  <script src="/js/api-client.js" defer></script>
+  <script src="/js/sse-client.js" defer></script>
   <script src="/app.js" defer></script>
   <script src="/js/taxonomy.js" defer></script>
   <script src="/js/add.js" defer></script>
   <script src="/js/tasks.js" defer></script>
   <script src="/js/detail.js" defer></script>
-  <script src="/js/runtime-config.js" defer></script>
+  <script src="/js/config-widgets.js" defer></script>
+  <script src="/js/config-panel.js" defer></script>
+  <script src="/js/taxonomy-panel.js" defer></script>
+  <script src="/js/bt-bans.js" defer></script>
   <script src="/js/automation.js" defer></script>
   <script src="/js/cookies.js" defer></script>
   <script src="/js/settings.js" defer></script>

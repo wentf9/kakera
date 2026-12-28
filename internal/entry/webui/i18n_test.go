@@ -14,6 +14,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/wentf9/kakera/core/domain/task"
+	"github.com/wentf9/kakera/internal/entry/cli"
 	"go.uber.org/goleak"
 )
 
@@ -192,6 +194,82 @@ func TestI18n_HTMLAndJSKeyReferences(t *testing.T) {
 	for k := range baseFlat {
 		if !usedKeys[k] {
 			t.Errorf("catalog key %q in en.json is not referenced by index.html or assets/**/*.js", k)
+		}
+	}
+}
+
+func TestI18n_ErrorKindAndConfigSchemaKeys(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	sub, err := openEmbeddedAssets()
+	if err != nil {
+		t.Fatalf("openEmbeddedAssets(): %v", err)
+	}
+	baseFlat := loadFlatCatalog(t, sub, "/locales/en.json")
+
+	t.Run("error_kind_bijection", func(t *testing.T) {
+		assertErrorKindI18nBijection(t, baseFlat)
+	})
+	t.Run("config_schema_sections_and_fields_bijection", func(t *testing.T) {
+		assertConfigSchemaI18nBijection(t, baseFlat)
+	})
+}
+
+func assertErrorKindI18nBijection(t *testing.T, baseFlat map[string]catalogEntry) {
+	t.Helper()
+	wantKinds := make([]string, 0, len(task.AllErrorKinds()))
+	for _, k := range task.AllErrorKinds() {
+		wantKinds = append(wantKinds, k.String())
+	}
+	slices.Sort(wantKinds)
+
+	gotKinds := make([]string, 0, len(wantKinds))
+	for k := range baseFlat {
+		if after, ok := strings.CutPrefix(k, "errorKind."); ok {
+			gotKinds = append(gotKinds, after)
+		}
+	}
+	slices.Sort(gotKinds)
+	if !slices.Equal(gotKinds, wantKinds) {
+		t.Fatalf("errorKind.* keys in en.json diverge from task.AllErrorKinds():\ngot  (%d): %v\nwant (%d): %v",
+			len(gotKinds), gotKinds, len(wantKinds), wantKinds)
+	}
+}
+
+func assertConfigSchemaI18nBijection(t *testing.T, baseFlat map[string]catalogEntry) {
+	t.Helper()
+	meta := cli.AllRuntimeConfigFieldMeta()
+	wantSections := make(map[string]bool)
+	wantFieldKeys := make(map[string]bool, len(meta)*2)
+	for _, m := range meta {
+		sec, _, _ := strings.Cut(m.Key, ".")
+		wantSections[sec] = true
+		wantFieldKeys["cfg.field."+m.Key+".label"] = true
+		wantFieldKeys["cfg.field."+m.Key+".desc"] = true
+	}
+
+	for sec := range wantSections {
+		for _, suffix := range []string{".title", ".desc"} {
+			k := "cfg.section." + sec + suffix
+			if _, ok := baseFlat[k]; !ok {
+				t.Errorf("missing section i18n key %q in en.json", k)
+			}
+		}
+	}
+	for k := range baseFlat {
+		if after, ok := strings.CutPrefix(k, "cfg.section."); ok {
+			sec, _, _ := strings.Cut(after, ".")
+			if !wantSections[sec] {
+				t.Errorf("stale section i18n key %q in en.json", k)
+			}
+		}
+		if strings.HasPrefix(k, "cfg.field.") && !wantFieldKeys[k] {
+			t.Errorf("stale config field i18n key %q in en.json", k)
+		}
+	}
+	for k := range wantFieldKeys {
+		if _, ok := baseFlat[k]; !ok {
+			t.Errorf("missing config field i18n key %q in en.json", k)
 		}
 	}
 }

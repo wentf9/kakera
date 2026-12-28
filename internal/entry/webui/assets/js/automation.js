@@ -905,7 +905,7 @@
 
     const st = {
       activeTab: "watch",
-      lastApiV2: Boolean(getCaps().apiV2),
+      lastApiV1: Boolean(getCaps().apiV1),
       categories: [],
       categoriesLoaded: false,
 
@@ -991,7 +991,7 @@
 
     async function ensureCategoriesLoaded() {
       const caps = getCaps();
-      if (!caps.apiV2) return;
+      if (!caps.apiV1) return;
       if (kakera.taxonomy && typeof kakera.taxonomy.getCategories === "function") {
         const existing = kakera.taxonomy.getCategories();
         if (existing.length > 0) {
@@ -1011,7 +1011,7 @@
           requestRender();
           return;
         }
-        const resp = await kakera.apiFetch("/api/v2/categories", { cache: "no-cache" });
+        const resp = await kakera.apiFetch("/api/v1/categories", { cache: "no-cache" });
         if (seq !== catSeq) return;
         st.categories = resp && Array.isArray(resp.items) ? resp.items.slice() : [];
         st.categoriesLoaded = true;
@@ -1086,7 +1086,7 @@
     // ---- Watch API loaders & actions ----
 
     async function loadWatchStatus(force) {
-      if (!getCaps().apiV2) {
+      if (!getCaps().apiV1) {
         st.watch.status = PANEL_STATUS.DISABLED;
         requestRender();
         return;
@@ -1097,7 +1097,7 @@
       st.watch.error = null;
       requestRender();
       try {
-        const data = await kakera.apiFetch("/api/v2/watch/status", { cache: "no-cache" });
+        const data = await kakera.apiFetch("/api/v1/watch/status", { cache: "no-cache" });
         if (seq !== watchSeq) return;
         st.watch.data = data && typeof data === "object" ? data : { dirs: [] };
         if (!Array.isArray(st.watch.data.dirs)) st.watch.data.dirs = [];
@@ -1115,7 +1115,7 @@
     }
 
     async function loadWatchHistory(force) {
-      if (!getCaps().apiV2) {
+      if (!getCaps().apiV1) {
         st.watch.histStatus = PANEL_STATUS.DISABLED;
         requestRender();
         return;
@@ -1133,7 +1133,7 @@
       params.set("offset", String(st.watch.histOffset));
 
       try {
-        const page = await kakera.apiFetch("/api/v2/watch/history?" + params.toString(), { cache: "no-cache" });
+        const page = await kakera.apiFetch("/api/v1/watch/history?" + params.toString(), { cache: "no-cache" });
         if (seq !== watchHistSeq) return;
         st.watch.histTotal = Number((page && page.total) || 0);
         st.watch.histItems = page && Array.isArray(page.items) ? page.items : [];
@@ -1158,7 +1158,7 @@
       requestRender();
       try {
         const body = watchId ? { watch_id: watchId } : {};
-        const res = await kakera.apiFetch("/api/v2/watch/scan", {
+        const res = await kakera.apiFetch("/api/v1/watch/scan", {
           method: "POST",
           body,
         });
@@ -1198,7 +1198,7 @@
     // ---- RSS Feeds API loaders & actions ----
 
     async function loadFeeds(force) {
-      if (!getCaps().apiV2) {
+      if (!getCaps().apiV1) {
         st.feeds.status = PANEL_STATUS.DISABLED;
         requestRender();
         return;
@@ -1209,7 +1209,7 @@
       st.feeds.error = null;
       requestRender();
       try {
-        const resp = await kakera.apiFetch("/api/v2/rss/feeds", { cache: "no-cache" });
+        const resp = await kakera.apiFetch("/api/v1/rss/feeds", { cache: "no-cache" });
         if (seq !== feedsSeq) return;
         st.feeds.items = resp && Array.isArray(resp.items) ? resp.items : [];
         st.feeds.status = PANEL_STATUS.READY;
@@ -1272,14 +1272,14 @@
       requestRender();
       try {
         if (isEdit) {
-          await kakera.apiFetch("/api/v2/rss/feeds/" + encodeURIComponent(st.feeds.form.editId), {
+          await kakera.apiFetch("/api/v1/rss/feeds/" + encodeURIComponent(st.feeds.form.editId), {
             method: "PATCH",
             body: check.payload,
           });
           if (gen !== sessionGen) return;
           showToast("automation.feedUpdated", { name: feedName }, "ok", "RSS feed '{name}' updated.");
         } else {
-          await kakera.apiFetch("/api/v2/rss/feeds", {
+          await kakera.apiFetch("/api/v1/rss/feeds", {
             method: "POST",
             body: check.payload,
           });
@@ -1322,7 +1322,7 @@
       st.feeds.mutating = true;
       requestRender();
       try {
-        await kakera.apiFetch("/api/v2/rss/feeds/" + encodeURIComponent(String(feed.id)), {
+        await kakera.apiFetch("/api/v1/rss/feeds/" + encodeURIComponent(String(feed.id)), {
           method: "DELETE",
         });
         if (gen !== sessionGen) return;
@@ -1348,7 +1348,7 @@
       st.feeds.refreshingId = String(feed.id || "");
       requestRender();
       try {
-        const res = await kakera.apiFetch("/api/v2/rss/feeds/" + encodeURIComponent(String(feed.id)) + "/refresh", {
+        const res = await kakera.apiFetch("/api/v1/rss/feeds/" + encodeURIComponent(String(feed.id)) + "/refresh", {
           method: "POST",
         });
         if (gen !== sessionGen) return;
@@ -1398,7 +1398,7 @@
       st.feeds.refreshingAll = true;
       requestRender();
       try {
-        const res = await kakera.apiFetch("/api/v2/rss/refresh", { method: "POST" });
+        const res = await kakera.apiFetch("/api/v1/rss/refresh", { method: "POST" });
         if (gen !== sessionGen) return;
         const okCount = Number((res && res.feeds_ok) || 0);
         const notMod = Number((res && res.feeds_not_modified) || 0);
@@ -1425,7 +1425,7 @@
     // ---- RSS Rules API loaders & actions ----
 
     async function loadRules(force) {
-      if (!getCaps().apiV2) {
+      if (!getCaps().apiV1) {
         st.rules.status = PANEL_STATUS.DISABLED;
         requestRender();
         return;
@@ -1436,7 +1436,7 @@
       st.rules.error = null;
       requestRender();
       try {
-        const resp = await kakera.apiFetch("/api/v2/rss/rules", { cache: "no-cache" });
+        const resp = await kakera.apiFetch("/api/v1/rss/rules", { cache: "no-cache" });
         if (seq !== rulesSeq) return;
         st.rules.items = resp && Array.isArray(resp.items) ? resp.items : [];
         st.rules.status = PANEL_STATUS.READY;
@@ -1518,14 +1518,14 @@
       requestRender();
       try {
         if (isEdit) {
-          await kakera.apiFetch("/api/v2/rss/rules/" + encodeURIComponent(st.rules.form.editId), {
+          await kakera.apiFetch("/api/v1/rss/rules/" + encodeURIComponent(st.rules.form.editId), {
             method: "PATCH",
             body: check.payload,
           });
           if (gen !== sessionGen) return;
           showToast("automation.ruleUpdated", { name: ruleName }, "ok", "RSS rule '{name}' updated.");
         } else {
-          await kakera.apiFetch("/api/v2/rss/rules", {
+          await kakera.apiFetch("/api/v1/rss/rules", {
             method: "POST",
             body: check.payload,
           });
@@ -1568,7 +1568,7 @@
       st.rules.mutating = true;
       requestRender();
       try {
-        await kakera.apiFetch("/api/v2/rss/rules/" + encodeURIComponent(String(rule.id)), {
+        await kakera.apiFetch("/api/v1/rss/rules/" + encodeURIComponent(String(rule.id)), {
           method: "DELETE",
         });
         if (gen !== sessionGen) return;
@@ -1609,7 +1609,7 @@
       st.rules.mutating = true;
       requestRender();
       try {
-        const res = await kakera.apiFetch("/api/v2/rss/rules/" + encodeURIComponent(String(rule.id)) + "/episodes", {
+        const res = await kakera.apiFetch("/api/v1/rss/rules/" + encodeURIComponent(String(rule.id)) + "/episodes", {
           method: "DELETE",
         });
         if (gen !== sessionGen) return;
@@ -1745,7 +1745,7 @@
       dr.error = null;
       requestRender();
       try {
-        const res = await kakera.apiFetch("/api/v2/rss/rules/test", {
+        const res = await kakera.apiFetch("/api/v1/rss/rules/test", {
           method: "POST",
           body,
         });
@@ -1767,7 +1767,7 @@
     // ---- RSS Activity API loader ----
 
     async function loadActivity(force) {
-      if (!getCaps().apiV2) {
+      if (!getCaps().apiV1) {
         st.activity.status = PANEL_STATUS.DISABLED;
         requestRender();
         return;
@@ -1787,7 +1787,7 @@
       params.set("offset", String(st.activity.offset));
 
       try {
-        const page = await kakera.apiFetch("/api/v2/rss/items?" + params.toString(), { cache: "no-cache" });
+        const page = await kakera.apiFetch("/api/v1/rss/items?" + params.toString(), { cache: "no-cache" });
         if (seq !== activitySeq) return;
         st.activity.total = Number((page && page.total) || 0);
         st.activity.items = page && Array.isArray(page.items) ? page.items : [];
@@ -1805,7 +1805,7 @@
     }
 
     function ensureTabLoaded(tab, force) {
-      if (!getCaps().apiV2) {
+      if (!getCaps().apiV1) {
         requestRender();
         return;
       }
@@ -1848,14 +1848,14 @@
     // ---- Shared UI builders ----
 
     function renderStatusBanner(status, errDesc, onRetry) {
-      if (status === PANEL_STATUS.DISABLED || !getCaps().apiV2) {
+      if (status === PANEL_STATUS.DISABLED || !getCaps().apiV1) {
         return makeEl(
           "div",
           "settings-notice settings-notice--info",
           t(
-            "automation.apiV2Disabled",
+            "automation.apiDisabled",
             null,
-            "Automation management requires Native API v2 (/api/v2/watch/*, /api/v2/rss/*), which is currently disabled or unavailable on this daemon."
+            "Automation management requires Native API v1 (/api/v1/watch/*, /api/v1/rss/*), which is currently disabled or unavailable on this daemon."
           )
         );
       }
@@ -1866,7 +1866,7 @@
           t(
             "automation.authRequired",
             null,
-            "Authentication required to manage Watch directories and RSS automation. Enter your RPC secret in the top bar and click Apply."
+            "Authentication required to manage Watch directories and RSS automation. Enter your API secret in the top bar and click Apply."
           )
         );
       }
@@ -1887,7 +1887,7 @@
         if (getCaps().hasRuntimeConfig && host && typeof host.navigateSection === "function") {
           const cfgBtn = makeEl("button", "btn btn-secondary btn-sm", t("automation.openConfigBtn", null, "Configure Automation"));
           cfgBtn.type = "button";
-          cfgBtn.addEventListener("click", () => host.navigateSection("rt-automation"));
+          cfgBtn.addEventListener("click", () => host.navigateSection("cfg-automation"));
           box.appendChild(cfgBtn);
         }
         return box;
@@ -1906,14 +1906,14 @@
       return null;
     }
 
-    function makeGidButton(gid) {
-      const btn = makeEl("button", "auto-gid-link table-mono", String(gid));
+    function makeTaskIdButton(taskId) {
+      const btn = makeEl("button", "auto-task-link table-mono", String(taskId));
       btn.type = "button";
-      btn.setAttribute("data-auto-task-gid", String(gid));
-      btn.title = t("automation.inspectTaskTitle", { gid: String(gid) }, "Inspect task {gid}");
+      btn.setAttribute("data-auto-task-id", String(taskId));
+      btn.title = t("automation.inspectTaskTitle", { id: String(taskId) }, "Inspect task {id}");
       btn.addEventListener("click", () => {
         if (host && typeof host.openTaskDetail === "function") {
-          host.openTaskDetail(String(gid));
+          host.openTaskDetail(String(taskId));
         }
       });
       return btn;
@@ -2044,7 +2044,7 @@
       if (getCaps().hasRuntimeConfig && host && typeof host.navigateSection === "function") {
         const cfgBtn = makeEl("button", "btn btn-secondary btn-sm", t("automation.configureDirs", null, "Configure Directories"));
         cfgBtn.type = "button";
-        cfgBtn.addEventListener("click", () => host.navigateSection("rt-automation"));
+        cfgBtn.addEventListener("click", () => host.navigateSection("cfg-automation"));
         actions.appendChild(cfgBtn);
       }
       topBar.append(badges, actions);
@@ -2312,15 +2312,15 @@
           tr.appendChild(tdCat);
 
           const tdTasks = document.createElement("td");
-          const gids = Array.isArray(item.task_gids) ? item.task_gids : [];
-          if (gids.length === 0) {
+          const taskIds = Array.isArray(item.task_ids) ? item.task_ids : [];
+          if (taskIds.length === 0) {
             tdTasks.appendChild(makeEl("span", "tax-muted-val", "--"));
           } else {
-            const gidWrap = makeEl("div", "auto-gid-list");
-            for (const g of gids) {
-              gidWrap.appendChild(makeGidButton(g));
+            const idWrap = makeEl("div", "auto-task-list");
+            for (const tid of taskIds) {
+              idWrap.appendChild(makeTaskIdButton(tid));
             }
-            tdTasks.appendChild(gidWrap);
+            tdTasks.appendChild(idWrap);
           }
           tr.appendChild(tdTasks);
 
@@ -2397,7 +2397,7 @@
       lblUrl.setAttribute("for", "auto-feed-url");
       urlLabelRow.appendChild(lblUrl);
       if (isEdit && f.original && isRedactedString(f.original.url)) {
-        urlLabelRow.appendChild(makeEl("span", "badge badge-warn", t("settings.redactedTag", null, "Redacted on read")));
+        urlLabelRow.appendChild(makeEl("span", "badge badge-warn", t("detail.uris.redactedTag", null, "Redacted")));
       }
       const inpUrl = document.createElement("input");
       inpUrl.id = "auto-feed-url";
@@ -2562,7 +2562,7 @@
       taHdr.disabled = disabled || f.clearHeaders;
       taHdr.placeholder = savedHeaderKeys.length > 0
         ? t("automation.feedHeadersReplacePlaceholder", null, "Header-Name: value (leave blank to keep saved headers)")
-        : t("settings.headerPlaceholder", null, "Header-Name: value (one per line)");
+        : t("detail.hotswap.headersPlaceholder", null, "Authorization: Bearer ...");
       taHdr.addEventListener("input", () => {
         f.headersText = taHdr.value;
         f.error = null;
@@ -3927,8 +3927,8 @@
         tr.appendChild(tdEp);
 
         const tdTask = document.createElement("td");
-        if (item.task_gid) {
-          tdTask.appendChild(makeGidButton(item.task_gid));
+        if (item.task_id) {
+          tdTask.appendChild(makeTaskIdButton(item.task_id));
         } else {
           tdTask.appendChild(makeEl("span", "tax-muted-val", "--"));
         }
@@ -3973,7 +3973,7 @@
         )
       );
       const headActions = makeEl("div", "settings-section-actions");
-      if (getCaps().apiV2) {
+      if (getCaps().apiV1) {
         const btnRefresh = makeEl("button", "btn btn-secondary btn-sm", t("automation.refresh", null, "Refresh"));
         btnRefresh.type = "button";
         btnRefresh.setAttribute("data-auto-refresh", "true");
@@ -4027,10 +4027,10 @@
     }
 
     function onStateChange() {
-      const nowApiV2 = Boolean(getCaps().apiV2);
-      if (nowApiV2 !== st.lastApiV2) {
-        st.lastApiV2 = nowApiV2;
-        if (!nowApiV2) {
+      const nowApiV1 = Boolean(getCaps().apiV1);
+      if (nowApiV1 !== st.lastApiV1) {
+        st.lastApiV1 = nowApiV1;
+        if (!nowApiV1) {
           resetAllData();
           st.watch.status = PANEL_STATUS.DISABLED;
           st.feeds.status = PANEL_STATUS.DISABLED;

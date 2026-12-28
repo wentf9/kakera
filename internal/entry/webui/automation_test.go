@@ -25,20 +25,21 @@ func TestAutomation_BundleAndHTTPServing(t *testing.T) {
 		t.Fatalf("GET /js/automation.js status = %d, want 200", recJS.Code)
 	}
 	assertSecurityHeaders(t, recJS.Header())
+	assertEmbeddedCSPHeader(t, recJS.Header())
 	if ct := recJS.Header().Get("Content-Type"); !strings.Contains(ct, "javascript") {
 		t.Errorf("GET /js/automation.js Content-Type = %q, want javascript", ct)
 	}
 	jsBody := recJS.Body.String()
 	for _, token := range []string{
 		"kakeraAutomation",
-		"/api/v2/watch/status",
-		"/api/v2/watch/scan",
-		"/api/v2/watch/history",
-		"/api/v2/rss/feeds",
-		"/api/v2/rss/refresh",
-		"/api/v2/rss/rules",
-		"/api/v2/rss/rules/test",
-		"/api/v2/rss/items",
+		"/api/v1/watch/status",
+		"/api/v1/watch/scan",
+		"/api/v1/watch/history",
+		"/api/v1/rss/feeds",
+		"/api/v1/rss/refresh",
+		"/api/v1/rss/rules",
+		"/api/v1/rss/rules/test",
+		"/api/v1/rss/items",
 	} {
 		if !strings.Contains(jsBody, token) {
 			t.Errorf("embedded /js/automation.js missing token %q", token)
@@ -52,16 +53,15 @@ func TestAutomation_BundleAndHTTPServing(t *testing.T) {
 	}
 	htmlBody := recHTML.Body.String()
 	appIdx := strings.Index(htmlBody, `<script src="/app.js" defer></script>`)
-	rtIdx := strings.Index(htmlBody, `<script src="/js/runtime-config.js" defer></script>`)
+	cfgIdx := strings.Index(htmlBody, `<script src="/js/config-panel.js" defer></script>`)
 	autoIdx := strings.Index(htmlBody, `<script src="/js/automation.js" defer></script>`)
 	settingsIdx := strings.Index(htmlBody, `<script src="/js/settings.js" defer></script>`)
-	if appIdx < 0 || rtIdx < 0 || autoIdx < 0 || settingsIdx < 0 {
-		t.Fatalf("index.html missing required script tags (app=%d rt=%d auto=%d settings=%d)",
-			appIdx, rtIdx, autoIdx, settingsIdx)
+	if appIdx < 0 || cfgIdx < 0 || autoIdx < 0 || settingsIdx < 0 {
+		t.Fatalf("index.html missing required script tags (app=%d cfg=%d auto=%d settings=%d)",
+			appIdx, cfgIdx, autoIdx, settingsIdx)
 	}
-	if autoIdx <= appIdx || autoIdx <= rtIdx || autoIdx >= settingsIdx {
-		t.Errorf("index.html must load /js/automation.js after /app.js & /js/runtime-config.js and before /js/settings.js (app=%d rt=%d auto=%d settings=%d)",
-			appIdx, rtIdx, autoIdx, settingsIdx)
+	if autoIdx <= appIdx || autoIdx <= cfgIdx || autoIdx >= settingsIdx {
+		t.Errorf("index.html must load /js/automation.js after /app.js & /js/config-panel.js and before /js/settings.js")
 	}
 }
 
@@ -77,16 +77,16 @@ func TestAutomation_StaticContracts(t *testing.T) {
 			tokens: []string{
 				"kakeraAutomation",
 				`["watch", "feeds", "rules", "activity"]`,
-				"/api/v2/watch/status",
-				"/api/v2/watch/scan",
-				"/api/v2/watch/history?",
-				"/api/v2/rss/feeds",
-				"/api/v2/rss/refresh",
-				"/api/v2/rss/rules",
-				"/api/v2/rss/rules/test",
+				"/api/v1/watch/status",
+				"/api/v1/watch/scan",
+				"/api/v1/watch/history?",
+				"/api/v1/rss/feeds",
+				"/api/v1/rss/refresh",
+				"/api/v1/rss/rules",
+				"/api/v1/rss/rules/test",
 				"/episodes",
-				"/api/v2/rss/items?",
-				"/api/v2/categories",
+				"/api/v1/rss/items?",
+				"/api/v1/categories",
 				"clear_cookie",
 				"clear_headers",
 				"has_cookie",
@@ -100,7 +100,10 @@ func TestAutomation_StaticContracts(t *testing.T) {
 				"kakera.confirm",
 				"data-auto-watch-scan-all",
 				"data-auto-watch-scan-dir",
-				"data-auto-task-gid",
+				"data-auto-task-id",
+				"task_ids",
+				"task_id",
+				"cfg-automation",
 				"data-auto-feed-form",
 				"data-auto-feed-clear-cookie",
 				"data-auto-feed-clear-headers",
@@ -124,15 +127,7 @@ func TestAutomation_StaticContracts(t *testing.T) {
 			rel: filepath.Join("js", "settings.js"),
 			tokens: []string{
 				`"automation"`,
-				"settings.navAutomation",
-				"createAutomationModule",
 				"kakeraAutomation",
-				"automationModule.renderSection()",
-				"automationModule.onActivate",
-				"automationModule.onSessionReset()",
-				"automationModule.onAuthChanged()",
-				"automationModule.onStateChange()",
-				"automationModule.refreshCurrentTab(true)",
 				`detail:open`,
 			},
 		},

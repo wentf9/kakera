@@ -14,13 +14,18 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/wentf9/kakera/internal/routeprefix"
 )
 
 const (
-	defaultIndexFile = "index.html"
-	defaultTitleTag  = "<title>Kakera</title>"
-	defaultBrandTag  = `<h1 id="brand-title">Kakera</h1>`
-	maxAssetPathLen  = 512
+	defaultIndexFile              = "index.html"
+	defaultTitleTag               = "<title>Kakera</title>"
+	defaultBrandTag               = `<h1 id="brand-title">Kakera</h1>`
+	maxAssetPathLen               = 512
+	embeddedContentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self'; " +
+		"img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; " +
+		"frame-ancestors 'self'; form-action 'self'"
 )
 
 var (
@@ -133,6 +138,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !h.IsValid() {
 		writeStatusText(w, r, http.StatusServiceUnavailable, ErrHandlerInvalid.Error())
 		return
+	}
+	if !h.isExternal {
+		setEmbeddedCSPHeaders(w)
 	}
 	if r == nil || r.URL == nil {
 		writeStatusText(w, r, http.StatusBadRequest, http.StatusText(http.StatusBadRequest))
@@ -313,6 +321,10 @@ func setSecurityHeaders(w http.ResponseWriter) {
 	hdr.Set("X-Frame-Options", "SAMEORIGIN")
 }
 
+func setEmbeddedCSPHeaders(w http.ResponseWriter) {
+	w.Header().Set("Content-Security-Policy", embeddedContentSecurityPolicy)
+}
+
 func writeStatusText(w http.ResponseWriter, r *http.Request, code int, msg string) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(code)
@@ -402,12 +414,16 @@ func hasHiddenSegment(rel string) bool {
 }
 
 func isReservedPath(cleaned string) bool {
+	if cleaned == "/" {
+		return false
+	}
 	lower := strings.ToLower(cleaned)
-	return hasReservedPrefix(lower, "/jsonrpc") ||
-		hasReservedPrefix(lower, "/healthz") ||
-		hasReservedPrefix(lower, "/api/v2") ||
-		hasReservedPrefix(lower, "/metrics") ||
-		hasReservedPrefix(lower, "/debug/pprof")
+	for _, prefix := range routeprefix.ReservedPrefixes() {
+		if hasReservedPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func hasReservedPrefix(cleaned, prefix string) bool {

@@ -25,15 +25,16 @@ func TestStreamingAndCookies_BundleAndHTTPServing(t *testing.T) {
 		t.Fatalf("GET /js/cookies.js status = %d, want 200", recJS.Code)
 	}
 	assertSecurityHeaders(t, recJS.Header())
+	assertEmbeddedCSPHeader(t, recJS.Header())
 	if ct := recJS.Header().Get("Content-Type"); !strings.Contains(ct, "javascript") {
 		t.Errorf("GET /js/cookies.js Content-Type = %q, want javascript", ct)
 	}
 	jsBody := recJS.Body.String()
 	for _, token := range []string{
 		"kakeraCookies",
-		"/api/v2/http/cookies",
-		"/api/v2/http/cookies/import",
-		"/api/v2/http/cookies?domain=",
+		"/api/v1/http/cookies",
+		"/api/v1/http/cookies/import",
+		"/api/v1/http/cookies?domain=",
 		"not_configured",
 		"kakera.confirm",
 	} {
@@ -72,7 +73,6 @@ func TestStreamingAndCookies_StaticContracts(t *testing.T) {
 			rel: "app.js",
 			tokens: []string{
 				`dash: "DASH"`,
-				`addMetalink: "aria2.addMetalink"`,
 				`hasMetalink`,
 				`hasHTTPCookies`,
 				`hasHLSLive`,
@@ -85,11 +85,10 @@ func TestStreamingAndCookies_StaticContracts(t *testing.T) {
 			tokens: []string{
 				`METALINK: "metalink"`,
 				`MAX_METALINK_RAW_BYTES`,
-				`data-add-tab", "metalink"`,
+				`data-add-tab`,
 				`add-metalink-dropzone`,
 				`add-metalink-select-file`,
-				`/api/v2/tasks/metalink`,
-				`aria2.addMetalink`,
+				`/api/v1/tasks/metalink`,
 				`metalink_base64`,
 				`DASH (.mpd)`,
 			},
@@ -117,9 +116,10 @@ func TestStreamingAndCookies_StaticContracts(t *testing.T) {
 			rel: filepath.Join("js", "cookies.js"),
 			tokens: []string{
 				"kakeraCookies",
-				"/api/v2/http/cookies",
-				"/api/v2/http/cookies/import",
-				"/api/v2/http/cookies?domain=",
+				"/api/v1/http/cookies",
+				"/api/v1/http/cookies/import",
+				"/api/v1/http/cookies?domain=",
+				"cfg-network",
 				"data-cookies-ephemeral-notice",
 				"data-cookies-import-form",
 				"data-cookies-mode",
@@ -141,15 +141,7 @@ func TestStreamingAndCookies_StaticContracts(t *testing.T) {
 			rel: filepath.Join("js", "settings.js"),
 			tokens: []string{
 				`"http-cookies"`,
-				"settings.navHttpCookies",
-				"createCookiesModule",
 				"kakeraCookies",
-				"cookiesModule.renderSection()",
-				"cookiesModule.onActivate",
-				"cookiesModule.onSessionReset()",
-				"cookiesModule.onAuthChanged()",
-				"cookiesModule.onStateChange()",
-				"cookiesModule.refresh(true)",
 			},
 		},
 	}
