@@ -102,10 +102,10 @@ func TestHandler_BTBansAuthAndNotConfigured(t *testing.T) {
 		target string
 		body   string
 	}{
-		{http.MethodGet, "/api/v2/bt/bans", ""},
-		{http.MethodPost, "/api/v2/bt/bans", `{"prefix":"203.0.113.1"}`},
-		{http.MethodDelete, "/api/v2/bt/bans?all=true", ""},
-		{http.MethodPost, "/api/v2/bt/rules/refresh", ""},
+		{http.MethodGet, "/api/v1/bt/bans", ""},
+		{http.MethodPost, "/api/v1/bt/bans", `{"prefix":"203.0.113.1"}`},
+		{http.MethodDelete, "/api/v1/bt/bans?all=true", ""},
+		{http.MethodPost, "/api/v1/bt/rules/refresh", ""},
 	} {
 		unauth := doAPIReq(t, h, tc.method, tc.target, tc.body, nil)
 		if unauth.Code != http.StatusUnauthorized {
@@ -114,6 +114,10 @@ func TestHandler_BTBansAuthAndNotConfigured(t *testing.T) {
 		wrong := doAPIReq(t, h, tc.method, tc.target, tc.body, map[string]string{"Authorization": "Bearer wrong"})
 		if wrong.Code != http.StatusUnauthorized {
 			t.Fatalf("wrong token %s %s = %d, want 401", tc.method, tc.target, wrong.Code)
+		}
+		legacyHdr := doAPIReq(t, h, tc.method, tc.target, tc.body, map[string]string{"X-Kakera-Token": "bt-bans-secret"})
+		if legacyHdr.Code != http.StatusUnauthorized {
+			t.Fatalf("legacy token header %s %s = %d, want 401", tc.method, tc.target, legacyHdr.Code)
 		}
 		hdr := map[string]string{"Authorization": "Bearer bt-bans-secret"}
 		notCfg := doAPIReq(t, h, tc.method, tc.target, tc.body, hdr)
@@ -139,9 +143,9 @@ func TestHandler_GetBTBansStatesAndNonNilSlice(t *testing.T) {
 		Mode:             "",
 		Bans:             nil,
 	}
-	rec := doAPIReq(t, h, http.MethodGet, "/api/v2/bt/bans", "", nil)
+	rec := doAPIReq(t, h, http.MethodGet, "/api/v1/bt/bans", "", nil)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"bans":[]`) || !strings.Contains(rec.Body.String(), `"rule_subscriptions":[]`) {
-		t.Fatalf("disabled GET /api/v2/bt/bans = (%d, %q)", rec.Code, rec.Body.String())
+		t.Fatalf("disabled GET /api/v1/bt/bans = (%d, %q)", rec.Code, rec.Body.String())
 	}
 	var got BTAntiLeechBansResponse
 	mustDecodeJSON(t, rec.Body.Bytes(), &got)
@@ -157,7 +161,7 @@ func TestHandler_GetBTBansStatesAndNonNilSlice(t *testing.T) {
 		Mode:             "log_only",
 		Bans:             nil,
 	}
-	rec = doAPIReq(t, h, http.MethodGet, "/api/v2/bt/bans", "", nil)
+	rec = doAPIReq(t, h, http.MethodGet, "/api/v1/bt/bans", "", nil)
 	mustDecodeJSON(t, rec.Body.Bytes(), &got)
 	if !got.BTEnabled || got.AntiLeechEnabled || got.Mode != "log_only" || got.Bans == nil || len(got.Bans) != 0 {
 		t.Fatalf("unexpected bt-only response: %+v", got)
@@ -185,7 +189,7 @@ func TestHandler_GetBTBansStatesAndNonNilSlice(t *testing.T) {
 	wantDL := time.Now().Add(time.Hour).Truncate(time.Second)
 	reqCtx, cancel := context.WithDeadline(context.Background(), wantDL)
 	defer cancel()
-	req := httptest.NewRequestWithContext(reqCtx, http.MethodGet, "/api/v2/bt/bans", nil)
+	req := httptest.NewRequestWithContext(reqCtx, http.MethodGet, "/api/v1/bt/bans", nil)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
@@ -197,7 +201,7 @@ func TestHandler_GetBTBansStatesAndNonNilSlice(t *testing.T) {
 	}
 
 	store.bansErr = fmt.Errorf("wrap: %w", engine.ErrEngineClosed)
-	closedRec := doAPIReq(t, h, http.MethodGet, "/api/v2/bt/bans", "", nil)
+	closedRec := doAPIReq(t, h, http.MethodGet, "/api/v1/bt/bans", "", nil)
 	if closedRec.Code != http.StatusServiceUnavailable || !strings.Contains(closedRec.Body.String(), `"code":"`+CodeEngineClosed+`"`) {
 		t.Fatalf("closed GET = (%d, %q), want 503 %s", closedRec.Code, closedRec.Body.String(), CodeEngineClosed)
 	}
@@ -214,7 +218,7 @@ func TestHandler_PostBTRulesRefreshResponsesAndErrors(t *testing.T) {
 	defer func() { _ = h.Shutdown(context.Background()) }()
 
 	store.refreshResp = RefreshBTRulesResponse{RuleSubscriptions: nil}
-	emptyRec := doAPIReq(t, h, http.MethodPost, "/api/v2/bt/rules/refresh", "", nil)
+	emptyRec := doAPIReq(t, h, http.MethodPost, "/api/v1/bt/rules/refresh", "", nil)
 	if emptyRec.Code != http.StatusOK || !strings.Contains(emptyRec.Body.String(), `"rule_subscriptions":[]`) {
 		t.Fatalf("empty refresh POST = (%d, %q)", emptyRec.Code, emptyRec.Body.String())
 	}
@@ -236,7 +240,7 @@ func TestHandler_PostBTRulesRefreshResponsesAndErrors(t *testing.T) {
 	wantDL := time.Now().Add(time.Hour).Truncate(time.Second)
 	reqCtx, cancel := context.WithDeadline(context.Background(), wantDL)
 	defer cancel()
-	req := httptest.NewRequestWithContext(reqCtx, http.MethodPost, "/api/v2/bt/rules/refresh", nil)
+	req := httptest.NewRequestWithContext(reqCtx, http.MethodPost, "/api/v1/bt/rules/refresh", nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -260,7 +264,7 @@ func TestHandler_PostBTRulesRefreshResponsesAndErrors(t *testing.T) {
 		{"deadline", context.DeadlineExceeded, http.StatusGatewayTimeout, CodeRequestTimeout},
 	} {
 		store.refreshErr = tc.err
-		r := doAPIReq(t, h, http.MethodPost, "/api/v2/bt/rules/refresh", "", nil)
+		r := doAPIReq(t, h, http.MethodPost, "/api/v1/bt/rules/refresh", "", nil)
 		if r.Code != tc.wantStatus || !strings.Contains(r.Body.String(), `"code":"`+tc.wantCode+`"`) {
 			t.Errorf("POST refresh (%s) = (%d, %q), want %d %s", tc.name, r.Code, r.Body.String(), tc.wantStatus, tc.wantCode)
 		}
@@ -289,7 +293,7 @@ func TestHandler_PostBTBanValidationAndErrors(t *testing.T) {
 	}
 	defer func() { _ = h.Shutdown(context.Background()) }()
 
-	okRec := doAPIReq(t, h, http.MethodPost, "/api/v2/bt/bans", `{"prefix":"203.0.113.5","ttl":"1h","reason":"abuse"}`, nil)
+	okRec := doAPIReq(t, h, http.MethodPost, "/api/v1/bt/bans", `{"prefix":"203.0.113.5","ttl":"1h","reason":"abuse"}`, nil)
 	if okRec.Code != http.StatusOK {
 		t.Fatalf("POST valid = (%d, %q), want 200", okRec.Code, okRec.Body.String())
 	}
@@ -299,7 +303,7 @@ func TestHandler_PostBTBanValidationAndErrors(t *testing.T) {
 		t.Fatalf("unexpected POST result: dto=%+v req=%+v", got, store.lastManualReq)
 	}
 
-	nilBodyReq := httptest.NewRequest(http.MethodPost, "/api/v2/bt/bans", nil)
+	nilBodyReq := httptest.NewRequest(http.MethodPost, "/api/v1/bt/bans", nil)
 	nilBodyRec := httptest.NewRecorder()
 	h.ServeHTTP(nilBodyRec, nilBodyReq)
 	if nilBodyRec.Code != http.StatusBadRequest {
@@ -326,7 +330,7 @@ func TestHandler_PostBTBanValidationAndErrors(t *testing.T) {
 		{"bad_ttl", `{"prefix":"203.0.113.5","ttl":"soon"}`},
 	}
 	for _, tc := range badBodies {
-		rec := doAPIReq(t, h, http.MethodPost, "/api/v2/bt/bans", tc.body, nil)
+		rec := doAPIReq(t, h, http.MethodPost, "/api/v1/bt/bans", tc.body, nil)
 		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":"`+CodeBadRequest+`"`) {
 			t.Errorf("POST %s = (%d, %q), want 400 %s", tc.name, rec.Code, rec.Body.String(), CodeBadRequest)
 		}
@@ -336,18 +340,18 @@ func TestHandler_PostBTBanValidationAndErrors(t *testing.T) {
 	}
 
 	store.manualErr = fmt.Errorf("%w: padded prefix", ErrBadRequest)
-	padRec := doAPIReq(t, h, http.MethodPost, "/api/v2/bt/bans", `{"prefix":" 203.0.113.5 "}`, nil)
+	padRec := doAPIReq(t, h, http.MethodPost, "/api/v1/bt/bans", `{"prefix":" 203.0.113.5 "}`, nil)
 	if padRec.Code != http.StatusBadRequest || store.lastManualReq.Prefix != " 203.0.113.5 " {
 		t.Fatalf("padded POST = (%d, got=%q), want 400 with raw untrimmed prefix", padRec.Code, store.lastManualReq.Prefix)
 	}
 
 	store.manualErr = fmt.Errorf("disabled: %w", engine.ErrIllegalState)
-	disRec := doAPIReq(t, h, http.MethodPost, "/api/v2/bt/bans", `{"prefix":"203.0.113.5"}`, nil)
+	disRec := doAPIReq(t, h, http.MethodPost, "/api/v1/bt/bans", `{"prefix":"203.0.113.5"}`, nil)
 	if disRec.Code != http.StatusConflict || !strings.Contains(disRec.Body.String(), `"code":"`+CodeIllegalState+`"`) {
 		t.Fatalf("disabled POST = (%d, %q), want 409 %s", disRec.Code, disRec.Body.String(), CodeIllegalState)
 	}
 	store.manualErr = fmt.Errorf("closed: %w", engine.ErrEngineClosed)
-	closedRec := doAPIReq(t, h, http.MethodPost, "/api/v2/bt/bans", `{"prefix":"203.0.113.5"}`, nil)
+	closedRec := doAPIReq(t, h, http.MethodPost, "/api/v1/bt/bans", `{"prefix":"203.0.113.5"}`, nil)
 	if closedRec.Code != http.StatusServiceUnavailable || !strings.Contains(closedRec.Body.String(), `"code":"`+CodeEngineClosed+`"`) {
 		t.Fatalf("closed POST = (%d, %q), want 503 %s", closedRec.Code, closedRec.Body.String(), CodeEngineClosed)
 	}
@@ -364,28 +368,28 @@ func TestHandler_DeleteBTBansQueryValidationAndResponses(t *testing.T) {
 	defer func() { _ = h.Shutdown(context.Background()) }()
 
 	badTargets := []string{
-		"/api/v2/bt/bans",
-		"/api/v2/bt/bans?prefix=203.0.113.1&all=true",
-		"/api/v2/bt/bans?prefix=&all=true",
-		"/api/v2/bt/bans?prefix=203.0.113.1&all=false",
-		"/api/v2/bt/bans?all=true&foo=bar",
-		"/api/v2/bt/bans?prfix=203.0.113.1&all=true",
-		"/api/v2/bt/bans?prefix=203.0.113.1&prefix=203.0.113.2",
-		"/api/v2/bt/bans?all=true&all=true",
-		"/api/v2/bt/bans?all=false",
-		"/api/v2/bt/bans?all=1",
-		"/api/v2/bt/bans?all=TRUE",
-		"/api/v2/bt/bans?all=",
-		"/api/v2/bt/bans?prefix=",
-		"/api/v2/bt/bans?prefix=%zz",
-		"/api/v2/bt/bans?all=true&bad=%zz",
-		"/api/v2/bt/bans?prefix=not-an-ip",
-		"/api/v2/bt/bans?prefix=203.0.113.0%2F24",
-		"/api/v2/bt/bans?prefix=2001%3Adb8%3A%3A%2F48",
-		"/api/v2/bt/bans?prefix=%3A%3Affff%3A1.2.3.4%2F96",
-		"/api/v2/bt/bans?prefix=fe80%3A%3A1%25eth0",
-		"/api/v2/bt/bans?prefix=%20203.0.113.1",
-		"/api/v2/bt/bans?prefix=203.0.113.1%0A",
+		"/api/v1/bt/bans",
+		"/api/v1/bt/bans?prefix=203.0.113.1&all=true",
+		"/api/v1/bt/bans?prefix=&all=true",
+		"/api/v1/bt/bans?prefix=203.0.113.1&all=false",
+		"/api/v1/bt/bans?all=true&foo=bar",
+		"/api/v1/bt/bans?prfix=203.0.113.1&all=true",
+		"/api/v1/bt/bans?prefix=203.0.113.1&prefix=203.0.113.2",
+		"/api/v1/bt/bans?all=true&all=true",
+		"/api/v1/bt/bans?all=false",
+		"/api/v1/bt/bans?all=1",
+		"/api/v1/bt/bans?all=TRUE",
+		"/api/v1/bt/bans?all=",
+		"/api/v1/bt/bans?prefix=",
+		"/api/v1/bt/bans?prefix=%zz",
+		"/api/v1/bt/bans?all=true&bad=%zz",
+		"/api/v1/bt/bans?prefix=not-an-ip",
+		"/api/v1/bt/bans?prefix=203.0.113.0%2F24",
+		"/api/v1/bt/bans?prefix=2001%3Adb8%3A%3A%2F48",
+		"/api/v1/bt/bans?prefix=%3A%3Affff%3A1.2.3.4%2F96",
+		"/api/v1/bt/bans?prefix=fe80%3A%3A1%25eth0",
+		"/api/v1/bt/bans?prefix=%20203.0.113.1",
+		"/api/v1/bt/bans?prefix=203.0.113.1%0A",
 	}
 	for _, target := range badTargets {
 		rec := doAPIReq(t, h, http.MethodDelete, target, "", nil)
@@ -405,7 +409,7 @@ func TestHandler_DeleteBTBansQueryValidationAndResponses(t *testing.T) {
 		{"?prefix=203.0.113.9%2F32", "203.0.113.9/32"},
 		{"?prefix=%3A%3Affff%3A203.0.113.9%2F128", "::ffff:203.0.113.9/128"},
 	} {
-		rec := doAPIReq(t, h, http.MethodDelete, "/api/v2/bt/bans"+tc.query, "", nil)
+		rec := doAPIReq(t, h, http.MethodDelete, "/api/v1/bt/bans"+tc.query, "", nil)
 		if rec.Code != http.StatusOK || store.lastUnbanPfx != tc.want {
 			t.Fatalf("DELETE %s = (%d, %q, pfx=%q), want 200 %q", tc.query, rec.Code, rec.Body.String(), store.lastUnbanPfx, tc.want)
 		}
@@ -416,7 +420,7 @@ func TestHandler_DeleteBTBansQueryValidationAndResponses(t *testing.T) {
 		}
 	}
 
-	clearRec := doAPIReq(t, h, http.MethodDelete, "/api/v2/bt/bans?all=true", "", nil)
+	clearRec := doAPIReq(t, h, http.MethodDelete, "/api/v1/bt/bans?all=true", "", nil)
 	var clearResp ClearBTBansResponse
 	mustDecodeJSON(t, clearRec.Body.Bytes(), &clearResp)
 	if clearRec.Code != http.StatusOK || clearResp.Cleared != 3 {
@@ -425,18 +429,18 @@ func TestHandler_DeleteBTBansQueryValidationAndResponses(t *testing.T) {
 
 	store.unbanRemoved = false
 	store.clearCount = 0
-	noMatchRec := doAPIReq(t, h, http.MethodDelete, "/api/v2/bt/bans?prefix=203.0.113.1", "", nil)
+	noMatchRec := doAPIReq(t, h, http.MethodDelete, "/api/v1/bt/bans?prefix=203.0.113.1", "", nil)
 	if noMatchRec.Code != http.StatusOK || !strings.Contains(noMatchRec.Body.String(), `"removed":false`) {
 		t.Fatalf("idempotent DELETE ?prefix = (%d, %q), want 200 removed=false", noMatchRec.Code, noMatchRec.Body.String())
 	}
-	emptyClearRec := doAPIReq(t, h, http.MethodDelete, "/api/v2/bt/bans?all=true", "", nil)
+	emptyClearRec := doAPIReq(t, h, http.MethodDelete, "/api/v1/bt/bans?all=true", "", nil)
 	if emptyClearRec.Code != http.StatusOK || !strings.Contains(emptyClearRec.Body.String(), `"cleared":0`) {
 		t.Fatalf("idempotent DELETE ?all=true = (%d, %q), want 200 cleared=0", emptyClearRec.Code, emptyClearRec.Body.String())
 	}
 
 	store.unbanErr = fmt.Errorf("closed: %w", engine.ErrEngineClosed)
 	store.clearErr = fmt.Errorf("closed: %w", engine.ErrEngineClosed)
-	for _, target := range []string{"/api/v2/bt/bans?prefix=203.0.113.1", "/api/v2/bt/bans?all=true"} {
+	for _, target := range []string{"/api/v1/bt/bans?prefix=203.0.113.1", "/api/v1/bt/bans?all=true"} {
 		rec := doAPIReq(t, h, http.MethodDelete, target, "", nil)
 		if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), `"code":"`+CodeEngineClosed+`"`) {
 			t.Fatalf("closed DELETE %s = (%d, %q), want 503 %s", target, rec.Code, rec.Body.String(), CodeEngineClosed)
@@ -576,10 +580,10 @@ func TestHandler_BTBansDeleteRejectsInvalidPrefixBeforeStoreCall(t *testing.T) {
 	defer func() { _ = h.Shutdown(context.Background()) }()
 
 	for _, bad := range []string{
-		"/api/v2/bt/bans?prefix=not-an-ip",
-		"/api/v2/bt/bans?prefix=203.0.113.0%2F24",
-		"/api/v2/bt/bans?prefix=2001:db8::1%2F48",
-		"/api/v2/bt/bans?prefix=fe80::1%25eth0",
+		"/api/v1/bt/bans?prefix=not-an-ip",
+		"/api/v1/bt/bans?prefix=203.0.113.0%2F24",
+		"/api/v1/bt/bans?prefix=2001:db8::1%2F48",
+		"/api/v1/bt/bans?prefix=fe80::1%25eth0",
 	} {
 		rec := doAPIReq(t, h, http.MethodDelete, bad, "", nil)
 		if rec.Code != http.StatusBadRequest {

@@ -19,14 +19,15 @@ type sseEventEnvelopeDTO struct {
 	Seq       uint64            `json:"seq"`
 	At        string            `json:"at"`
 	Type      string            `json:"type"`
-	GID       string            `json:"gid,omitempty"`
+	TaskID    string            `json:"task_id,omitempty"`
 	Protocol  string            `json:"protocol,omitempty"`
 	From      string            `json:"from,omitempty"`
 	To        string            `json:"to,omitempty"`
-	ErrorCode int               `json:"error_code,omitempty"`
+	ErrorKind string            `json:"error_kind,omitempty"`
 	Message   string            `json:"message,omitempty"`
 	Keys      []string          `json:"keys,omitempty"`
 	Progress  *sseProgressDTO   `json:"progress,omitempty"`
+	Metrics   *sseMetricsDTO    `json:"metrics,omitempty"`
 	Stat      *sseGlobalStatDTO `json:"stat,omitempty"`
 }
 
@@ -34,19 +35,24 @@ type sseProgressDTO struct {
 	TotalLength     int64 `json:"total_length"`
 	CompletedLength int64 `json:"completed_length"`
 	UploadedLength  int64 `json:"uploaded_length"`
-	DownloadSpeed   int64 `json:"download_speed"`
-	UploadSpeed     int64 `json:"upload_speed"`
-	Connections     int   `json:"connections"`
-	NumSeeders      int   `json:"num_seeders"`
+}
+
+type sseMetricsDTO struct {
+	DownloadSpeed int64 `json:"download_speed"`
+	UploadSpeed   int64 `json:"upload_speed"`
+	Connections   int   `json:"connections"`
+	NumSeeders    int   `json:"num_seeders"`
 }
 
 type sseGlobalStatDTO struct {
-	DownloadSpeed   int64 `json:"download_speed"`
-	UploadSpeed     int64 `json:"upload_speed"`
-	NumActive       int   `json:"num_active"`
-	NumWaiting      int   `json:"num_waiting"`
-	NumStopped      int   `json:"num_stopped"`
-	NumStoppedTotal int   `json:"num_stopped_total"`
+	DownloadSpeed          int64 `json:"download_speed"`
+	UploadSpeed            int64 `json:"upload_speed"`
+	EffectiveDownloadLimit int64 `json:"effective_download_limit"`
+	EffectiveUploadLimit   int64 `json:"effective_upload_limit"`
+	NumActive              int   `json:"num_active"`
+	NumWaiting             int   `json:"num_waiting"`
+	NumStopped             int   `json:"num_stopped"`
+	NumStoppedTotal        int   `json:"num_stopped_total"`
 }
 
 func (h *Handler) handleEvents(w http.ResponseWriter, r *http.Request) {
@@ -211,8 +217,8 @@ func buildSSEEnvelope(ev events.Event) (sseEventEnvelopeDTO, bool) {
 		At:   formatTimestamp(meta.At()),
 		Type: ev.Kind().String(),
 	}
-	if gid := ev.GID(); gid.IsValid() {
-		env.GID = gid.String()
+	if id := ev.TaskID(); id.IsValid() {
+		env.TaskID = id.String()
 	}
 
 	switch e := ev.(type) {
@@ -232,32 +238,36 @@ func buildSSEEnvelope(ev events.Event) (sseEventEnvelopeDTO, bool) {
 			TotalLength:     p.TotalLength,
 			CompletedLength: p.CompletedLength,
 			UploadedLength:  p.UploadedLength,
-			DownloadSpeed:   p.DownloadSpeed,
-			UploadSpeed:     p.UploadSpeed,
-			Connections:     p.Connections,
-			NumSeeders:      p.NumSeeders,
+		}
+		env.Metrics = &sseMetricsDTO{
+			DownloadSpeed: p.DownloadSpeed,
+			UploadSpeed:   p.UploadSpeed,
+			Connections:   p.Connections,
+			NumSeeders:    p.NumSeeders,
 		}
 		return env, true
 	case *events.TaskCompleted:
 		return env, true
 	case *events.TaskErrored:
-		env.ErrorCode = e.Code()
+		env.ErrorKind = e.ErrorKind().String()
 		env.Message = e.Message()
 		return env, true
 	case *events.TaskRemoved:
 		return env, true
-	case *events.GlobalOptionsChanged:
+	case *events.GlobalConfigChanged:
 		env.Keys = e.Keys()
 		return env, true
 	case *events.GlobalStatUpdated:
 		st := e.Stat()
 		env.Stat = &sseGlobalStatDTO{
-			DownloadSpeed:   st.DownloadSpeed,
-			UploadSpeed:     st.UploadSpeed,
-			NumActive:       st.NumActive,
-			NumWaiting:      st.NumWaiting,
-			NumStopped:      st.NumStopped,
-			NumStoppedTotal: st.NumStoppedTotal,
+			DownloadSpeed:          st.DownloadSpeed,
+			UploadSpeed:            st.UploadSpeed,
+			EffectiveDownloadLimit: st.EffectiveDownloadLimit,
+			EffectiveUploadLimit:   st.EffectiveUploadLimit,
+			NumActive:              st.NumActive,
+			NumWaiting:             st.NumWaiting,
+			NumStopped:             st.NumStopped,
+			NumStoppedTotal:        st.NumStoppedTotal,
 		}
 		return env, true
 	default:

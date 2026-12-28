@@ -375,7 +375,7 @@ func sanitizeRSSFeedDTO(in RSSFeedDTO) RSSFeedDTO {
 }
 
 func sanitizeRSSRefreshSummaryDTO(in RSSRefreshSummaryDTO) RSSRefreshSummaryDTO {
-	in.TaskGIDs = nonNilStrings(in.TaskGIDs)
+	in.TaskIDs = nonNilStrings(in.TaskIDs)
 	in.Error = redact.Text(in.Error)
 	return in
 }

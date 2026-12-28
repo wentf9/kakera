@@ -1,8 +1,6 @@
 package api
 
 import (
-	"bytes"
-	jsonv2 "encoding/json/v2"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -82,39 +80,11 @@ func (h *Handler) handleListWatchHistory(w http.ResponseWriter, r *http.Request)
 }
 
 func (h *Handler) readRequiredAutomationJSONObject(w http.ResponseWriter, r *http.Request, dst any) error {
-	if r.Body == nil {
-		return fmt.Errorf("%w: invalid JSON request body", ErrBadRequest)
-	}
-	body, err := h.readBoundedBody(w, r)
-	if err != nil {
-		return err
-	}
-	return decodeStrictAutomationJSONObject(body, dst)
+	return h.readStrictJSONObject(w, r, dst)
 }
 
 func (h *Handler) readOptionalAutomationJSONObject(w http.ResponseWriter, r *http.Request, dst any) error {
-	if r.Body == nil {
-		return nil
-	}
-	body, err := h.readBoundedBody(w, r)
-	if err != nil {
-		return err
-	}
-	if len(bytes.TrimSpace(body)) == 0 {
-		return nil
-	}
-	return decodeStrictAutomationJSONObject(body, dst)
-}
-
-func decodeStrictAutomationJSONObject(body []byte, dst any) error {
-	trimmed := bytes.TrimSpace(body)
-	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return fmt.Errorf("%w: invalid JSON request body", ErrBadRequest)
-	}
-	if err := jsonv2.Unmarshal(trimmed, dst, jsonv2.RejectUnknownMembers(true)); err != nil {
-		return fmt.Errorf("%w: invalid JSON request body", ErrBadRequest)
-	}
-	return nil
+	return h.readOptionalStrictJSONObject(w, r, dst)
 }
 
 func parseAutomationPathID(r *http.Request) (string, error) {
@@ -279,7 +249,7 @@ func sanitizeWatchStatusDTO(in WatchStatusDTO) WatchStatusDTO {
 }
 
 func sanitizeWatchScanResultDTO(in WatchScanResultDTO) WatchScanResultDTO {
-	in.TaskGIDs = nonNilStrings(in.TaskGIDs)
+	in.TaskIDs = nonNilStrings(in.TaskIDs)
 	errs := make([]string, len(in.Errors))
 	for i, e := range in.Errors {
 		errs[i] = redact.Text(e)
@@ -291,7 +261,7 @@ func sanitizeWatchScanResultDTO(in WatchScanResultDTO) WatchScanResultDTO {
 func sanitizeWatchHistoryPageDTO(in WatchHistoryPageDTO, query WatchHistoryQuery) WatchHistoryPageDTO {
 	items := make([]WatchHistoryItemDTO, len(in.Items))
 	for i, item := range in.Items {
-		item.TaskGIDs = nonNilStrings(item.TaskGIDs)
+		item.TaskIDs = nonNilStrings(item.TaskIDs)
 		item.ErrorMessage = redact.Text(item.ErrorMessage)
 		items[i] = item
 	}

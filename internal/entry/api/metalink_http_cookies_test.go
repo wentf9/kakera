@@ -90,17 +90,19 @@ func TestHandler_AddMetalink_SuccessAndErrors(t *testing.T) {
 	b64 := base64.StdEncoding.EncodeToString([]byte(apiSampleMetalinkV4Multi))
 	body := fmt.Sprintf(`{
 		"metalink_base64": %q,
-		"dir": "/dl/meta",
 		"category": "packages",
 		"tags": ["v4", "mirror"],
-		"max_download_limit": "512K",
 		"position": 0,
 		"paused": true,
-		"options": {"split": 4}
+		"options": {
+			"dir": "/dl/meta",
+			"max_download_limit": "512K",
+			"split": 4
+		}
 	}`, b64)
-	rec := doAPIReq(t, h, http.MethodPost, "/api/v2/tasks/metalink", body, nil)
+	rec := doAPIReq(t, h, http.MethodPost, "/api/v1/tasks/metalink", body, nil)
 	if rec.Code != http.StatusCreated {
-		t.Fatalf("POST /api/v2/tasks/metalink = %d, want 201 (body=%s)", rec.Code, rec.Body.String())
+		t.Fatalf("POST /api/v1/tasks/metalink = %d, want 201 (body=%s)", rec.Code, rec.Body.String())
 	}
 	var resp AddMetalinkResponse
 	mustDecodeJSON(t, rec.Body.Bytes(), &resp)
@@ -126,9 +128,9 @@ func TestHandler_AddMetalink_SuccessAndErrors(t *testing.T) {
 		t.Fatalf("lastMetalink max_download_limit = %v (%v), want 524288", rate, ok)
 	}
 
-	// 验证 select_file 筛选。
-	selBody := fmt.Sprintf(`{"metalink_base64":%q,"select_file":"2"}`, b64)
-	selRec := doAPIReq(t, h, http.MethodPost, "/api/v2/tasks/metalink", selBody, nil)
+	// 验证 0-based select_file 筛选（"1" 选择第二个文件 pkg/two.bin）。
+	selBody := fmt.Sprintf(`{"metalink_base64":%q,"options":{"select_file":"1"}}`, b64)
+	selRec := doAPIReq(t, h, http.MethodPost, "/api/v1/tasks/metalink", selBody, nil)
 	if selRec.Code != http.StatusCreated {
 		t.Fatalf("select_file POST = %d (%s)", selRec.Code, selRec.Body.String())
 	}
@@ -149,15 +151,17 @@ func TestHandler_AddMetalink_SuccessAndErrors(t *testing.T) {
 		{"empty_body", ``, http.StatusBadRequest, CodeBadRequest},
 		{"empty_base64", `{"metalink_base64":""}`, http.StatusBadRequest, CodeBadRequest},
 		{"invalid_base64", `{"metalink_base64":"***bad***"}`, http.StatusBadRequest, CodeBadRequest},
+		{"unknown_top_level_dir", fmt.Sprintf(`{"metalink_base64":%q,"dir":"/dl"}`, b64), http.StatusBadRequest, CodeBadRequest},
+		{"empty_category", fmt.Sprintf(`{"metalink_base64":%q,"category":""}`, b64), http.StatusBadRequest, CodeInvalidOption},
 		{"negative_position", fmt.Sprintf(`{"metalink_base64":%q,"position":-1}`, b64), http.StatusBadRequest, CodeInvalidOption},
-		{"invalid_select_file", fmt.Sprintf(`{"metalink_base64":%q,"select_file":"abc"}`, b64), http.StatusBadRequest, CodeInvalidOption},
-		{"invalid_rate", fmt.Sprintf(`{"metalink_base64":%q,"max_download_limit":"badrate"}`, b64), http.StatusBadRequest, CodeInvalidOption},
+		{"invalid_select_file", fmt.Sprintf(`{"metalink_base64":%q,"options":{"select_file":"abc"}}`, b64), http.StatusBadRequest, CodeInvalidOption},
+		{"invalid_rate", fmt.Sprintf(`{"metalink_base64":%q,"options":{"max_download_limit":"badrate"}}`, b64), http.StatusBadRequest, CodeInvalidOption},
 		{"xxe_rejected", fmt.Sprintf(`{"metalink_base64":%q}`, xxeB64), http.StatusBadRequest, CodeInvalidOption},
 		{"multi_with_out", fmt.Sprintf(`{"metalink_base64":%q,"options":{"out":"x.bin"}}`, b64), http.StatusBadRequest, CodeInvalidOption},
 	}
 	for _, tc := range badCases {
 		t.Run(tc.name, func(t *testing.T) {
-			r := doAPIReq(t, h, http.MethodPost, "/api/v2/tasks/metalink", tc.body, nil)
+			r := doAPIReq(t, h, http.MethodPost, "/api/v1/tasks/metalink", tc.body, nil)
 			if r.Code != tc.wantHTTP {
 				t.Fatalf("HTTP = %d, want %d (body=%s)", r.Code, tc.wantHTTP, r.Body.String())
 			}
@@ -185,8 +189,8 @@ func TestHandler_FinishTask_SuccessAndErrors(t *testing.T) {
 		t.Fatalf("AddURI live: %v", err)
 	}
 	fb.mu.Lock()
-	fb.tasks[liveTask.GID.String()].Protocol = task.ProtocolHLS
-	fb.tasks[liveTask.GID.String()].State = task.StateActive
+	fb.tasks[liveTask.ID.String()].Protocol = task.ProtocolHLS
+	fb.tasks[liveTask.ID.String()].State = task.StateActive
 	fb.mu.Unlock()
 
 	httpTask, err := fb.AddURI(context.Background(), engine.AddURIRequest{URIs: []string{"https://example.com/file.bin"}})
@@ -195,7 +199,7 @@ func TestHandler_FinishTask_SuccessAndErrors(t *testing.T) {
 	}
 
 	// 活跃 HLS 任务成功收尾。
-	rec := doAPIReq(t, h, http.MethodPost, "/api/v2/tasks/"+liveTask.GID.String()+"/finish", "", nil)
+	rec := doAPIReq(t, h, http.MethodPost, "/api/v1/tasks/"+liveTask.ID.String()+"/finish", "", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST finish live = %d, want 200 (%s)", rec.Code, rec.Body.String())
 	}
@@ -204,12 +208,12 @@ func TestHandler_FinishTask_SuccessAndErrors(t *testing.T) {
 	if st.Status != "ok" {
 		t.Fatalf("status = %q, want ok", st.Status)
 	}
-	if !fb.finished[liveTask.GID.String()] {
-		t.Fatalf("expected backend.FinishRecording to be called for %s", liveTask.GID)
+	if !fb.finished[liveTask.ID.String()] {
+		t.Fatalf("expected backend.FinishRecording to be called for %s", liveTask.ID)
 	}
 
 	// 非直播/非法状态 -> 409 Conflict (illegal_state)。
-	rec = doAPIReq(t, h, http.MethodPost, "/api/v2/tasks/"+httpTask.GID.String()+"/finish", "", nil)
+	rec = doAPIReq(t, h, http.MethodPost, "/api/v1/tasks/"+httpTask.ID.String()+"/finish", "", nil)
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("POST finish non-live = %d, want 409 (%s)", rec.Code, rec.Body.String())
 	}
@@ -219,16 +223,20 @@ func TestHandler_FinishTask_SuccessAndErrors(t *testing.T) {
 		t.Fatalf("code = %q, want %q", ae.Code, CodeIllegalState)
 	}
 
-	// 不存在的 GID -> 404 Not Found。
-	rec = doAPIReq(t, h, http.MethodPost, "/api/v2/tasks/0000000000009999/finish", "", nil)
+	// 不存在的 task_id -> 404 Not Found。
+	rec = doAPIReq(t, h, http.MethodPost, "/api/v1/tasks/0000000000009999/finish", "", nil)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("POST finish unknown = %d, want 404 (%s)", rec.Code, rec.Body.String())
 	}
 
-	// 非法 GID -> 400 Bad Request。
-	rec = doAPIReq(t, h, http.MethodPost, "/api/v2/tasks/not-a-gid/finish", "", nil)
+	// 非法 task_id -> 400 Bad Request (invalid_task_id)。
+	rec = doAPIReq(t, h, http.MethodPost, "/api/v1/tasks/not-a-task-id/finish", "", nil)
 	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("POST finish bad gid = %d, want 400 (%s)", rec.Code, rec.Body.String())
+		t.Fatalf("POST finish bad id = %d, want 400 (%s)", rec.Code, rec.Body.String())
+	}
+	mustDecodeJSON(t, rec.Body.Bytes(), &ae)
+	if ae.Code != CodeInvalidTaskID {
+		t.Fatalf("code = %q, want %q", ae.Code, CodeInvalidTaskID)
 	}
 }
 
@@ -247,9 +255,9 @@ func TestHandler_HTTPCookies_NotConfigured(t *testing.T) {
 		path   string
 		body   string
 	}{
-		{http.MethodGet, "/api/v2/http/cookies", ""},
-		{http.MethodPost, "/api/v2/http/cookies/import", `{"content":"a"}`},
-		{http.MethodDelete, "/api/v2/http/cookies", ""},
+		{http.MethodGet, "/api/v1/http/cookies", ""},
+		{http.MethodPost, "/api/v1/http/cookies/import", `{"content":"a"}`},
+		{http.MethodDelete, "/api/v1/http/cookies", ""},
 	}
 	for _, rt := range routes {
 		rec := doAPIReq(t, h, rt.method, rt.path, rt.body, nil)
@@ -301,15 +309,15 @@ func TestHandler_HTTPCookies_EndpointsAuthAndValidation(t *testing.T) {
 	}
 	defer func() { _ = h.Shutdown(context.Background()) }()
 
-	// 未鉴权请求必须返回 401 且不触发 store。
-	assertHTTPCookiesRequireAuth(t, h, store)
+	// 未鉴权请求或旧 X-Kakera-Token 请求必须返回 401 且不触发 store。
+	assertHTTPCookiesRequireAuth(t, h, store, tok)
 
 	authHdr := map[string]string{"Authorization": "Bearer " + tok}
 
-	// /api/v2/version 在配置 HTTPCookieStore 时应包含 http-cookies。
-	verRec := doAPIReq(t, h, http.MethodGet, "/api/v2/version", "", authHdr)
+	// /api/v1/version 在配置 HTTPCookieStore 时应包含 http-cookies。
+	verRec := doAPIReq(t, h, http.MethodGet, "/api/v1/version", "", authHdr)
 	if verRec.Code != http.StatusOK {
-		t.Fatalf("GET /api/v2/version = %d", verRec.Code)
+		t.Fatalf("GET /api/v1/version = %d", verRec.Code)
 	}
 	var ver VersionResponse
 	mustDecodeJSON(t, verRec.Body.Bytes(), &ver)
@@ -324,26 +332,30 @@ func TestHandler_HTTPCookies_EndpointsAuthAndValidation(t *testing.T) {
 	store.mu.Lock()
 	store.summary = CookieStoreSummaryDTO{Domains: nil}
 	store.mu.Unlock()
-	emptyRec := doAPIReq(t, h, http.MethodGet, "/api/v2/http/cookies", "", authHdr)
+	emptyRec := doAPIReq(t, h, http.MethodGet, "/api/v1/http/cookies", "", authHdr)
 	if emptyRec.Code != http.StatusOK || !strings.Contains(emptyRec.Body.String(), `"domains":[]`) {
 		t.Fatalf("expected empty domains JSON array [], got %d %s", emptyRec.Code, emptyRec.Body.String())
 	}
 }
 
-func assertHTTPCookiesRequireAuth(t *testing.T, h *Handler, store *fakeHTTPCookieStore) {
+func assertHTTPCookiesRequireAuth(t *testing.T, h *Handler, store *fakeHTTPCookieStore, tok string) {
 	t.Helper()
 	for _, rt := range []struct {
 		method string
 		path   string
 		body   string
 	}{
-		{http.MethodGet, "/api/v2/http/cookies", ""},
-		{http.MethodPost, "/api/v2/http/cookies/import", `{"content":"example.com\tTRUE\t/\tTRUE\t0\tsid\tsecret"}`},
-		{http.MethodDelete, "/api/v2/http/cookies", ""},
+		{http.MethodGet, "/api/v1/http/cookies", ""},
+		{http.MethodPost, "/api/v1/http/cookies/import", `{"content":"example.com\tTRUE\t/\tTRUE\t0\tsid\tsecret"}`},
+		{http.MethodDelete, "/api/v1/http/cookies", ""},
 	} {
 		rec := doAPIReq(t, h, rt.method, rt.path, rt.body, nil)
 		if rec.Code != http.StatusUnauthorized {
 			t.Fatalf("unauth %s %s = %d, want 401", rt.method, rt.path, rec.Code)
+		}
+		legacyRec := doAPIReq(t, h, rt.method, rt.path, rt.body, map[string]string{"X-Kakera-Token": tok})
+		if legacyRec.Code != http.StatusUnauthorized {
+			t.Fatalf("legacy header %s %s = %d, want 401", rt.method, rt.path, legacyRec.Code)
 		}
 	}
 	if store.importCalls != 0 || store.clearCalls != 0 {
@@ -353,10 +365,10 @@ func assertHTTPCookiesRequireAuth(t *testing.T, h *Handler, store *fakeHTTPCooki
 
 func assertHTTPCookiesCRUDFlow(t *testing.T, h *Handler, store *fakeHTTPCookieStore, authHdr map[string]string) {
 	t.Helper()
-	// GET /api/v2/http/cookies：验证摘要字段且绝不含明文值字段。
-	getRec := doAPIReq(t, h, http.MethodGet, "/api/v2/http/cookies", "", authHdr)
+	// GET /api/v1/http/cookies：验证摘要字段且绝不含明文值字段。
+	getRec := doAPIReq(t, h, http.MethodGet, "/api/v1/http/cookies", "", authHdr)
 	if getRec.Code != http.StatusOK {
-		t.Fatalf("GET /api/v2/http/cookies = %d (%s)", getRec.Code, getRec.Body.String())
+		t.Fatalf("GET /api/v1/http/cookies = %d (%s)", getRec.Code, getRec.Body.String())
 	}
 	var sum CookieStoreSummaryDTO
 	mustDecodeJSON(t, getRec.Body.Bytes(), &sum)
@@ -367,8 +379,8 @@ func assertHTTPCookiesCRUDFlow(t *testing.T, h *Handler, store *fakeHTTPCookieSt
 		t.Fatalf("unexpected domain summary: %+v", sum.Domains[0])
 	}
 
-	// POST /api/v2/http/cookies/import：默认 mode=merge。
-	impRec := doAPIReq(t, h, http.MethodPost, "/api/v2/http/cookies/import", `{"content":"cookie-text"}`, authHdr)
+	// POST /api/v1/http/cookies/import：默认 mode=merge。
+	impRec := doAPIReq(t, h, http.MethodPost, "/api/v1/http/cookies/import", `{"content":"cookie-text"}`, authHdr)
 	if impRec.Code != http.StatusOK {
 		t.Fatalf("POST import default mode = %d (%s)", impRec.Code, impRec.Body.String())
 	}
@@ -378,14 +390,14 @@ func assertHTTPCookiesCRUDFlow(t *testing.T, h *Handler, store *fakeHTTPCookieSt
 		t.Fatalf("import mismatch: resp=%+v mode=%q content=%q", impResp, store.lastMode, store.lastContent)
 	}
 
-	// POST /api/v2/http/cookies/import：显式 mode=REPLACE（大小写兼容）。
-	impRep := doAPIReq(t, h, http.MethodPost, "/api/v2/http/cookies/import", `{"content":"json-text","mode":"REPLACE"}`, authHdr)
+	// POST /api/v1/http/cookies/import：显式 mode=REPLACE（大小写兼容）。
+	impRep := doAPIReq(t, h, http.MethodPost, "/api/v1/http/cookies/import", `{"content":"json-text","mode":"REPLACE"}`, authHdr)
 	if impRep.Code != http.StatusOK || store.lastMode != "replace" {
 		t.Fatalf("POST import replace = %d, mode=%q (%s)", impRep.Code, store.lastMode, impRep.Body.String())
 	}
 
-	// DELETE /api/v2/http/cookies（全量）与 ?domain=example.com（按域）。
-	delAll := doAPIReq(t, h, http.MethodDelete, "/api/v2/http/cookies", "", authHdr)
+	// DELETE /api/v1/http/cookies（全量）与 ?domain=example.com（按域）。
+	delAll := doAPIReq(t, h, http.MethodDelete, "/api/v1/http/cookies", "", authHdr)
 	if delAll.Code != http.StatusOK || store.lastClearDom != "" {
 		t.Fatalf("DELETE all = %d, domain=%q (%s)", delAll.Code, store.lastClearDom, delAll.Body.String())
 	}
@@ -395,7 +407,7 @@ func assertHTTPCookiesCRUDFlow(t *testing.T, h *Handler, store *fakeHTTPCookieSt
 		t.Fatalf("clearResp = %+v", clearResp)
 	}
 
-	delDom := doAPIReq(t, h, http.MethodDelete, "/api/v2/http/cookies?domain=example.com", "", authHdr)
+	delDom := doAPIReq(t, h, http.MethodDelete, "/api/v1/http/cookies?domain=example.com", "", authHdr)
 	if delDom.Code != http.StatusOK || store.lastClearDom != "example.com" {
 		t.Fatalf("DELETE domain = %d, domain=%q (%s)", delDom.Code, store.lastClearDom, delDom.Body.String())
 	}
@@ -410,15 +422,15 @@ func assertHTTPCookiesBadRequests(t *testing.T, h *Handler, authHdr map[string]s
 		path   string
 		body   string
 	}{
-		{"import_empty_content", http.MethodPost, "/api/v2/http/cookies/import", `{"content":"   "}`},
-		{"import_bad_mode", http.MethodPost, "/api/v2/http/cookies/import", `{"content":"a","mode":"overwrite"}`},
-		{"import_unknown_field", http.MethodPost, "/api/v2/http/cookies/import", `{"content":"a","extra":true}`},
-		{"import_non_object", http.MethodPost, "/api/v2/http/cookies/import", `[]`},
-		{"import_too_large", http.MethodPost, "/api/v2/http/cookies/import", oversized},
-		{"delete_empty_domain", http.MethodDelete, "/api/v2/http/cookies?domain=", ""},
-		{"delete_unknown_query", http.MethodDelete, "/api/v2/http/cookies?all=true", ""},
-		{"delete_duplicate_domain", http.MethodDelete, "/api/v2/http/cookies?domain=a.com&domain=b.com", ""},
-		{"delete_ctrl_domain", http.MethodDelete, "/api/v2/http/cookies?domain=a%0d%0a.com", ""},
+		{"import_empty_content", http.MethodPost, "/api/v1/http/cookies/import", `{"content":"   "}`},
+		{"import_bad_mode", http.MethodPost, "/api/v1/http/cookies/import", `{"content":"a","mode":"overwrite"}`},
+		{"import_unknown_field", http.MethodPost, "/api/v1/http/cookies/import", `{"content":"a","extra":true}`},
+		{"import_non_object", http.MethodPost, "/api/v1/http/cookies/import", `[]`},
+		{"import_too_large", http.MethodPost, "/api/v1/http/cookies/import", oversized},
+		{"delete_empty_domain", http.MethodDelete, "/api/v1/http/cookies?domain=", ""},
+		{"delete_unknown_query", http.MethodDelete, "/api/v1/http/cookies?all=true", ""},
+		{"delete_duplicate_domain", http.MethodDelete, "/api/v1/http/cookies?domain=a.com&domain=b.com", ""},
+		{"delete_ctrl_domain", http.MethodDelete, "/api/v1/http/cookies?domain=a%0d%0a.com", ""},
 	}
 	for _, tc := range badReqs {
 		t.Run(tc.name, func(t *testing.T) {

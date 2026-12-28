@@ -2,26 +2,14 @@ package api
 
 import (
 	"context"
-	"encoding/json/jsontext"
 	"strings"
 	"time"
 
+	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/domain/pathalg"
 	"github.com/wentf9/kakera/core/domain/redact"
 	"github.com/wentf9/kakera/core/domain/task"
 )
-
-type ProxyRuleDTO struct {
-	Kind     string `json:"kind"`
-	Pattern  string `json:"pattern,omitempty"`
-	Action   string `json:"action"`
-	ProxyURL string `json:"proxy_url,omitempty"`
-}
-
-type ProxyRuleStore interface {
-	ListRules() []ProxyRuleDTO
-	ReplaceRules(ctx context.Context, rules []ProxyRuleDTO) error
-}
 
 // HTTPCookieStore 提供运行时内存 HTTP Cookie 的摘要查询、在线导入与清理接口。
 // 所有返回值严禁包含明文 Cookie Value。
@@ -51,19 +39,19 @@ type CookieStoreSummaryDTO struct {
 	Domains      []CookieDomainSummaryDTO `json:"domains"`
 }
 
-// ImportHTTPCookiesRequest 描述 POST /api/v2/http/cookies/import 的请求体。
+// ImportHTTPCookiesRequest 描述 POST /api/v1/http/cookies/import 的请求体。
 type ImportHTTPCookiesRequest struct {
 	Content string `json:"content"`
 	Mode    string `json:"mode,omitempty"`
 }
 
-// ImportHTTPCookiesResponse 描述 POST /api/v2/http/cookies/import 的响应体。
+// ImportHTTPCookiesResponse 描述 POST /api/v1/http/cookies/import 的响应体。
 type ImportHTTPCookiesResponse struct {
 	Imported int                   `json:"imported"`
 	Summary  CookieStoreSummaryDTO `json:"summary"`
 }
 
-// ClearHTTPCookiesResponse 描述 DELETE /api/v2/http/cookies 的响应体。
+// ClearHTTPCookiesResponse 描述 DELETE /api/v1/http/cookies 的响应体。
 type ClearHTTPCookiesResponse struct {
 	Cleared int                   `json:"cleared"`
 	Summary CookieStoreSummaryDTO `json:"summary"`
@@ -185,6 +173,21 @@ type StatusResponse struct {
 	Status string `json:"status"`
 }
 
+type PurgeStoppedResponse struct {
+	Status string `json:"status"`
+	Purged int64  `json:"purged"`
+}
+
+type MoveTaskPositionRequest struct {
+	Pos    *int   `json:"pos"`
+	Origin string `json:"origin"`
+}
+
+type MoveTaskPositionResponse struct {
+	TaskID   string `json:"task_id"`
+	Position int    `json:"position"`
+}
+
 type DeleteTaskResponse struct {
 	Status       string   `json:"status"`
 	DeletedFiles []string `json:"deleted_files,omitempty"`
@@ -211,14 +214,16 @@ type StateCountsDTO struct {
 }
 
 type StatsResponse struct {
-	DownloadSpeed     int64          `json:"download_speed"`
-	UploadSpeed       int64          `json:"upload_speed"`
-	ActiveConnections int            `json:"active_connections"`
-	NumActive         int            `json:"num_active"`
-	NumWaiting        int            `json:"num_waiting"`
-	NumStopped        int            `json:"num_stopped"`
-	NumStoppedTotal   int            `json:"num_stopped_total"`
-	Counts            StateCountsDTO `json:"counts"`
+	DownloadSpeed          int64          `json:"download_speed"`
+	UploadSpeed            int64          `json:"upload_speed"`
+	EffectiveDownloadLimit int64          `json:"effective_download_limit"`
+	EffectiveUploadLimit   int64          `json:"effective_upload_limit"`
+	ActiveConnections      int            `json:"active_connections"`
+	NumActive              int            `json:"num_active"`
+	NumWaiting             int            `json:"num_waiting"`
+	NumStopped             int            `json:"num_stopped"`
+	NumStoppedTotal        int            `json:"num_stopped_total"`
+	Counts                 StateCountsDTO `json:"counts"`
 }
 
 type TaskFileDTO struct {
@@ -248,38 +253,76 @@ type TaskPeerDTO struct {
 }
 
 type TaskPeersResponse struct {
-	GID   string        `json:"gid"`
-	Peers []TaskPeerDTO `json:"peers"`
+	TaskID string        `json:"task_id"`
+	Peers  []TaskPeerDTO `json:"peers"`
 }
 
-type TaskDTO struct {
-	GID             string           `json:"gid"`
-	Protocol        string           `json:"protocol"`
-	State           string           `json:"state"`
-	Name            string           `json:"name"`
-	Category        string           `json:"category,omitempty"`
-	Tags            []string         `json:"tags"`
-	URIs            []string         `json:"uris"`
-	Dir             string           `json:"dir"`
-	InfoHash        string           `json:"info_hash,omitempty"`
+type TaskServerDTO struct {
+	URI           string `json:"uri"`
+	CurrentURI    string `json:"current_uri"`
+	DownloadSpeed int64  `json:"download_speed"`
+}
+
+type TaskServersResponse struct {
+	TaskID  string          `json:"task_id"`
+	Servers []TaskServerDTO `json:"servers"`
+}
+
+type TaskTrackerDTO struct {
+	URL             string `json:"url"`
+	Tier            int    `json:"tier"`
+	Status          string `json:"status"`
+	NumPeers        int    `json:"num_peers"`
+	NumSeeds        int    `json:"num_seeds"`
+	NumLeeches      int    `json:"num_leeches"`
+	NumDownloaded   int    `json:"num_downloaded"`
+	Message         string `json:"message,omitempty"`
+	LastAnnounceAt  string `json:"last_announce_at,omitempty"`
+	NextAnnounceAt  string `json:"next_announce_at,omitempty"`
+	AnnounceSuccess bool   `json:"announce_success"`
+}
+
+type TaskTrackersResponse struct {
+	TaskID   string           `json:"task_id"`
+	Trackers []TaskTrackerDTO `json:"trackers"`
+}
+
+type TaskProgressDTO struct {
 	TotalLength     int64            `json:"total_length"`
 	CompletedLength int64            `json:"completed_length"`
-	VerifiedLength  int64            `json:"verified_length,omitempty"`
 	UploadedLength  int64            `json:"uploaded_length"`
-	DownloadSpeed   int64            `json:"download_speed"`
-	UploadSpeed     int64            `json:"upload_speed"`
-	Connections     int              `json:"connections"`
-	NumSeeders      int              `json:"num_seeders"`
-	ErrorCode       int              `json:"error_code"`
-	ErrorMessage    string           `json:"error_message"`
-	CreatedAt       string           `json:"created_at"`
-	UpdatedAt       string           `json:"updated_at"`
-	CompletedAt     string           `json:"completed_at,omitempty"`
-	Files           []TaskFileDTO    `json:"files"`
 	Bitfield        string           `json:"bitfield,omitempty"`
 	PieceLength     int64            `json:"piece_length,omitzero"`
 	NumPieces       int              `json:"num_pieces,omitzero"`
 	Segments        []TaskSegmentDTO `json:"segments,omitempty"`
+}
+
+type TaskMetricsDTO struct {
+	DownloadSpeed  int64 `json:"download_speed"`
+	UploadSpeed    int64 `json:"upload_speed"`
+	Connections    int   `json:"connections"`
+	NumSeeders     int   `json:"num_seeders"`
+	VerifiedLength int64 `json:"verified_length,omitempty"`
+}
+
+type TaskDTO struct {
+	ID           string          `json:"id"`
+	Protocol     string          `json:"protocol"`
+	State        string          `json:"state"`
+	Name         string          `json:"name"`
+	Category     string          `json:"category,omitempty"`
+	Tags         []string        `json:"tags"`
+	URIs         []string        `json:"uris"`
+	Dir          string          `json:"dir"`
+	InfoHash     string          `json:"info_hash,omitempty"`
+	Progress     TaskProgressDTO `json:"progress"`
+	Metrics      TaskMetricsDTO  `json:"metrics"`
+	ErrorKind    string          `json:"error_kind,omitempty"`
+	ErrorMessage string          `json:"error_message,omitempty"`
+	CreatedAt    string          `json:"created_at"`
+	UpdatedAt    string          `json:"updated_at"`
+	CompletedAt  string          `json:"completed_at,omitempty"`
+	Files        []TaskFileDTO   `json:"files"`
 }
 
 type TaskListResponse struct {
@@ -287,63 +330,48 @@ type TaskListResponse struct {
 	Items []TaskDTO `json:"items"`
 }
 
+type TaskOptionsResponse struct {
+	Effective EffectiveTaskOptionsViewDTO `json:"effective"`
+	Overrides TaskOptionsViewDTO          `json:"overrides"`
+}
+
 type AddTaskRequest struct {
-	URIs             []string       `json:"uris"`
-	Category         *string        `json:"category,omitempty"`
-	Tags             []string       `json:"tags,omitempty"`
-	Dir              *string        `json:"dir,omitempty"`
-	Out              *string        `json:"out,omitempty"`
-	Headers          *[]string      `json:"headers,omitempty"`
-	Split            *int           `json:"split,omitempty"`
-	MaxDownloadLimit jsontext.Value `json:"max_download_limit,omitempty"`
-	MaxUploadLimit   jsontext.Value `json:"max_upload_limit,omitempty"`
-	AllProxy         *string        `json:"all_proxy,omitempty"`
-	CheckCertificate *bool          `json:"check_certificate,omitempty"`
-	BTSequential     *bool          `json:"bt_sequential,omitempty"`
-	Checksum         *string        `json:"checksum,omitempty"`
-	SelectFile       *string        `json:"select_file,omitempty"`
-	Position         *int           `json:"position,omitempty"`
-	Options          map[string]any `json:"options,omitempty"`
+	URIs     []string           `json:"uris"`
+	Category *string            `json:"category,omitempty"`
+	Tags     []string           `json:"tags,omitempty"`
+	Position *int               `json:"position,omitempty"`
+	Paused   bool               `json:"paused,omitempty"`
+	Options  option.TaskOptions `json:"options,omitzero"`
 }
 
 type AddTorrentRequest struct {
-	TorrentBase64  string         `json:"torrent_base64"`
-	URIs           []string       `json:"uris,omitempty"`
-	Category       *string        `json:"category,omitempty"`
-	Tags           []string       `json:"tags,omitempty"`
-	Dir            *string        `json:"dir,omitempty"`
-	MaxUploadLimit jsontext.Value `json:"max_upload_limit,omitempty"`
-	BTSequential   *bool          `json:"bt_sequential,omitempty"`
-	SelectFile     *string        `json:"select_file,omitempty"`
-	Position       *int           `json:"position,omitempty"`
-	Options        map[string]any `json:"options,omitempty"`
+	TorrentBase64 string             `json:"torrent_base64"`
+	URIs          []string           `json:"uris,omitempty"`
+	Category      *string            `json:"category,omitempty"`
+	Tags          []string           `json:"tags,omitempty"`
+	Position      *int               `json:"position,omitempty"`
+	Paused        bool               `json:"paused,omitempty"`
+	Options       option.TaskOptions `json:"options,omitzero"`
 }
 
-// AddMetalinkRequest 描述 POST /api/v2/tasks/metalink 的请求体。
+// AddMetalinkRequest 描述 POST /api/v1/tasks/metalink 的请求体。
 type AddMetalinkRequest struct {
-	MetalinkBase64   string         `json:"metalink_base64"`
-	Dir              *string        `json:"dir,omitempty"`
-	Category         *string        `json:"category,omitempty"`
-	Tags             []string       `json:"tags,omitempty"`
-	SelectFile       *string        `json:"select_file,omitempty"`
-	MaxDownloadLimit jsontext.Value `json:"max_download_limit,omitempty"`
-	Position         *int           `json:"position,omitempty"`
-	Paused           *bool          `json:"paused,omitempty"`
-	Options          map[string]any `json:"options,omitempty"`
+	MetalinkBase64 string             `json:"metalink_base64"`
+	Category       *string            `json:"category,omitempty"`
+	Tags           []string           `json:"tags,omitempty"`
+	Position       *int               `json:"position,omitempty"`
+	Paused         bool               `json:"paused,omitempty"`
+	Options        option.TaskOptions `json:"options,omitzero"`
 }
 
-// AddMetalinkResponse 描述 POST /api/v2/tasks/metalink 的响应体。
+// AddMetalinkResponse 描述 POST /api/v1/tasks/metalink 的响应体。
 type AddMetalinkResponse struct {
 	Items []TaskDTO `json:"items"`
 }
 
 type HotSwapRequest struct {
-	URIs    []string  `json:"uris"`
-	Headers *[]string `json:"headers,omitempty"`
-}
-
-type ProxyRulesResponse struct {
-	Rules []ProxyRuleDTO `json:"rules"`
+	URIs   []string  `json:"uris"`
+	Header *[]string `json:"header,omitempty"`
 }
 
 func mapTaskToDTO(t *task.Task) TaskDTO {
@@ -360,35 +388,47 @@ func mapTaskToDTO(t *task.Task) TaskDTO {
 	}
 	files := make([]TaskFileDTO, len(t.Files))
 	for i, f := range t.Files {
+		completed := f.CompletedLength
+		if i < len(t.Metrics.FileCompletedLengths) && t.Metrics.FileCompletedLengths[i] > completed {
+			completed = t.Metrics.FileCompletedLengths[i]
+		}
 		files[i] = TaskFileDTO{
 			Index:           f.Index,
 			Path:            joinDirAndDest(t.TargetDir, f.RelPath),
 			Length:          f.Length,
-			CompletedLength: f.CompletedLength,
+			CompletedLength: completed,
 			Selected:        f.Selected,
 			Priority:        f.Priority,
 		}
 	}
+	metrics := TaskMetricsDTO{
+		DownloadSpeed: t.Metrics.DownloadSpeed,
+		UploadSpeed:   t.Metrics.UploadSpeed,
+		Connections:   t.Metrics.Connections,
+		NumSeeders:    t.Metrics.NumSeeders,
+	}
+	if t.State == task.StateVerifying {
+		metrics.VerifiedLength = t.Metrics.VerifiedLength
+	}
 	dto := TaskDTO{
-		GID:             t.GID.String(),
-		Protocol:        t.Protocol.String(),
-		State:           t.State.String(),
-		Name:            t.Name,
-		Tags:            tags,
-		URIs:            uris,
-		Dir:             t.TargetDir.Raw(),
-		TotalLength:     t.Progress.TotalLength,
-		CompletedLength: t.Progress.CompletedLength,
-		UploadedLength:  t.Progress.UploadedLength,
-		DownloadSpeed:   t.Progress.DownloadSpeed,
-		UploadSpeed:     t.Progress.UploadSpeed,
-		Connections:     t.Progress.Connections,
-		NumSeeders:      t.Progress.NumSeeders,
-		ErrorCode:       t.ErrorCode,
-		ErrorMessage:    redact.Text(t.ErrorMessage),
-		CreatedAt:       formatTimestamp(t.CreatedAt),
-		UpdatedAt:       formatTimestamp(t.UpdatedAt),
-		Files:           files,
+		ID:       t.ID.String(),
+		Protocol: t.Protocol.String(),
+		State:    t.State.String(),
+		Name:     t.Name,
+		Tags:     tags,
+		URIs:     uris,
+		Dir:      t.TargetDir.Raw(),
+		Progress: TaskProgressDTO{
+			TotalLength:     t.Progress.TotalLength,
+			CompletedLength: t.Progress.CompletedLength,
+			UploadedLength:  t.Progress.UploadedLength,
+		},
+		Metrics:      metrics,
+		ErrorKind:    t.ErrorKind.String(),
+		ErrorMessage: redact.Text(t.ErrorMessage),
+		CreatedAt:    formatTimestamp(t.CreatedAt),
+		UpdatedAt:    formatTimestamp(t.UpdatedAt),
+		Files:        files,
 	}
 	if cat, ok := t.Category.Get(); ok && cat.IsValid() {
 		dto.Category = cat.String()
@@ -398,9 +438,6 @@ func mapTaskToDTO(t *task.Task) TaskDTO {
 	}
 	if completedAt, ok := t.CompletedAt.Get(); ok && !completedAt.IsZero() {
 		dto.CompletedAt = formatTimestamp(completedAt)
-	}
-	if t.State == task.StateVerifying {
-		dto.VerifiedLength = t.Progress.VerifiedLength
 	}
 	return dto
 }

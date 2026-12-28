@@ -27,7 +27,6 @@ const (
 type Config struct {
 	Engine                 *engine.Engine
 	Secret                 secret.Box
-	ProxyRuleStore         ProxyRuleStore
 	RuntimeConfigStore     RuntimeConfigStore
 	BTAntiLeechStore       BTAntiLeechStore
 	AutomationStore        AutomationStore
@@ -62,7 +61,6 @@ func DefaultConfig(eng *engine.Engine) Config {
 //kakera:failclosed
 type Handler struct {
 	backend                apiBackend
-	proxyRuleStore         ProxyRuleStore
 	runtimeConfigStore     RuntimeConfigStore
 	btAntiLeechStore       BTAntiLeechStore
 	automationStore        AutomationStore
@@ -88,7 +86,8 @@ type Handler struct {
 	secret    secret.Box
 	hasSecret bool
 
-	mux *http.ServeMux
+	muxAuthed   *http.ServeMux
+	muxUnauthed *http.ServeMux
 
 	shutdownCtx    context.Context
 	shutdownCancel context.CancelFunc
@@ -162,7 +161,6 @@ func newHandlerWithBackend(cfg Config, backend apiBackend) (*Handler, error) {
 
 	h := &Handler{
 		backend:                backend,
-		proxyRuleStore:         cfg.ProxyRuleStore,
 		runtimeConfigStore:     cfg.RuntimeConfigStore,
 		btAntiLeechStore:       cfg.BTAntiLeechStore,
 		automationStore:        cfg.AutomationStore,
@@ -187,7 +185,8 @@ func newHandlerWithBackend(cfg Config, backend apiBackend) (*Handler, error) {
 	}
 	h.enableMetrics.Store(cfg.EnableMetrics)
 	h.enablePprof.Store(cfg.EnablePprof)
-	h.mux = h.buildMux()
+	h.muxAuthed = h.buildMux(true)
+	h.muxUnauthed = h.buildMux(false)
 	return h, nil
 }
 
@@ -245,17 +244,24 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		handleCORSPreflight(w, origin)
 		return
 	}
-	if !isPublicEndpoint(r) {
-		if err := h.authenticateRequest(r); err != nil {
-			w.Header().Set("WWW-Authenticate", `Bearer realm="kakera"`)
-			writeJSON(w, http.StatusUnauthorized, APIError{
-				Code:    CodeUnauthorized,
-				Message: CodeUnauthorized,
-			})
-			return
-		}
+	if isPublicEndpoint(r) {
+		h.muxUnauthed.ServeHTTP(w, r)
+		return
 	}
-	h.mux.ServeHTTP(w, r)
+	authenticated, err := h.authenticateRequest(r)
+	if err != nil {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="kakera"`)
+		writeJSON(w, http.StatusUnauthorized, APIError{
+			Code:    CodeUnauthorized,
+			Message: CodeUnauthorized,
+		})
+		return
+	}
+	if authenticated {
+		h.muxAuthed.ServeHTTP(w, r)
+		return
+	}
+	h.muxUnauthed.ServeHTTP(w, r)
 }
 
 func (h *Handler) Shutdown(ctx context.Context) error {
@@ -312,74 +318,22 @@ func (h *Handler) performShutdown(ctx context.Context) error {
 	return waitErr
 }
 
-func (h *Handler) buildMux() *http.ServeMux {
+func (h *Handler) buildMux(callerAuthenticated bool) *http.ServeMux {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/v2/health", h.handleHealth)
-	mux.HandleFunc("GET /api/v2/version", h.handleVersion)
-	mux.HandleFunc("GET /api/v2/stats", h.handleStats)
-	mux.HandleFunc("GET /api/v2/tasks", h.handleListTasks)
-	mux.HandleFunc("POST /api/v2/tasks", h.handleAddTask)
-	mux.HandleFunc("POST /api/v2/tasks/torrent", h.handleAddTorrent)
-	mux.HandleFunc("POST /api/v2/tasks/metalink", h.handleAddMetalink)
-	mux.HandleFunc("GET /api/v2/tasks/{gid}", h.handleGetTask)
-	mux.HandleFunc("GET /api/v2/tasks/{gid}/peers", h.handleGetTaskPeers)
-	mux.HandleFunc("GET /api/v2/tasks/{gid}/options", h.handleGetTaskOptions)
-	mux.HandleFunc("PATCH /api/v2/tasks/{gid}/options", h.handlePatchTaskOptions)
-	mux.HandleFunc("PATCH /api/v2/tasks/{gid}/files", h.handlePatchTaskFiles)
-	mux.HandleFunc("POST /api/v2/tasks/{gid}/hotswap", h.handleHotSwapTask)
-	mux.HandleFunc("POST /api/v2/tasks/{gid}/pause", h.handlePauseTask)
-	mux.HandleFunc("POST /api/v2/tasks/{gid}/resume", h.handleResumeTask)
-	mux.HandleFunc("POST /api/v2/tasks/{gid}/recheck", h.handleRecheckTask)
-	mux.HandleFunc("POST /api/v2/tasks/{gid}/finish", h.handleFinishTask)
-	mux.HandleFunc("DELETE /api/v2/tasks/{gid}", h.handleDeleteTask)
-	mux.HandleFunc("PUT /api/v2/tasks/{gid}/category", h.handleSetTaskCategory)
-	mux.HandleFunc("PUT /api/v2/tasks/{gid}/tags", h.handleSetTaskTags)
-	mux.HandleFunc("POST /api/v2/tasks/{gid}/tags", h.handleAddTaskTags)
-	mux.HandleFunc("DELETE /api/v2/tasks/{gid}/tags", h.handleRemoveTaskTags)
-	mux.HandleFunc("DELETE /api/v2/tasks/{gid}/tags/{name...}", h.handleRemoveTaskTag)
-	mux.HandleFunc("GET /api/v2/categories", h.handleListCategories)
-	mux.HandleFunc("POST /api/v2/categories", h.handleCreateCategory)
-	mux.HandleFunc("GET /api/v2/categories/{name...}", h.handleGetCategory)
-	mux.HandleFunc("PUT /api/v2/categories/{name...}", h.handleUpdateCategory)
-	mux.HandleFunc("PATCH /api/v2/categories/{name...}", h.handlePatchCategory)
-	mux.HandleFunc("DELETE /api/v2/categories/{name...}", h.handleDeleteCategory)
-	mux.HandleFunc("GET /api/v2/tags", h.handleListTags)
-	mux.HandleFunc("POST /api/v2/tags", h.handleCreateTags)
-	mux.HandleFunc("DELETE /api/v2/tags/{name...}", h.handleDeleteTag)
-	mux.HandleFunc("GET /api/v2/options", h.handleGetGlobalOptions)
-	mux.HandleFunc("PATCH /api/v2/options", h.handlePatchGlobalOptions)
-	mux.HandleFunc("GET /api/v2/config", h.handleGetConfig)
-	mux.HandleFunc("PATCH /api/v2/config", h.handlePatchConfig)
-	mux.HandleFunc("POST /api/v2/config/reset", h.handleResetConfig)
-	mux.HandleFunc("POST /api/v2/config/reload", h.handleReloadConfig)
-	mux.HandleFunc("GET /api/v2/proxy/rules", h.handleGetProxyRules)
-	mux.HandleFunc("PUT /api/v2/proxy/rules", h.handlePutProxyRules)
-	mux.HandleFunc("GET /api/v2/http/cookies", h.handleGetHTTPCookies)
-	mux.HandleFunc("POST /api/v2/http/cookies/import", h.handleImportHTTPCookies)
-	mux.HandleFunc("DELETE /api/v2/http/cookies", h.handleDeleteHTTPCookies)
-	mux.HandleFunc("GET /api/v2/bt/bans", h.handleGetBTBans)
-	mux.HandleFunc("POST /api/v2/bt/bans", h.handlePostBTBan)
-	mux.HandleFunc("DELETE /api/v2/bt/bans", h.handleDeleteBTBans)
-	mux.HandleFunc("POST /api/v2/bt/rules/refresh", h.handlePostBTRulesRefresh)
-	mux.HandleFunc("GET /api/v2/watch/status", h.handleGetWatchStatus)
-	mux.HandleFunc("POST /api/v2/watch/scan", h.handlePostWatchScan)
-	mux.HandleFunc("GET /api/v2/watch/history", h.handleListWatchHistory)
-	mux.HandleFunc("GET /api/v2/rss/feeds", h.handleListRSSFeeds)
-	mux.HandleFunc("POST /api/v2/rss/feeds", h.handleCreateRSSFeed)
-	mux.HandleFunc("GET /api/v2/rss/feeds/{id}", h.handleGetRSSFeed)
-	mux.HandleFunc("PATCH /api/v2/rss/feeds/{id}", h.handlePatchRSSFeed)
-	mux.HandleFunc("DELETE /api/v2/rss/feeds/{id}", h.handleDeleteRSSFeed)
-	mux.HandleFunc("POST /api/v2/rss/feeds/{id}/refresh", h.handleRefreshRSSFeed)
-	mux.HandleFunc("POST /api/v2/rss/refresh", h.handleRefreshAllRSSFeeds)
-	mux.HandleFunc("GET /api/v2/rss/rules", h.handleListRSSRules)
-	mux.HandleFunc("POST /api/v2/rss/rules", h.handleCreateRSSRule)
-	mux.HandleFunc("GET /api/v2/rss/rules/{id}", h.handleGetRSSRule)
-	mux.HandleFunc("PATCH /api/v2/rss/rules/{id}", h.handlePatchRSSRule)
-	mux.HandleFunc("DELETE /api/v2/rss/rules/{id}", h.handleDeleteRSSRule)
-	mux.HandleFunc("POST /api/v2/rss/rules/test", h.handleTestRSSRule)
-	mux.HandleFunc("DELETE /api/v2/rss/rules/{id}/episodes", h.handleResetRSSRuleEpisodes)
-	mux.HandleFunc("GET /api/v2/rss/items", h.handleListRSSItems)
-	mux.HandleFunc("GET /api/v2/events", h.handleEvents)
+	h.registerSystemRoutes(mux)
+	h.registerTaskRoutes(mux)
+	h.registerTaxonomyRoutes(mux)
+	h.registerConfigRoutes(mux, callerAuthenticated)
+	h.registerExtensionRoutes(mux)
+	mux.HandleFunc("/", h.handleNotFound)
+	return mux
+}
+
+func (h *Handler) registerSystemRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v1/health", h.handleHealth)
+	mux.HandleFunc("GET /api/v1/version", h.handleVersion)
+	mux.HandleFunc("GET /api/v1/stats", h.handleStats)
+	mux.HandleFunc("GET /api/v1/events", h.handleEvents)
 	mux.HandleFunc("GET /metrics", h.guardRoute(&h.enableMetrics, h.handleMetrics))
 	mux.HandleFunc("GET /debug/pprof/", h.guardRoute(&h.enablePprof, pprof.Index))
 	mux.HandleFunc("GET /debug/pprof", h.guardRoute(&h.enablePprof, pprof.Index))
@@ -388,8 +342,89 @@ func (h *Handler) buildMux() *http.ServeMux {
 	mux.HandleFunc("GET /debug/pprof/symbol", h.guardRoute(&h.enablePprof, pprof.Symbol))
 	mux.HandleFunc("POST /debug/pprof/symbol", h.guardRoute(&h.enablePprof, pprof.Symbol))
 	mux.HandleFunc("GET /debug/pprof/trace", h.guardRoute(&h.enablePprof, pprof.Trace))
-	mux.HandleFunc("/", h.handleNotFound)
-	return mux
+}
+
+func (h *Handler) registerTaskRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v1/tasks", h.handleListTasks)
+	mux.HandleFunc("POST /api/v1/tasks", h.handleAddTask)
+	mux.HandleFunc("POST /api/v1/tasks/torrent", h.handleAddTorrent)
+	mux.HandleFunc("POST /api/v1/tasks/metalink", h.handleAddMetalink)
+	mux.HandleFunc("POST /api/v1/tasks/pause-all", h.handlePauseAllTasks)
+	mux.HandleFunc("POST /api/v1/tasks/resume-all", h.handleResumeAllTasks)
+	mux.HandleFunc("POST /api/v1/tasks/purge-stopped", h.handlePurgeStoppedTasks)
+	mux.HandleFunc("GET /api/v1/tasks/{id}", h.handleGetTask)
+	mux.HandleFunc("DELETE /api/v1/tasks/{id}", h.handleDeleteTask)
+	mux.HandleFunc("POST /api/v1/tasks/{id}/pause", h.handlePauseTask)
+	mux.HandleFunc("POST /api/v1/tasks/{id}/resume", h.handleResumeTask)
+	mux.HandleFunc("POST /api/v1/tasks/{id}/recheck", h.handleRecheckTask)
+	mux.HandleFunc("POST /api/v1/tasks/{id}/finish", h.handleFinishTask)
+	mux.HandleFunc("POST /api/v1/tasks/{id}/position", h.handleMoveTaskPosition)
+	mux.HandleFunc("POST /api/v1/tasks/{id}/hotswap", h.handleHotSwapTask)
+	mux.HandleFunc("GET /api/v1/tasks/{id}/options", h.handleGetTaskOptions)
+	mux.HandleFunc("PATCH /api/v1/tasks/{id}/options", h.handlePatchTaskOptions)
+	mux.HandleFunc("PATCH /api/v1/tasks/{id}/files", h.handlePatchTaskFiles)
+	mux.HandleFunc("GET /api/v1/tasks/{id}/peers", h.handleGetTaskPeers)
+	mux.HandleFunc("GET /api/v1/tasks/{id}/servers", h.handleGetTaskServers)
+	mux.HandleFunc("GET /api/v1/tasks/{id}/trackers", h.handleGetTaskTrackers)
+	mux.HandleFunc("POST /api/v1/tasks/{id}/reannounce", h.handleReannounceTask)
+	mux.HandleFunc("PUT /api/v1/tasks/{id}/category", h.handleSetTaskCategory)
+	mux.HandleFunc("PUT /api/v1/tasks/{id}/tags", h.handleSetTaskTags)
+	mux.HandleFunc("POST /api/v1/tasks/{id}/tags", h.handleAddTaskTags)
+	mux.HandleFunc("DELETE /api/v1/tasks/{id}/tags", h.handleRemoveTaskTags)
+	mux.HandleFunc("DELETE /api/v1/tasks/{id}/tags/{name...}", h.handleRemoveTaskTag)
+}
+
+func (h *Handler) registerTaxonomyRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v1/categories", h.handleListCategories)
+	mux.HandleFunc("POST /api/v1/categories", h.handleCreateCategory)
+	mux.HandleFunc("GET /api/v1/categories/{name...}", h.handleGetCategory)
+	mux.HandleFunc("PUT /api/v1/categories/{name...}", h.handleUpdateCategory)
+	mux.HandleFunc("PATCH /api/v1/categories/{name...}", h.handlePatchCategory)
+	mux.HandleFunc("DELETE /api/v1/categories/{name...}", h.handleDeleteCategory)
+	mux.HandleFunc("GET /api/v1/tags", h.handleListTags)
+	mux.HandleFunc("POST /api/v1/tags", h.handleCreateTags)
+	mux.HandleFunc("DELETE /api/v1/tags/{name...}", h.handleDeleteTag)
+}
+
+func (h *Handler) registerConfigRoutes(mux *http.ServeMux, callerAuthenticated bool) {
+	mux.HandleFunc("GET /api/v1/config", h.handleGetConfig)
+	mux.HandleFunc("PATCH /api/v1/config", func(w http.ResponseWriter, r *http.Request) {
+		h.handlePatchConfig(w, r, callerAuthenticated)
+	})
+	mux.HandleFunc("POST /api/v1/config/reset", func(w http.ResponseWriter, r *http.Request) {
+		h.handleResetConfig(w, r, callerAuthenticated)
+	})
+	mux.HandleFunc("POST /api/v1/config/reload", func(w http.ResponseWriter, r *http.Request) {
+		h.handleReloadConfig(w, r, callerAuthenticated)
+	})
+}
+
+func (h *Handler) registerExtensionRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v1/http/cookies", h.handleGetHTTPCookies)
+	mux.HandleFunc("POST /api/v1/http/cookies/import", h.handleImportHTTPCookies)
+	mux.HandleFunc("DELETE /api/v1/http/cookies", h.handleDeleteHTTPCookies)
+	mux.HandleFunc("GET /api/v1/bt/bans", h.handleGetBTBans)
+	mux.HandleFunc("POST /api/v1/bt/bans", h.handlePostBTBan)
+	mux.HandleFunc("DELETE /api/v1/bt/bans", h.handleDeleteBTBans)
+	mux.HandleFunc("POST /api/v1/bt/rules/refresh", h.handlePostBTRulesRefresh)
+	mux.HandleFunc("GET /api/v1/watch/status", h.handleGetWatchStatus)
+	mux.HandleFunc("POST /api/v1/watch/scan", h.handlePostWatchScan)
+	mux.HandleFunc("GET /api/v1/watch/history", h.handleListWatchHistory)
+	mux.HandleFunc("GET /api/v1/rss/feeds", h.handleListRSSFeeds)
+	mux.HandleFunc("POST /api/v1/rss/feeds", h.handleCreateRSSFeed)
+	mux.HandleFunc("GET /api/v1/rss/feeds/{id}", h.handleGetRSSFeed)
+	mux.HandleFunc("PATCH /api/v1/rss/feeds/{id}", h.handlePatchRSSFeed)
+	mux.HandleFunc("DELETE /api/v1/rss/feeds/{id}", h.handleDeleteRSSFeed)
+	mux.HandleFunc("POST /api/v1/rss/feeds/{id}/refresh", h.handleRefreshRSSFeed)
+	mux.HandleFunc("POST /api/v1/rss/refresh", h.handleRefreshAllRSSFeeds)
+	mux.HandleFunc("GET /api/v1/rss/rules", h.handleListRSSRules)
+	mux.HandleFunc("POST /api/v1/rss/rules", h.handleCreateRSSRule)
+	mux.HandleFunc("GET /api/v1/rss/rules/{id}", h.handleGetRSSRule)
+	mux.HandleFunc("PATCH /api/v1/rss/rules/{id}", h.handlePatchRSSRule)
+	mux.HandleFunc("DELETE /api/v1/rss/rules/{id}", h.handleDeleteRSSRule)
+	mux.HandleFunc("POST /api/v1/rss/rules/test", h.handleTestRSSRule)
+	mux.HandleFunc("DELETE /api/v1/rss/rules/{id}/episodes", h.handleResetRSSRuleEpisodes)
+	mux.HandleFunc("GET /api/v1/rss/items", h.handleListRSSItems)
 }
 
 func (h *Handler) guardRoute(enabled *atomic.Bool, next http.HandlerFunc) http.HandlerFunc {
@@ -403,42 +438,37 @@ func (h *Handler) guardRoute(enabled *atomic.Bool, next http.HandlerFunc) http.H
 }
 
 func isPublicEndpoint(r *http.Request) bool {
-	return r.Method == http.MethodGet && r.URL.Path == "/api/v2/health"
+	return r.Method == http.MethodGet && r.URL.Path == "/api/v1/health"
 }
 
-func (h *Handler) authenticateRequest(r *http.Request) error {
+func (h *Handler) authenticateRequest(r *http.Request) (bool, error) {
 	h.secretMu.RLock()
 	box := h.secret
 	hasSecret := h.hasSecret
 	h.secretMu.RUnlock()
 	if !hasSecret {
-		return nil
+		return false, nil
 	}
-	cand, ok := extractAuthCandidate(r)
+	cand, ok := extractBearerToken(r)
 	if !ok {
-		return ErrUnauthorized
+		return false, ErrUnauthorized
 	}
 	if !box.EqualString(cand) {
-		return ErrUnauthorized
+		return false, ErrUnauthorized
 	}
-	return nil
+	return true, nil
 }
 
-func extractAuthCandidate(r *http.Request) (string, bool) {
-	if auth := r.Header.Get("Authorization"); auth != "" {
-		if len(auth) <= len("Bearer ") || !strings.EqualFold(auth[:len("Bearer ")], "Bearer ") {
-			return "", false
-		}
-		tok := auth[len("Bearer "):]
-		if tok == "" {
-			return "", false
-		}
-		return tok, true
+func extractBearerToken(r *http.Request) (string, bool) {
+	auth := r.Header.Get("Authorization")
+	if len(auth) <= len("Bearer ") || !strings.EqualFold(auth[:len("Bearer ")], "Bearer ") {
+		return "", false
 	}
-	if tok := r.Header.Get("X-Kakera-Token"); tok != "" {
-		return tok, true
+	tok := auth[len("Bearer "):]
+	if tok == "" {
+		return "", false
 	}
-	return "", false
+	return tok, true
 }
 
 func (h *Handler) verifySecretCandidate(candidate string) error {
@@ -452,8 +482,14 @@ func (h *Handler) verifySecretCandidate(candidate string) error {
 }
 
 func sanitizeCORSOrigin(raw string) (string, error) {
+	for i := range len(raw) {
+		b := raw[i]
+		if (b < 0x20 && b != '\t') || b == 0x7f {
+			return "", fmt.Errorf("%w: CORSAllowOrigin contains control characters", ErrInvalidConfig)
+		}
+	}
 	origin := strings.TrimSpace(raw)
-	if strings.ContainsAny(origin, "\r\n\x00") {
+	if strings.ContainsRune(origin, '\t') {
 		return "", fmt.Errorf("%w: CORSAllowOrigin contains control characters", ErrInvalidConfig)
 	}
 	return origin, nil
@@ -467,15 +503,30 @@ func (h *Handler) corsOrigin() string {
 }
 
 func setCORSHeaders(w http.ResponseWriter, origin string) {
-	if origin != "" {
-		w.Header().Set("Access-Control-Allow-Origin", origin)
+	if origin == "" {
+		return
 	}
+	w.Header().Set("Access-Control-Allow-Origin", origin)
+	if origin != "*" {
+		appendVaryHeader(w.Header(), "Origin")
+	}
+}
+
+func appendVaryHeader(h http.Header, token string) {
+	for _, v := range h.Values("Vary") {
+		for part := range strings.SplitSeq(v, ",") {
+			if strings.EqualFold(strings.TrimSpace(part), token) {
+				return
+			}
+		}
+	}
+	h.Add("Vary", token)
 }
 
 func handleCORSPreflight(w http.ResponseWriter, origin string) {
 	if origin != "" {
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Kakera-Token")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

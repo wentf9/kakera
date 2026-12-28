@@ -49,13 +49,8 @@ func (h *Handler) handlePostBTBan(w http.ResponseWriter, r *http.Request) {
 		writeEngineError(w, fmt.Errorf("%w: bt anti-leech store is not configured", ErrNotConfigured))
 		return
 	}
-	body, err := h.readConfigBody(w, r)
-	if err != nil {
-		writeEngineError(w, err)
-		return
-	}
 	var req ManualBTBanRequest
-	if err := decodeStrictConfigJSONObject(body, &req); err != nil {
+	if err := h.readStrictJSONObject(w, r, &req); err != nil {
 		writeEngineError(w, err)
 		return
 	}

@@ -1,8 +1,6 @@
 package api
 
 import (
-	"bytes"
-	jsonv2 "encoding/json/v2"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -22,7 +20,7 @@ func (h *Handler) requireHTTPCookieStore() error {
 	return nil
 }
 
-// handleGetHTTPCookies 处理 GET /api/v2/http/cookies，返回双层 Cookie 存储的脱敏统计摘要（绝不含明文值）。
+// handleGetHTTPCookies 处理 GET /api/v1/http/cookies，返回双层 Cookie 存储的脱敏统计摘要（绝不含明文值）。
 func (h *Handler) handleGetHTTPCookies(w http.ResponseWriter, r *http.Request) {
 	if err := h.requireHTTPCookieStore(); err != nil {
 		writeEngineError(w, err)
@@ -36,19 +34,14 @@ func (h *Handler) handleGetHTTPCookies(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, sanitizeCookieStoreSummary(summary))
 }
 
-// handleImportHTTPCookies 处理 POST /api/v2/http/cookies/import，将 Netscape/JSON Cookie 仅导入运行时内存层。
+// handleImportHTTPCookies 处理 POST /api/v1/http/cookies/import，将 Netscape/JSON Cookie 仅导入运行时内存层。
 func (h *Handler) handleImportHTTPCookies(w http.ResponseWriter, r *http.Request) {
 	if err := h.requireHTTPCookieStore(); err != nil {
 		writeEngineError(w, err)
 		return
 	}
-	body, err := h.readBoundedBody(w, r)
-	if err != nil {
-		writeEngineError(w, err)
-		return
-	}
 	var req ImportHTTPCookiesRequest
-	if err := decodeStrictHTTPCookiesJSONObject(body, &req); err != nil {
+	if err := h.readStrictJSONObject(w, r, &req); err != nil {
 		writeEngineError(w, err)
 		return
 	}
@@ -72,7 +65,7 @@ func (h *Handler) handleImportHTTPCookies(w http.ResponseWriter, r *http.Request
 	})
 }
 
-// handleDeleteHTTPCookies 处理 DELETE /api/v2/http/cookies（可选 ?domain=...），清空全部或指定域名的内存层 Cookie。
+// handleDeleteHTTPCookies 处理 DELETE /api/v1/http/cookies（可选 ?domain=...），清空全部或指定域名的内存层 Cookie。
 func (h *Handler) handleDeleteHTTPCookies(w http.ResponseWriter, r *http.Request) {
 	if err := h.requireHTTPCookieStore(); err != nil {
 		writeEngineError(w, err)
@@ -92,17 +85,6 @@ func (h *Handler) handleDeleteHTTPCookies(w http.ResponseWriter, r *http.Request
 		Cleared: max(cleared, 0),
 		Summary: sanitizeCookieStoreSummary(summary),
 	})
-}
-
-func decodeStrictHTTPCookiesJSONObject(body []byte, dst any) error {
-	trimmed := bytes.TrimSpace(body)
-	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return fmt.Errorf("%w: invalid JSON request body", ErrBadRequest)
-	}
-	if err := jsonv2.Unmarshal(trimmed, dst, jsonv2.RejectUnknownMembers(true)); err != nil {
-		return fmt.Errorf("%w: invalid JSON request body", ErrBadRequest)
-	}
-	return nil
 }
 
 func parseHTTPCookieImportMode(raw string) (string, error) {

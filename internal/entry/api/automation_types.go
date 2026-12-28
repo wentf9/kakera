@@ -77,7 +77,7 @@ type WatchScanResultDTO struct {
 	FilesPartial   int      `json:"files_partial"`
 	FilesError     int      `json:"files_error"`
 	TasksEnqueued  int      `json:"tasks_enqueued"`
-	TaskGIDs       []string `json:"task_gids"`
+	TaskIDs        []string `json:"task_ids"`
 	Errors         []string `json:"errors"`
 	ScannedAt      string   `json:"scanned_at,omitempty"`
 }
@@ -101,7 +101,7 @@ type WatchHistoryItemDTO struct {
 	EnqueuedCount  int      `json:"enqueued_count"`
 	DuplicateCount int      `json:"duplicate_count"`
 	ErrorCount     int      `json:"error_count"`
-	TaskGIDs       []string `json:"task_gids"`
+	TaskIDs        []string `json:"task_ids"`
 	Category       string   `json:"category,omitempty"`
 	ErrorMessage   string   `json:"error_message,omitempty"`
 	ProcessedAt    string   `json:"processed_at"`
@@ -183,7 +183,7 @@ type RSSRefreshSummaryDTO struct {
 	ItemsEpisodeDup int      `json:"items_episode_dup"`
 	ItemsFiltered   int      `json:"items_filtered"`
 	ItemsError      int      `json:"items_error"`
-	TaskGIDs        []string `json:"task_gids"`
+	TaskIDs         []string `json:"task_ids"`
 	Error           string   `json:"error,omitempty"`
 	RefreshedAt     string   `json:"refreshed_at,omitempty"`
 }
@@ -341,7 +341,7 @@ type RSSSeenItemDTO struct {
 	PublishedAt         string `json:"published_at,omitempty"`
 	Status              string `json:"status"`
 	RuleID              string `json:"rule_id,omitempty"`
-	TaskGID             string `json:"task_gid,omitempty"`
+	TaskID              string `json:"task_id,omitempty"`
 	ErrorMessage        string `json:"error_message,omitempty"`
 	SeenAt              string `json:"seen_at"`
 }

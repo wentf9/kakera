@@ -30,33 +30,44 @@ import (
 )
 
 type fakeAPIBackend struct {
-	mu           sync.Mutex
-	tasks        map[string]*task.Task
-	order        []string
-	nextSeq      int
-	globalDyn    option.GlobalOptionLayer
-	bus          *events.SystemBus
-	stateCounts  engine.StateCounts
-	globalStat   engine.GlobalStat
-	forcePaused  map[string]bool
-	forceRemoved map[string]bool
-	purged       map[string]bool
-	deletedFiles map[string]bool
-	lastRemoveOp map[string]engine.RemoveOptions
-	removeResult engine.RemoveResult
-	removeErr    error
-	recheckErr   error
-	rechecked    map[string]bool
-	finishErr    error
-	finished     map[string]bool
-	lastMetalink engine.AddMetalinkRequest
-	peers        map[string][]engine.PeerInfo
-	peersErr     error
-	setPrioErr   error
-	lastHeaders  map[string][]string
-	protocols    []task.Protocol
-	categories   map[task.CategoryName]task.Category
-	tags         map[task.TagName]time.Time
+	mu             sync.Mutex
+	tasks          map[string]*task.Task
+	order          []string
+	nextSeq        uint64
+	globalOpts     option.GlobalOptions
+	bus            *events.SystemBus
+	stateCounts    engine.StateCounts
+	globalStat     engine.GlobalStat
+	forcePaused    map[string]bool
+	pausedAllCount int
+	pausedAllForce bool
+	resumedAllCnt  int
+	forceRemoved   map[string]bool
+	purged         map[string]bool
+	deletedFiles   map[string]bool
+	lastRemoveOp   map[string]engine.RemoveOptions
+	removeResult   engine.RemoveResult
+	removeErr      error
+	recheckErr     error
+	rechecked      map[string]bool
+	finishErr      error
+	finished       map[string]bool
+	lastMetalink   engine.AddMetalinkRequest
+	peers          map[string][]engine.PeerInfo
+	peersErr       error
+	servers        map[string][]engine.ServerInfo
+	serversErr     error
+	trackers       map[string][]engine.TrackerInfo
+	trackersErr    error
+	reannounced    map[string]bool
+	reannounceErr  error
+	lastMoveOrigin engine.QueueMoveOrigin
+	lastMovePos    int
+	setPrioErr     error
+	lastHeaders    map[string][]string
+	protocols      []task.Protocol
+	categories     map[task.CategoryName]task.Category
+	tags           map[task.TagName]time.Time
 }
 
 func newFakeAPIBackend(t *testing.T) *fakeAPIBackend {
@@ -68,6 +79,7 @@ func newFakeAPIBackend(t *testing.T) *fakeAPIBackend {
 	t.Cleanup(bus.Close)
 	return &fakeAPIBackend{
 		tasks:        make(map[string]*task.Task),
+		globalOpts:   option.DefaultGlobalOptions(),
 		bus:          bus,
 		forcePaused:  make(map[string]bool),
 		forceRemoved: make(map[string]bool),
@@ -75,6 +87,9 @@ func newFakeAPIBackend(t *testing.T) *fakeAPIBackend {
 		deletedFiles: make(map[string]bool),
 		lastRemoveOp: make(map[string]engine.RemoveOptions),
 		peers:        make(map[string][]engine.PeerInfo),
+		servers:      make(map[string][]engine.ServerInfo),
+		trackers:     make(map[string][]engine.TrackerInfo),
+		reannounced:  make(map[string]bool),
 		lastHeaders:  make(map[string][]string),
 		protocols:    task.AllProtocols(),
 		categories:   make(map[task.CategoryName]task.Category),
@@ -82,10 +97,9 @@ func newFakeAPIBackend(t *testing.T) *fakeAPIBackend {
 	}
 }
 
-func (f *fakeAPIBackend) newGID() task.GID {
+func (f *fakeAPIBackend) newTaskID() task.TaskID {
 	f.nextSeq++
-	gid, _ := task.ParseGID(fmt.Sprintf("%016x", f.nextSeq))
-	return gid
+	return task.TaskID(f.nextSeq)
 }
 
 func (f *fakeAPIBackend) AddURI(_ context.Context, req engine.AddURIRequest) (*task.Task, error) {
@@ -99,14 +113,17 @@ func (f *fakeAPIBackend) AddURI(_ context.Context, req engine.AddURIRequest) (*t
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", engine.ErrInvalidPath, err)
 	}
-	gid := f.newGID()
+	id := f.newTaskID()
 	name := req.Options.Out.OrElse("file.bin")
+	initState := task.StatePending
+	if req.Paused {
+		initState = task.StatePaused
+	}
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
 	t := &task.Task{
-		ID:        task.TaskID(f.nextSeq),
-		GID:       gid,
+		ID:        id,
 		Protocol:  task.ProtocolHTTP,
-		State:     task.StatePending,
+		State:     initState,
 		Name:      name,
 		URIs:      slices.Clone(req.URIs),
 		TargetDir: dir,
@@ -121,8 +138,8 @@ func (f *fakeAPIBackend) AddURI(_ context.Context, req engine.AddURIRequest) (*t
 			f.tags[tg] = now
 		}
 	}
-	f.tasks[gid.String()] = t
-	f.order = append(f.order, gid.String())
+	f.tasks[id.String()] = t
+	f.order = append(f.order, id.String())
 	cp := t.Clone()
 	return &cp, nil
 }
@@ -138,14 +155,17 @@ func (f *fakeAPIBackend) AddTorrent(_ context.Context, req engine.AddTorrentRequ
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", engine.ErrInvalidPath, err)
 	}
-	gid := f.newGID()
+	id := f.newTaskID()
 	ih, _ := task.ParseInfoHash(strings.Repeat("ab", 20))
+	initState := task.StatePending
+	if req.Paused {
+		initState = task.StatePaused
+	}
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
 	t := &task.Task{
-		ID:        task.TaskID(f.nextSeq),
-		GID:       gid,
+		ID:        id,
 		Protocol:  task.ProtocolBitTorrent,
-		State:     task.StatePending,
+		State:     initState,
 		Name:      "linux.iso",
 		URIs:      slices.Clone(req.URIs),
 		InfoHash:  algebraic.Some(ih),
@@ -162,8 +182,8 @@ func (f *fakeAPIBackend) AddTorrent(_ context.Context, req engine.AddTorrentRequ
 			f.tags[tg] = now
 		}
 	}
-	f.tasks[gid.String()] = t
-	f.order = append(f.order, gid.String())
+	f.tasks[id.String()] = t
+	f.order = append(f.order, id.String())
 	cp := t.Clone()
 	return &cp, nil
 }
@@ -197,7 +217,7 @@ func (f *fakeAPIBackend) AddMetalink(_ context.Context, req engine.AddMetalinkRe
 
 func prepareFakeAPIMetalink(req engine.AddMetalinkRequest) ([]task.MetalinkFile, pathalg.LocalDir, error) {
 	var zeroDir pathalg.LocalDir
-	if err := req.Options.ValidateTaskScope(); err != nil {
+	if err := req.Options.Validate(); err != nil {
 		return nil, zeroDir, fmt.Errorf("%w: %w", engine.ErrInvalidOption, err)
 	}
 	meta, err := task.ParseMetalinkMeta(req.MetaBlob)
@@ -225,11 +245,11 @@ func selectFakeAPIMetalinkFiles(files []task.MetalinkFile, selOpt algebraic.Opti
 		return files, nil
 	}
 	if !sel.IsValid() {
-		return nil, fmt.Errorf("%w: invalid select-file", engine.ErrInvalidOption)
+		return nil, fmt.Errorf("%w: invalid select_file", engine.ErrInvalidOption)
 	}
 	var picked []task.MetalinkFile
 	for i, mf := range files {
-		if sel.Contains(i + 1) {
+		if sel.Contains(i) {
 			picked = append(picked, mf)
 		}
 	}
@@ -246,7 +266,7 @@ func (f *fakeAPIBackend) appendFakeAPIMetalinkTaskLocked(
 	initState task.TaskStateKind,
 	now time.Time,
 ) *task.Task {
-	gid := f.newGID()
+	id := f.newTaskID()
 	subOpts := req.Options.Clone()
 	subOpts.SelectFile = algebraic.None[option.FileSelection]()
 	if subOpts.Out.IsNone() {
@@ -256,8 +276,7 @@ func (f *fakeAPIBackend) appendFakeAPIMetalinkTaskLocked(
 		subOpts.Checksum = mf.Checksum
 	}
 	t := &task.Task{
-		ID:        task.TaskID(f.nextSeq),
-		GID:       gid,
+		ID:        id,
 		Protocol:  task.ProtocolHTTP,
 		State:     initState,
 		Name:      subOpts.Out.OrElse(mf.Name),
@@ -274,16 +293,16 @@ func (f *fakeAPIBackend) appendFakeAPIMetalinkTaskLocked(
 			f.tags[tg] = now
 		}
 	}
-	f.tasks[gid.String()] = t
-	f.order = append(f.order, gid.String())
+	f.tasks[id.String()] = t
+	f.order = append(f.order, id.String())
 	cp := t.Clone()
 	return &cp
 }
 
-func (f *fakeAPIBackend) GetTask(_ context.Context, gid task.GID) (*task.Task, error) {
+func (f *fakeAPIBackend) GetTask(_ context.Context, id task.TaskID) (*task.Task, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	t, ok := f.tasks[gid.String()]
+	t, ok := f.tasks[id.String()]
 	if !ok {
 		return nil, engine.ErrNotFound
 	}
@@ -291,16 +310,57 @@ func (f *fakeAPIBackend) GetTask(_ context.Context, gid task.GID) (*task.Task, e
 	return &cp, nil
 }
 
-func (f *fakeAPIBackend) GetPeers(_ context.Context, gid task.GID) ([]engine.PeerInfo, error) {
+func (f *fakeAPIBackend) GetPeers(_ context.Context, id task.TaskID) ([]engine.PeerInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.peersErr != nil {
 		return nil, f.peersErr
 	}
-	if _, ok := f.tasks[gid.String()]; !ok {
+	if _, ok := f.tasks[id.String()]; !ok {
 		return nil, engine.ErrNotFound
 	}
-	return slices.Clone(f.peers[gid.String()]), nil
+	return slices.Clone(f.peers[id.String()]), nil
+}
+
+func (f *fakeAPIBackend) GetServers(_ context.Context, id task.TaskID) ([]engine.ServerInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.serversErr != nil {
+		return nil, f.serversErr
+	}
+	if _, ok := f.tasks[id.String()]; !ok {
+		return nil, engine.ErrNotFound
+	}
+	return slices.Clone(f.servers[id.String()]), nil
+}
+
+func (f *fakeAPIBackend) GetTrackers(_ context.Context, id task.TaskID) ([]engine.TrackerInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.trackersErr != nil {
+		return nil, f.trackersErr
+	}
+	if _, ok := f.tasks[id.String()]; !ok {
+		return nil, engine.ErrNotFound
+	}
+	return slices.Clone(f.trackers[id.String()]), nil
+}
+
+func (f *fakeAPIBackend) Reannounce(_ context.Context, id task.TaskID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.reannounceErr != nil {
+		return f.reannounceErr
+	}
+	t, ok := f.tasks[id.String()]
+	if !ok {
+		return engine.ErrNotFound
+	}
+	if t.Protocol != task.ProtocolBitTorrent {
+		return engine.ErrIllegalState
+	}
+	f.reannounced[id.String()] = true
+	return nil
 }
 
 func (f *fakeAPIBackend) SearchTasks(_ context.Context, filter engine.TaskFilter) (engine.SearchResult, error) {
@@ -322,7 +382,7 @@ func (f *fakeAPIBackend) SearchTasks(_ context.Context, filter engine.TaskFilter
 		if !fakeTaskMatchesTaxonomy(t, filter) {
 			continue
 		}
-		if q != "" && !strings.Contains(strings.ToLower(t.Name), q) && !strings.Contains(t.GID.String(), q) {
+		if q != "" && !strings.Contains(strings.ToLower(t.Name), q) && !strings.Contains(t.ID.String(), q) {
 			continue
 		}
 		cp := t.Clone()
@@ -339,10 +399,10 @@ func (f *fakeAPIBackend) SearchTasks(_ context.Context, filter engine.TaskFilter
 	return engine.SearchResult{Items: matched, Total: total}, nil
 }
 
-func (f *fakeAPIBackend) UpdateURIs(_ context.Context, gid task.GID, uris []string) error {
+func (f *fakeAPIBackend) UpdateURIs(_ context.Context, id task.TaskID, uris []string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	t, ok := f.tasks[gid.String()]
+	t, ok := f.tasks[id.String()]
 	if !ok {
 		return engine.ErrNotFound
 	}
@@ -350,30 +410,35 @@ func (f *fakeAPIBackend) UpdateURIs(_ context.Context, gid task.GID, uris []stri
 	return nil
 }
 
-func (f *fakeAPIBackend) Pause(_ context.Context, gid task.GID) error {
-	return f.doPause(gid, false)
-}
-
-func (f *fakeAPIBackend) ForcePause(_ context.Context, gid task.GID) error {
-	return f.doPause(gid, true)
-}
-
-func (f *fakeAPIBackend) doPause(gid task.GID, force bool) error {
+func (f *fakeAPIBackend) Pause(_ context.Context, id task.TaskID, opts engine.PauseOptions) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	t, ok := f.tasks[gid.String()]
+	t, ok := f.tasks[id.String()]
 	if !ok {
 		return engine.ErrNotFound
 	}
 	t.State = task.StatePaused
-	f.forcePaused[gid.String()] = force
+	f.forcePaused[id.String()] = opts.Force
 	return nil
 }
 
-func (f *fakeAPIBackend) Unpause(_ context.Context, gid task.GID) error {
+func (f *fakeAPIBackend) PauseAll(_ context.Context, opts engine.PauseOptions) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	t, ok := f.tasks[gid.String()]
+	f.pausedAllCount++
+	f.pausedAllForce = opts.Force
+	for _, t := range f.tasks {
+		if !t.State.IsTerminal() {
+			t.State = task.StatePaused
+		}
+	}
+	return nil
+}
+
+func (f *fakeAPIBackend) Resume(_ context.Context, id task.TaskID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	t, ok := f.tasks[id.String()]
 	if !ok {
 		return engine.ErrNotFound
 	}
@@ -381,31 +446,43 @@ func (f *fakeAPIBackend) Unpause(_ context.Context, gid task.GID) error {
 	return nil
 }
 
-func (f *fakeAPIBackend) Recheck(_ context.Context, gid task.GID) error {
+func (f *fakeAPIBackend) ResumeAll(_ context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.resumedAllCnt++
+	for _, t := range f.tasks {
+		if t.State == task.StatePaused {
+			t.State = task.StatePending
+		}
+	}
+	return nil
+}
+
+func (f *fakeAPIBackend) Recheck(_ context.Context, id task.TaskID) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.recheckErr != nil {
 		return f.recheckErr
 	}
-	t, ok := f.tasks[gid.String()]
+	t, ok := f.tasks[id.String()]
 	if !ok {
 		return engine.ErrNotFound
 	}
 	if f.rechecked == nil {
 		f.rechecked = make(map[string]bool)
 	}
-	f.rechecked[gid.String()] = true
+	f.rechecked[id.String()] = true
 	t.State = task.StateVerifying
 	return nil
 }
 
-func (f *fakeAPIBackend) FinishRecording(_ context.Context, gid task.GID) error {
+func (f *fakeAPIBackend) FinishRecording(_ context.Context, id task.TaskID) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.finishErr != nil {
 		return f.finishErr
 	}
-	t, ok := f.tasks[gid.String()]
+	t, ok := f.tasks[id.String()]
 	if !ok {
 		return engine.ErrNotFound
 	}
@@ -415,102 +492,105 @@ func (f *fakeAPIBackend) FinishRecording(_ context.Context, gid task.GID) error 
 	if f.finished == nil {
 		f.finished = make(map[string]bool)
 	}
-	f.finished[gid.String()] = true
+	f.finished[id.String()] = true
 	return nil
 }
 
-func (f *fakeAPIBackend) Remove(_ context.Context, gid task.GID) error {
-	return f.doRemove(gid, false)
-}
-
-func (f *fakeAPIBackend) ForceRemove(_ context.Context, gid task.GID) error {
-	return f.doRemove(gid, true)
-}
-
-func (f *fakeAPIBackend) RemoveWithOptions(_ context.Context, gid task.GID, opts engine.RemoveOptions) (engine.RemoveResult, error) {
+func (f *fakeAPIBackend) Remove(_ context.Context, id task.TaskID, opts engine.RemoveOptions) (engine.RemoveResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.removeErr != nil {
 		return f.removeResult, f.removeErr
 	}
-	t, ok := f.tasks[gid.String()]
+	t, ok := f.tasks[id.String()]
 	if !ok {
 		return engine.RemoveResult{}, engine.ErrNotFound
 	}
-	f.lastRemoveOp[gid.String()] = opts
-	f.forceRemoved[gid.String()] = opts.Force
-	f.deletedFiles[gid.String()] = opts.DeleteFiles
+	if opts.OnlyIfStopped && !t.State.IsTerminal() {
+		return engine.RemoveResult{}, engine.ErrIllegalState
+	}
+	f.lastRemoveOp[id.String()] = opts
+	f.forceRemoved[id.String()] = opts.Force
+	f.deletedFiles[id.String()] = opts.DeleteFiles
 	if opts.Purge {
-		delete(f.tasks, gid.String())
-		f.purged[gid.String()] = true
+		delete(f.tasks, id.String())
+		f.purged[id.String()] = true
 	} else {
 		t.State = task.StateRemoved
 	}
 	return f.removeResult, nil
 }
 
-func (f *fakeAPIBackend) doRemove(gid task.GID, force bool) error {
+func (f *fakeAPIBackend) PurgeStopped(_ context.Context) (int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	t, ok := f.tasks[gid.String()]
-	if !ok {
-		return engine.ErrNotFound
+	var purged int64
+	for key, t := range f.tasks {
+		if t.State.IsTerminal() {
+			delete(f.tasks, key)
+			f.purged[key] = true
+			purged++
+		}
 	}
-	t.State = task.StateRemoved
-	f.forceRemoved[gid.String()] = force
-	return nil
+	return purged, nil
 }
 
-func (f *fakeAPIBackend) RemoveDownloadResult(_ context.Context, gid task.GID) error {
+func (f *fakeAPIBackend) MovePosition(_ context.Context, id task.TaskID, pos int, origin engine.QueueMoveOrigin) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	t, ok := f.tasks[gid.String()]
-	if !ok {
-		return engine.ErrNotFound
+	if _, ok := f.tasks[id.String()]; !ok {
+		return 0, engine.ErrNotFound
 	}
-	if !t.State.IsTerminal() {
-		return engine.ErrIllegalState
+	f.lastMovePos = pos
+	f.lastMoveOrigin = origin
+	if pos < 0 {
+		return 0, nil
 	}
-	delete(f.tasks, gid.String())
-	f.purged[gid.String()] = true
-	return nil
+	return pos, nil
 }
 
-func (f *fakeAPIBackend) GetTaskOption(_ context.Context, gid task.GID) (option.EffectiveTaskOptions, error) {
+func (f *fakeAPIBackend) GetTaskOptions(_ context.Context, id task.TaskID) (option.TaskOptions, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	t, ok := f.tasks[gid.String()]
+	t, ok := f.tasks[id.String()]
+	if !ok {
+		return option.TaskOptions{}, engine.ErrNotFound
+	}
+	return t.Options.Clone(), nil
+}
+
+func (f *fakeAPIBackend) GetEffectiveTaskOptions(_ context.Context, id task.TaskID) (option.EffectiveTaskOptions, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	t, ok := f.tasks[id.String()]
 	if !ok {
 		return option.EffectiveTaskOptions{}, engine.ErrNotFound
 	}
-	return option.ResolveEffectiveOptions(t.Options, option.OptionLayer{}, f.globalDyn, option.OptionLayer{}, option.OptionLayer{})
+	var catOpts option.CategoryOptions
+	if catName, has := t.Category.Get(); has {
+		if cat, exists := f.categories[catName]; exists {
+			catOpts = cat.Options
+		}
+	}
+	return option.Resolve(t.Options, catOpts, option.DomainOptions{}, f.globalOpts)
 }
 
-func (f *fakeAPIBackend) ChangeTaskOption(_ context.Context, gid task.GID, layer option.TaskOptionLayer) error {
+func (f *fakeAPIBackend) PatchTaskOptions(_ context.Context, id task.TaskID, patch option.TaskOptionsPatch) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	t, ok := f.tasks[gid.String()]
+	t, ok := f.tasks[id.String()]
 	if !ok {
 		return engine.ErrNotFound
 	}
-	if h, has := layer.Header.Get(); has {
-		t.Options.Header = algebraic.Some(slices.Clone(h))
-		f.lastHeaders[gid.String()] = slices.Clone(h)
+	t.Options = t.Options.ApplyPatch(patch)
+	if h, has := patch.Header.Get(); has {
+		f.lastHeaders[id.String()] = slices.Clone(h)
 	}
-	if s, has := layer.Split.Get(); has {
-		t.Options.Split = algebraic.Some(s)
-	}
-	if seq, has := layer.SequentialDownload.Get(); has {
-		t.Options.SequentialDownload = algebraic.Some(seq)
-	}
-	if lim, has := layer.MaxDownloadLimit.Get(); has {
-		t.Options.MaxDownloadLimit = algebraic.Some(lim)
-	}
-	if lim, has := layer.MaxUploadLimit.Get(); has {
-		t.Options.MaxUploadLimit = algebraic.Some(lim)
-	}
-	if sel, has := layer.SelectFile.Get(); has {
-		t.Options.SelectFile = algebraic.Some(sel)
+	if patch.SelectFile.IsClear() {
+		for i := range t.Files {
+			t.Files[i].Selected = true
+		}
+	} else if sel, has := patch.SelectFile.Get(); has {
 		for i := range t.Files {
 			t.Files[i].Selected = sel.Contains(t.Files[i].Index)
 		}
@@ -518,13 +598,13 @@ func (f *fakeAPIBackend) ChangeTaskOption(_ context.Context, gid task.GID, layer
 	return nil
 }
 
-func (f *fakeAPIBackend) SetFilePriorities(_ context.Context, gid task.GID, priorities map[int]int) error {
+func (f *fakeAPIBackend) SetFilePriorities(_ context.Context, id task.TaskID, priorities map[int]int) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.setPrioErr != nil {
 		return f.setPrioErr
 	}
-	t, ok := f.tasks[gid.String()]
+	t, ok := f.tasks[id.String()]
 	if !ok {
 		return engine.ErrNotFound
 	}
@@ -542,44 +622,6 @@ func (f *fakeAPIBackend) SetFilePriorities(_ context.Context, gid task.GID, prio
 		return fmt.Errorf("%w: %w", engine.ErrInvalidOption, err)
 	}
 	t.Files = updated
-	return nil
-}
-
-func (f *fakeAPIBackend) GetEffectiveGlobalOptions(_ context.Context) (engine.GlobalOptionsSnapshot, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	effGlobal, err := option.ResolveEffectiveGlobalOptions(f.globalDyn, option.OptionLayer{}, option.OptionLayer{})
-	if err != nil {
-		return engine.GlobalOptionsSnapshot{}, err
-	}
-	effDefaults, err := option.ResolveEffectiveOptions(option.OptionLayer{}, option.OptionLayer{}, f.globalDyn, option.OptionLayer{}, option.OptionLayer{})
-	if err != nil {
-		return engine.GlobalOptionsSnapshot{}, err
-	}
-	return engine.GlobalOptionsSnapshot{Global: effGlobal, Defaults: effDefaults}, nil
-}
-
-func (f *fakeAPIBackend) ChangeGlobalOption(_ context.Context, layer option.GlobalOptionLayer) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if v, ok := layer.MaxConcurrentDownloads.Get(); ok {
-		f.globalDyn.MaxConcurrentDownloads = algebraic.Some(v)
-	}
-	if v, ok := layer.MaxOverallDownloadLimit.Get(); ok {
-		f.globalDyn.MaxOverallDownloadLimit = algebraic.Some(v)
-	}
-	if v, ok := layer.MaxUploadLimit.Get(); ok {
-		f.globalDyn.MaxUploadLimit = algebraic.Some(v)
-	}
-	if v, ok := layer.MaxOverallUploadLimit.Get(); ok {
-		f.globalDyn.MaxOverallUploadLimit = algebraic.Some(v)
-	}
-	if v, ok := layer.SequentialDownload.Get(); ok {
-		f.globalDyn.SequentialDownload = algebraic.Some(v)
-	}
-	if v, ok := layer.AllProxy.Get(); ok {
-		f.globalDyn.AllProxy = algebraic.Some(v)
-	}
 	return nil
 }
 
@@ -611,35 +653,7 @@ func (f *fakeAPIBackend) setEnabledProtocols(protocols []task.Protocol) {
 	f.protocols = slices.Clone(protocols)
 }
 
-type fakeProxyRuleStore struct {
-	mu          sync.Mutex
-	rules       []ProxyRuleDTO
-	err         error
-	sawDeadline time.Time
-}
-
-func (s *fakeProxyRuleStore) ListRules() []ProxyRuleDTO {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return slices.Clone(s.rules)
-}
-
-func (s *fakeProxyRuleStore) ReplaceRules(ctx context.Context, rules []ProxyRuleDTO) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if ctx != nil {
-		if dl, ok := ctx.Deadline(); ok {
-			s.sawDeadline = dl
-		}
-	}
-	if s.err != nil {
-		return s.err
-	}
-	s.rules = slices.Clone(rules)
-	return nil
-}
-
-func TestMapEngineError_All19SentinelsPrecedenceAndRedaction(t *testing.T) {
+func TestMapEngineError_All20SentinelsPrecedenceAndRedaction(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	sentinels := []struct {
@@ -654,7 +668,7 @@ func TestMapEngineError_All19SentinelsPrecedenceAndRedaction(t *testing.T) {
 		{"ErrInvalidURI", engine.ErrInvalidURI, http.StatusBadRequest, CodeInvalidURI},
 		{"ErrInvalidPath", engine.ErrInvalidPath, http.StatusBadRequest, CodeInvalidPath},
 		{"ErrInvalidOption", engine.ErrInvalidOption, http.StatusBadRequest, CodeInvalidOption},
-		{"ErrInvalidGID", engine.ErrInvalidGID, http.StatusBadRequest, CodeInvalidGID},
+		{"ErrInvalidTaskID", engine.ErrInvalidTaskID, http.StatusBadRequest, CodeInvalidTaskID},
 		{"ErrInvalidChecksum", engine.ErrInvalidChecksum, http.StatusBadRequest, CodeInvalidChecksum},
 		{"ErrInvalidConfig", engine.ErrInvalidConfig, http.StatusBadRequest, CodeInvalidConfig},
 		{"ErrIllegalState", engine.ErrIllegalState, http.StatusConflict, CodeIllegalState},
@@ -713,92 +727,136 @@ func TestMapEngineError_All19SentinelsPrecedenceAndRedaction(t *testing.T) {
 	}
 }
 
-func TestHandler_RESTEndpointsLifecycleHotSwapAndProxyRules(t *testing.T) {
+func TestHandler_RESTEndpointsLifecycleHotSwapAndQueueOps(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	fb := newFakeAPIBackend(t)
 	fb.globalStat = engine.GlobalStat{
 		DownloadSpeed: 1024000, UploadSpeed: 512000,
+		EffectiveDownloadLimit: 2048000, EffectiveUploadLimit: 1024000,
 		NumActive: 2, NumWaiting: 1, NumStopped: 3, NumStoppedTotal: 5,
 	}
 	fb.stateCounts = engine.StateCounts{
 		Pending: 1, Active: 2, Paused: 1, Completed: 2, Error: 1,
 		ActiveConnections: 16, DownloadSpeed: 1024000, UploadSpeed: 512000,
 	}
-	proxyStore := &fakeProxyRuleStore{
-		rules: []ProxyRuleDTO{
-			{Kind: "default", Action: "proxy", ProxyURL: "socks5://alice:HiddenPass123@127.0.0.1:1080"},
-		},
-	}
 
 	h, err := newHandlerWithBackend(Config{
-		ProxyRuleStore:  proxyStore,
 		EnableMetrics:   true,
 		EnablePprof:     false,
 		CORSAllowOrigin: "*",
-		BuildVersion:    "2.0.0-test",
+		BuildVersion:    "1.0.0-test",
 	}, fb)
 	if err != nil {
 		t.Fatalf("newHandlerWithBackend: %v", err)
 	}
 	defer func() { _ = h.Shutdown(context.Background()) }()
 
-	assertHealthVersionAndStats(t, h)
+	assertHealthVersionStatsAndRemovedRoutes(t, h)
 
 	created := assertTaskCreationAndSearch(t, h)
 
-	assertTaskMutationAndHotSwap(t, h, fb, created.GID)
-
-	assertGlobalOptionsAndProxyRules(t, h, proxyStore)
+	assertTaskMutationHotSwapAndQueueOps(t, h, fb, created.ID)
 }
 
-func assertHealthVersionAndStats(t *testing.T, h *Handler) {
+func assertHealthVersionStatsAndRemovedRoutes(t *testing.T, h *Handler) {
 	t.Helper()
-	rec := doAPIReq(t, h, http.MethodGet, "/api/v2/health", "", nil)
+	rec := doAPIReq(t, h, http.MethodGet, "/api/v1/health", "", nil)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok"`) || rec.Header().Get("Access-Control-Allow-Origin") != "*" {
-		t.Fatalf("GET /api/v2/health = (%d, %q)", rec.Code, rec.Body.String())
+		t.Fatalf("GET /api/v1/health = (%d, %q)", rec.Code, rec.Body.String())
 	}
-	optRec := doAPIReq(t, h, http.MethodOptions, "/api/v2/tasks", "", nil)
-	if optRec.Code != http.StatusNoContent || !strings.Contains(optRec.Header().Get("Access-Control-Allow-Headers"), "X-Kakera-Token") {
+	if rec.Header().Get("Vary") != "" {
+		t.Fatalf("wildcard CORS must not emit Vary: Origin, got %q", rec.Header().Get("Vary"))
+	}
+	optRec := doAPIReq(t, h, http.MethodOptions, "/api/v1/tasks", "", nil)
+	if optRec.Code != http.StatusNoContent ||
+		!strings.Contains(optRec.Header().Get("Access-Control-Allow-Headers"), "Authorization") ||
+		strings.Contains(optRec.Header().Get("Access-Control-Allow-Headers"), "X-Kakera-Token") {
 		t.Fatalf("OPTIONS preflight = (%d, %v)", optRec.Code, optRec.Header())
 	}
-	verRec := doAPIReq(t, h, http.MethodGet, "/api/v2/version", "", nil)
+	verRec := doAPIReq(t, h, http.MethodGet, "/api/v1/version", "", nil)
 	var ver VersionResponse
 	mustDecodeJSON(t, verRec.Body.Bytes(), &ver)
-	if ver.Version != "2.0.0-test" ||
+	if ver.Version != "1.0.0-test" ||
 		!slices.Contains(ver.Protocols, "s3") ||
+		!slices.Contains(ver.Features, "rest-v1") ||
 		!slices.Contains(ver.Features, "metrics") ||
 		!slices.Contains(ver.Features, "delete-files") ||
 		!slices.Contains(ver.Features, "bt-file-priority") ||
 		!slices.Contains(ver.Features, "recheck") ||
-		slices.Contains(ver.Features, "pprof") {
-		t.Fatalf("GET /api/v2/version = %+v", ver)
+		!slices.Contains(ver.Features, "servers") ||
+		!slices.Contains(ver.Features, "trackers") ||
+		slices.Contains(ver.Features, "pprof") ||
+		slices.Contains(ver.Features, "proxy-rules") {
+		t.Fatalf("GET /api/v1/version = %+v", ver)
 	}
-	statsRec := doAPIReq(t, h, http.MethodGet, "/api/v2/stats", "", nil)
+	statsRec := doAPIReq(t, h, http.MethodGet, "/api/v1/stats", "", nil)
 	var stats StatsResponse
 	mustDecodeJSON(t, statsRec.Body.Bytes(), &stats)
-	if stats.DownloadSpeed != 1024000 || stats.ActiveConnections != 16 || stats.Counts.Active != 2 || stats.NumStoppedTotal != 5 {
-		t.Fatalf("GET /api/v2/stats = %+v", stats)
+	if stats.DownloadSpeed != 1024000 || stats.EffectiveDownloadLimit != 2048000 || stats.EffectiveUploadLimit != 1024000 ||
+		stats.ActiveConnections != 16 || stats.Counts.Active != 2 || stats.NumStoppedTotal != 5 {
+		t.Fatalf("GET /api/v1/stats = %+v", stats)
+	}
+
+	// Verify legacy /api/v2/* and removed /options, /proxy/rules, /shutdown routes all return 404.
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/v2/health"},
+		{http.MethodGet, "/api/v2/tasks"},
+		{http.MethodGet, "/api/v1/options"},
+		{http.MethodPatch, "/api/v1/options"},
+		{http.MethodGet, "/api/v1/proxy/rules"},
+		{http.MethodPut, "/api/v1/proxy/rules"},
+		{http.MethodPost, "/api/v1/shutdown"},
+	} {
+		if r := doAPIReq(t, h, tc.method, tc.path, "", nil); r.Code != http.StatusNotFound {
+			t.Fatalf("removed route %s %s = %d, want 404", tc.method, tc.path, r.Code)
+		}
 	}
 }
 
 func assertTaskCreationAndSearch(t *testing.T, h *Handler) TaskDTO {
 	t.Helper()
-	addBody := `{"uris":["https://cdn.example.com/archive.iso"],"dir":"/downloads","out":"archive.iso","headers":["X-Test: one"],"split":12,"max_download_limit":"10M","check_certificate":false,"bt_sequential":true}`
-	addRec := doAPIReq(t, h, http.MethodPost, "/api/v2/tasks", addBody, nil)
+	addBody := `{
+		"uris": ["https://cdn.example.com/archive.iso"],
+		"options": {
+			"dir": "/downloads",
+			"out": "archive.iso",
+			"header": ["X-Test: one"],
+			"split": 12,
+			"max_download_limit": "10M",
+			"check_certificate": false,
+			"bt_sequential": true
+		}
+	}`
+	addRec := doAPIReq(t, h, http.MethodPost, "/api/v1/tasks", addBody, nil)
 	if addRec.Code != http.StatusCreated {
-		t.Fatalf("POST /api/v2/tasks = (%d, %q)", addRec.Code, addRec.Body.String())
+		t.Fatalf("POST /api/v1/tasks = (%d, %q)", addRec.Code, addRec.Body.String())
 	}
 	var created TaskDTO
 	mustDecodeJSON(t, addRec.Body.Bytes(), &created)
-	if created.GID == "" || created.Name != "archive.iso" || created.Protocol != "http" {
+	if created.ID == "" || created.Name != "archive.iso" || created.Protocol != "http" || created.State != "pending" {
 		t.Fatalf("created TaskDTO = %+v", created)
 	}
 
+	// Verify paused:true creates task directly in paused state.
+	pausedRec := doAPIReq(t, h, http.MethodPost, "/api/v1/tasks", `{"uris":["https://cdn.example.com/p.bin"],"paused":true}`, nil)
+	if pausedRec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/v1/tasks (paused) = (%d, %q)", pausedRec.Code, pausedRec.Body.String())
+	}
+	var pausedTask TaskDTO
+	mustDecodeJSON(t, pausedRec.Body.Bytes(), &pausedTask)
+	if pausedTask.State != "paused" {
+		t.Fatalf("paused task state = %q, want paused", pausedTask.State)
+	}
+
 	torB64 := base64.StdEncoding.EncodeToString([]byte("d8:announce19:http://t.local/test4:infod4:name4:testee"))
-	torRec := doAPIReq(t, h, http.MethodPost, "/api/v2/tasks/torrent", fmt.Sprintf(`{"torrent_base64":%q,"bt_sequential":true}`, torB64), nil)
+	torRec := doAPIReq(t, h, http.MethodPost, "/api/v1/tasks/torrent",
+		fmt.Sprintf(`{"torrent_base64":%q,"options":{"bt_sequential":true}}`, torB64), nil)
 	if torRec.Code != http.StatusCreated {
-		t.Fatalf("POST /api/v2/tasks/torrent = (%d, %q)", torRec.Code, torRec.Body.String())
+		t.Fatalf("POST /api/v1/tasks/torrent = (%d, %q)", torRec.Code, torRec.Body.String())
 	}
 	var torTask TaskDTO
 	mustDecodeJSON(t, torRec.Body.Bytes(), &torTask)
@@ -806,26 +864,32 @@ func assertTaskCreationAndSearch(t *testing.T, h *Handler) TaskDTO {
 		t.Fatalf("created torrent TaskDTO = %+v", torTask)
 	}
 
-	listRec := doAPIReq(t, h, http.MethodGet, "/api/v2/tasks?q=archive&state=pending&protocol=http&offset=0&limit=10", "", nil)
+	listRec := doAPIReq(t, h, http.MethodGet, "/api/v1/tasks?q=archive&state=pending&protocol=http&offset=0&limit=10", "", nil)
 	var listResp TaskListResponse
 	mustDecodeJSON(t, listRec.Body.Bytes(), &listResp)
-	if listResp.Total != 1 || len(listResp.Items) != 1 || listResp.Items[0].GID != created.GID {
-		t.Fatalf("GET /api/v2/tasks = %+v", listResp)
+	if listResp.Total != 1 || len(listResp.Items) != 1 || listResp.Items[0].ID != created.ID {
+		t.Fatalf("GET /api/v1/tasks = %+v", listResp)
 	}
-	getRec := doAPIReq(t, h, http.MethodGet, "/api/v2/tasks/"+created.GID, "", nil)
+	getRec := doAPIReq(t, h, http.MethodGet, "/api/v1/tasks/"+created.ID, "", nil)
 	if getRec.Code != http.StatusOK {
-		t.Fatalf("GET /api/v2/tasks/{gid} = %d", getRec.Code)
+		t.Fatalf("GET /api/v1/tasks/{id} = %d", getRec.Code)
 	}
 	return created
 }
 
-func assertTaskMutationAndHotSwap(t *testing.T, h *Handler, fb *fakeAPIBackend, gid string) {
+func assertTaskMutationHotSwapAndQueueOps(t *testing.T, h *Handler, fb *fakeAPIBackend, id string) {
 	t.Helper()
-	patchRec := doAPIReq(t, h, http.MethodPatch, "/api/v2/tasks/"+gid+"/options", `{"split":24,"bt_sequential":false}`, nil)
-	if patchRec.Code != http.StatusOK || !strings.Contains(patchRec.Body.String(), `"bt-sequential":false`) {
+	patchRec := doAPIReq(t, h, http.MethodPatch, "/api/v1/tasks/"+id+"/options", `{"split":24,"bt_sequential":false}`, nil)
+	if patchRec.Code != http.StatusOK || !strings.Contains(patchRec.Body.String(), `"bt_sequential":false`) {
 		t.Fatalf("PATCH task options = (%d, %q)", patchRec.Code, patchRec.Body.String())
 	}
-	hsRec := doAPIReq(t, h, http.MethodPost, "/api/v2/tasks/"+gid+"/hotswap", `{"uris":["https://mirror2.example.com/archive.iso"],"headers":["Authorization: Bearer FreshToken"]}`, nil)
+
+	// Hotswap uses "header" (not "headers").
+	badHS := doAPIReq(t, h, http.MethodPost, "/api/v1/tasks/"+id+"/hotswap", `{"uris":["https://mirror2.example.com/a"],"headers":["X: 1"]}`, nil)
+	assertAPIError(t, badHS, http.StatusBadRequest, CodeBadRequest)
+
+	hsRec := doAPIReq(t, h, http.MethodPost, "/api/v1/tasks/"+id+"/hotswap",
+		`{"uris":["https://mirror2.example.com/archive.iso"],"header":["Authorization: Bearer FreshToken"]}`, nil)
 	if hsRec.Code != http.StatusOK {
 		t.Fatalf("POST hotswap = (%d, %q)", hsRec.Code, hsRec.Body.String())
 	}
@@ -834,48 +898,72 @@ func assertTaskMutationAndHotSwap(t *testing.T, h *Handler, fb *fakeAPIBackend, 
 	if !slices.Equal(hsTask.URIs, []string{"https://mirror2.example.com/archive.iso"}) {
 		t.Fatalf("hotswap URIs = %v", hsTask.URIs)
 	}
-	if !slices.Equal(fb.lastHeaders[gid], []string{"Authorization: Bearer FreshToken"}) {
-		t.Fatalf("hotswap headers not updated via ChangeTaskOption: %v", fb.lastHeaders[gid])
+	if !slices.Equal(fb.lastHeaders[id], []string{"Authorization: Bearer FreshToken"}) {
+		t.Fatalf("hotswap header not updated via PatchTaskOptions: %v", fb.lastHeaders[id])
 	}
 
-	if r := doAPIReq(t, h, http.MethodPost, "/api/v2/tasks/"+gid+"/pause?force=true", "", nil); r.Code != http.StatusOK || !fb.forcePaused[gid] {
-		t.Fatalf("POST pause?force=true = (%d, force=%v)", r.Code, fb.forcePaused[gid])
+	// Move position endpoint.
+	for _, tc := range []struct {
+		body       string
+		wantPos    int
+		wantOrigin engine.QueueMoveOrigin
+	}{
+		{`{"pos":0,"origin":"start"}`, 0, engine.QueueStart},
+		{`{"pos":2,"origin":"current"}`, 2, engine.QueueCurrent},
+		{`{"pos":1,"origin":"end"}`, 1, engine.QueueEnd},
+	} {
+		mvRec := doAPIReq(t, h, http.MethodPost, "/api/v1/tasks/"+id+"/position", tc.body, nil)
+		if mvRec.Code != http.StatusOK {
+			t.Fatalf("POST position (%s) = (%d, %q)", tc.body, mvRec.Code, mvRec.Body.String())
+		}
+		var mvResp MoveTaskPositionResponse
+		mustDecodeJSON(t, mvRec.Body.Bytes(), &mvResp)
+		if mvResp.TaskID != id || mvResp.Position != tc.wantPos || fb.lastMoveOrigin != tc.wantOrigin {
+			t.Fatalf("position response = %+v origin=%v", mvResp, fb.lastMoveOrigin)
+		}
 	}
-	if r := doAPIReq(t, h, http.MethodPost, "/api/v2/tasks/"+gid+"/resume", "", nil); r.Code != http.StatusOK {
+	assertAPIError(t, doAPIReq(t, h, http.MethodPost, "/api/v1/tasks/"+id+"/position", `{"origin":"start"}`, nil), http.StatusBadRequest, CodeBadRequest)
+	assertAPIError(t, doAPIReq(t, h, http.MethodPost, "/api/v1/tasks/"+id+"/position", `{"pos":0,"origin":"bogus"}`, nil), http.StatusBadRequest, CodeInvalidOption)
+
+	// Pause, PauseAll, Resume, ResumeAll, PurgeStopped.
+	if r := doAPIReq(t, h, http.MethodPost, "/api/v1/tasks/"+id+"/pause?force=true", "", nil); r.Code != http.StatusOK || !fb.forcePaused[id] {
+		t.Fatalf("POST pause?force=true = (%d, force=%v)", r.Code, fb.forcePaused[id])
+	}
+	if r := doAPIReq(t, h, http.MethodPost, "/api/v1/tasks/pause-all?force=true", "", nil); r.Code != http.StatusOK || fb.pausedAllCount != 1 || !fb.pausedAllForce {
+		t.Fatalf("POST pause-all?force=true = (%d, count=%d, force=%v)", r.Code, fb.pausedAllCount, fb.pausedAllForce)
+	}
+	if r := doAPIReq(t, h, http.MethodPost, "/api/v1/tasks/"+id+"/resume", "", nil); r.Code != http.StatusOK {
 		t.Fatalf("POST resume = %d", r.Code)
 	}
-	if r := doAPIReq(t, h, http.MethodDelete, "/api/v2/tasks/"+gid+"?force=true&purge=true", "", nil); r.Code != http.StatusOK || !fb.forceRemoved[gid] || !fb.purged[gid] {
-		t.Fatalf("DELETE ?force=true&purge=true = (%d, force=%v, purged=%v)", r.Code, fb.forceRemoved[gid], fb.purged[gid])
+	if r := doAPIReq(t, h, http.MethodPost, "/api/v1/tasks/resume-all", "", nil); r.Code != http.StatusOK || fb.resumedAllCnt != 1 {
+		t.Fatalf("POST resume-all = (%d, count=%d)", r.Code, fb.resumedAllCnt)
 	}
-}
-
-func assertGlobalOptionsAndProxyRules(t *testing.T, h *Handler, proxyStore *fakeProxyRuleStore) {
-	t.Helper()
-	patchGlob := doAPIReq(t, h, http.MethodPatch, "/api/v2/options", `{"max-concurrent-downloads":8,"bt-sequential":true}`, nil)
-	if patchGlob.Code != http.StatusOK || !strings.Contains(patchGlob.Body.String(), `"max-concurrent-downloads":8`) {
-		t.Fatalf("PATCH /api/v2/options = (%d, %q)", patchGlob.Code, patchGlob.Body.String())
-	}
-	getGlob := doAPIReq(t, h, http.MethodGet, "/api/v2/options", "", nil)
-	if getGlob.Code != http.StatusOK || !strings.Contains(getGlob.Body.String(), `"bt-sequential":true`) {
-		t.Fatalf("GET /api/v2/options = (%d, %q)", getGlob.Code, getGlob.Body.String())
+	if r := doAPIReq(t, h, http.MethodDelete, "/api/v1/tasks/"+id+"?force=true&purge=true", "", nil); r.Code != http.StatusOK || !fb.forceRemoved[id] || !fb.purged[id] {
+		t.Fatalf("DELETE ?force=true&purge=true = (%d, force=%v, purged=%v)", r.Code, fb.forceRemoved[id], fb.purged[id])
 	}
 
-	getRules := doAPIReq(t, h, http.MethodGet, "/api/v2/proxy/rules", "", nil)
-	if getRules.Code != http.StatusOK || strings.Contains(getRules.Body.String(), "HiddenPass123") {
-		t.Fatalf("GET /api/v2/proxy/rules leaked or failed: (%d, %q)", getRules.Code, getRules.Body.String())
+	// Mark remaining stopped tasks and purge via POST /api/v1/tasks/purge-stopped.
+	stoppedTask := createTestHTTP(t, h, "done.iso")
+	fb.mu.Lock()
+	fb.tasks[stoppedTask.ID].State = task.StateCompleted
+	fb.mu.Unlock()
+	purgeRec := doAPIReq(t, h, http.MethodPost, "/api/v1/tasks/purge-stopped", "", nil)
+	if purgeRec.Code != http.StatusOK {
+		t.Fatalf("POST purge-stopped = (%d, %q)", purgeRec.Code, purgeRec.Body.String())
 	}
-	putRules := doAPIReq(t, h, http.MethodPut, "/api/v2/proxy/rules", `{"rules":[{"kind":"domain_suffix","pattern":"cn","action":"direct"},{"kind":"default","action":"proxy","proxy_url":"http://u:NewSecret@127.0.0.1:7890"}]}`, nil)
-	if putRules.Code != http.StatusOK || strings.Contains(putRules.Body.String(), "NewSecret") || len(proxyStore.ListRules()) != 2 {
-		t.Fatalf("PUT /api/v2/proxy/rules = (%d, %q)", putRules.Code, putRules.Body.String())
+	var purgeResp PurgeStoppedResponse
+	mustDecodeJSON(t, purgeRec.Body.Bytes(), &purgeResp)
+	if purgeResp.Status != "ok" || purgeResp.Purged != 1 {
+		t.Fatalf("purge-stopped response = %+v, want purged=1", purgeResp)
 	}
 }
 
 func createTestHTTP(t *testing.T, h *Handler, name string) TaskDTO {
 	t.Helper()
-	addBody := fmt.Sprintf(`{"uris":["https://cdn.example.com/%s"],"dir":"/downloads","out":%q}`, name, name)
-	addRec := doAPIReq(t, h, http.MethodPost, "/api/v2/tasks", addBody, nil)
+	addBody := fmt.Sprintf(`{"uris":["https://cdn.example.com/%s"],"options":{"dir":"/downloads","out":%q}}`, name, name)
+	addRec := doAPIReq(t, h, http.MethodPost, "/api/v1/tasks", addBody, nil)
 	if addRec.Code != http.StatusCreated {
-		t.Fatalf("POST /api/v2/tasks = (%d, %q)", addRec.Code, addRec.Body.String())
+		t.Fatalf("POST /api/v1/tasks = (%d, %q)", addRec.Code, addRec.Body.String())
 	}
 	var created TaskDTO
 	mustDecodeJSON(t, addRec.Body.Bytes(), &created)
@@ -894,19 +982,34 @@ func TestHandler_DeleteTaskOptions(t *testing.T) {
 	t1 := createTestHTTP(t, h, "one.iso")
 	t2 := createTestHTTP(t, h, "two.iso")
 	t3 := createTestHTTP(t, h, "three.iso")
+	t4 := createTestHTTP(t, h, "four.iso")
 
-	if r := doAPIReq(t, h, http.MethodDelete, "/api/v2/tasks/"+t1.GID+"?delete_files=maybe", "", nil); r.Code != http.StatusBadRequest {
+	if r := doAPIReq(t, h, http.MethodDelete, "/api/v1/tasks/"+t1.ID+"?delete_files=maybe", "", nil); r.Code != http.StatusBadRequest {
 		t.Fatalf("invalid delete_files = (%d, %q), want 400", r.Code, r.Body.String())
 	}
+	if r := doAPIReq(t, h, http.MethodDelete, "/api/v1/tasks/"+t1.ID+"?only_if_stopped=maybe", "", nil); r.Code != http.StatusBadRequest {
+		t.Fatalf("invalid only_if_stopped = (%d, %q), want 400", r.Code, r.Body.String())
+	}
 
-	rFalse := doAPIReq(t, h, http.MethodDelete, "/api/v2/tasks/"+t1.GID+"?delete_files=false", "", nil)
+	// only_if_stopped=true on non-terminal task returns 409 Conflict.
+	assertAPIError(t, doAPIReq(t, h, http.MethodDelete, "/api/v1/tasks/"+t4.ID+"?only_if_stopped=true&purge=true", "", nil),
+		http.StatusConflict, CodeIllegalState)
+	fb.mu.Lock()
+	fb.tasks[t4.ID].State = task.StateCompleted
+	fb.mu.Unlock()
+	rOnlyStopped := doAPIReq(t, h, http.MethodDelete, "/api/v1/tasks/"+t4.ID+"?only_if_stopped=true&purge=true", "", nil)
+	if rOnlyStopped.Code != http.StatusOK || !fb.lastRemoveOp[t4.ID].OnlyIfStopped || !fb.purged[t4.ID] {
+		t.Fatalf("only_if_stopped=true on stopped task = (%d, opts=%+v)", rOnlyStopped.Code, fb.lastRemoveOp[t4.ID])
+	}
+
+	rFalse := doAPIReq(t, h, http.MethodDelete, "/api/v1/tasks/"+t1.ID+"?delete_files=false", "", nil)
 	if rFalse.Code != http.StatusOK {
 		t.Fatalf("delete_files=false = (%d, %q)", rFalse.Code, rFalse.Body.String())
 	}
 	if strings.Contains(rFalse.Body.String(), "deleted_files") || strings.Contains(rFalse.Body.String(), "warnings") {
 		t.Fatalf("expected omitempty on default delete response, got %q", rFalse.Body.String())
 	}
-	if got := fb.lastRemoveOp[t1.GID]; got.DeleteFiles || got.Force || got.Purge {
+	if got := fb.lastRemoveOp[t1.ID]; got.DeleteFiles || got.Force || got.Purge || got.OnlyIfStopped {
 		t.Fatalf("t1 opts = %+v, want all false", got)
 	}
 
@@ -914,7 +1017,7 @@ func TestHandler_DeleteTaskOptions(t *testing.T) {
 		DeletedFiles: []string{"/downloads/a.iso"},
 		Warnings:     []string{"/downloads/b.iso: permission denied https://u:pw123@example.com/x?token=tok99"},
 	}
-	rForce := doAPIReq(t, h, http.MethodDelete, "/api/v2/tasks/"+t2.GID+"?force=true&delete_files=true", "", nil)
+	rForce := doAPIReq(t, h, http.MethodDelete, "/api/v1/tasks/"+t2.ID+"?force=true&delete_files=true", "", nil)
 	if rForce.Code != http.StatusOK {
 		t.Fatalf("force+delete_files = (%d, %q)", rForce.Code, rForce.Body.String())
 	}
@@ -926,56 +1029,16 @@ func TestHandler_DeleteTaskOptions(t *testing.T) {
 	if strings.Contains(resp.Warnings[0], "pw123") || strings.Contains(resp.Warnings[0], "tok99") {
 		t.Fatalf("expected redacted warning in API response, got %q", resp.Warnings[0])
 	}
-	if got := fb.lastRemoveOp[t2.GID]; !got.Force || !got.DeleteFiles || got.Purge {
+	if got := fb.lastRemoveOp[t2.ID]; !got.Force || !got.DeleteFiles || got.Purge {
 		t.Fatalf("t2 opts = %+v, want force=true delete_files=true purge=false", got)
 	}
 
-	rPurge := doAPIReq(t, h, http.MethodDelete, "/api/v2/tasks/"+t3.GID+"?purge=true&delete_files=true", "", nil)
-	if rPurge.Code != http.StatusOK || !fb.purged[t3.GID] || !fb.deletedFiles[t3.GID] {
-		t.Fatalf("purge+delete_files = (%d, purged=%v, deleted=%v)", rPurge.Code, fb.purged[t3.GID], fb.deletedFiles[t3.GID])
+	rPurge := doAPIReq(t, h, http.MethodDelete, "/api/v1/tasks/"+t3.ID+"?purge=true&delete_files=true", "", nil)
+	if rPurge.Code != http.StatusOK || !fb.purged[t3.ID] || !fb.deletedFiles[t3.ID] {
+		t.Fatalf("purge+delete_files = (%d, purged=%v, deleted=%v)", rPurge.Code, fb.purged[t3.ID], fb.deletedFiles[t3.ID])
 	}
-	if got := fb.lastRemoveOp[t3.GID]; got.Force || !got.Purge || !got.DeleteFiles {
+	if got := fb.lastRemoveOp[t3.ID]; got.Force || !got.Purge || !got.DeleteFiles {
 		t.Fatalf("t3 opts = %+v, want force=false purge=true delete_files=true", got)
-	}
-}
-
-func TestHandler_PutProxyRulesContextAndErrorMapping(t *testing.T) {
-	defer goleak.VerifyNone(t)
-
-	proxyStore := &fakeProxyRuleStore{}
-	h, err := newHandlerWithBackend(Config{ProxyRuleStore: proxyStore}, newFakeAPIBackend(t))
-	if err != nil {
-		t.Fatalf("newHandlerWithBackend: %v", err)
-	}
-	defer func() { _ = h.Shutdown(context.Background()) }()
-
-	body := `{"rules":[{"kind":"default","action":"direct"}]}`
-	wantDeadline := time.Now().Add(time.Hour).Truncate(time.Second)
-	reqCtx, cancel := context.WithDeadline(context.Background(), wantDeadline)
-	defer cancel()
-	req := httptest.NewRequestWithContext(reqCtx, http.MethodPut, "/api/v2/proxy/rules", strings.NewReader(body))
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("PUT /api/v2/proxy/rules = (%d, %q), want 200", rec.Code, rec.Body.String())
-	}
-	proxyStore.mu.Lock()
-	gotDeadline := proxyStore.sawDeadline
-	proxyStore.mu.Unlock()
-	if !gotDeadline.Equal(wantDeadline) {
-		t.Fatalf("ReplaceRules deadline = %v, want %v", gotDeadline, wantDeadline)
-	}
-
-	proxyStore.err = fmt.Errorf("%w: bad cidr", ErrBadRequest)
-	badRec := doAPIReq(t, h, http.MethodPut, "/api/v2/proxy/rules", body, nil)
-	if badRec.Code != http.StatusBadRequest {
-		t.Fatalf("PUT bad request = (%d, %q), want 400", badRec.Code, badRec.Body.String())
-	}
-
-	proxyStore.err = errors.New("sqlite: disk I/O error")
-	errRec := doAPIReq(t, h, http.MethodPut, "/api/v2/proxy/rules", body, nil)
-	if errRec.Code != http.StatusInternalServerError || !strings.Contains(errRec.Body.String(), `"code":"`+CodeInternalError+`"`) {
-		t.Fatalf("PUT storage error = (%d, %q), want 500 %s", errRec.Code, errRec.Body.String(), CodeInternalError)
 	}
 }
 
@@ -1026,24 +1089,23 @@ func TestHandler_FailClosedAuthPprofAndMetrics(t *testing.T) {
 
 func assertAuthBoundaries(t *testing.T, h *Handler) {
 	t.Helper()
-	if r := doAPIReq(t, h, http.MethodGet, "/api/v2/health", "", nil); r.Code != http.StatusOK {
-		t.Fatalf("GET /api/v2/health without auth = %d, want 200", r.Code)
+	if r := doAPIReq(t, h, http.MethodGet, "/api/v1/health", "", nil); r.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/health without auth = %d, want 200", r.Code)
 	}
-	for _, path := range []string{"/api/v2/version", "/api/v2/stats", "/api/v2/tasks", "/api/v2/events", "/metrics", "/debug/pprof/"} {
+	for _, path := range []string{"/api/v1/version", "/api/v1/stats", "/api/v1/tasks", "/api/v1/events", "/metrics", "/debug/pprof/"} {
 		if r := doAPIReq(t, h, http.MethodGet, path, "", nil); r.Code != http.StatusUnauthorized {
 			t.Fatalf("unauthed GET %s = %d, want 401", path, r.Code)
 		}
 		if r := doAPIReq(t, h, http.MethodGet, path, "", map[string]string{"Authorization": "Bearer wrong-token"}); r.Code != http.StatusUnauthorized {
 			t.Fatalf("wrong Bearer GET %s = %d, want 401", path, r.Code)
 		}
+		if r := doAPIReq(t, h, http.MethodGet, path, "", map[string]string{"X-Kakera-Token": "top-secret-api-token"}); r.Code != http.StatusUnauthorized {
+			t.Fatalf("legacy X-Kakera-Token GET %s = %d, want 401", path, r.Code)
+		}
 	}
 	bearerHdr := map[string]string{"Authorization": "Bearer top-secret-api-token"}
-	xTokHdr := map[string]string{"X-Kakera-Token": "top-secret-api-token"}
-	if r := doAPIReq(t, h, http.MethodGet, "/api/v2/version", "", xTokHdr); r.Code != http.StatusOK {
-		t.Fatalf("X-Kakera-Token GET /api/v2/version = %d, want 200", r.Code)
-	}
-	if r := doAPIReq(t, h, http.MethodGet, "/api/v2/proxy/rules", "", bearerHdr); r.Code != http.StatusNotImplemented {
-		t.Fatalf("GET /api/v2/proxy/rules without store = %d, want 501", r.Code)
+	if r := doAPIReq(t, h, http.MethodGet, "/api/v1/version", "", bearerHdr); r.Code != http.StatusOK {
+		t.Fatalf("Bearer GET /api/v1/version = %d, want 200", r.Code)
 	}
 	for _, p := range []string{"/debug/pprof/", "/debug/pprof/cmdline", "/debug/pprof/symbol"} {
 		if r := doAPIReq(t, h, http.MethodGet, p, "", bearerHdr); r.Code != http.StatusNotFound {
@@ -1105,14 +1167,14 @@ func assertShutdownClearsSecretAndFailClosed(t *testing.T, h *Handler) {
 	if err := h.verifySecretCandidate("top-secret-api-token"); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("verifySecretCandidate after Shutdown = %v, want ErrUnauthorized", err)
 	}
-	if r := doAPIReq(t, h, http.MethodGet, "/api/v2/health", "", nil); r.Code != http.StatusServiceUnavailable {
+	if r := doAPIReq(t, h, http.MethodGet, "/api/v1/health", "", nil); r.Code != http.StatusServiceUnavailable {
 		t.Fatalf("closed Handler returned %d, want 503", r.Code)
 	}
 	var zero Handler
 	if zero.IsValid() {
 		t.Fatal("zero Handler must report IsValid() == false")
 	}
-	if r := doAPIReq(t, &zero, http.MethodGet, "/api/v2/health", "", nil); r.Code != http.StatusServiceUnavailable {
+	if r := doAPIReq(t, &zero, http.MethodGet, "/api/v1/health", "", nil); r.Code != http.StatusServiceUnavailable {
 		t.Fatalf("zero Handler returned %d, want 503", r.Code)
 	}
 }
@@ -1156,13 +1218,13 @@ func TestHandler_SSEStreamingKeepaliveDropAndShutdownDrain(t *testing.T) {
 
 	reqCtx, cancelReq := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancelReq()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, ts.URL+"/api/v2/events", nil)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, ts.URL+"/api/v1/events", nil)
 	if err != nil {
 		t.Fatalf("NewRequest: %v", err)
 	}
 	resp, err := ts.Client().Do(req)
 	if err != nil {
-		t.Fatalf("GET /api/v2/events: %v", err)
+		t.Fatalf("GET /api/v1/events: %v", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -1177,29 +1239,21 @@ func TestHandler_SSEStreamingKeepaliveDropAndShutdownDrain(t *testing.T) {
 	}
 	_, _ = reader.ReadString('\n')
 
-	gid, _ := task.ParseGID("0123456789abcdef")
-	meta1, _ := events.NewEventMeta(1, time.Date(2026, 12, 13, 12, 0, 1, 0, time.UTC))
-	ev1, _ := events.NewTaskAdded(meta1, gid, task.ProtocolHTTP)
-	if err := fb.bus.Publish(ev1); err != nil {
-		t.Fatalf("Publish(ev1): %v", err)
-	}
-	frame1 := readSSEFrame(t, reader)
-	if !strings.Contains(frame1, "event: task_added") || !strings.Contains(frame1, `"gid":"0123456789abcdef"`) {
-		t.Fatalf("unexpected SSE frame1:\n%s", frame1)
-	}
+	taskID, _ := task.ParseTaskID("0123456789abcdef")
+	assertSSEV1EventFrames(t, fb.bus, reader, taskID)
 
 	keepalive := readSSEFrame(t, reader)
 	if !strings.Contains(keepalive, ": keepalive") {
 		t.Fatalf("expected keepalive frame, got:\n%s", keepalive)
 	}
 
-	for i := uint64(2); i <= 25; i++ {
+	for i := uint64(6); i <= 30; i++ {
 		m, _ := events.NewEventMeta(i, time.Date(2026, 12, 13, 12, 0, 2, 0, time.UTC))
-		ev, _ := events.NewTaskCompleted(m, gid)
+		ev, _ := events.NewTaskCompleted(m, taskID)
 		_ = fb.bus.Publish(ev)
 	}
 	sawDropped := false
-	for range 30 {
+	for range 35 {
 		frame := readSSEFrame(t, reader)
 		if strings.Contains(frame, "event: dropped") {
 			sawDropped = true
@@ -1224,6 +1278,62 @@ func TestHandler_SSEStreamingKeepaliveDropAndShutdownDrain(t *testing.T) {
 		t.Fatalf("Handler.Shutdown: %v", shutErr)
 	}
 	_, _ = io.Copy(io.Discard, resp.Body)
+}
+
+func assertSSEV1EventFrames(t *testing.T, bus *events.SystemBus, reader *bufio.Reader, taskID task.TaskID) {
+	t.Helper()
+	baseAt := time.Date(2026, 12, 13, 12, 0, 1, 0, time.UTC)
+
+	meta1, _ := events.NewEventMeta(1, baseAt)
+	ev1, _ := events.NewTaskAdded(meta1, taskID, task.ProtocolHTTP)
+	if err := bus.Publish(ev1); err != nil {
+		t.Fatalf("Publish(ev1): %v", err)
+	}
+	frame1 := readSSEFrame(t, reader)
+	if !strings.Contains(frame1, "event: task_added") || !strings.Contains(frame1, `"task_id":"0123456789abcdef"`) {
+		t.Fatalf("unexpected SSE frame1:\n%s", frame1)
+	}
+
+	meta2, _ := events.NewEventMeta(2, baseAt.Add(time.Second))
+	evProg, _ := events.NewTaskProgressUpdated(meta2, taskID, events.ProgressSnapshot{
+		TotalLength: 1000, CompletedLength: 400, UploadedLength: 50,
+		DownloadSpeed: 200, UploadSpeed: 25, Connections: 4, NumSeeders: 2,
+	})
+	_ = bus.Publish(evProg)
+	frameProg := readSSEFrame(t, reader)
+	if !strings.Contains(frameProg, "event: task_progress_updated") ||
+		!strings.Contains(frameProg, `"progress":{"total_length":1000,"completed_length":400,"uploaded_length":50}`) ||
+		!strings.Contains(frameProg, `"metrics":{"download_speed":200,"upload_speed":25,"connections":4,"num_seeders":2}`) {
+		t.Fatalf("unexpected SSE progress frame:\n%s", frameProg)
+	}
+
+	meta3, _ := events.NewEventMeta(3, baseAt.Add(2*time.Second))
+	evErr, _ := events.NewTaskErrored(meta3, taskID, task.ErrorRemoteFatal, "HTTP 404")
+	_ = bus.Publish(evErr)
+	frameErr := readSSEFrame(t, reader)
+	if !strings.Contains(frameErr, "event: task_errored") || !strings.Contains(frameErr, `"error_kind":"remote_fatal"`) {
+		t.Fatalf("unexpected SSE errored frame:\n%s", frameErr)
+	}
+
+	meta4, _ := events.NewEventMeta(4, baseAt.Add(3*time.Second))
+	evCfg, _ := events.NewGlobalConfigChanged(meta4, []string{"log.level", "download.split"})
+	_ = bus.Publish(evCfg)
+	frameCfg := readSSEFrame(t, reader)
+	if !strings.Contains(frameCfg, "event: global_config_changed") || !strings.Contains(frameCfg, `"keys":["download.split","log.level"]`) {
+		t.Fatalf("unexpected SSE config frame:\n%s", frameCfg)
+	}
+
+	meta5, _ := events.NewEventMeta(5, baseAt.Add(4*time.Second))
+	evStat, _ := events.NewGlobalStatUpdated(meta5, events.GlobalStat{
+		DownloadSpeed: 500, UploadSpeed: 100, EffectiveDownloadLimit: 1000, EffectiveUploadLimit: 250, NumActive: 1,
+	})
+	_ = bus.Publish(evStat)
+	frameStat := readSSEFrame(t, reader)
+	if !strings.Contains(frameStat, "event: global_stat_updated") ||
+		!strings.Contains(frameStat, `"effective_download_limit":1000`) ||
+		!strings.Contains(frameStat, `"effective_upload_limit":250`) {
+		t.Fatalf("unexpected SSE stat frame:\n%s", frameStat)
+	}
 }
 
 type stalledSSEResponseWriter struct {
@@ -1335,7 +1445,7 @@ func TestHandler_SSEStalledWriterFailsWithinWriteTimeoutAndReleasesSubscription(
 	sw := newStalledSSEResponseWriter(2)
 	defer close(sw.unblockCh)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v2/events", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/events", nil)
 	serveDone := make(chan struct{})
 	runErr := conc.RunWait(context.Background(), func(ctx context.Context, n *conc.Nursery) error {
 		if err := n.Go(func(context.Context) error {
@@ -1368,9 +1478,9 @@ func driveStalledSSEVerification(
 		return fmt.Errorf("ActiveSubscribers while connected = %d, want 1", got)
 	}
 
-	gid, _ := task.ParseGID("0123456789abcdef")
+	taskID, _ := task.ParseTaskID("0123456789abcdef")
 	meta, _ := events.NewEventMeta(1, time.Date(2026, 12, 13, 12, 0, 1, 0, time.UTC))
-	ev, _ := events.NewTaskAdded(meta, gid, task.ProtocolHTTP)
+	ev, _ := events.NewTaskAdded(meta, taskID, task.ProtocolHTTP)
 
 	start := time.Now()
 	if err := fb.bus.Publish(ev); err != nil {
@@ -1528,8 +1638,8 @@ func TestHandler_UpdateRuntimeCORSAndSecretRotation(t *testing.T) {
 	defer func() { _ = h.Shutdown(context.Background()) }()
 
 	assertCORSState(t, h, "")
-	if r := doAPIReq(t, h, http.MethodGet, "/api/v2/version", "", nil); r.Code != http.StatusOK {
-		t.Fatalf("initial unauthed GET /api/v2/version = %d, want 200", r.Code)
+	if r := doAPIReq(t, h, http.MethodGet, "/api/v1/version", "", nil); r.Code != http.StatusOK {
+		t.Fatalf("initial unauthed GET /api/v1/version = %d, want 200", r.Code)
 	}
 
 	if err := h.UpdateRuntime(RuntimeUpdate{
@@ -1540,14 +1650,14 @@ func TestHandler_UpdateRuntimeCORSAndSecretRotation(t *testing.T) {
 		t.Fatalf("UpdateRuntime(secret-1): %v", err)
 	}
 	assertCORSState(t, h, "https://ui.example.com")
-	if r := doAPIReq(t, h, http.MethodGet, "/api/v2/version", "", nil); r.Code != http.StatusUnauthorized {
+	if r := doAPIReq(t, h, http.MethodGet, "/api/v1/version", "", nil); r.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthed with secret-1 = %d, want 401", r.Code)
 	}
-	if r := doAPIReq(t, h, http.MethodGet, "/api/v2/version", "", map[string]string{"Authorization": "Bearer secret-1"}); r.Code != http.StatusOK {
+	if r := doAPIReq(t, h, http.MethodGet, "/api/v1/version", "", map[string]string{"Authorization": "Bearer secret-1"}); r.Code != http.StatusOK {
 		t.Fatalf("Bearer secret-1 = %d, want 200", r.Code)
 	}
-	if r := doAPIReq(t, h, http.MethodGet, "/api/v2/version", "", map[string]string{"X-Kakera-Token": "secret-1"}); r.Code != http.StatusOK {
-		t.Fatalf("X-Kakera-Token secret-1 = %d, want 200", r.Code)
+	if r := doAPIReq(t, h, http.MethodGet, "/api/v1/version", "", map[string]string{"X-Kakera-Token": "secret-1"}); r.Code != http.StatusUnauthorized {
+		t.Fatalf("legacy X-Kakera-Token secret-1 = %d, want 401", r.Code)
 	}
 
 	if err := h.UpdateRuntime(RuntimeUpdate{
@@ -1558,10 +1668,10 @@ func TestHandler_UpdateRuntimeCORSAndSecretRotation(t *testing.T) {
 		t.Fatalf("UpdateRuntime(secret-2): %v", err)
 	}
 	assertCORSState(t, h, "*")
-	if r := doAPIReq(t, h, http.MethodGet, "/api/v2/version", "", map[string]string{"Authorization": "Bearer secret-1"}); r.Code != http.StatusUnauthorized {
+	if r := doAPIReq(t, h, http.MethodGet, "/api/v1/version", "", map[string]string{"Authorization": "Bearer secret-1"}); r.Code != http.StatusUnauthorized {
 		t.Fatalf("stale secret-1 after rotation = %d, want 401", r.Code)
 	}
-	if r := doAPIReq(t, h, http.MethodGet, "/api/v2/version", "", map[string]string{"Authorization": "Bearer secret-2"}); r.Code != http.StatusOK {
+	if r := doAPIReq(t, h, http.MethodGet, "/api/v1/version", "", map[string]string{"Authorization": "Bearer secret-2"}); r.Code != http.StatusOK {
 		t.Fatalf("Bearer secret-2 after rotation = %d, want 200", r.Code)
 	}
 
@@ -1573,18 +1683,22 @@ func TestHandler_UpdateRuntimeCORSAndSecretRotation(t *testing.T) {
 		t.Fatalf("UpdateRuntime(clear): %v", err)
 	}
 	assertCORSState(t, h, "")
-	if r := doAPIReq(t, h, http.MethodGet, "/api/v2/version", "", nil); r.Code != http.StatusOK {
+	if r := doAPIReq(t, h, http.MethodGet, "/api/v1/version", "", nil); r.Code != http.StatusOK {
 		t.Fatalf("unauthed after clearing secret = %d, want 200", r.Code)
 	}
 }
 
 func assertCORSState(t *testing.T, h *Handler, wantOrigin string) {
 	t.Helper()
-	getRec := doAPIReq(t, h, http.MethodGet, "/api/v2/health", "", nil)
+	getRec := doAPIReq(t, h, http.MethodGet, "/api/v1/health", "", nil)
 	if got := getRec.Header().Get("Access-Control-Allow-Origin"); got != wantOrigin {
 		t.Fatalf("GET Access-Control-Allow-Origin = %q, want %q", got, wantOrigin)
 	}
-	optRec := doAPIReq(t, h, http.MethodOptions, "/api/v2/tasks", "", nil)
+	wantVary := wantOrigin != "" && wantOrigin != "*"
+	if gotVary := getRec.Header().Get("Vary") == "Origin"; gotVary != wantVary {
+		t.Fatalf("GET Vary = %q, want Origin=%v for origin %q", getRec.Header().Get("Vary"), wantVary, wantOrigin)
+	}
+	optRec := doAPIReq(t, h, http.MethodOptions, "/api/v1/tasks", "", nil)
 	if optRec.Code != http.StatusNoContent {
 		t.Fatalf("OPTIONS status = %d, want 204", optRec.Code)
 	}
@@ -1596,6 +1710,9 @@ func assertCORSState(t *testing.T, h *Handler, wantOrigin string) {
 	wantPreflight := wantOrigin != ""
 	if hasMethods != wantPreflight || hasHeaders != wantPreflight {
 		t.Fatalf("OPTIONS preflight headers mismatch: origin=%q methods=%v headers=%v", wantOrigin, hasMethods, hasHeaders)
+	}
+	if strings.Contains(optRec.Header().Get("Access-Control-Allow-Headers"), "X-Kakera-Token") {
+		t.Fatalf("OPTIONS Access-Control-Allow-Headers unexpectedly allows legacy header: %q", optRec.Header().Get("Access-Control-Allow-Headers"))
 	}
 }
 
@@ -1632,7 +1749,7 @@ func TestHandler_UpdateRuntimeValidationAndFailClosed(t *testing.T) {
 		if r := doAPIReq(t, h, http.MethodGet, "/debug/pprof/", "", map[string]string{"Authorization": "Bearer " + wantSecret}); r.Code != http.StatusNotFound {
 			t.Fatalf("%s: GET /debug/pprof/ = %d, want 404", label, r.Code)
 		}
-		if r := doAPIReq(t, h, http.MethodGet, "/api/v2/version", "", map[string]string{"Authorization": "Bearer new-secret"}); r.Code != http.StatusUnauthorized && wantSecret != "new-secret" {
+		if r := doAPIReq(t, h, http.MethodGet, "/api/v1/version", "", map[string]string{"Authorization": "Bearer new-secret"}); r.Code != http.StatusUnauthorized && wantSecret != "new-secret" {
 			t.Fatalf("%s: rejected secret became active", label)
 		}
 	}
@@ -1699,7 +1816,7 @@ func TestHandler_UpdateRuntimeValidationAndFailClosed(t *testing.T) {
 	if !h.enableMetrics.Load() || h.enablePprof.Load() {
 		t.Fatalf("post-Shutdown toggles mutated: metrics=%v pprof=%v", h.enableMetrics.Load(), h.enablePprof.Load())
 	}
-	if err := h.authenticateRequest(httptest.NewRequest(http.MethodGet, "/api/v2/version", nil)); !errors.Is(err, ErrUnauthorized) {
+	if _, err := h.authenticateRequest(httptest.NewRequest(http.MethodGet, "/api/v1/version", nil)); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("post-Shutdown authenticateRequest = %v, want ErrUnauthorized", err)
 	}
 }
@@ -1711,7 +1828,7 @@ func TestHandler_VersionDynamicFeaturesAndProtocols(t *testing.T) {
 	h, err := newHandlerWithBackend(Config{
 		EnableMetrics: false,
 		EnablePprof:   false,
-		BuildVersion:  "2.1.0-test",
+		BuildVersion:  "1.0.0-test",
 	}, fb)
 	if err != nil {
 		t.Fatalf("newHandlerWithBackend: %v", err)
@@ -1720,9 +1837,9 @@ func TestHandler_VersionDynamicFeaturesAndProtocols(t *testing.T) {
 
 	checkVersion := func(wantProtocols []string, wantMetrics, wantPprof bool, wantEmptyJSON bool) {
 		t.Helper()
-		rec := doAPIReq(t, h, http.MethodGet, "/api/v2/version", "", nil)
+		rec := doAPIReq(t, h, http.MethodGet, "/api/v1/version", "", nil)
 		if rec.Code != http.StatusOK {
-			t.Fatalf("GET /api/v2/version = %d, want 200", rec.Code)
+			t.Fatalf("GET /api/v1/version = %d, want 200", rec.Code)
 		}
 		if wantEmptyJSON && !strings.Contains(rec.Body.String(), `"protocols":[]`) {
 			t.Fatalf("expected empty protocols JSON array [], got %s", rec.Body.String())
@@ -1738,7 +1855,7 @@ func TestHandler_VersionDynamicFeaturesAndProtocols(t *testing.T) {
 		if slices.Contains(ver.Features, "pprof") != wantPprof {
 			t.Fatalf("features %v pprof present = %v, want %v", ver.Features, !wantPprof, wantPprof)
 		}
-		for _, wantFeat := range []string{"metalink", "netrc", "hls-live", "hls-multitrack", "dash"} {
+		for _, wantFeat := range []string{"rest-v1", "servers", "trackers", "metalink", "netrc", "hls-live", "hls-multitrack", "dash"} {
 			if !slices.Contains(ver.Features, wantFeat) {
 				t.Fatalf("features %v missing %q", ver.Features, wantFeat)
 			}
@@ -1833,7 +1950,7 @@ func runConcurrentAPIUpdates(h *Handler, fb *fakeAPIBackend, iterations int) err
 
 func runConcurrentAPIReads(h *Handler, worker, iterations int) error {
 	for i := range iterations {
-		req := httptest.NewRequest(http.MethodOptions, "/api/v2/tasks", nil)
+		req := httptest.NewRequest(http.MethodOptions, "/api/v1/tasks", nil)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		hasOrigin := rec.Header().Get("Access-Control-Allow-Origin") != ""
@@ -1854,7 +1971,7 @@ func runConcurrentAPIReads(h *Handler, worker, iterations int) error {
 			{http.MethodHead, "/metrics"},
 			{http.MethodPost, "/metrics"},
 			{http.MethodGet, "/debug/pprof/symbol"},
-			{http.MethodGet, "/api/v2/version"},
+			{http.MethodGet, "/api/v1/version"},
 		} {
 			r := httptest.NewRequest(tc.method, tc.path, nil)
 			r.Header.Set("Authorization", hdr)

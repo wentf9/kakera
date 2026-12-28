@@ -17,7 +17,7 @@ const (
 	CodeEngineClosed        = "engine_closed"
 	CodeServiceUnavailable  = "service_unavailable"
 	CodeInvalidChecksum     = "invalid_checksum"
-	CodeInvalidGID          = "invalid_gid"
+	CodeInvalidTaskID       = "invalid_task_id"
 	CodeNotInterruptible    = "not_interruptible"
 	CodeInsufficientSpace   = "insufficient_space"
 	CodeChecksumMismatch    = "checksum_mismatch"
@@ -82,8 +82,8 @@ func mapSpecificEngineSentinel(err error) (int, string, string, bool) {
 	switch {
 	case errors.Is(err, engine.ErrInvalidChecksum):
 		return http.StatusBadRequest, CodeInvalidChecksum, formatRedactedErr("invalid checksum", err), true
-	case errors.Is(err, engine.ErrInvalidGID):
-		return http.StatusBadRequest, CodeInvalidGID, formatRedactedErr("invalid gid", err), true
+	case errors.Is(err, engine.ErrInvalidTaskID):
+		return http.StatusBadRequest, CodeInvalidTaskID, formatRedactedErr("invalid task id", err), true
 	case errors.Is(err, engine.ErrNotInterruptible):
 		return http.StatusConflict, CodeNotInterruptible, formatRedactedErr("operation not interruptible", err), true
 	case errors.Is(err, engine.ErrInsufficientSpace):

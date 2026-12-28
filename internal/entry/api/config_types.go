@@ -5,12 +5,12 @@ import (
 	"encoding/json/jsontext"
 )
 
-// RuntimeConfigStore backs /api/v2/config*. Callers MUST defer non-nil postWrite (after flushing HTTP response) BEFORE checking err != nil so partial-commit errors never strand retired resources.
+// RuntimeConfigStore backs /api/v1/config*. Callers MUST defer non-nil postWrite (after flushing HTTP response) BEFORE checking err != nil so partial-commit errors never strand retired resources.
 type RuntimeConfigStore interface {
 	GetConfig(ctx context.Context) (RuntimeConfigSnapshotDTO, error)
-	PatchConfig(ctx context.Context, patch map[string]jsontext.Value, temporary bool) (RuntimeConfigMutationDTO, func(), error)
-	ResetConfig(ctx context.Context, keys []string, scope string) (RuntimeConfigMutationDTO, func(), error)
-	ReloadConfig(ctx context.Context, force bool) (ReloadResultDTO, func(), error)
+	PatchConfig(ctx context.Context, patch map[string]jsontext.Value, temporary, callerAuthenticated bool) (RuntimeConfigMutationDTO, func(), error)
+	ResetConfig(ctx context.Context, keys []string, scope string, callerAuthenticated bool) (RuntimeConfigMutationDTO, func(), error)
+	ReloadConfig(ctx context.Context, force, callerAuthenticated bool) (ReloadResultDTO, func(), error)
 }
 
 type PatchConfigRequest struct {
@@ -40,18 +40,41 @@ type RuntimeConfigMutationDTO struct {
 	Snapshot RuntimeConfigSnapshotDTO `json:"snapshot"`
 }
 
+// ConfigSchemaDTO exports structured metadata derived directly from host config.AllFieldSpecs() and DefaultConfig().
+type ConfigSchemaDTO struct {
+	Version  int                    `json:"version"`
+	Sections []string               `json:"sections"`
+	Fields   []ConfigFieldSchemaDTO `json:"fields"`
+}
+
+// ConfigFieldSchemaDTO describes a single canonical dotted config field.
+// SecretKind uses "scalar" | "composite" (empty "" omitted for SecretNone).
+type ConfigFieldSchemaDTO struct {
+	Key                  string         `json:"key"`
+	Section              string         `json:"section"`
+	Tier                 string         `json:"tier"`
+	ValueKind            string         `json:"value_kind"`
+	Default              jsontext.Value `json:"default,omitempty"`
+	EnvVar               string         `json:"env_var,omitempty"`
+	ReadOnly             bool           `json:"read_only,omitempty"`
+	StartupOnly          bool           `json:"startup_only,omitempty"`
+	Privileged           bool           `json:"privileged,omitempty"`
+	DeferredWhenBTActive bool           `json:"deferred_when_bt_active,omitempty"`
+	HasSecret            bool           `json:"has_secret,omitempty"`
+	SecretKind           string         `json:"secret_kind,omitempty"`
+	EnumValues           []string       `json:"enum_values,omitempty"`
+}
+
 type RuntimeConfigSnapshotDTO struct {
-	Config           RuntimeConfigDTO  `json:"config"`
+	Values           RuntimeConfigDTO  `json:"values"`
 	Sources          map[string]string `json:"sources"`
+	Schema           ConfigSchemaDTO   `json:"schema"`
 	DBOverrides      []string          `json:"db_overrides"`
 	RuntimeOverrides []string          `json:"runtime_overrides"`
 	PendingFields    []string          `json:"pending_fields"`
 	BoundAddr        string            `json:"bound_addr"`
 	ConfigFile       string            `json:"config_file"`
-	HasRPCSecret     bool              `json:"has_rpc_secret"`
-	Tier1Fields      []string          `json:"tier1_fields"`
-	ReadOnlyFields   []string          `json:"read_only_fields"`
-	PrivilegedFields []string          `json:"privileged_fields"`
+	HasSecret        bool              `json:"has_secret"`
 }
 
 type RuntimeConfigDTO struct {
@@ -69,14 +92,14 @@ type RuntimeConfigDTO struct {
 	Automation AutomationConfigDTO `json:"automation"`
 	Streaming  StreamingConfigDTO  `json:"streaming"`
 	ExtProto   ExtProtoConfigDTO   `json:"extproto"`
+	Download   DownloadConfigDTO   `json:"download"`
 }
 
 type ServerConfigDTO struct {
 	ListenAddr      string `json:"listen_addr"`
 	ListenPort      int    `json:"listen_port"`
-	RPCSecret       string `json:"rpc_secret"`
+	Secret          string `json:"secret"`
 	CORSAllowOrigin string `json:"cors_allow_origin"`
-	AllowOriginAll  bool   `json:"allow_origin_all"`
 	TLSCert         string `json:"tls_cert"`
 	TLSKey          string `json:"tls_key"`
 }
@@ -105,6 +128,13 @@ type LogConfigDTO struct {
 	File       string `json:"file"`
 	MaxSize    string `json:"max_size"`
 	MaxBackups int    `json:"max_backups"`
+}
+
+type ProxyRuleDTO struct {
+	Kind     string `json:"kind"`
+	Pattern  string `json:"pattern,omitempty"`
+	Action   string `json:"action"`
+	ProxyURL string `json:"proxy_url,omitempty"`
 }
 
 type ProxyConfigDTO struct {
@@ -211,8 +241,16 @@ type APIConfigDTO struct {
 }
 
 type CompatConfigDTO struct {
+	Aria2        CompatAria2ConfigDTO    `json:"aria2"`
 	QBittorrent  CompatProtocolConfigDTO `json:"qbittorrent"`
 	Transmission CompatProtocolConfigDTO `json:"transmission"`
+}
+
+type CompatAria2ConfigDTO struct {
+	Enabled       bool   `json:"enabled"`
+	PathPrefix    string `json:"path_prefix"`
+	Secret        string `json:"secret"`
+	AllowShutdown bool   `json:"allow_shutdown"`
 }
 
 type CompatProtocolConfigDTO struct {
@@ -263,7 +301,7 @@ type RSSConfigDTO struct {
 	SeenRetentionDays    int    `json:"seen_retention_days"`
 }
 
-// StreamingConfigDTO 映射流媒体（HLS / DASH）运行时配置的 API v2 视图。
+// StreamingConfigDTO 映射流媒体（HLS / DASH）运行时配置的 API v1 视图。
 type StreamingConfigDTO struct {
 	DASHEnabled         bool     `json:"dash_enabled"`
 	TrackSelection      string   `json:"track_selection"`
@@ -295,4 +333,31 @@ type SFTPConfigDTO struct {
 	Password       string `json:"password"`
 	PrivateKeyFile string `json:"private_key_file"`
 	Passphrase     string `json:"passphrase"`
+}
+
+// DownloadConfigDTO 映射全局 download.* 选项的 API v1 视图（23 个字段，与 option.GlobalKeys 一一对应）。
+type DownloadConfigDTO struct {
+	MaxOverallDownloadLimit string   `json:"max_overall_download_limit"`
+	MaxOverallUploadLimit   string   `json:"max_overall_upload_limit"`
+	MaxConcurrentDownloads  int      `json:"max_concurrent_downloads"`
+	MaxConnectionPerServer  int      `json:"max_connection_per_server"`
+	Split                   int      `json:"split"`
+	MinSplitSize            string   `json:"min_split_size"`
+	MaxDownloadLimit        string   `json:"max_download_limit"`
+	MaxUploadLimit          string   `json:"max_upload_limit"`
+	Header                  []string `json:"header"`
+	UserAgent               string   `json:"user_agent"`
+	Referer                 string   `json:"referer"`
+	SeedRatio               float64  `json:"seed_ratio"`
+	SeedTime                string   `json:"seed_time"`
+	MaxTries                int      `json:"max_tries"`
+	RetryWait               string   `json:"retry_wait"`
+	Timeout                 string   `json:"timeout"`
+	ConnectTimeout          string   `json:"connect_timeout"`
+	LowestSpeedLimit        string   `json:"lowest_speed_limit"`
+	AutoFileRenaming        bool     `json:"auto_file_renaming"`
+	AllowOverwrite          bool     `json:"allow_overwrite"`
+	Continue                bool     `json:"continue"`
+	CheckCertificate        bool     `json:"check_certificate"`
+	BTSequential            bool     `json:"bt_sequential"`
 }

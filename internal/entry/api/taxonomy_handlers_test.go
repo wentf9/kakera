@@ -82,7 +82,7 @@ func (f *fakeAPIBackend) ListCategories(_ context.Context) ([]engine.CategorySum
 	return out, nil
 }
 
-func (f *fakeAPIBackend) UpdateCategory(_ context.Context, name task.CategoryName, opts option.CategoryOptionLayer) (engine.CategorySummary, error) {
+func (f *fakeAPIBackend) UpdateCategory(_ context.Context, name task.CategoryName, opts option.CategoryOptions) (engine.CategorySummary, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	cat, ok := f.categories[name]
@@ -95,16 +95,14 @@ func (f *fakeAPIBackend) UpdateCategory(_ context.Context, name task.CategoryNam
 	return engine.CategorySummary{Category: cat.Clone(), TaskCount: f.countTasksInCategoryLocked(name)}, nil
 }
 
-func (f *fakeAPIBackend) PatchCategory(_ context.Context, name task.CategoryName, patch engine.CategoryOptionPatch) (engine.CategorySummary, error) {
+func (f *fakeAPIBackend) PatchCategory(_ context.Context, name task.CategoryName, patch option.CategoryOptionsPatch) (engine.CategorySummary, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	cat, ok := f.categories[name]
 	if !ok {
 		return engine.CategorySummary{}, engine.ErrNotFound
 	}
-	merged := cat.Options.Clone()
-	applyFakeCategoryPatch(&merged, patch)
-	cat.Options = merged
+	cat.Options = cat.Options.ApplyPatch(patch)
 	cat.UpdatedAt = cat.UpdatedAt.Add(time.Minute)
 	f.categories[name] = cat
 	return engine.CategorySummary{Category: cat.Clone(), TaskCount: f.countTasksInCategoryLocked(name)}, nil
@@ -135,56 +133,6 @@ func (f *fakeAPIBackend) countTasksInCategoryLocked(name task.CategoryName) int 
 		}
 	}
 	return n
-}
-
-func applyFakeCategoryPatch(dst *option.CategoryOptionLayer, patch engine.CategoryOptionPatch) {
-	if patch.Layer.Dir.IsSome() {
-		dst.Dir = patch.Layer.Dir
-	}
-	if patch.Layer.TempDir.IsSome() {
-		dst.TempDir = patch.Layer.TempDir
-	}
-	if patch.Layer.MaxDownloadLimit.IsSome() {
-		dst.MaxDownloadLimit = patch.Layer.MaxDownloadLimit
-	}
-	if patch.Layer.MaxUploadLimit.IsSome() {
-		dst.MaxUploadLimit = patch.Layer.MaxUploadLimit
-	}
-	if patch.Layer.SeedRatio.IsSome() {
-		dst.SeedRatio = patch.Layer.SeedRatio
-	}
-	if patch.Layer.SeedTime.IsSome() {
-		dst.SeedTime = patch.Layer.SeedTime
-	}
-	if patch.Layer.SequentialDownload.IsSome() {
-		dst.SequentialDownload = patch.Layer.SequentialDownload
-	}
-	if patch.Layer.AllProxy.IsSome() {
-		dst.AllProxy = patch.Layer.AllProxy
-	}
-	if patch.Layer.UserAgent.IsSome() {
-		dst.UserAgent = patch.Layer.UserAgent
-	}
-	for _, k := range patch.ClearKeys {
-		switch k {
-		case option.KeyDir:
-			dst.Dir = algebraic.None[string]()
-		case option.KeyTempDir:
-			dst.TempDir = algebraic.None[string]()
-		case option.KeyMaxDownloadLimit:
-			dst.MaxDownloadLimit = algebraic.None[option.ByteRate]()
-		case option.KeyMaxUploadLimit:
-			dst.MaxUploadLimit = algebraic.None[option.ByteRate]()
-		case option.KeySeedRatio:
-			dst.SeedRatio = algebraic.None[float64]()
-		case option.KeySeedTime:
-			dst.SeedTime = algebraic.None[algebraic.Duration]()
-		case option.KeySequentialDownload:
-			dst.SequentialDownload = algebraic.None[bool]()
-		case option.KeyAllProxy:
-			dst.AllProxy = algebraic.None[string]()
-		}
-	}
 }
 
 func (f *fakeAPIBackend) CreateTags(_ context.Context, names []task.TagName) ([]task.TagSummary, error) {
@@ -249,10 +197,10 @@ func (f *fakeAPIBackend) DeleteTag(_ context.Context, name task.TagName) (int64,
 	return affected, nil
 }
 
-func (f *fakeAPIBackend) SetTaskCategory(_ context.Context, gid task.GID, category algebraic.Option[task.CategoryName]) (*task.Task, error) {
+func (f *fakeAPIBackend) SetTaskCategory(_ context.Context, id task.TaskID, category algebraic.Option[task.CategoryName]) (*task.Task, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	t, ok := f.tasks[gid.String()]
+	t, ok := f.tasks[id.String()]
 	if !ok {
 		return nil, engine.ErrNotFound
 	}
@@ -261,10 +209,10 @@ func (f *fakeAPIBackend) SetTaskCategory(_ context.Context, gid task.GID, catego
 	return &cp, nil
 }
 
-func (f *fakeAPIBackend) SetTaskTags(_ context.Context, gid task.GID, tags []task.TagName) (*task.Task, error) {
+func (f *fakeAPIBackend) SetTaskTags(_ context.Context, id task.TaskID, tags []task.TagName) (*task.Task, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	t, ok := f.tasks[gid.String()]
+	t, ok := f.tasks[id.String()]
 	if !ok {
 		return nil, engine.ErrNotFound
 	}
@@ -278,10 +226,10 @@ func (f *fakeAPIBackend) SetTaskTags(_ context.Context, gid task.GID, tags []tas
 	return &cp, nil
 }
 
-func (f *fakeAPIBackend) AddTaskTags(_ context.Context, gid task.GID, tags []task.TagName) (*task.Task, error) {
+func (f *fakeAPIBackend) AddTaskTags(_ context.Context, id task.TaskID, tags []task.TagName) (*task.Task, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	t, ok := f.tasks[gid.String()]
+	t, ok := f.tasks[id.String()]
 	if !ok {
 		return nil, engine.ErrNotFound
 	}
@@ -299,10 +247,10 @@ func (f *fakeAPIBackend) AddTaskTags(_ context.Context, gid task.GID, tags []tas
 	return &cp, nil
 }
 
-func (f *fakeAPIBackend) RemoveTaskTags(_ context.Context, gid task.GID, tags []task.TagName) (*task.Task, error) {
+func (f *fakeAPIBackend) RemoveTaskTags(_ context.Context, id task.TaskID, tags []task.TagName) (*task.Task, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	t, ok := f.tasks[gid.String()]
+	t, ok := f.tasks[id.String()]
 	if !ok {
 		return nil, engine.ErrNotFound
 	}
@@ -370,20 +318,20 @@ func TestAPI_TaskDTOAddAndFilterTaxonomy(t *testing.T) {
 	}
 	defer func() { _ = h.Shutdown(context.Background()) }()
 
-	recVer := doAPIJSONReq(t, h, http.MethodGet, "/api/v2/version", "")
+	recVer := doAPIJSONReq(t, h, http.MethodGet, "/api/v1/version", "")
 	var ver VersionResponse
 	if err := jsonv2.Unmarshal(recVer.Body.Bytes(), &ver); err != nil || !slices.Contains(ver.Features, "tags") {
 		t.Fatalf("version features = (%+v, %v), want tags", ver, err)
 	}
 
-	gid1, gid2, gid3 := assertAddTasksWithTaxonomy(t, h)
-	assertTaskListTaxonomyFilters(t, h, gid1, gid2, gid3)
+	id1, id2, id3 := assertAddTasksWithTaxonomy(t, h)
+	assertTaskListTaxonomyFilters(t, h, id1, id2, id3)
 	assertTaskListTaxonomyFilterErrors(t, h)
 }
 
-func assertAddTasksWithTaxonomy(t *testing.T, h http.Handler) (gid1, gid2, gid3 string) {
+func assertAddTasksWithTaxonomy(t *testing.T, h http.Handler) (id1, id2, id3 string) {
 	t.Helper()
-	rec1 := doAPIJSONReq(t, h, http.MethodPost, "/api/v2/tasks",
+	rec1 := doAPIJSONReq(t, h, http.MethodPost, "/api/v1/tasks",
 		`{"uris":["https://cdn.example/a.mkv"],"category":"movies/4k","tags":["pt","4k","pt"]}`)
 	if rec1.Code != http.StatusCreated {
 		t.Fatalf("AddTask(taxonomy) = %d %s", rec1.Code, rec1.Body.String())
@@ -396,7 +344,7 @@ func assertAddTasksWithTaxonomy(t *testing.T, h http.Handler) (gid1, gid2, gid3 
 		t.Fatalf("dto1 = %+v", dto1)
 	}
 
-	rec2 := doAPIJSONReq(t, h, http.MethodPost, "/api/v2/tasks", `{"uris":["https://cdn.example/b.iso"]}`)
+	rec2 := doAPIJSONReq(t, h, http.MethodPost, "/api/v1/tasks", `{"uris":["https://cdn.example/b.iso"]}`)
 	if rec2.Code != http.StatusCreated {
 		t.Fatalf("AddTask(plain) = %d %s", rec2.Code, rec2.Body.String())
 	}
@@ -410,10 +358,10 @@ func assertAddTasksWithTaxonomy(t *testing.T, h http.Handler) (gid1, gid2, gid3 
 	if tagsSlice, ok := raw2["tags"].([]any); !ok || len(tagsSlice) != 0 {
 		t.Fatalf("plain TaskDTO tags = %#v, want []", raw2["tags"])
 	}
-	gid2 = raw2["gid"].(string)
+	id2 = raw2["id"].(string)
 
 	b64 := base64.StdEncoding.EncodeToString([]byte("dummy-torrent"))
-	rec3 := doAPIJSONReq(t, h, http.MethodPost, "/api/v2/tasks/torrent",
+	rec3 := doAPIJSONReq(t, h, http.MethodPost, "/api/v1/tasks/torrent",
 		fmt.Sprintf(`{"torrent_base64":%q,"category":"anime","tags":["hdr","4k"]}`, b64))
 	if rec3.Code != http.StatusCreated {
 		t.Fatalf("AddTorrent(taxonomy) = %d %s", rec3.Code, rec3.Body.String())
@@ -426,31 +374,37 @@ func assertAddTasksWithTaxonomy(t *testing.T, h http.Handler) (gid1, gid2, gid3 
 		t.Fatalf("dto3 = %+v", dto3)
 	}
 
+	// Explicit empty string category must be rejected (400 invalid_option).
 	for _, body := range []string{
+		`{"uris":["https://cdn.example/x"],"category":""}`,
 		`{"uris":["https://cdn.example/x"],"category":"../escape"}`,
 		`{"uris":["https://cdn.example/x"],"tags":["bad,tag"]}`,
 	} {
-		rec := doAPIJSONReq(t, h, http.MethodPost, "/api/v2/tasks", body)
+		rec := doAPIJSONReq(t, h, http.MethodPost, "/api/v1/tasks", body)
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("AddTask(%s) = %d %s, want 400", body, rec.Code, rec.Body.String())
 		}
 	}
-	return dto1.GID, gid2, dto3.GID
+	emptyCatTor := doAPIJSONReq(t, h, http.MethodPost, "/api/v1/tasks/torrent",
+		fmt.Sprintf(`{"torrent_base64":%q,"category":""}`, b64))
+	assertAPIError(t, emptyCatTor, http.StatusBadRequest, CodeInvalidOption)
+
+	return dto1.ID, id2, dto3.ID
 }
 
-func assertTaskListTaxonomyFilters(t *testing.T, h http.Handler, gid1, gid2, gid3 string) {
+func assertTaskListTaxonomyFilters(t *testing.T, h http.Handler, id1, id2, id3 string) {
 	t.Helper()
 	cases := []struct {
-		query   string
-		wantGID []string
+		query  string
+		wantID []string
 	}{
-		{"/api/v2/tasks?category=movies/4k", []string{gid1}},
-		{"/api/v2/tasks?category=", []string{gid2}},
-		{"/api/v2/tasks?uncategorized=true", []string{gid2}},
-		{"/api/v2/tasks?tag=4k", []string{gid1, gid3}},
-		{"/api/v2/tasks?tag=4k&tag=pt", []string{gid1}},
-		{"/api/v2/tasks?tag=4k,hdr", []string{gid3}},
-		{"/api/v2/tasks?untagged=true", []string{gid2}},
+		{"/api/v1/tasks?category=movies/4k", []string{id1}},
+		{"/api/v1/tasks?category=", []string{id2}},
+		{"/api/v1/tasks?uncategorized=true", []string{id2}},
+		{"/api/v1/tasks?tag=4k", []string{id1, id3}},
+		{"/api/v1/tasks?tag=4k&tag=pt", []string{id1}},
+		{"/api/v1/tasks?tag=4k,hdr", []string{id3}},
+		{"/api/v1/tasks?untagged=true", []string{id2}},
 	}
 	for _, tc := range cases {
 		rec := doAPIJSONReq(t, h, http.MethodGet, tc.query, "")
@@ -463,10 +417,10 @@ func assertTaskListTaxonomyFilters(t *testing.T, h http.Handler, gid1, gid2, gid
 		}
 		got := make([]string, len(list.Items))
 		for i, item := range list.Items {
-			got[i] = item.GID
+			got[i] = item.ID
 		}
-		if !slices.Equal(got, tc.wantGID) {
-			t.Fatalf("GET %s = %v, want %v", tc.query, got, tc.wantGID)
+		if !slices.Equal(got, tc.wantID) {
+			t.Fatalf("GET %s = %v, want %v", tc.query, got, tc.wantID)
 		}
 	}
 }
@@ -474,14 +428,14 @@ func assertTaskListTaxonomyFilters(t *testing.T, h http.Handler, gid1, gid2, gid
 func assertTaskListTaxonomyFilterErrors(t *testing.T, h http.Handler) {
 	t.Helper()
 	badQueries := []string{
-		"/api/v2/tasks?category=movies&uncategorized=true",
-		"/api/v2/tasks?category=a&category=b",
-		"/api/v2/tasks?category=../bad",
-		"/api/v2/tasks?tag=4k&untagged=true",
-		"/api/v2/tasks?tag=",
-		"/api/v2/tasks?tag=4k,",
-		"/api/v2/tasks?uncategorized=notbool",
-		"/api/v2/tasks?untagged=notbool",
+		"/api/v1/tasks?category=movies&uncategorized=true",
+		"/api/v1/tasks?category=a&category=b",
+		"/api/v1/tasks?category=../bad",
+		"/api/v1/tasks?tag=4k&untagged=true",
+		"/api/v1/tasks?tag=",
+		"/api/v1/tasks?tag=4k,",
+		"/api/v1/tasks?uncategorized=notbool",
+		"/api/v1/tasks?untagged=notbool",
 	}
 	for _, q := range badQueries {
 		rec := doAPIJSONReq(t, h, http.MethodGet, q, "")
@@ -501,48 +455,48 @@ func TestAPI_GlobalTagsCRUD(t *testing.T) {
 	}
 	defer func() { _ = h.Shutdown(context.Background()) }()
 
-	recEmpty := doAPIJSONReq(t, h, http.MethodGet, "/api/v2/tags", "")
+	recEmpty := doAPIJSONReq(t, h, http.MethodGet, "/api/v1/tags", "")
 	if recEmpty.Code != http.StatusOK || recEmpty.Body.String() != `{"items":[]}` {
-		t.Fatalf("empty GET /api/v2/tags = %d %s", recEmpty.Code, recEmpty.Body.String())
+		t.Fatalf("empty GET /api/v1/tags = %d %s", recEmpty.Code, recEmpty.Body.String())
 	}
 
-	if rec := doAPIJSONReq(t, h, http.MethodPost, "/api/v2/tags", `{"name":"4k"}`); rec.Code != http.StatusCreated {
-		t.Fatalf("POST /api/v2/tags(name) = %d %s", rec.Code, rec.Body.String())
+	if rec := doAPIJSONReq(t, h, http.MethodPost, "/api/v1/tags", `{"name":"4k"}`); rec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/v1/tags(name) = %d %s", rec.Code, rec.Body.String())
 	}
-	if rec := doAPIJSONReq(t, h, http.MethodPost, "/api/v2/tags", `{"tags":["pt","4k","lang/en"]}`); rec.Code != http.StatusCreated {
-		t.Fatalf("POST /api/v2/tags(batch) = %d %s", rec.Code, rec.Body.String())
+	if rec := doAPIJSONReq(t, h, http.MethodPost, "/api/v1/tags", `{"tags":["pt","4k","lang/en"]}`); rec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/v1/tags(batch) = %d %s", rec.Code, rec.Body.String())
 	}
 
-	recTask := doAPIJSONReq(t, h, http.MethodPost, "/api/v2/tasks", `{"uris":["https://cdn.example/f"],"tags":["4k","lang/en"]}`)
+	recTask := doAPIJSONReq(t, h, http.MethodPost, "/api/v1/tasks", `{"uris":["https://cdn.example/f"],"tags":["4k","lang/en"]}`)
 	if recTask.Code != http.StatusCreated {
 		t.Fatal(recTask.Body.String())
 	}
 
-	recList := doAPIJSONReq(t, h, http.MethodGet, "/api/v2/tags", "")
+	recList := doAPIJSONReq(t, h, http.MethodGet, "/api/v1/tags", "")
 	var listed TagListResponse
 	if err := jsonv2.Unmarshal(recList.Body.Bytes(), &listed); err != nil || len(listed.Items) != 3 {
-		t.Fatalf("GET /api/v2/tags = (%+v, %v)", listed, err)
+		t.Fatalf("GET /api/v1/tags = (%+v, %v)", listed, err)
 	}
 	if listed.Items[0].Name != "4k" || listed.Items[0].TaskCount != 1 {
 		t.Fatalf("listed[0] = %+v, want 4k count=1", listed.Items[0])
 	}
 
-	recDel := doAPIJSONReq(t, h, http.MethodDelete, "/api/v2/tags/4k", "")
+	recDel := doAPIJSONReq(t, h, http.MethodDelete, "/api/v1/tags/4k", "")
 	var delResp DeleteTaxonomyResponse
 	if recDel.Code != http.StatusOK || jsonv2.Unmarshal(recDel.Body.Bytes(), &delResp) != nil || delResp.AffectedTasks != 1 {
-		t.Fatalf("DELETE /api/v2/tags/4k = %d %s", recDel.Code, recDel.Body.String())
+		t.Fatalf("DELETE /api/v1/tags/4k = %d %s", recDel.Code, recDel.Body.String())
 	}
-	recDelSlash := doAPIJSONReq(t, h, http.MethodDelete, "/api/v2/tags/lang%2Fen", "")
+	recDelSlash := doAPIJSONReq(t, h, http.MethodDelete, "/api/v1/tags/lang%2Fen", "")
 	if recDelSlash.Code != http.StatusOK {
-		t.Fatalf("DELETE /api/v2/tags/lang%%2Fen = %d %s", recDelSlash.Code, recDelSlash.Body.String())
+		t.Fatalf("DELETE /api/v1/tags/lang%%2Fen = %d %s", recDelSlash.Code, recDelSlash.Body.String())
 	}
-	if rec := doAPIJSONReq(t, h, http.MethodDelete, "/api/v2/tags/4k", ""); rec.Code != http.StatusNotFound {
+	if rec := doAPIJSONReq(t, h, http.MethodDelete, "/api/v1/tags/4k", ""); rec.Code != http.StatusNotFound {
 		t.Fatalf("DELETE missing tag = %d, want 404", rec.Code)
 	}
 
-	for _, body := range []string{`{}`, `{"name":" "}`, `{"tags":["a,b"]}`} {
-		if rec := doAPIJSONReq(t, h, http.MethodPost, "/api/v2/tags", body); rec.Code != http.StatusBadRequest {
-			t.Fatalf("POST /api/v2/tags(%s) = %d, want 400", body, rec.Code)
+	for _, body := range []string{`{}`, `{"name":" "}`, `{"tags":["a,b"]}`, `{"name":"ok","extra":true}`} {
+		if rec := doAPIJSONReq(t, h, http.MethodPost, "/api/v1/tags", body); rec.Code != http.StatusBadRequest {
+			t.Fatalf("POST /api/v1/tags(%s) = %d, want 400", body, rec.Code)
 		}
 	}
 }
@@ -557,43 +511,50 @@ func TestAPI_TaskCategoryAndTagsEndpointsAndAuth(t *testing.T) {
 	}
 	defer func() { _ = h.Shutdown(context.Background()) }()
 
-	recAdd := doAPIJSONReq(t, h, http.MethodPost, "/api/v2/tasks", `{"uris":["https://cdn.example/m.mkv"]}`)
+	recAdd := doAPIJSONReq(t, h, http.MethodPost, "/api/v1/tasks", `{"uris":["https://cdn.example/m.mkv"]}`)
 	var added TaskDTO
 	if err := jsonv2.Unmarshal(recAdd.Body.Bytes(), &added); err != nil {
 		t.Fatal(err)
 	}
-	gid := added.GID
+	id := added.ID
 
-	assertTaskCategoryMutationHTTP(t, h, gid)
-	assertTaskTagsMutationHTTP(t, h, gid)
-	assertTaxonomyEndpointsRequireAuth(t, fb, gid)
+	assertTaskCategoryMutationHTTP(t, h, id)
+	assertTaskTagsMutationHTTP(t, h, id)
+	assertTaxonomyEndpointsRequireAuth(t, fb, id)
 }
 
-func assertTaskCategoryMutationHTTP(t *testing.T, h http.Handler, gid string) {
+func assertTaskCategoryMutationHTTP(t *testing.T, h http.Handler, id string) {
 	t.Helper()
-	recSet := doAPIJSONReq(t, h, http.MethodPut, "/api/v2/tasks/"+gid+"/category", `{"category":"movies/4k"}`)
+	recSet := doAPIJSONReq(t, h, http.MethodPut, "/api/v1/tasks/"+id+"/category", `{"category":"movies/4k"}`)
 	var dto TaskDTO
 	if recSet.Code != http.StatusOK || jsonv2.Unmarshal(recSet.Body.Bytes(), &dto) != nil || dto.Category != "movies/4k" {
 		t.Fatalf("PUT category = %d %s", recSet.Code, recSet.Body.String())
 	}
-	for _, clearBody := range []string{`{"category":""}`, `{"category":null}`} {
-		recClr := doAPIJSONReq(t, h, http.MethodPut, "/api/v2/tasks/"+gid+"/category", clearBody)
-		var cleared TaskDTO
-		if recClr.Code != http.StatusOK || jsonv2.Unmarshal(recClr.Body.Bytes(), &cleared) != nil || cleared.Category != "" {
-			t.Fatalf("PUT category(%s) = %d %s", clearBody, recClr.Code, recClr.Body.String())
-		}
+	// Explicit null clears category.
+	recClr := doAPIJSONReq(t, h, http.MethodPut, "/api/v1/tasks/"+id+"/category", `{"category":null}`)
+	var cleared TaskDTO
+	if recClr.Code != http.StatusOK || jsonv2.Unmarshal(recClr.Body.Bytes(), &cleared) != nil || cleared.Category != "" {
+		t.Fatalf("PUT category(null) = %d %s", recClr.Code, recClr.Body.String())
 	}
-	for _, bad := range []string{`{}`, `{"category":123}`, `{"category":"../bad"}`} {
-		if rec := doAPIJSONReq(t, h, http.MethodPut, "/api/v2/tasks/"+gid+"/category", bad); rec.Code != http.StatusBadRequest {
-			t.Fatalf("PUT category(%s) = %d, want 400", bad, rec.Code)
-		}
+	// Empty object {}, empty string "", wrong type, invalid path, and unknown fields fail closed with 400.
+	for _, tc := range []struct {
+		body     string
+		wantCode string
+	}{
+		{`{}`, CodeBadRequest},
+		{`{"category":""}`, CodeInvalidOption},
+		{`{"category":123}`, CodeBadRequest},
+		{`{"category":"../bad"}`, CodeInvalidOption},
+		{`{"category":"movies","extra":1}`, CodeBadRequest},
+	} {
+		rec := doAPIJSONReq(t, h, http.MethodPut, "/api/v1/tasks/"+id+"/category", tc.body)
+		assertAPIError(t, rec, http.StatusBadRequest, tc.wantCode)
 	}
-	if rec := doAPIJSONReq(t, h, http.MethodPut, "/api/v2/tasks/not-a-gid/category", `{"category":"movies"}`); rec.Code != http.StatusBadRequest {
-		t.Fatalf("invalid gid = %d, want 400", rec.Code)
-	}
+	recBadID := doAPIJSONReq(t, h, http.MethodPut, "/api/v1/tasks/not-a-task-id/category", `{"category":"movies"}`)
+	assertAPIError(t, recBadID, http.StatusBadRequest, CodeInvalidTaskID)
 }
 
-func assertTaskTagsMutationHTTP(t *testing.T, h http.Handler, gid string) {
+func assertTaskTagsMutationHTTP(t *testing.T, h http.Handler, id string) {
 	t.Helper()
 	assertTagsResp := func(method, path, body string, want []string) {
 		t.Helper()
@@ -604,12 +565,12 @@ func assertTaskTagsMutationHTTP(t *testing.T, h http.Handler, gid string) {
 		}
 	}
 
-	assertTagsResp(http.MethodPut, "/api/v2/tasks/"+gid+"/tags", `{"tags":["pt","4k"]}`, []string{"4k", "pt"})
-	assertTagsResp(http.MethodPost, "/api/v2/tasks/"+gid+"/tags", `{"tags":["hdr","lang/en"]}`, []string{"4k", "hdr", "lang/en", "pt"})
-	assertTagsResp(http.MethodDelete, "/api/v2/tasks/"+gid+"/tags", `{"tags":["pt"]}`, []string{"4k", "hdr", "lang/en"})
-	assertTagsResp(http.MethodDelete, "/api/v2/tasks/"+gid+"/tags/lang%2Fen", "", []string{"4k", "hdr"})
-	assertTagsResp(http.MethodDelete, "/api/v2/tasks/"+gid+"/tags/hdr", "", []string{"4k"})
-	assertTagsResp(http.MethodPut, "/api/v2/tasks/"+gid+"/tags", `{"tags":[]}`, []string{})
+	assertTagsResp(http.MethodPut, "/api/v1/tasks/"+id+"/tags", `{"tags":["pt","4k"]}`, []string{"4k", "pt"})
+	assertTagsResp(http.MethodPost, "/api/v1/tasks/"+id+"/tags", `{"tags":["hdr","lang/en"]}`, []string{"4k", "hdr", "lang/en", "pt"})
+	assertTagsResp(http.MethodDelete, "/api/v1/tasks/"+id+"/tags", `{"tags":["pt"]}`, []string{"4k", "hdr", "lang/en"})
+	assertTagsResp(http.MethodDelete, "/api/v1/tasks/"+id+"/tags/lang%2Fen", "", []string{"4k", "hdr"})
+	assertTagsResp(http.MethodDelete, "/api/v1/tasks/"+id+"/tags/hdr", "", []string{"4k"})
+	assertTagsResp(http.MethodPut, "/api/v1/tasks/"+id+"/tags", `{"tags":[]}`, []string{})
 
 	for _, tc := range []struct {
 		method string
@@ -620,14 +581,15 @@ func assertTaskTagsMutationHTTP(t *testing.T, h http.Handler, gid string) {
 		{http.MethodPost, `{"tags":[]}`},
 		{http.MethodDelete, `{"tags":[]}`},
 		{http.MethodPut, `{"tags":["bad,tag"]}`},
+		{http.MethodPut, `{"tags":[],"extra":true}`},
 	} {
-		if rec := doAPIJSONReq(t, h, tc.method, "/api/v2/tasks/"+gid+"/tags", tc.body); rec.Code != http.StatusBadRequest {
+		if rec := doAPIJSONReq(t, h, tc.method, "/api/v1/tasks/"+id+"/tags", tc.body); rec.Code != http.StatusBadRequest {
 			t.Fatalf("%s tags(%s) = %d, want 400", tc.method, tc.body, rec.Code)
 		}
 	}
 }
 
-func assertTaxonomyEndpointsRequireAuth(t *testing.T, fb *fakeAPIBackend, gid string) {
+func assertTaxonomyEndpointsRequireAuth(t *testing.T, fb *fakeAPIBackend, id string) {
 	t.Helper()
 	hAuth, err := newHandlerWithBackend(Config{Secret: secret.New("s3cr3t-token")}, fb)
 	if err != nil {
@@ -639,10 +601,10 @@ func assertTaxonomyEndpointsRequireAuth(t *testing.T, fb *fakeAPIBackend, gid st
 		method string
 		path   string
 	}{
-		{http.MethodGet, "/api/v2/categories"},
-		{http.MethodGet, "/api/v2/tags"},
-		{http.MethodPut, "/api/v2/tasks/" + gid + "/category"},
-		{http.MethodPut, "/api/v2/tasks/" + gid + "/tags"},
+		{http.MethodGet, "/api/v1/categories"},
+		{http.MethodGet, "/api/v1/tags"},
+		{http.MethodPut, "/api/v1/tasks/" + id + "/category"},
+		{http.MethodPut, "/api/v1/tasks/" + id + "/tags"},
 	} {
 		rec := doAPIJSONReq(t, hAuth, tc.method, tc.path, `{}`)
 		if rec.Code != http.StatusUnauthorized {
@@ -661,14 +623,14 @@ func TestAPI_CategoriesCRUDTriStateAndRedaction(t *testing.T) {
 	}
 	defer func() { _ = h.Shutdown(context.Background()) }()
 
-	recVer := doAPIJSONReq(t, h, http.MethodGet, "/api/v2/version", "")
+	recVer := doAPIJSONReq(t, h, http.MethodGet, "/api/v1/version", "")
 	var ver VersionResponse
 	if err := jsonv2.Unmarshal(recVer.Body.Bytes(), &ver); err != nil ||
 		!slices.Contains(ver.Features, "categories") || !slices.Contains(ver.Features, "tags") {
 		t.Fatalf("version features = (%+v, %v)", ver, err)
 	}
-	if rec := doAPIJSONReq(t, h, http.MethodGet, "/api/v2/categories", ""); rec.Code != http.StatusOK || rec.Body.String() != `{"items":[]}` {
-		t.Fatalf("empty GET /api/v2/categories = %d %s", rec.Code, rec.Body.String())
+	if rec := doAPIJSONReq(t, h, http.MethodGet, "/api/v1/categories", ""); rec.Code != http.StatusOK || rec.Body.String() != `{"items":[]}` {
+		t.Fatalf("empty GET /api/v1/categories = %d %s", rec.Code, rec.Body.String())
 	}
 
 	assertCategoryCreateGetAndRedaction(t, h)
@@ -680,22 +642,22 @@ func assertCategoryCreateGetAndRedaction(t *testing.T, h http.Handler) {
 	t.Helper()
 	createBody := `{
 		"name": "movies/4k",
-		"save_dir": "movies/4k",
-		"temp_dir": "tmp/movies",
-		"max_download_limit": "5M",
-		"max_upload_limit": 0,
-		"seed_ratio": 0.0,
-		"seed_time": "0s",
-		"bt_sequential": false,
 		"options": {
+			"dir": "movies/4k",
+			"temp_dir": "tmp/movies",
+			"max_download_limit": "5M",
+			"max_upload_limit": "0",
+			"seed_ratio": 0.0,
+			"seed_time": "0s",
+			"bt_sequential": false,
 			"header": ["Authorization: Bearer SuperSecretCatTok99"],
-			"all-proxy": "http://alice:SuperSecretProxyPw88@proxy.local:8080",
+			"proxy_override": "http://alice:SuperSecretProxyPw88@proxy.local:8080",
 			"referer": "https://site.example/dl?token=SecretRefTok77"
 		}
 	}`
-	rec := doAPIJSONReq(t, h, http.MethodPost, "/api/v2/categories", createBody)
+	rec := doAPIJSONReq(t, h, http.MethodPost, "/api/v1/categories", createBody)
 	if rec.Code != http.StatusCreated {
-		t.Fatalf("POST /api/v2/categories = %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("POST /api/v1/categories = %d %s", rec.Code, rec.Body.String())
 	}
 	bodyStr := rec.Body.String()
 	for _, secretStr := range []string{"SuperSecretCatTok99", "SuperSecretProxyPw88", "SecretRefTok77"} {
@@ -707,22 +669,40 @@ func assertCategoryCreateGetAndRedaction(t *testing.T, h http.Handler) {
 	if err := jsonv2.Unmarshal(rec.Body.Bytes(), &dto); err != nil {
 		t.Fatal(err)
 	}
-	if dto.Name != "movies/4k" || dto.SaveDir == nil || *dto.SaveDir != "movies/4k" ||
-		dto.MaxDownloadLimit == nil || *dto.MaxDownloadLimit != "5242880" ||
-		dto.MaxUploadLimit == nil || *dto.MaxUploadLimit != "0" ||
-		dto.SeedRatio == nil || *dto.SeedRatio != 0.0 ||
-		dto.SeedTime == nil || *dto.SeedTime != "0s" ||
-		dto.BTSequential == nil || *dto.BTSequential {
+	dlLim, hasDL := dto.Options.MaxDownloadLimit.Get()
+	ulLim, hasUL := dto.Options.MaxUploadLimit.Get()
+	seedTime, hasSeedTime := dto.Options.SeedTime.Get()
+	proxyView, hasProxy := dto.Options.ProxyOverride.Get()
+	if dto.Name != "movies/4k" ||
+		dto.Options.Dir.OrElse("") != "movies/4k" ||
+		!hasDL || dlLim.BytesPerSec() != 5<<20 ||
+		!hasUL || ulLim.BytesPerSec() != 0 ||
+		dto.Options.SeedRatio.IsNone() || dto.Options.SeedRatio.OrElse(-1) != 0.0 ||
+		!hasSeedTime || seedTime.String() != "0s" ||
+		!hasProxy || proxyView != "http://[REDACTED]@proxy.local:8080" ||
+		dto.Options.SequentialDownload.IsNone() || dto.Options.SequentialDownload.OrElse(true) {
 		t.Fatalf("tri-state CategoryDTO mismatch: %+v", dto)
 	}
 
-	recDup := doAPIJSONReq(t, h, http.MethodPost, "/api/v2/categories", `{"name":"movies/4k"}`)
+	// Explicit null in POST options keeps None default.
+	recNull := doAPIJSONReq(t, h, http.MethodPost, "/api/v1/categories", `{"name":"null-default","options":{"dir":null}}`)
+	if recNull.Code != http.StatusCreated {
+		t.Fatalf("POST with explicit null option = %d %s", recNull.Code, recNull.Body.String())
+	}
+	var nullDTO CategoryDTO
+	mustDecodeJSON(t, recNull.Body.Bytes(), &nullDTO)
+	if nullDTO.Options.Dir.IsSome() {
+		t.Fatalf("explicit null in POST category options should remain None, got %+v", nullDTO.Options.Dir)
+	}
+	_ = doAPIJSONReq(t, h, http.MethodDelete, "/api/v1/categories/null-default", "")
+
+	recDup := doAPIJSONReq(t, h, http.MethodPost, "/api/v1/categories", `{"name":"movies/4k"}`)
 	var apiErr APIError
 	if recDup.Code != http.StatusConflict || jsonv2.Unmarshal(recDup.Body.Bytes(), &apiErr) != nil || apiErr.Code != CodeCategoryExists {
 		t.Fatalf("duplicate POST = %d %s, want 409 category_exists", recDup.Code, recDup.Body.String())
 	}
 
-	for _, path := range []string{"/api/v2/categories/movies/4k", "/api/v2/categories/movies%2F4k"} {
+	for _, path := range []string{"/api/v1/categories/movies/4k", "/api/v1/categories/movies%2F4k"} {
 		recGet := doAPIJSONReq(t, h, http.MethodGet, path, "")
 		if recGet.Code != http.StatusOK {
 			t.Fatalf("GET %s = %d %s", path, recGet.Code, recGet.Body.String())
@@ -733,13 +713,16 @@ func assertCategoryCreateGetAndRedaction(t *testing.T, h http.Handler) {
 func assertCategoryPutPatchAndDelete(t *testing.T, h http.Handler) {
 	t.Helper()
 	patchBody := `{
-		"save_dir": null,
-		"max_download_limit": 0,
-		"bt_sequential": true,
-		"options": {"all-proxy": null, "user-agent": "cat-ua"},
-		"clear_keys": ["seed_ratio"]
+		"options": {
+			"dir": null,
+			"seed_ratio": null,
+			"proxy_override": null,
+			"max_download_limit": "0",
+			"bt_sequential": true,
+			"user_agent": "cat-ua"
+		}
 	}`
-	recPatch := doAPIJSONReq(t, h, http.MethodPatch, "/api/v2/categories/movies/4k", patchBody)
+	recPatch := doAPIJSONReq(t, h, http.MethodPatch, "/api/v1/categories/movies/4k", patchBody)
 	if recPatch.Code != http.StatusOK {
 		t.Fatalf("PATCH category = %d %s", recPatch.Code, recPatch.Body.String())
 	}
@@ -747,74 +730,83 @@ func assertCategoryPutPatchAndDelete(t *testing.T, h http.Handler) {
 	if err := jsonv2.Unmarshal(recPatch.Body.Bytes(), &patched); err != nil {
 		t.Fatal(err)
 	}
-	if patched.SaveDir != nil || patched.SeedRatio != nil ||
-		patched.TempDir == nil || *patched.TempDir != "tmp/movies" ||
-		patched.MaxDownloadLimit == nil || *patched.MaxDownloadLimit != "0" ||
-		patched.BTSequential == nil || !*patched.BTSequential ||
-		patched.Options["user-agent"] != "cat-ua" {
+	dlPatched, hasDLPatched := patched.Options.MaxDownloadLimit.Get()
+	if patched.Options.Dir.IsSome() || patched.Options.SeedRatio.IsSome() || patched.Options.ProxyOverride.IsSome() ||
+		patched.Options.TempDir.OrElse("") != "tmp/movies" ||
+		!hasDLPatched || dlPatched.BytesPerSec() != 0 ||
+		!patched.Options.SequentialDownload.OrElse(false) ||
+		patched.Options.UserAgent.OrElse("") != "cat-ua" {
 		t.Fatalf("PATCH result mismatch: %+v", patched)
 	}
-	if _, hasProxy := patched.Options["all-proxy"]; hasProxy {
-		t.Fatalf("PATCH null should have cleared all-proxy: %+v", patched.Options)
-	}
 
-	recPut := doAPIJSONReq(t, h, http.MethodPut, "/api/v2/categories/movies%2F4k", `{"save_dir":"cinema"}`)
+	recPut := doAPIJSONReq(t, h, http.MethodPut, "/api/v1/categories/movies%2F4k", `{"options":{"dir":"cinema"}}`)
 	var putDTO CategoryDTO
 	if recPut.Code != http.StatusOK || jsonv2.Unmarshal(recPut.Body.Bytes(), &putDTO) != nil {
 		t.Fatalf("PUT category = %d %s", recPut.Code, recPut.Body.String())
 	}
-	if putDTO.SaveDir == nil || *putDTO.SaveDir != "cinema" || putDTO.TempDir != nil || putDTO.MaxDownloadLimit != nil {
-		t.Fatalf("PUT should replace full layer: %+v", putDTO)
+	if putDTO.Options.Dir.OrElse("") != "cinema" || putDTO.Options.TempDir.IsSome() || putDTO.Options.MaxDownloadLimit.IsSome() {
+		t.Fatalf("PUT should replace full options: %+v", putDTO)
 	}
 
-	recTask := doAPIJSONReq(t, h, http.MethodPost, "/api/v2/tasks", `{"uris":["https://cdn.example/c.bin"],"category":"movies/4k"}`)
+	// PUT missing options or options:null fails closed with 400.
+	for _, badPut := range []string{`{}`, `{"options":null}`} {
+		assertAPIError(t, doAPIJSONReq(t, h, http.MethodPut, "/api/v1/categories/movies/4k", badPut), http.StatusBadRequest, CodeBadRequest)
+	}
+
+	recTask := doAPIJSONReq(t, h, http.MethodPost, "/api/v1/tasks", `{"uris":["https://cdn.example/c.bin"],"category":"movies/4k"}`)
 	if recTask.Code != http.StatusCreated {
 		t.Fatal(recTask.Body.String())
 	}
-	recList := doAPIJSONReq(t, h, http.MethodGet, "/api/v2/categories", "")
+	recList := doAPIJSONReq(t, h, http.MethodGet, "/api/v1/categories", "")
 	var listResp CategoryListResponse
 	if recList.Code != http.StatusOK || jsonv2.Unmarshal(recList.Body.Bytes(), &listResp) != nil ||
 		len(listResp.Items) != 1 || listResp.Items[0].TaskCount != 1 {
-		t.Fatalf("GET /api/v2/categories = %d %s", recList.Code, recList.Body.String())
+		t.Fatalf("GET /api/v1/categories = %d %s", recList.Code, recList.Body.String())
 	}
 
-	recDel := doAPIJSONReq(t, h, http.MethodDelete, "/api/v2/categories/movies/4k", "")
+	recDel := doAPIJSONReq(t, h, http.MethodDelete, "/api/v1/categories/movies/4k", "")
 	var delResp DeleteTaxonomyResponse
 	if recDel.Code != http.StatusOK || jsonv2.Unmarshal(recDel.Body.Bytes(), &delResp) != nil || delResp.AffectedTasks != 1 {
 		t.Fatalf("DELETE category = %d %s", recDel.Code, recDel.Body.String())
 	}
-	if recMiss := doAPIJSONReq(t, h, http.MethodDelete, "/api/v2/categories/movies/4k", ""); recMiss.Code != http.StatusNotFound {
+	if recMiss := doAPIJSONReq(t, h, http.MethodDelete, "/api/v1/categories/movies/4k", ""); recMiss.Code != http.StatusNotFound {
 		t.Fatalf("DELETE missing category = %d, want 404", recMiss.Code)
 	}
 }
 
 func assertCategoryValidationErrors(t *testing.T, h http.Handler) {
 	t.Helper()
-	if rec := doAPIJSONReq(t, h, http.MethodPost, "/api/v2/categories", `{"name":"anime"}`); rec.Code != http.StatusCreated {
+	if rec := doAPIJSONReq(t, h, http.MethodPost, "/api/v1/categories", `{"name":"anime"}`); rec.Code != http.StatusCreated {
 		t.Fatal(rec.Body.String())
 	}
 	badPosts := []string{
 		`{"name":"../bad"}`,
 		`{"name":"bad-scope","options":{"out":"x.bin"}}`,
-		`{"name":"bad-global","options":{"max-concurrent-downloads":2}}`,
-		`{"name":"bad-null","options":{"dir":null}}`,
+		`{"name":"bad-global","options":{"max_concurrent_downloads":2}}`,
+		`{"name":"bad-kebab","options":{"max-download-limit":"1M"}}`,
+		`{"name":"bad-top","dir":"/x"}`,
+		`{"name":"bad-redacted","options":{"proxy_override":"http://[REDACTED]@proxy.local:8080"}}`,
 	}
 	for _, body := range badPosts {
-		if rec := doAPIJSONReq(t, h, http.MethodPost, "/api/v2/categories", body); rec.Code != http.StatusBadRequest {
+		if rec := doAPIJSONReq(t, h, http.MethodPost, "/api/v1/categories", body); rec.Code != http.StatusBadRequest {
 			t.Fatalf("POST %s = %d %s, want 400", body, rec.Code, rec.Body.String())
 		}
 	}
 	badPatches := []string{
-		`{"save_dir":"a","clear_keys":["dir"]}`,
-		`{"save_dir":"a","options":{"dir":null}}`,
-		`{"save_dir":"a","options":{"dir":"b"}}`,
+		`{}`,
+		`{"options":{}}`,
 		`{"unknown_key":1}`,
-		`{"clear_keys":["out"]}`,
-		`{"options":{"max-concurrent-downloads":5}}`,
+		`{"options":{"out":"x.bin"}}`,
+		`{"options":{"max_concurrent_downloads":5}}`,
+		`{"options":{"max-download-limit":"5M"}}`,
+		`{"options":{"proxy_override":"http://[REDACTED]@proxy.local:8080"}}`,
 	}
 	for _, body := range badPatches {
-		if rec := doAPIJSONReq(t, h, http.MethodPatch, "/api/v2/categories/anime", body); rec.Code != http.StatusBadRequest {
+		if rec := doAPIJSONReq(t, h, http.MethodPatch, "/api/v1/categories/anime", body); rec.Code != http.StatusBadRequest {
 			t.Fatalf("PATCH %s = %d %s, want 400", body, rec.Code, rec.Body.String())
 		}
+	}
+	if rec := doAPIJSONReq(t, h, http.MethodPut, "/api/v1/categories/anime", `{"options":{"proxy_override":"http://[REDACTED]@proxy.local:8080"}}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("PUT redacted proxy_override = %d %s, want 400", rec.Code, rec.Body.String())
 	}
 }

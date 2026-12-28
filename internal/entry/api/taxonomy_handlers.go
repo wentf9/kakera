@@ -33,7 +33,7 @@ func (h *Handler) handleListCategories(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handleCreateCategory(w http.ResponseWriter, r *http.Request) {
 	var req CreateCategoryRequest
-	if err := h.readJSONBody(w, r, &req); err != nil {
+	if err := h.readStrictJSONObject(w, r, &req); err != nil {
 		writeEngineError(w, err)
 		return
 	}
@@ -42,14 +42,13 @@ func (h *Handler) handleCreateCategory(w http.ResponseWriter, r *http.Request) {
 		writeEngineError(w, fmt.Errorf("%w: %w", engine.ErrInvalidOption, err))
 		return
 	}
-	layer, err := buildCategoryOptionLayer(&req.UpdateCategoryRequest)
-	if err != nil {
+	if err := validateCategoryOptions(&req.Options); err != nil {
 		writeEngineError(w, err)
 		return
 	}
 	created, err := h.backend.CreateCategory(r.Context(), engine.CreateCategoryRequest{
 		Name:    name,
-		Options: layer,
+		Options: req.Options,
 	})
 	if err != nil {
 		writeEngineError(w, err)
@@ -79,16 +78,19 @@ func (h *Handler) handleUpdateCategory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req UpdateCategoryRequest
-	if err := h.readJSONBody(w, r, &req); err != nil {
+	if err := h.readStrictJSONObject(w, r, &req); err != nil {
 		writeEngineError(w, err)
 		return
 	}
-	layer, err := buildCategoryOptionLayer(&req)
-	if err != nil {
+	if req.Options == nil {
+		writeEngineError(w, fmt.Errorf("%w: options object is required", ErrBadRequest))
+		return
+	}
+	if err := validateCategoryOptions(req.Options); err != nil {
 		writeEngineError(w, err)
 		return
 	}
-	updated, err := h.backend.UpdateCategory(r.Context(), name, layer)
+	updated, err := h.backend.UpdateCategory(r.Context(), name, *req.Options)
 	if err != nil {
 		writeEngineError(w, err)
 		return
@@ -102,17 +104,16 @@ func (h *Handler) handlePatchCategory(w http.ResponseWriter, r *http.Request) {
 		writeEngineError(w, err)
 		return
 	}
-	var raw map[string]any
-	if err := h.readJSONBody(w, r, &raw); err != nil {
+	var req PatchCategoryRequest
+	if err := h.readStrictJSONObject(w, r, &req); err != nil {
 		writeEngineError(w, err)
 		return
 	}
-	patch, err := decodeCategoryOptionPatchMap(raw)
-	if err != nil {
+	if err := validateCategoryOptionsPatch(&req.Options); err != nil {
 		writeEngineError(w, err)
 		return
 	}
-	updated, err := h.backend.PatchCategory(r.Context(), name, patch)
+	updated, err := h.backend.PatchCategory(r.Context(), name, req.Options)
 	if err != nil {
 		writeEngineError(w, err)
 		return
@@ -157,7 +158,7 @@ func (h *Handler) handleListTags(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handleCreateTags(w http.ResponseWriter, r *http.Request) {
 	var req CreateTagsRequest
-	if err := h.readJSONBody(w, r, &req); err != nil {
+	if err := h.readStrictJSONObject(w, r, &req); err != nil {
 		writeEngineError(w, err)
 		return
 	}
@@ -201,38 +202,30 @@ func (h *Handler) handleDeleteTag(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleSetTaskCategory(w http.ResponseWriter, r *http.Request) {
-	gid, err := parsePathGID(r)
+	id, err := parsePathTaskID(r)
 	if err != nil {
 		writeEngineError(w, err)
 		return
 	}
-	var raw map[string]any
-	if err := h.readJSONBody(w, r, &raw); err != nil {
+	var req SetTaskCategoryRequest
+	if err := h.readStrictJSONObject(w, r, &req); err != nil {
 		writeEngineError(w, err)
 		return
 	}
-	val, exists := raw["category"]
-	if !exists {
+	if req.Category.IsUnset() {
 		writeEngineError(w, fmt.Errorf("%w: category field is required", ErrBadRequest))
 		return
 	}
 	catOpt := algebraic.None[task.CategoryName]()
-	if val != nil {
-		s, ok := val.(string)
-		if !ok {
-			writeEngineError(w, fmt.Errorf("%w: category must be a string or null", engine.ErrInvalidOption))
+	if rawCat, ok := req.Category.Get(); ok {
+		parsed, parseErr := task.ParseCategoryName(rawCat)
+		if parseErr != nil {
+			writeEngineError(w, fmt.Errorf("%w: %w", engine.ErrInvalidOption, parseErr))
 			return
 		}
-		if s != "" {
-			parsed, parseErr := task.ParseCategoryName(s)
-			if parseErr != nil {
-				writeEngineError(w, fmt.Errorf("%w: %w", engine.ErrInvalidOption, parseErr))
-				return
-			}
-			catOpt = algebraic.Some(parsed)
-		}
+		catOpt = algebraic.Some(parsed)
 	}
-	updated, err := h.backend.SetTaskCategory(r.Context(), gid, catOpt)
+	updated, err := h.backend.SetTaskCategory(r.Context(), id, catOpt)
 	if err != nil {
 		writeEngineError(w, err)
 		return
@@ -244,7 +237,7 @@ func (h *Handler) readRequiredTaskTags(w http.ResponseWriter, r *http.Request, a
 	var payload struct {
 		Tags *[]string `json:"tags"`
 	}
-	if err := h.readJSONBody(w, r, &payload); err != nil {
+	if err := h.readStrictJSONObject(w, r, &payload); err != nil {
 		return nil, err
 	}
 	if payload.Tags == nil {
@@ -257,7 +250,7 @@ func (h *Handler) readRequiredTaskTags(w http.ResponseWriter, r *http.Request, a
 }
 
 func (h *Handler) handleSetTaskTags(w http.ResponseWriter, r *http.Request) {
-	gid, err := parsePathGID(r)
+	id, err := parsePathTaskID(r)
 	if err != nil {
 		writeEngineError(w, err)
 		return
@@ -267,7 +260,7 @@ func (h *Handler) handleSetTaskTags(w http.ResponseWriter, r *http.Request) {
 		writeEngineError(w, err)
 		return
 	}
-	updated, err := h.backend.SetTaskTags(r.Context(), gid, tags)
+	updated, err := h.backend.SetTaskTags(r.Context(), id, tags)
 	if err != nil {
 		writeEngineError(w, err)
 		return
@@ -276,7 +269,7 @@ func (h *Handler) handleSetTaskTags(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleAddTaskTags(w http.ResponseWriter, r *http.Request) {
-	gid, err := parsePathGID(r)
+	id, err := parsePathTaskID(r)
 	if err != nil {
 		writeEngineError(w, err)
 		return
@@ -286,7 +279,7 @@ func (h *Handler) handleAddTaskTags(w http.ResponseWriter, r *http.Request) {
 		writeEngineError(w, err)
 		return
 	}
-	updated, err := h.backend.AddTaskTags(r.Context(), gid, tags)
+	updated, err := h.backend.AddTaskTags(r.Context(), id, tags)
 	if err != nil {
 		writeEngineError(w, err)
 		return
@@ -295,7 +288,7 @@ func (h *Handler) handleAddTaskTags(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleRemoveTaskTags(w http.ResponseWriter, r *http.Request) {
-	gid, err := parsePathGID(r)
+	id, err := parsePathTaskID(r)
 	if err != nil {
 		writeEngineError(w, err)
 		return
@@ -305,7 +298,7 @@ func (h *Handler) handleRemoveTaskTags(w http.ResponseWriter, r *http.Request) {
 		writeEngineError(w, err)
 		return
 	}
-	updated, err := h.backend.RemoveTaskTags(r.Context(), gid, tags)
+	updated, err := h.backend.RemoveTaskTags(r.Context(), id, tags)
 	if err != nil {
 		writeEngineError(w, err)
 		return
@@ -314,7 +307,7 @@ func (h *Handler) handleRemoveTaskTags(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleRemoveTaskTag(w http.ResponseWriter, r *http.Request) {
-	gid, err := parsePathGID(r)
+	id, err := parsePathTaskID(r)
 	if err != nil {
 		writeEngineError(w, err)
 		return
@@ -324,7 +317,7 @@ func (h *Handler) handleRemoveTaskTag(w http.ResponseWriter, r *http.Request) {
 		writeEngineError(w, err)
 		return
 	}
-	updated, err := h.backend.RemoveTaskTags(r.Context(), gid, []task.TagName{name})
+	updated, err := h.backend.RemoveTaskTags(r.Context(), id, []task.TagName{name})
 	if err != nil {
 		writeEngineError(w, err)
 		return

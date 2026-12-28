@@ -26,16 +26,17 @@ type stubRuntimeConfigStore struct {
 	resetCalls  int
 	reloadCalls int
 
-	lastPatch     map[string]jsontext.Value
-	lastTemporary bool
-	lastKeys      []string
-	lastScope     string
-	lastForce     bool
+	lastPatch        map[string]jsontext.Value
+	lastTemporary    bool
+	lastKeys         []string
+	lastScope        string
+	lastForce        bool
+	lastCallerAuthed bool
 
 	getFn    func(ctx context.Context) (RuntimeConfigSnapshotDTO, error)
-	patchFn  func(ctx context.Context, patch map[string]jsontext.Value, temporary bool) (RuntimeConfigMutationDTO, func(), error)
-	resetFn  func(ctx context.Context, keys []string, scope string) (RuntimeConfigMutationDTO, func(), error)
-	reloadFn func(ctx context.Context, force bool) (ReloadResultDTO, func(), error)
+	patchFn  func(ctx context.Context, patch map[string]jsontext.Value, temporary, callerAuthenticated bool) (RuntimeConfigMutationDTO, func(), error)
+	resetFn  func(ctx context.Context, keys []string, scope string, callerAuthenticated bool) (RuntimeConfigMutationDTO, func(), error)
+	reloadFn func(ctx context.Context, force, callerAuthenticated bool) (ReloadResultDTO, func(), error)
 }
 
 func (s *stubRuntimeConfigStore) GetConfig(ctx context.Context) (RuntimeConfigSnapshotDTO, error) {
@@ -46,12 +47,13 @@ func (s *stubRuntimeConfigStore) GetConfig(ctx context.Context) (RuntimeConfigSn
 	return sampleConfigSnapshotDTO(), nil
 }
 
-func (s *stubRuntimeConfigStore) PatchConfig(ctx context.Context, patch map[string]jsontext.Value, temporary bool) (RuntimeConfigMutationDTO, func(), error) {
+func (s *stubRuntimeConfigStore) PatchConfig(ctx context.Context, patch map[string]jsontext.Value, temporary, callerAuthenticated bool) (RuntimeConfigMutationDTO, func(), error) {
 	s.patchCalls++
 	s.lastPatch = patch
 	s.lastTemporary = temporary
+	s.lastCallerAuthed = callerAuthenticated
 	if s.patchFn != nil {
-		return s.patchFn(ctx, patch, temporary)
+		return s.patchFn(ctx, patch, temporary, callerAuthenticated)
 	}
 	return RuntimeConfigMutationDTO{
 		Result: ReloadResultDTO{
@@ -64,12 +66,13 @@ func (s *stubRuntimeConfigStore) PatchConfig(ctx context.Context, patch map[stri
 	}, nil, nil
 }
 
-func (s *stubRuntimeConfigStore) ResetConfig(ctx context.Context, keys []string, scope string) (RuntimeConfigMutationDTO, func(), error) {
+func (s *stubRuntimeConfigStore) ResetConfig(ctx context.Context, keys []string, scope string, callerAuthenticated bool) (RuntimeConfigMutationDTO, func(), error) {
 	s.resetCalls++
 	s.lastKeys = slices.Clone(keys)
 	s.lastScope = scope
+	s.lastCallerAuthed = callerAuthenticated
 	if s.resetFn != nil {
-		return s.resetFn(ctx, keys, scope)
+		return s.resetFn(ctx, keys, scope, callerAuthenticated)
 	}
 	return RuntimeConfigMutationDTO{
 		Result: ReloadResultDTO{
@@ -82,11 +85,12 @@ func (s *stubRuntimeConfigStore) ResetConfig(ctx context.Context, keys []string,
 	}, nil, nil
 }
 
-func (s *stubRuntimeConfigStore) ReloadConfig(ctx context.Context, force bool) (ReloadResultDTO, func(), error) {
+func (s *stubRuntimeConfigStore) ReloadConfig(ctx context.Context, force, callerAuthenticated bool) (ReloadResultDTO, func(), error) {
 	s.reloadCalls++
 	s.lastForce = force
+	s.lastCallerAuthed = callerAuthenticated
 	if s.reloadFn != nil {
-		return s.reloadFn(ctx, force)
+		return s.reloadFn(ctx, force, callerAuthenticated)
 	}
 	return ReloadResultDTO{
 		Reloaded:          false,
@@ -99,7 +103,7 @@ func (s *stubRuntimeConfigStore) ReloadConfig(ctx context.Context, force bool) (
 
 func sampleConfigSnapshotDTO() RuntimeConfigSnapshotDTO {
 	return RuntimeConfigSnapshotDTO{
-		Config: RuntimeConfigDTO{
+		Values: RuntimeConfigDTO{
 			Proxy: ProxyConfigDTO{
 				NoProxy: []string{},
 				Rules:   []ProxyRuleDTO{},
@@ -116,17 +120,39 @@ func sampleConfigSnapshotDTO() RuntimeConfigSnapshotDTO {
 			Hooks: HooksConfigDTO{
 				Webhooks: []WebhookConfigDTO{},
 			},
+			Download: DownloadConfigDTO{
+				Header: []string{},
+			},
 		},
-		Sources:          map[string]string{"log.level": "default"},
+		Sources: map[string]string{"log.level": "default"},
+		Schema: ConfigSchemaDTO{
+			Version:  1,
+			Sections: []string{"server", "log", "download"},
+			Fields: []ConfigFieldSchemaDTO{
+				{
+					Key:        "log.level",
+					Section:    "log",
+					Tier:       "runtime",
+					ValueKind:  "enum",
+					Default:    jsontext.Value(`"info"`),
+					EnumValues: []string{"debug", "info", "warn", "error"},
+				},
+				{
+					Key:        "server.secret",
+					Section:    "server",
+					Tier:       "runtime",
+					ValueKind:  "secret",
+					HasSecret:  true,
+					SecretKind: "scalar",
+				},
+			},
+		},
 		DBOverrides:      []string{},
 		RuntimeOverrides: []string{},
 		PendingFields:    []string{},
 		BoundAddr:        "127.0.0.1:6800",
 		ConfigFile:       "/etc/kakera.yaml",
-		HasRPCSecret:     true,
-		Tier1Fields:      []string{"api.enabled"},
-		ReadOnlyFields:   []string{"storage.auto_resume", "storage.db_name", "storage.part_suffix", "storage.state_dir"},
-		PrivilegedFields: []string{"api.enable_pprof"},
+		HasSecret:        true,
 	}
 }
 
@@ -192,10 +218,10 @@ func TestRuntimeConfig_NilStoreReturns501AndOmitsVersionFlags(t *testing.T) {
 		path   string
 		body   string
 	}{
-		{http.MethodGet, "/api/v2/config", ""},
-		{http.MethodPatch, "/api/v2/config", `{"patch":{"log":{"level":"debug"}}}`},
-		{http.MethodPost, "/api/v2/config/reset", `{"keys":["log.level"]}`},
-		{http.MethodPost, "/api/v2/config/reload", `{}`},
+		{http.MethodGet, "/api/v1/config", ""},
+		{http.MethodPatch, "/api/v1/config", `{"patch":{"log":{"level":"debug"}}}`},
+		{http.MethodPost, "/api/v1/config/reset", `{"keys":["log.level"]}`},
+		{http.MethodPost, "/api/v1/config/reload", `{}`},
 	}
 	for _, tc := range cases {
 		rec := httptest.NewRecorder()
@@ -210,9 +236,9 @@ func TestRuntimeConfig_NilStoreReturns501AndOmitsVersionFlags(t *testing.T) {
 	}
 
 	verRec := httptest.NewRecorder()
-	h.ServeHTTP(verRec, httptest.NewRequest(http.MethodGet, "/api/v2/version", nil))
+	h.ServeHTTP(verRec, httptest.NewRequest(http.MethodGet, "/api/v1/version", nil))
 	if verRec.Code != http.StatusOK {
-		t.Fatalf("GET /api/v2/version status = %d, want 200", verRec.Code)
+		t.Fatalf("GET /api/v1/version status = %d, want 200", verRec.Code)
 	}
 	var ver VersionResponse
 	if err := jsonv2.Unmarshal(verRec.Body.Bytes(), &ver); err != nil {
@@ -225,10 +251,10 @@ func TestRuntimeConfig_NilStoreReturns501AndOmitsVersionFlags(t *testing.T) {
 	}
 }
 
-func TestRuntimeConfig_VersionFlagsAndAuth(t *testing.T) {
+func TestRuntimeConfig_VersionFlagsAuthAndCallerAuthenticatedPropagation(t *testing.T) {
 	defer goleak.VerifyNone(t)
 	store := &stubRuntimeConfigStore{}
-	const tok = "test-rpc-auth-token-01"
+	const tok = "test-api-auth-token-01"
 	h := newConfigTestHandler(t, Config{
 		Secret:             secret.New(tok),
 		RuntimeConfigStore: store,
@@ -239,10 +265,10 @@ func TestRuntimeConfig_VersionFlagsAndAuth(t *testing.T) {
 		path   string
 		body   string
 	}{
-		{http.MethodGet, "/api/v2/config", ""},
-		{http.MethodPatch, "/api/v2/config", `{"patch":{"log.level":"debug"}}`},
-		{http.MethodPost, "/api/v2/config/reset", `{"keys":["log.level"]}`},
-		{http.MethodPost, "/api/v2/config/reload", ""},
+		{http.MethodGet, "/api/v1/config", ""},
+		{http.MethodPatch, "/api/v1/config", `{"patch":{"log.level":"debug"}}`},
+		{http.MethodPost, "/api/v1/config/reset", `{"keys":["log.level"]}`},
+		{http.MethodPost, "/api/v1/config/reload", ""},
 	}
 	for _, rt := range routes {
 		rec := httptest.NewRecorder()
@@ -250,15 +276,20 @@ func TestRuntimeConfig_VersionFlagsAndAuth(t *testing.T) {
 		if rec.Code != http.StatusUnauthorized {
 			t.Errorf("unauth %s %s status = %d, want 401", rt.method, rt.path, rec.Code)
 		}
+		legacyReq := httptest.NewRequest(rt.method, rt.path, strings.NewReader(rt.body))
+		legacyReq.Header.Set("X-Kakera-Token", tok)
+		legacyRec := httptest.NewRecorder()
+		h.ServeHTTP(legacyRec, legacyReq)
+		if legacyRec.Code != http.StatusUnauthorized {
+			t.Errorf("legacy header %s %s status = %d, want 401", rt.method, rt.path, legacyRec.Code)
+		}
 	}
 	if store.getCalls+store.patchCalls+store.resetCalls+store.reloadCalls != 0 {
 		t.Fatalf("store called on unauthenticated requests")
 	}
 
-	verReq := httptest.NewRequest(http.MethodGet, "/api/v2/version", nil)
-	verReq.Header.Set("Authorization", "Bearer "+tok)
-	verRec := httptest.NewRecorder()
-	h.ServeHTTP(verRec, verReq)
+	bearer := map[string]string{"Authorization": "Bearer " + tok}
+	verRec := doAPIReq(t, h, http.MethodGet, "/api/v1/version", "", bearer)
 	if verRec.Code != http.StatusOK {
 		t.Fatalf("version status = %d, want 200", verRec.Code)
 	}
@@ -272,15 +303,44 @@ func TestRuntimeConfig_VersionFlagsAndAuth(t *testing.T) {
 		}
 	}
 
-	patchReq := httptest.NewRequest(http.MethodPatch, "/api/v2/config", strings.NewReader(`{"patch":{"log.level":"debug"},"temporary":true}`))
-	patchReq.Header.Set("X-Kakera-Token", tok)
-	patchRec := httptest.NewRecorder()
-	h.ServeHTTP(patchRec, patchReq)
+	patchRec := doAPIReq(t, h, http.MethodPatch, "/api/v1/config", `{"patch":{"log.level":"debug"},"temporary":true}`, bearer)
 	if patchRec.Code != http.StatusOK {
 		t.Fatalf("patch status = %d, want 200 (body=%s)", patchRec.Code, patchRec.Body.String())
 	}
-	if !store.lastTemporary || store.patchCalls != 1 {
-		t.Errorf("patch forwarding mismatch: calls=%d temp=%v", store.patchCalls, store.lastTemporary)
+	if !store.lastTemporary || store.patchCalls != 1 || !store.lastCallerAuthed {
+		t.Errorf("patch forwarding mismatch: calls=%d temp=%v authed=%v", store.patchCalls, store.lastTemporary, store.lastCallerAuthed)
+	}
+
+	store.lastCallerAuthed = false
+	resetRec := doAPIReq(t, h, http.MethodPost, "/api/v1/config/reset", `{"keys":["log.level"]}`, bearer)
+	if resetRec.Code != http.StatusOK || !store.lastCallerAuthed {
+		t.Fatalf("reset with Bearer: status=%d authed=%v", resetRec.Code, store.lastCallerAuthed)
+	}
+
+	store.lastCallerAuthed = false
+	reloadRec := doAPIReq(t, h, http.MethodPost, "/api/v1/config/reload", `{"force":true}`, bearer)
+	if reloadRec.Code != http.StatusOK || !store.lastCallerAuthed || !store.lastForce {
+		t.Fatalf("reload with Bearer: status=%d authed=%v force=%v", reloadRec.Code, store.lastCallerAuthed, store.lastForce)
+	}
+
+	// Clearing secret via UpdateRuntime flips callerAuthenticated to false.
+	if err := h.UpdateRuntime(RuntimeUpdate{Secret: secret.None()}); err != nil {
+		t.Fatalf("UpdateRuntime(clear secret): %v", err)
+	}
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodPatch, "/api/v1/config", `{"patch":{"log.level":"info"}}`},
+		{http.MethodPost, "/api/v1/config/reset", `{"keys":["log.level"]}`},
+		{http.MethodPost, "/api/v1/config/reload", `{}`},
+	} {
+		store.lastCallerAuthed = true
+		rec := doAPIReq(t, h, tc.method, tc.path, tc.body, nil)
+		if rec.Code != http.StatusOK || store.lastCallerAuthed {
+			t.Fatalf("unauthenticated (no secret) %s %s: status=%d authed=%v, want (200, false)", tc.method, tc.path, rec.Code, store.lastCallerAuthed)
+		}
 	}
 }
 
@@ -289,26 +349,38 @@ func TestRuntimeConfig_HappyPaths(t *testing.T) {
 	store := &stubRuntimeConfigStore{}
 	h := newConfigTestHandler(t, Config{RuntimeConfigStore: store})
 
+	assertRuntimeConfigGetAndPatch(t, h, store)
+	assertRuntimeConfigResetAndReload(t, h, store)
+}
+
+func assertRuntimeConfigGetAndPatch(t *testing.T, h *Handler, store *stubRuntimeConfigStore) {
+	t.Helper()
 	getRec := httptest.NewRecorder()
-	h.ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, "/api/v2/config", nil))
+	h.ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, "/api/v1/config", nil))
 	if getRec.Code != http.StatusOK {
 		t.Fatalf("GET status = %d, want 200", getRec.Code)
+	}
+	bodyStr := getRec.Body.String()
+	for _, removedKey := range []string{`"tier1_fields"`, `"read_only_fields"`, `"privileged_fields"`, `"has_rpc_secret"`} {
+		if strings.Contains(bodyStr, removedKey) {
+			t.Fatalf("GET /api/v1/config unexpectedly emitted removed field %s: %s", removedKey, bodyStr)
+		}
 	}
 	var snap RuntimeConfigSnapshotDTO
 	if err := jsonv2.Unmarshal(getRec.Body.Bytes(), &snap); err != nil {
 		t.Fatalf("unmarshal GET snapshot: %v", err)
 	}
-	if snap.BoundAddr != "127.0.0.1:6800" || !snap.HasRPCSecret || len(snap.ReadOnlyFields) != 4 {
+	if snap.BoundAddr != "127.0.0.1:6800" || !snap.HasSecret || snap.Schema.Version != 1 || len(snap.Schema.Fields) != 2 {
 		t.Errorf("unexpected snapshot: %+v", snap)
 	}
 
 	patchRec := httptest.NewRecorder()
-	h.ServeHTTP(patchRec, httptest.NewRequest(http.MethodPatch, "/api/v2/config", strings.NewReader(`{"patch":{"log":{"level":"debug"}}}`)))
+	h.ServeHTTP(patchRec, httptest.NewRequest(http.MethodPatch, "/api/v1/config", strings.NewReader(`{"patch":{"log":{"level":"debug"}}}`)))
 	if patchRec.Code != http.StatusOK {
 		t.Fatalf("PATCH status = %d, want 200 (body=%s)", patchRec.Code, patchRec.Body.String())
 	}
-	if store.lastTemporary {
-		t.Errorf("expected temporary=false by default")
+	if store.lastTemporary || store.lastCallerAuthed {
+		t.Errorf("expected temporary=false and callerAuthenticated=false, got temp=%v authed=%v", store.lastTemporary, store.lastCallerAuthed)
 	}
 	var mut RuntimeConfigMutationDTO
 	if err := jsonv2.Unmarshal(patchRec.Body.Bytes(), &mut); err != nil {
@@ -317,24 +389,27 @@ func TestRuntimeConfig_HappyPaths(t *testing.T) {
 	if !mut.Result.Reloaded || !slices.Equal(mut.Result.Applied, []string{"log.level"}) {
 		t.Errorf("unexpected PATCH result: %+v", mut.Result)
 	}
+}
 
+func assertRuntimeConfigResetAndReload(t *testing.T, h *Handler, store *stubRuntimeConfigStore) {
+	t.Helper()
 	resetRec := httptest.NewRecorder()
-	h.ServeHTTP(resetRec, httptest.NewRequest(http.MethodPost, "/api/v2/config/reset", strings.NewReader(`{"keys":["log.level","bt.*"]}`)))
+	h.ServeHTTP(resetRec, httptest.NewRequest(http.MethodPost, "/api/v1/config/reset", strings.NewReader(`{"keys":["log.level","bt.*"]}`)))
 	if resetRec.Code != http.StatusOK {
 		t.Fatalf("RESET status = %d, want 200 (body=%s)", resetRec.Code, resetRec.Body.String())
 	}
-	if store.lastScope != "all" || !slices.Equal(store.lastKeys, []string{"log.level", "bt.*"}) {
-		t.Errorf("RESET forwarding mismatch: scope=%q keys=%v", store.lastScope, store.lastKeys)
+	if store.lastScope != "all" || !slices.Equal(store.lastKeys, []string{"log.level", "bt.*"}) || store.lastCallerAuthed {
+		t.Errorf("RESET forwarding mismatch: scope=%q keys=%v authed=%v", store.lastScope, store.lastKeys, store.lastCallerAuthed)
 	}
 
 	resetEmptyScope := httptest.NewRecorder()
-	h.ServeHTTP(resetEmptyScope, httptest.NewRequest(http.MethodPost, "/api/v2/config/reset", strings.NewReader(`{"keys":["log.level"],"scope":""}`)))
+	h.ServeHTTP(resetEmptyScope, httptest.NewRequest(http.MethodPost, "/api/v1/config/reset", strings.NewReader(`{"keys":["log.level"],"scope":""}`)))
 	if resetEmptyScope.Code != http.StatusOK || store.lastScope != "all" {
 		t.Errorf("RESET empty scope: status=%d scope=%q", resetEmptyScope.Code, store.lastScope)
 	}
 
 	resetDB := httptest.NewRecorder()
-	h.ServeHTTP(resetDB, httptest.NewRequest(http.MethodPost, "/api/v2/config/reset", strings.NewReader(`{"keys":["log.level"],"scope":"db"}`)))
+	h.ServeHTTP(resetDB, httptest.NewRequest(http.MethodPost, "/api/v1/config/reset", strings.NewReader(`{"keys":["log.level"],"scope":"db"}`)))
 	if resetDB.Code != http.StatusOK || store.lastScope != "db" {
 		t.Errorf("RESET db scope: status=%d scope=%q", resetDB.Code, store.lastScope)
 	}
@@ -356,7 +431,7 @@ func TestRuntimeConfig_HappyPaths(t *testing.T) {
 		if !tc.nilBody {
 			rdr = strings.NewReader(tc.body)
 		}
-		req := httptest.NewRequest(http.MethodPost, "/api/v2/config/reload", rdr)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/config/reload", rdr)
 		if tc.nilBody {
 			req.Body = nil
 		}
@@ -365,8 +440,8 @@ func TestRuntimeConfig_HappyPaths(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Errorf("RELOAD %s status = %d, want 200 (body=%s)", tc.name, rec.Code, rec.Body.String())
 		}
-		if store.lastForce != tc.want {
-			t.Errorf("RELOAD %s force = %v, want %v", tc.name, store.lastForce, tc.want)
+		if store.lastForce != tc.want || store.lastCallerAuthed {
+			t.Errorf("RELOAD %s force=%v authed=%v, want (%v, false)", tc.name, store.lastForce, store.lastCallerAuthed, tc.want)
 		}
 	}
 }
@@ -388,44 +463,44 @@ func TestRuntimeConfig_StrictDecodeAndSecretSafeErrors(t *testing.T) {
 		body    string
 		wantSub string
 	}{
-		{"patch_nil_body", http.MethodPatch, "/api/v2/config", true, "", "invalid JSON request body"},
-		{"patch_empty", http.MethodPatch, "/api/v2/config", false, "", "invalid JSON request body"},
-		{"patch_ws", http.MethodPatch, "/api/v2/config", false, " \t\n ", "invalid JSON request body"},
-		{"patch_null", http.MethodPatch, "/api/v2/config", false, "null", "invalid JSON request body"},
-		{"patch_array", http.MethodPatch, "/api/v2/config", false, "[]", "invalid JSON request body"},
-		{"patch_scalar", http.MethodPatch, "/api/v2/config", false, `"hello"`, "invalid JSON request body"},
-		{"patch_missing_field", http.MethodPatch, "/api/v2/config", false, `{}`, "patch must be a non-empty"},
-		{"patch_null_field", http.MethodPatch, "/api/v2/config", false, `{"patch":null}`, "patch must be a non-empty"},
-		{"patch_empty_obj", http.MethodPatch, "/api/v2/config", false, `{"patch":{}}`, "patch must be a non-empty"},
-		{"patch_wrong_type", http.MethodPatch, "/api/v2/config", false, `{"patch":"` + canary + `"}`, "invalid JSON request body"},
-		{"patch_unknown_member", http.MethodPatch, "/api/v2/config", false, `{"patch":{"a":1},"` + canary + `":true}`, "invalid JSON request body"},
-		{"patch_dup_top", http.MethodPatch, "/api/v2/config", false, `{"patch":{"a":1},"patch":{"a":"` + canary + `"}}`, "invalid JSON request body"},
-		{"patch_dup_nested", http.MethodPatch, "/api/v2/config", false, `{"patch":{"log":{"level":"a","level":"` + canary + `"}}}`, "invalid JSON request body"},
-		{"patch_malformed_secret", http.MethodPatch, "/api/v2/config", false, `{"patch":{"rpc_secret":"` + canary + `"`, "invalid JSON request body"},
-		{"patch_trailing", http.MethodPatch, "/api/v2/config", false, `{"patch":{"a":1}} "` + canary + `"`, "invalid JSON request body"},
-		{"patch_too_large", http.MethodPatch, "/api/v2/config", false, `{"patch":{"k":"` + strings.Repeat("a", 160) + `"}}`, "maximum size"},
+		{"patch_nil_body", http.MethodPatch, "/api/v1/config", true, "", "invalid JSON request body"},
+		{"patch_empty", http.MethodPatch, "/api/v1/config", false, "", "invalid JSON request body"},
+		{"patch_ws", http.MethodPatch, "/api/v1/config", false, " \t\n ", "invalid JSON request body"},
+		{"patch_null", http.MethodPatch, "/api/v1/config", false, "null", "invalid JSON request body"},
+		{"patch_array", http.MethodPatch, "/api/v1/config", false, "[]", "invalid JSON request body"},
+		{"patch_scalar", http.MethodPatch, "/api/v1/config", false, `"hello"`, "invalid JSON request body"},
+		{"patch_missing_field", http.MethodPatch, "/api/v1/config", false, `{}`, "patch must be a non-empty"},
+		{"patch_null_field", http.MethodPatch, "/api/v1/config", false, `{"patch":null}`, "patch must be a non-empty"},
+		{"patch_empty_obj", http.MethodPatch, "/api/v1/config", false, `{"patch":{}}`, "patch must be a non-empty"},
+		{"patch_wrong_type", http.MethodPatch, "/api/v1/config", false, `{"patch":"` + canary + `"}`, "invalid JSON request body"},
+		{"patch_unknown_member", http.MethodPatch, "/api/v1/config", false, `{"patch":{"a":1},"` + canary + `":true}`, "invalid JSON request body"},
+		{"patch_dup_top", http.MethodPatch, "/api/v1/config", false, `{"patch":{"a":1},"patch":{"a":"` + canary + `"}}`, "invalid JSON request body"},
+		{"patch_dup_nested", http.MethodPatch, "/api/v1/config", false, `{"patch":{"log":{"level":"a","level":"` + canary + `"}}}`, "invalid JSON request body"},
+		{"patch_malformed_secret", http.MethodPatch, "/api/v1/config", false, `{"patch":{"secret":"` + canary + `"`, "invalid JSON request body"},
+		{"patch_trailing", http.MethodPatch, "/api/v1/config", false, `{"patch":{"a":1}} "` + canary + `"`, "invalid JSON request body"},
+		{"patch_too_large", http.MethodPatch, "/api/v1/config", false, `{"patch":{"k":"` + strings.Repeat("a", 160) + `"}}`, "maximum size"},
 
-		{"reset_nil_body", http.MethodPost, "/api/v2/config/reset", true, "", "invalid JSON request body"},
-		{"reset_empty", http.MethodPost, "/api/v2/config/reset", false, "", "invalid JSON request body"},
-		{"reset_ws", http.MethodPost, "/api/v2/config/reset", false, "   ", "invalid JSON request body"},
-		{"reset_null", http.MethodPost, "/api/v2/config/reset", false, "null", "invalid JSON request body"},
-		{"reset_array", http.MethodPost, "/api/v2/config/reset", false, `["log.level"]`, "invalid JSON request body"},
-		{"reset_missing_keys", http.MethodPost, "/api/v2/config/reset", false, `{}`, "keys must be a non-empty"},
-		{"reset_null_keys", http.MethodPost, "/api/v2/config/reset", false, `{"keys":null}`, "keys must be a non-empty"},
-		{"reset_empty_keys", http.MethodPost, "/api/v2/config/reset", false, `{"keys":[]}`, "keys must be a non-empty"},
-		{"reset_unknown", http.MethodPost, "/api/v2/config/reset", false, `{"keys":["a"],"` + canary + `":1}`, "invalid JSON request body"},
-		{"reset_dup", http.MethodPost, "/api/v2/config/reset", false, `{"keys":["a"],"keys":["` + canary + `"]}`, "invalid JSON request body"},
-		{"reset_malformed", http.MethodPost, "/api/v2/config/reset", false, `{"keys":["` + canary + `"`, "invalid JSON request body"},
-		{"reset_too_large", http.MethodPost, "/api/v2/config/reset", false, `{"keys":["` + strings.Repeat("a", 160) + `"]}`, "maximum size"},
+		{"reset_nil_body", http.MethodPost, "/api/v1/config/reset", true, "", "invalid JSON request body"},
+		{"reset_empty", http.MethodPost, "/api/v1/config/reset", false, "", "invalid JSON request body"},
+		{"reset_ws", http.MethodPost, "/api/v1/config/reset", false, "   ", "invalid JSON request body"},
+		{"reset_null", http.MethodPost, "/api/v1/config/reset", false, "null", "invalid JSON request body"},
+		{"reset_array", http.MethodPost, "/api/v1/config/reset", false, `["log.level"]`, "invalid JSON request body"},
+		{"reset_missing_keys", http.MethodPost, "/api/v1/config/reset", false, `{}`, "keys must be a non-empty"},
+		{"reset_null_keys", http.MethodPost, "/api/v1/config/reset", false, `{"keys":null}`, "keys must be a non-empty"},
+		{"reset_empty_keys", http.MethodPost, "/api/v1/config/reset", false, `{"keys":[]}`, "keys must be a non-empty"},
+		{"reset_unknown", http.MethodPost, "/api/v1/config/reset", false, `{"keys":["a"],"` + canary + `":1}`, "invalid JSON request body"},
+		{"reset_dup", http.MethodPost, "/api/v1/config/reset", false, `{"keys":["a"],"keys":["` + canary + `"]}`, "invalid JSON request body"},
+		{"reset_malformed", http.MethodPost, "/api/v1/config/reset", false, `{"keys":["` + canary + `"`, "invalid JSON request body"},
+		{"reset_too_large", http.MethodPost, "/api/v1/config/reset", false, `{"keys":["` + strings.Repeat("a", 160) + `"]}`, "maximum size"},
 
-		{"reload_null", http.MethodPost, "/api/v2/config/reload", false, "null", "invalid JSON request body"},
-		{"reload_array", http.MethodPost, "/api/v2/config/reload", false, "[]", "invalid JSON request body"},
-		{"reload_scalar", http.MethodPost, "/api/v2/config/reload", false, "123", "invalid JSON request body"},
-		{"reload_unknown", http.MethodPost, "/api/v2/config/reload", false, `{"` + canary + `":true}`, "invalid JSON request body"},
-		{"reload_dup", http.MethodPost, "/api/v2/config/reload", false, `{"force":true,"force":false}`, "invalid JSON request body"},
-		{"reload_wrong_type", http.MethodPost, "/api/v2/config/reload", false, `{"force":"` + canary + `"}`, "invalid JSON request body"},
-		{"reload_malformed", http.MethodPost, "/api/v2/config/reload", false, `{"force":` + canary, "invalid JSON request body"},
-		{"reload_too_large_ws", http.MethodPost, "/api/v2/config/reload", false, strings.Repeat(" ", 160), "maximum size"},
+		{"reload_null", http.MethodPost, "/api/v1/config/reload", false, "null", "invalid JSON request body"},
+		{"reload_array", http.MethodPost, "/api/v1/config/reload", false, "[]", "invalid JSON request body"},
+		{"reload_scalar", http.MethodPost, "/api/v1/config/reload", false, "123", "invalid JSON request body"},
+		{"reload_unknown", http.MethodPost, "/api/v1/config/reload", false, `{"` + canary + `":true}`, "invalid JSON request body"},
+		{"reload_dup", http.MethodPost, "/api/v1/config/reload", false, `{"force":true,"force":false}`, "invalid JSON request body"},
+		{"reload_wrong_type", http.MethodPost, "/api/v1/config/reload", false, `{"force":"` + canary + `"}`, "invalid JSON request body"},
+		{"reload_malformed", http.MethodPost, "/api/v1/config/reload", false, `{"force":` + canary, "invalid JSON request body"},
+		{"reload_too_large_ws", http.MethodPost, "/api/v1/config/reload", false, strings.Repeat(" ", 160), "maximum size"},
 	}
 
 	for _, tc := range badBodies {
@@ -480,7 +555,7 @@ func TestRuntimeConfig_ErrorMapping(t *testing.T) {
 			}
 			h := newConfigTestHandler(t, Config{RuntimeConfigStore: store})
 			rec := httptest.NewRecorder()
-			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v2/config", nil))
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/config", nil))
 			if rec.Code != tc.wantStatus {
 				t.Errorf("status = %d, want %d (body=%s)", rec.Code, tc.wantStatus, rec.Body.String())
 			}
@@ -501,9 +576,9 @@ func TestRuntimeConfig_PostWriteOrderAndDisconnect(t *testing.T) {
 		body   string
 	}
 	endpoints := []endpoint{
-		{"patch", http.MethodPatch, "/api/v2/config", `{"patch":{"api.enabled":false}}`},
-		{"reset", http.MethodPost, "/api/v2/config/reset", `{"keys":["api.enabled"]}`},
-		{"reload", http.MethodPost, "/api/v2/config/reload", `{}`},
+		{"patch", http.MethodPatch, "/api/v1/config", `{"patch":{"api.enabled":false}}`},
+		{"reset", http.MethodPost, "/api/v1/config/reset", `{"keys":["api.enabled"]}`},
+		{"reload", http.MethodPost, "/api/v1/config/reload", `{}`},
 	}
 	scenarios := []struct {
 		name       string
@@ -526,13 +601,13 @@ func TestRuntimeConfig_PostWriteOrderAndDisconnect(t *testing.T) {
 					fw.events = append(fw.events, "postWrite")
 				}
 				store := &stubRuntimeConfigStore{
-					patchFn: func(context.Context, map[string]jsontext.Value, bool) (RuntimeConfigMutationDTO, func(), error) {
+					patchFn: func(context.Context, map[string]jsontext.Value, bool, bool) (RuntimeConfigMutationDTO, func(), error) {
 						return RuntimeConfigMutationDTO{}, pw, sc.storeErr
 					},
-					resetFn: func(context.Context, []string, string) (RuntimeConfigMutationDTO, func(), error) {
+					resetFn: func(context.Context, []string, string, bool) (RuntimeConfigMutationDTO, func(), error) {
 						return RuntimeConfigMutationDTO{}, pw, sc.storeErr
 					},
-					reloadFn: func(context.Context, bool) (ReloadResultDTO, func(), error) {
+					reloadFn: func(context.Context, bool, bool) (ReloadResultDTO, func(), error) {
 						return ReloadResultDTO{}, pw, sc.storeErr
 					},
 				}
@@ -554,7 +629,7 @@ func TestRuntimeConfig_PostWriteOrderAndDisconnect(t *testing.T) {
 	}
 }
 
-func TestRuntimeConfigDTO_Exact86FieldsAndWebhookMaxRetries(t *testing.T) {
+func TestRuntimeConfigDTO_Exact155FieldsAndWebhookMaxRetries(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	raw, err := jsonv2.Marshal(RuntimeConfigDTO{})
@@ -636,6 +711,10 @@ func TestRuntimeConfigDTO_Exact86FieldsAndWebhookMaxRetries(t *testing.T) {
 		"bt.tracker_refresh_interval",
 		"bt.tracker_subscribe_urls",
 		"bt.user_agent",
+		"compat.aria2.allow_shutdown",
+		"compat.aria2.enabled",
+		"compat.aria2.path_prefix",
+		"compat.aria2.secret",
 		"compat.qbittorrent.enabled",
 		"compat.qbittorrent.password",
 		"compat.qbittorrent.path_prefix",
@@ -644,6 +723,29 @@ func TestRuntimeConfigDTO_Exact86FieldsAndWebhookMaxRetries(t *testing.T) {
 		"compat.transmission.password",
 		"compat.transmission.path_prefix",
 		"compat.transmission.username",
+		"download.allow_overwrite",
+		"download.auto_file_renaming",
+		"download.bt_sequential",
+		"download.check_certificate",
+		"download.connect_timeout",
+		"download.continue",
+		"download.header",
+		"download.lowest_speed_limit",
+		"download.max_concurrent_downloads",
+		"download.max_connection_per_server",
+		"download.max_download_limit",
+		"download.max_overall_download_limit",
+		"download.max_overall_upload_limit",
+		"download.max_tries",
+		"download.max_upload_limit",
+		"download.min_split_size",
+		"download.referer",
+		"download.retry_wait",
+		"download.seed_ratio",
+		"download.seed_time",
+		"download.split",
+		"download.timeout",
+		"download.user_agent",
 		"extproto.s3.access_key_id",
 		"extproto.s3.endpoint",
 		"extproto.s3.region",
@@ -681,11 +783,10 @@ func TestRuntimeConfigDTO_Exact86FieldsAndWebhookMaxRetries(t *testing.T) {
 		"schedule.default_limit",
 		"schedule.enabled",
 		"schedule.windows",
-		"server.allow_origin_all",
 		"server.cors_allow_origin",
 		"server.listen_addr",
 		"server.listen_port",
-		"server.rpc_secret",
+		"server.secret",
 		"server.tls_cert",
 		"server.tls_key",
 		"storage.auto_resume",
@@ -714,8 +815,8 @@ func TestRuntimeConfigDTO_Exact86FieldsAndWebhookMaxRetries(t *testing.T) {
 		"webui.dir",
 		"webui.enabled",
 	}
-	if len(want) != 129 {
-		t.Fatalf("internal test bug: want has %d keys, expected 129", len(want))
+	if len(want) != 155 {
+		t.Fatalf("internal test bug: want has %d keys, expected 155", len(want))
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("RuntimeConfigDTO JSON keys mismatch:\ngot  (%d): %v\nwant (%d): %v", len(got), got, len(want), want)
