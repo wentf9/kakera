@@ -17,10 +17,7 @@ import (
 	"github.com/wentf9/kakera/internal/host/sys"
 )
 
-const (
-	maintenanceSearchPageSize = 500
-	maintenanceQueuePageSize  = 1000
-)
+const maintenanceSearchPageSize = 500
 
 type managedCtrl interface {
 	Start(context.Context) error
@@ -148,9 +145,9 @@ type maintenanceDeps struct {
 	clk       ports.Clock
 	fs        ports.ScopedRootFS
 	listFn    func(context.Context, sys.HistoryCleanupScope) ([]sys.HistoryCandidate, error)
-	deleteFn  func(context.Context, task.GID) error
+	deleteFn  func(context.Context, task.TaskID) error
 	inspectFn func(context.Context) ([]sys.DiskGuardTask, error)
-	pauseFn   func(context.Context, task.GID) error
+	pauseFn   func(context.Context, task.TaskID) error
 	subFn     func(context.Context) (*events.SystemSubscription, error)
 	logger    *slog.Logger
 }
@@ -368,10 +365,15 @@ func wireMaintenance(
 		listFn: func(cbCtx context.Context, scope sys.HistoryCleanupScope) ([]sys.HistoryCandidate, error) {
 			return listHistoryCandidates(cbCtx, eng, scope)
 		},
-		deleteFn:  func(cbCtx context.Context, gid task.GID) error { return eng.Tasks().RemoveDownloadResult(cbCtx, gid) },
+		deleteFn: func(cbCtx context.Context, id task.TaskID) error {
+			_, err := eng.Tasks().Remove(cbCtx, id, engine.RemoveOptions{Purge: true, OnlyIfStopped: true})
+			return err
+		},
 		inspectFn: func(cbCtx context.Context) ([]sys.DiskGuardTask, error) { return inspectDiskGuardTasks(cbCtx, eng) },
-		pauseFn:   func(cbCtx context.Context, gid task.GID) error { return eng.Tasks().Pause(cbCtx, gid) },
-		subFn:     func(cbCtx context.Context) (*events.SystemSubscription, error) { return eng.Events().Subscribe(cbCtx) },
+		pauseFn: func(cbCtx context.Context, id task.TaskID) error {
+			return eng.Tasks().Pause(cbCtx, id, engine.PauseOptions{})
+		},
+		subFn: func(cbCtx context.Context) (*events.SystemSubscription, error) { return eng.Events().Subscribe(cbCtx) },
 	})
 	if err != nil {
 		return nil, fmt.Errorf("init maintenance holder: %w", err)
@@ -395,7 +397,7 @@ func listHistoryCandidates(ctx context.Context, eng *engine.Engine, scope sys.Hi
 			return nil, err
 		}
 		for _, t := range res.Items {
-			out = append(out, sys.HistoryCandidate{ID: t.ID, GID: t.GID, State: t.State, CompletedAt: t.CompletedAt, UpdatedAt: t.UpdatedAt})
+			out = append(out, sys.HistoryCandidate{ID: t.ID, State: t.State, CompletedAt: t.CompletedAt, UpdatedAt: t.UpdatedAt})
 		}
 		offset += len(res.Items)
 		if len(res.Items) == 0 || offset >= res.Total {
@@ -406,24 +408,32 @@ func listHistoryCandidates(ctx context.Context, eng *engine.Engine, scope sys.Hi
 }
 
 func inspectDiskGuardTasks(ctx context.Context, eng *engine.Engine) ([]sys.DiskGuardTask, error) {
-	active, err := eng.Queue().TellActive(ctx)
-	if err != nil {
-		return nil, err
+	states := []task.TaskStateKind{
+		task.StatePending,
+		task.StateResolving,
+		task.StateActive,
+		task.StateVerifying,
 	}
-	out := make([]sys.DiskGuardTask, 0, len(active))
-	appendTasks := func(items []*task.Task) {
-		for _, t := range items {
-			out = append(out, sys.DiskGuardTask{GID: t.GID, State: t.State, TargetDir: t.TargetDir, TempDir: t.TempDir})
-		}
-	}
-	appendTasks(active)
-	for offset := 0; ; offset += maintenanceQueuePageSize {
-		batch, err := eng.Queue().TellWaiting(ctx, offset, maintenanceQueuePageSize)
+	var out []sys.DiskGuardTask
+	for offset := 0; ; {
+		res, err := eng.Tasks().Search(ctx, engine.TaskFilter{
+			States: states,
+			Offset: offset,
+			Limit:  maintenanceSearchPageSize,
+		})
 		if err != nil {
 			return nil, err
 		}
-		appendTasks(batch)
-		if len(batch) < maintenanceQueuePageSize {
+		for _, t := range res.Items {
+			out = append(out, sys.DiskGuardTask{
+				ID:        t.ID,
+				State:     t.State,
+				TargetDir: t.TargetDir,
+				TempDir:   t.TempDir,
+			})
+		}
+		offset += len(res.Items)
+		if len(res.Items) == 0 || offset >= res.Total {
 			break
 		}
 	}

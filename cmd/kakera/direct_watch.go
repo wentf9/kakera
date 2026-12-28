@@ -22,16 +22,16 @@ type directWatchResult struct {
 	interrupted      bool
 	rendererFinished bool
 	state            task.TaskStateKind
-	errCode          int
+	errKind          task.ErrorKind
 	errMsg           string
 }
 
 type directTrackedTask struct {
-	gid      task.GID
+	id       task.TaskID
 	snap     cli.DirectProgressSnapshot
 	terminal bool
 	state    task.TaskStateKind
-	errCode  int
+	errKind  task.ErrorKind
 	errMsg   string
 }
 
@@ -40,7 +40,7 @@ type directWatcher struct {
 	eng              *engine.Engine
 	clk              ports.Clock
 	tasks            []*directTrackedTask
-	byGID            map[task.GID]*directTrackedTask
+	byID             map[task.TaskID]*directTrackedTask
 	startedAt        time.Time
 	renderer         *cli.DirectProgressRenderer
 	stderr           io.Writer
@@ -63,7 +63,7 @@ func newDirectWatcher(
 		eng:       eng,
 		clk:       clk,
 		tasks:     make([]*directTrackedTask, 0, len(initialTasks)),
-		byGID:     make(map[task.GID]*directTrackedTask, len(initialTasks)),
+		byID:      make(map[task.TaskID]*directTrackedTask, len(initialTasks)),
 		startedAt: startedAt,
 		renderer:  renderer,
 		stderr:    stderr,
@@ -73,15 +73,15 @@ func newDirectWatcher(
 			continue
 		}
 		item := &directTrackedTask{
-			gid:      t.GID,
+			id:       t.ID,
 			snap:     taskToProgressSnapshot(t, 0),
 			terminal: t.State.IsTerminal(),
 			state:    t.State,
-			errCode:  t.ErrorCode,
+			errKind:  t.ErrorKind,
 			errMsg:   t.ErrorMessage,
 		}
 		w.tasks = append(w.tasks, item)
-		w.byGID[t.GID] = item
+		w.byID[t.ID] = item
 	}
 	return w
 }
@@ -104,7 +104,7 @@ func (w *directWatcher) aggregateResult() (directWatchResult, bool) {
 			terminal:         true,
 			rendererFinished: w.rendererFinished,
 			state:            firstFailure.state,
-			errCode:          firstFailure.errCode,
+			errKind:          firstFailure.errKind,
 			errMsg:           firstFailure.errMsg,
 		}, true
 	}
@@ -168,7 +168,7 @@ func (w *directWatcher) pollOrInterrupt() (directWatchResult, bool, error) {
 		if item.terminal {
 			continue
 		}
-		res, err := pollDirectTerminalSnapshot(w.ctx, w.eng, item.gid, w.clk, w.startedAt, &item.snap)
+		res, err := pollDirectTerminalSnapshot(w.ctx, w.eng, item.id, w.clk, w.startedAt, &item.snap)
 		if err != nil {
 			if w.ctx.Err() != nil {
 				return directWatchResult{interrupted: true}, true, nil
@@ -178,7 +178,7 @@ func (w *directWatcher) pollOrInterrupt() (directWatchResult, bool, error) {
 		if res.terminal {
 			item.terminal = true
 			item.state = res.state
-			item.errCode = res.errCode
+			item.errKind = res.errKind
 			item.errMsg = res.errMsg
 		}
 	}
@@ -193,11 +193,11 @@ func (w *directWatcher) handleEvent(ev events.Event) (directWatchResult, bool, e
 	anyChanged := false
 	anyProgress := false
 	for _, item := range w.tasks {
-		res, stateChanged, progressUpdated := applyDirectEvent(ev, item.gid, &item.snap)
+		res, stateChanged, progressUpdated := applyDirectEvent(ev, item.id, &item.snap)
 		if res.terminal {
 			item.terminal = true
 			item.state = res.state
-			item.errCode = res.errCode
+			item.errKind = res.errKind
 			item.errMsg = res.errMsg
 			anyChanged = true
 		} else if stateChanged {
@@ -238,7 +238,7 @@ func (w *directWatcher) handleInterrupt(releaseInt func(), triggerInterrupt func
 		item := w.tasks[0]
 		if isHLS, _ := w.isHLSProtocol(item); isHLS {
 			finishCtx, cancel := context.WithTimeout(context.WithoutCancel(w.ctx), directFinalFetchTimeout)
-			err := w.eng.Tasks().FinishRecording(finishCtx, item.gid)
+			err := w.eng.Tasks().FinishRecording(finishCtx, item.id)
 			cancel()
 			if err == nil {
 				w.liveFinishing = true
@@ -271,7 +271,7 @@ func (w *directWatcher) isHLSProtocol(item *directTrackedTask) (bool, error) {
 	}
 	getCtx, cancel := context.WithTimeout(context.WithoutCancel(w.ctx), directFinalFetchTimeout)
 	defer cancel()
-	cur, err := w.eng.Tasks().Get(getCtx, item.gid)
+	cur, err := w.eng.Tasks().Get(getCtx, item.id)
 	if err != nil {
 		return false, err
 	}
@@ -386,7 +386,7 @@ func (w *directWatcher) runLoop(
 
 func applyDirectEvent(
 	ev events.Event,
-	gid task.GID,
+	id task.TaskID,
 	snap *cli.DirectProgressSnapshot,
 ) (res directWatchResult, stateChanged, progressUpdated bool) {
 	if ev == nil || !ev.IsValid() {
@@ -396,7 +396,7 @@ func applyDirectEvent(
 	case *events.TaskAdded:
 		return directWatchResult{}, false, false
 	case *events.TaskStateChanged:
-		if e.GID() != gid {
+		if e.TaskID() != id {
 			return directWatchResult{}, false, false
 		}
 		snap.State = e.To().String()
@@ -408,7 +408,7 @@ func applyDirectEvent(
 		}
 		return directWatchResult{}, true, false
 	case *events.TaskProgressUpdated:
-		if e.GID() != gid {
+		if e.TaskID() != id {
 			return directWatchResult{}, false, false
 		}
 		p := e.Progress()
@@ -421,26 +421,26 @@ func applyDirectEvent(
 		snap.NumSeeders = p.NumSeeders
 		return directWatchResult{}, false, true
 	case *events.TaskCompleted:
-		if e.GID() != gid {
+		if e.TaskID() != id {
 			return directWatchResult{}, false, false
 		}
 		return directWatchResult{terminal: true, state: task.StateCompleted}, true, false
 	case *events.TaskErrored:
-		if e.GID() != gid {
+		if e.TaskID() != id {
 			return directWatchResult{}, false, false
 		}
 		return directWatchResult{
 			terminal: true,
 			state:    task.StateError,
-			errCode:  e.Code(),
+			errKind:  e.ErrorKind(),
 			errMsg:   e.Message(),
 		}, true, false
 	case *events.TaskRemoved:
-		if e.GID() != gid {
+		if e.TaskID() != id {
 			return directWatchResult{}, false, false
 		}
 		return directWatchResult{terminal: true, state: task.StateRemoved}, true, false
-	case *events.GlobalOptionsChanged:
+	case *events.GlobalConfigChanged:
 		return directWatchResult{}, false, false
 	case *events.GlobalStatUpdated:
 		return directWatchResult{}, false, false
@@ -452,12 +452,12 @@ func applyDirectEvent(
 func pollDirectTerminalSnapshot(
 	ctx context.Context,
 	eng *engine.Engine,
-	gid task.GID,
+	id task.TaskID,
 	clk ports.Clock,
 	startedAt time.Time,
 	snap *cli.DirectProgressSnapshot,
 ) (directWatchResult, error) {
-	cur, err := eng.Tasks().Get(ctx, gid)
+	cur, err := eng.Tasks().Get(ctx, id)
 	if err != nil {
 		return directWatchResult{}, err
 	}
@@ -469,7 +469,7 @@ func pollDirectTerminalSnapshot(
 		return directWatchResult{
 			terminal: true,
 			state:    cur.State,
-			errCode:  cur.ErrorCode,
+			errKind:  cur.ErrorKind,
 			errMsg:   cur.ErrorMessage,
 		}, nil
 	}
@@ -485,29 +485,33 @@ func taskToProgressSnapshot(t *task.Task, elapsed time.Duration) cli.DirectProgr
 		name = redact.URL(t.URIs[0])
 	}
 	return cli.DirectProgressSnapshot{
-		GID:             t.GID.String(),
+		ID:              t.ID.String(),
 		Name:            name,
 		Protocol:        t.Protocol.String(),
 		State:           t.State.String(),
 		TotalLength:     t.Progress.TotalLength,
 		CompletedLength: t.Progress.CompletedLength,
-		VerifiedLength:  t.Progress.VerifiedLength,
+		VerifiedLength:  t.Metrics.VerifiedLength,
 		UploadedLength:  t.Progress.UploadedLength,
-		DownloadSpeed:   t.Progress.DownloadSpeed,
-		UploadSpeed:     t.Progress.UploadSpeed,
-		Connections:     t.Progress.Connections,
-		NumSeeders:      t.Progress.NumSeeders,
+		DownloadSpeed:   t.Metrics.DownloadSpeed,
+		UploadSpeed:     t.Metrics.UploadSpeed,
+		Connections:     t.Metrics.Connections,
+		NumSeeders:      t.Metrics.NumSeeders,
 		Elapsed:         elapsed,
 	}
 }
 
 func toCLITaskDTO(t *task.Task) cli.TaskDTO {
 	if t == nil {
-		return cli.TaskDTO{URIs: []string{}, Files: []cli.TaskFileDTO{}}
+		return cli.TaskDTO{Tags: []string{}, URIs: []string{}, Files: []cli.TaskFileDTO{}}
 	}
 	uris := make([]string, len(t.URIs))
 	for i, u := range t.URIs {
 		uris[i] = redact.URL(u)
+	}
+	tags := make([]string, len(t.Tags))
+	for i, tg := range t.Tags {
+		tags[i] = tg.String()
 	}
 	files := make([]cli.TaskFileDTO, len(t.Files))
 	for i, f := range t.Files {
@@ -515,43 +519,56 @@ func toCLITaskDTO(t *task.Task) cli.TaskDTO {
 		if err != nil {
 			filePath = f.RelPath.SlashPath()
 		}
+		completed := f.CompletedLength
+		if i < len(t.Metrics.FileCompletedLengths) && t.Metrics.FileCompletedLengths[i] > completed {
+			completed = t.Metrics.FileCompletedLengths[i]
+		}
 		files[i] = cli.TaskFileDTO{
 			Index:           f.Index,
 			Path:            filePath,
 			Length:          f.Length,
-			CompletedLength: f.CompletedLength,
+			CompletedLength: completed,
 			Selected:        f.Selected,
 			Priority:        f.Priority,
 		}
 	}
+	metrics := cli.TaskMetricsDTO{
+		DownloadSpeed: t.Metrics.DownloadSpeed,
+		UploadSpeed:   t.Metrics.UploadSpeed,
+		Connections:   t.Metrics.Connections,
+		NumSeeders:    t.Metrics.NumSeeders,
+	}
+	if t.State == task.StateVerifying {
+		metrics.VerifiedLength = t.Metrics.VerifiedLength
+	}
 	dto := cli.TaskDTO{
-		GID:             t.GID.String(),
-		Protocol:        t.Protocol.String(),
-		State:           t.State.String(),
-		Name:            redact.Text(t.Name),
-		URIs:            uris,
-		Dir:             t.TargetDir.Raw(),
-		TotalLength:     t.Progress.TotalLength,
-		CompletedLength: t.Progress.CompletedLength,
-		UploadedLength:  t.Progress.UploadedLength,
-		DownloadSpeed:   t.Progress.DownloadSpeed,
-		UploadSpeed:     t.Progress.UploadSpeed,
-		Connections:     t.Progress.Connections,
-		NumSeeders:      t.Progress.NumSeeders,
-		ErrorCode:       t.ErrorCode,
-		ErrorMessage:    redact.Text(t.ErrorMessage),
-		CreatedAt:       formatAPITimestamp(t.CreatedAt),
-		UpdatedAt:       formatAPITimestamp(t.UpdatedAt),
-		Files:           files,
+		ID:       t.ID.String(),
+		Protocol: t.Protocol.String(),
+		State:    t.State.String(),
+		Name:     redact.Text(t.Name),
+		Tags:     tags,
+		URIs:     uris,
+		Dir:      t.TargetDir.Raw(),
+		Progress: cli.TaskProgressDTO{
+			TotalLength:     t.Progress.TotalLength,
+			CompletedLength: t.Progress.CompletedLength,
+			UploadedLength:  t.Progress.UploadedLength,
+		},
+		Metrics:      metrics,
+		ErrorKind:    t.ErrorKind.String(),
+		ErrorMessage: redact.Text(t.ErrorMessage),
+		CreatedAt:    formatAPITimestamp(t.CreatedAt),
+		UpdatedAt:    formatAPITimestamp(t.UpdatedAt),
+		Files:        files,
+	}
+	if cat, ok := t.Category.Get(); ok && cat.IsValid() {
+		dto.Category = cat.String()
 	}
 	if ih, ok := t.InfoHash.Get(); ok && ih.IsValid() {
 		dto.InfoHash = ih.String()
 	}
 	if completedAt, ok := t.CompletedAt.Get(); ok && !completedAt.IsZero() {
 		dto.CompletedAt = formatAPITimestamp(completedAt)
-	}
-	if t.State == task.StateVerifying {
-		dto.VerifiedLength = t.Progress.VerifiedLength
 	}
 	return dto
 }

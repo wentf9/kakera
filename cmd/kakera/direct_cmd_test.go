@@ -5,7 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -130,10 +130,10 @@ func TestDirectDownload_JSONAndQuietModes(t *testing.T) {
 		}
 
 		var dto cli.TaskDTO
-		if err := json.Unmarshal(stdout.Bytes(), &dto); err != nil {
+		if err := jsonv2.Unmarshal(stdout.Bytes(), &dto); err != nil {
 			t.Fatalf("stdout is not valid JSON TaskDTO: %v\nraw:\n%s", err, stdout.String())
 		}
-		if dto.State != "completed" || dto.TotalLength != int64(len(payload)) || dto.CompletedLength != int64(len(payload)) {
+		if dto.State != "completed" || dto.Progress.TotalLength != int64(len(payload)) || dto.Progress.CompletedLength != int64(len(payload)) {
 			t.Fatalf("unexpected TaskDTO: %+v", dto)
 		}
 		if len(dto.Files) != 1 || filepath.Base(dto.Files[0].Path) != "json.bin" {
@@ -435,36 +435,40 @@ func TestDirectDownload_BTSeedingDefault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseArgs: %v", err)
 	}
-	layerDefault := buildDirectTaskOptionLayer(&defaultCmd.Download)
-	if st, ok := layerDefault.SeedTime.Get(); !ok || st.Std() != 0 {
+	optsDefault := buildDirectTaskOptions(&defaultCmd.Download)
+	if st, ok := optsDefault.SeedTime.Get(); !ok {
 		t.Fatalf("default SeedTime = (%v, %v), want Some(0s)", st, ok)
+	} else if dur, hasDur := st.Duration(); !hasDur || dur.Std() != 0 {
+		t.Fatalf("default SeedTime duration = (%v, %v), want 0s", dur, hasDur)
 	}
-	if layerDefault.SeedRatio.IsSome() {
-		t.Fatalf("default SeedRatio = %v, want None", layerDefault.SeedRatio)
+	if optsDefault.SeedRatio.IsSome() {
+		t.Fatalf("default SeedRatio = %v, want None", optsDefault.SeedRatio)
 	}
 
 	seedTimeCmd, err := cli.ParseArgs([]string{"--seed-time", "5m", "ubuntu.torrent"})
 	if err != nil {
 		t.Fatalf("ParseArgs(--seed-time): %v", err)
 	}
-	layerTime := buildDirectTaskOptionLayer(&seedTimeCmd.Download)
-	if st, ok := layerTime.SeedTime.Get(); !ok || st.Std() != 5*time.Minute {
+	optsTime := buildDirectTaskOptions(&seedTimeCmd.Download)
+	if st, ok := optsTime.SeedTime.Get(); !ok {
 		t.Fatalf("explicit SeedTime = (%v, %v), want Some(5m)", st, ok)
+	} else if dur, hasDur := st.Duration(); !hasDur || dur.Std() != 5*time.Minute {
+		t.Fatalf("explicit SeedTime duration = (%v, %v), want 5m", dur, hasDur)
 	}
-	if layerTime.SeedRatio.IsSome() {
-		t.Fatalf("SeedRatio = %v, want None", layerTime.SeedRatio)
+	if optsTime.SeedRatio.IsSome() {
+		t.Fatalf("SeedRatio = %v, want None", optsTime.SeedRatio)
 	}
 
 	seedRatioCmd, err := cli.ParseArgs([]string{"--seed-ratio", "1.5", "ubuntu.torrent"})
 	if err != nil {
 		t.Fatalf("ParseArgs(--seed-ratio): %v", err)
 	}
-	layerRatio := buildDirectTaskOptionLayer(&seedRatioCmd.Download)
-	if r, ok := layerRatio.SeedRatio.Get(); !ok || r != 1.5 {
+	optsRatio := buildDirectTaskOptions(&seedRatioCmd.Download)
+	if r, ok := optsRatio.SeedRatio.Get(); !ok || r != 1.5 {
 		t.Fatalf("explicit SeedRatio = (%v, %v), want Some(1.5)", r, ok)
 	}
-	if layerRatio.SeedTime.IsSome() {
-		t.Fatalf("SeedTime must remain None when --seed-ratio is explicitly set, got %v", layerRatio.SeedTime)
+	if optsRatio.SeedTime.IsSome() {
+		t.Fatalf("SeedTime must remain None when --seed-ratio is explicitly set, got %v", optsRatio.SeedTime)
 	}
 }
 
@@ -562,12 +566,8 @@ func TestDirectDownload_BoundedScopedTorrentRead(t *testing.T) {
 func TestDirectDownload_TerminalStateFallbackPreservesCompletion(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
-	gid, err := task.ParseGID("0123456789abcdef")
-	if err != nil {
-		t.Fatalf("ParseGID: %v", err)
-	}
 	added := &task.Task{
-		GID:      gid,
+		ID:       task.TaskID(12345),
 		Protocol: task.ProtocolHTTP,
 		State:    task.StatePending,
 		Name:     "fallback.bin",
@@ -599,7 +599,7 @@ func TestDirectDownload_TerminalStateFallbackPreservesCompletion(t *testing.T) {
 		t.Fatalf("renderDirectOutcome(fallback completed) = %d, want 0 (stderr=%q)", code, stderr.String())
 	}
 	var dto cli.TaskDTO
-	if err := json.Unmarshal(stdout.Bytes(), &dto); err != nil || dto.State != "completed" {
+	if err := jsonv2.Unmarshal(stdout.Bytes(), &dto); err != nil || dto.State != "completed" {
 		t.Fatalf("fallback completed JSON = (%+v, %v), stdout=%q", dto, err, stdout.String())
 	}
 
@@ -623,7 +623,7 @@ func TestDirectDownload_TerminalStateFallbackPreservesCompletion(t *testing.T) {
 		t.Fatalf("renderDirectOutcome(non-terminal task + terminal watch) = %d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
 
-	errRes := directWatchResult{terminal: true, state: task.StateError, errCode: 22, errMsg: "HTTP 404"}
+	errRes := directWatchResult{terminal: true, state: task.StateError, errKind: task.ErrorRemoteFatal, errMsg: "HTTP 404"}
 	fallbackErr := fallbackDirectTerminalTask(added, errRes)
 	stdout.Reset()
 	stderr.Reset()
@@ -641,7 +641,7 @@ func TestDirectDownload_TerminalStateFallbackPreservesCompletion(t *testing.T) {
 		&stderr,
 		termstyle.NewStyler(false),
 	)
-	if code != exitCodeError || !strings.Contains(stderr.String(), "HTTP 404") || !strings.Contains(stderr.String(), "[22]") {
+	if code != exitCodeError || !strings.Contains(stderr.String(), "HTTP 404") || !strings.Contains(stderr.String(), "[remote_fatal]") {
 		t.Fatalf("renderDirectOutcome(fallback error) = %d stderr=%q", code, stderr.String())
 	}
 }

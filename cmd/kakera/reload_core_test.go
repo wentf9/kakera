@@ -157,13 +157,13 @@ func TestScheduleHolder_FailClosedAndValidation(t *testing.T) {
 		if h.IsValid() {
 			t.Fatal("expected IsValid() == false for zero/nil holder")
 		}
-		if _, err := h.Prepare(config.DefaultConfig()); !errors.Is(err, sys.ErrSchedulerClosed) {
+		if _, err := h.Prepare(config.DefaultConfig(), config.SourceDefault); !errors.Is(err, sys.ErrSchedulerClosed) {
 			t.Fatalf("Prepare err = %v, want ErrSchedulerClosed", err)
 		}
 		if err := h.Commit(&stagedScheduleReload{}); !errors.Is(err, sys.ErrSchedulerClosed) {
 			t.Fatalf("Commit err = %v, want ErrSchedulerClosed", err)
 		}
-		if err := h.Apply(config.DefaultConfig()); !errors.Is(err, sys.ErrSchedulerClosed) {
+		if err := h.Apply(config.DefaultConfig(), config.SourceDefault); !errors.Is(err, sys.ErrSchedulerClosed) {
 			t.Fatalf("Apply err = %v, want ErrSchedulerClosed", err)
 		}
 		if err := h.Close(); err != nil {
@@ -172,19 +172,19 @@ func TestScheduleHolder_FailClosedAndValidation(t *testing.T) {
 	}
 
 	clk := newFakeScheduleClock(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
-	noop := func(context.Context, option.ByteRate) error { return nil }
+	noop := func(context.Context, algebraic.Option[option.ByteRate]) error { return nil }
 	var nilCtx context.Context
-	if _, err := newScheduleHolder(nilCtx, clk, noop, nil, false); !errors.Is(err, config.ErrInvalidConfig) {
+	if _, err := newScheduleHolder(nilCtx, clk, noop, nil); !errors.Is(err, config.ErrInvalidConfig) {
 		t.Fatalf("nil ctx err = %v", err)
 	}
-	if _, err := newScheduleHolder(context.Background(), nil, noop, nil, false); !errors.Is(err, config.ErrInvalidConfig) {
+	if _, err := newScheduleHolder(context.Background(), nil, noop, nil); !errors.Is(err, config.ErrInvalidConfig) {
 		t.Fatalf("nil clk err = %v", err)
 	}
-	if _, err := newScheduleHolder(context.Background(), clk, nil, nil, false); !errors.Is(err, config.ErrInvalidConfig) {
+	if _, err := newScheduleHolder(context.Background(), clk, nil, nil); !errors.Is(err, config.ErrInvalidConfig) {
 		t.Fatalf("nil onChange err = %v", err)
 	}
 
-	h, err := newScheduleHolder(context.Background(), clk, noop, nil, false)
+	h, err := newScheduleHolder(context.Background(), clk, noop, nil)
 	if err != nil {
 		t.Fatalf("newScheduleHolder: %v", err)
 	}
@@ -192,7 +192,7 @@ func TestScheduleHolder_FailClosedAndValidation(t *testing.T) {
 	if !h.IsValid() {
 		t.Fatal("expected valid holder")
 	}
-	if _, err := h.Prepare(nil); !errors.Is(err, config.ErrInvalidConfig) {
+	if _, err := h.Prepare(nil, config.SourceDefault); !errors.Is(err, config.ErrInvalidConfig) {
 		t.Fatalf("Prepare(nil) err = %v", err)
 	}
 	if err := h.Commit(nil); err != nil {
@@ -201,7 +201,7 @@ func TestScheduleHolder_FailClosedAndValidation(t *testing.T) {
 
 	staged, err := h.Prepare(scheduleCfg(true, "1M", config.RateWindowConfig{
 		StartMinute: 0, EndMinute: 24 * 60, Limit: mustByteRate(t, "2M"),
-	}))
+	}), config.SourceDefault)
 	if err != nil {
 		t.Fatalf("Prepare: %v", err)
 	}
@@ -211,7 +211,7 @@ func TestScheduleHolder_FailClosedAndValidation(t *testing.T) {
 	if err := h.Commit(staged); !errors.Is(err, config.ErrInvalidConfig) {
 		t.Fatalf("second Commit err = %v, want ErrInvalidConfig", err)
 	}
-	staged2, err := h.Prepare(scheduleCfg(false, "1M"))
+	staged2, err := h.Prepare(scheduleCfg(false, "1M"), config.SourceDefault)
 	if err != nil {
 		t.Fatalf("Prepare2: %v", err)
 	}
@@ -222,44 +222,53 @@ func TestScheduleHolder_FailClosedAndValidation(t *testing.T) {
 	}
 }
 
-func expectRateChange(t *testing.T, ch <-chan int64, want int64, label string) {
+func expectRateChange(t *testing.T, ch <-chan algebraic.Option[option.ByteRate], want algebraic.Option[option.ByteRate], label string) {
 	t.Helper()
 	select {
 	case got := <-ch:
 		if got != want {
-			t.Fatalf("%s limit = %d, want %d", label, got, want)
+			t.Fatalf("%s limit = %v, want %v", label, got, want)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatalf("timed out waiting for %s callback", label)
 	}
 }
 
-func TestScheduleHolder_TransitionsOrderAndEnvWarn(t *testing.T) {
+func TestScheduleHolder_TransitionsOrderDisableCleanupAndEnvCLIPrecedence(t *testing.T) {
 	t.Cleanup(func() { goleak.VerifyNone(t) })
 
 	clk := newFakeScheduleClock(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
 	logger, buf := newTestLoggerBuf()
 	var (
 		mu      sync.Mutex
-		applied []int64
-		changed = make(chan int64, 16)
+		applied []algebraic.Option[option.ByteRate]
+		changed = make(chan algebraic.Option[option.ByteRate], 16)
 	)
-	onChange := func(_ context.Context, limit option.ByteRate) error {
+	onChange := func(_ context.Context, limit algebraic.Option[option.ByteRate]) error {
 		mu.Lock()
-		applied = append(applied, limit.BytesPerSec())
+		applied = append(applied, limit)
 		mu.Unlock()
-		changed <- limit.BytesPerSec()
+		changed <- limit
 		return nil
 	}
-	drainApplied := func() []int64 {
+	drainApplied := func() []algebraic.Option[option.ByteRate] {
 		mu.Lock()
 		defer mu.Unlock()
 		out := slices.Clone(applied)
 		applied = nil
 		return out
 	}
+	drainChan := func() {
+		for {
+			select {
+			case <-changed:
+			default:
+				return
+			}
+		}
+	}
 
-	h, err := newScheduleHolder(context.Background(), clk, onChange, logger, true)
+	h, err := newScheduleHolder(context.Background(), clk, onChange, logger)
 	if err != nil {
 		t.Fatalf("newScheduleHolder: %v", err)
 	}
@@ -267,10 +276,10 @@ func TestScheduleHolder_TransitionsOrderAndEnvWarn(t *testing.T) {
 
 	if err := h.Apply(scheduleCfg(false, "5M", config.RateWindowConfig{
 		StartMinute: 0, EndMinute: 24 * 60, Limit: mustByteRate(t, "1M"),
-	})); err != nil {
+	}), config.SourceDefault); err != nil {
 		t.Fatalf("false->false: %v", err)
 	}
-	if err := h.Apply(scheduleCfg(true, "5M")); err != nil {
+	if err := h.Apply(scheduleCfg(true, "5M"), config.SourceDefault); err != nil {
 		t.Fatalf("false->true(empty): %v", err)
 	}
 	if got := drainApplied(); len(got) != 0 || holderHasCtrl(h) || strings.Contains(buf.String(), config.EnvMaxOverallDownloadLimit) {
@@ -279,69 +288,119 @@ func TestScheduleHolder_TransitionsOrderAndEnvWarn(t *testing.T) {
 
 	w2 := config.RateWindowConfig{StartMinute: 9 * 60, EndMinute: 12 * 60, Limit: mustByteRate(t, "2M")}
 	w3 := config.RateWindowConfig{StartMinute: 8 * 60, EndMinute: 14 * 60, Limit: mustByteRate(t, "3M")}
-	if err := h.Apply(scheduleCfg(true, "5M", w2, w3)); err != nil {
-		t.Fatalf("false->true: %v", err)
+
+	// Env/CLI pinned download.max_overall_download_limit must skip starting the controller and warn.
+	if err := h.Apply(scheduleCfg(true, "5M", w2, w3), config.SourceEnv); err != nil {
+		t.Fatalf("env-pinned schedule: %v", err)
 	}
-	if got := drainApplied(); !slices.Equal(got, []int64{2 << 20}) {
-		t.Fatalf("false->true applied = %v, want [2M]", got)
+	if got := drainApplied(); len(got) != 0 || holderHasCtrl(h) {
+		t.Fatalf("env-pinned schedule must skip controller: applied=%v hasCtrl=%v", got, holderHasCtrl(h))
 	}
-	<-changed
 	if !strings.Contains(buf.String(), "level=WARN") || !strings.Contains(buf.String(), config.EnvMaxOverallDownloadLimit) {
 		t.Fatalf("expected WARN with %s, got %q", config.EnvMaxOverallDownloadLimit, buf.String())
 	}
 
-	if err := h.Apply(scheduleCfg(true, "5M", w3, w2)); err != nil {
+	// Normal (non-Env/CLI) activates controller and applies initial window rate.
+	if err := h.Apply(scheduleCfg(true, "5M", w2, w3), config.SourceDefault); err != nil {
+		t.Fatalf("false->true: %v", err)
+	}
+	if got := drainApplied(); !slices.Equal(got, []algebraic.Option[option.ByteRate]{algebraic.Some(mustByteRate(t, "2M"))}) {
+		t.Fatalf("false->true applied = %v, want [Some(2M)]", got)
+	}
+	drainChan()
+
+	if err := h.Apply(scheduleCfg(true, "5M", w3, w2), config.SourceDefault); err != nil {
 		t.Fatalf("true->true reorder: %v", err)
 	}
-	if got := drainApplied(); !slices.Equal(got, []int64{3 << 20}) {
-		t.Fatalf("reorder applied = %v, want [3M]", got)
+	if got := drainApplied(); !slices.Equal(got, []algebraic.Option[option.ByteRate]{algebraic.Some(mustByteRate(t, "3M"))}) {
+		t.Fatalf("reorder applied = %v, want [Some(3M)]", got)
 	}
-	<-changed
+	drainChan()
 
 	if err := h.Apply(scheduleCfg(true, "4M", config.RateWindowConfig{
 		StartMinute: 20 * 60, EndMinute: 22 * 60, Limit: mustByteRate(t, "1M"),
-	})); err != nil {
+	}), config.SourceDefault); err != nil {
 		t.Fatalf("true->true default_limit: %v", err)
 	}
-	if got := drainApplied(); !slices.Equal(got, []int64{4 << 20}) {
-		t.Fatalf("default_limit applied = %v, want [4M]", got)
+	if got := drainApplied(); !slices.Equal(got, []algebraic.Option[option.ByteRate]{algebraic.Some(mustByteRate(t, "4M"))}) {
+		t.Fatalf("default_limit applied = %v, want [Some(4M)]", got)
 	}
-	<-changed
+	drainChan()
 
 	clk.Advance(10 * time.Hour)
-	expectRateChange(t, changed, 1<<20, "boundary")
+	expectRateChange(t, changed, algebraic.Some(mustByteRate(t, "1M")), "boundary")
 	_ = drainApplied()
 
 	bad := scheduleCfg(true, "4M", config.RateWindowConfig{StartMinute: 100, EndMinute: 100})
-	if _, err := h.Prepare(bad); !errors.Is(err, config.ErrInvalidConfig) {
+	if _, err := h.Prepare(bad, config.SourceDefault); !errors.Is(err, config.ErrInvalidConfig) {
 		t.Fatalf("invalid Prepare err = %v", err)
 	}
 	if !holderHasCtrl(h) {
 		t.Fatal("invalid Prepare closed existing controller")
 	}
 	clk.Advance(2 * time.Hour)
-	expectRateChange(t, changed, 4<<20, "post-invalid-prepare boundary")
+	expectRateChange(t, changed, algebraic.Some(mustByteRate(t, "4M")), "post-invalid-prepare boundary")
 	_ = drainApplied()
 
-	if err := h.Apply(scheduleCfg(true, "4M")); err != nil {
+	// Disabling via empty windows must stop controller AND clear dynamic override with None.
+	assertScheduleDisableAndCloseCleanup(t, h, drainApplied, drainChan)
+}
+
+func assertScheduleDisableAndCloseCleanup(
+	t *testing.T,
+	h *scheduleHolder,
+	drainApplied func() []algebraic.Option[option.ByteRate],
+	drainChan func(),
+) {
+	t.Helper()
+	if err := h.Apply(scheduleCfg(true, "4M"), config.SourceDefault); err != nil {
 		t.Fatalf("true->true(empty): %v", err)
 	}
-	if got := drainApplied(); len(got) != 0 || holderHasCtrl(h) {
-		t.Fatalf("true->true(empty) must stop without onChange: applied=%v hasCtrl=%v", got, holderHasCtrl(h))
+	if got := drainApplied(); !slices.Equal(got, []algebraic.Option[option.ByteRate]{algebraic.None[option.ByteRate]()}) || holderHasCtrl(h) {
+		t.Fatalf("true->true(empty) must stop and clear with None: applied=%v hasCtrl=%v", got, holderHasCtrl(h))
 	}
+	drainChan()
 
-	if err := h.Apply(scheduleCfg(true, "4M", config.RateWindowConfig{
-		StartMinute: 0, EndMinute: 24 * 60, Limit: mustByteRate(t, "6M"),
-	})); err != nil {
+	w6 := config.RateWindowConfig{StartMinute: 0, EndMinute: 24 * 60, Limit: mustByteRate(t, "6M")}
+	if err := h.Apply(scheduleCfg(true, "4M", w6), config.SourceDefault); err != nil {
 		t.Fatalf("re-enable: %v", err)
 	}
 	_ = drainApplied()
-	<-changed
-	if err := h.Apply(scheduleCfg(false, "4M")); err != nil {
+	drainChan()
+
+	if err := h.Apply(scheduleCfg(true, "4M", w6), config.SourceCLI); err != nil {
+		t.Fatalf("active->cli-pinned: %v", err)
+	}
+	if got := drainApplied(); !slices.Equal(got, []algebraic.Option[option.ByteRate]{algebraic.None[option.ByteRate]()}) || holderHasCtrl(h) {
+		t.Fatalf("active->cli-pinned must stop and clear with None: applied=%v hasCtrl=%v", got, holderHasCtrl(h))
+	}
+	drainChan()
+
+	if err := h.Apply(scheduleCfg(true, "4M", w6), config.SourceDB); err != nil {
+		t.Fatalf("re-enable DB: %v", err)
+	}
+	_ = drainApplied()
+	drainChan()
+	if err := h.Apply(scheduleCfg(false, "4M"), config.SourceDB); err != nil {
 		t.Fatalf("true->false: %v", err)
 	}
-	if got := drainApplied(); len(got) != 0 || holderHasCtrl(h) {
-		t.Fatalf("true->false must stop without onChange: applied=%v hasCtrl=%v", got, holderHasCtrl(h))
+	if got := drainApplied(); !slices.Equal(got, []algebraic.Option[option.ByteRate]{algebraic.None[option.ByteRate]()}) || holderHasCtrl(h) {
+		t.Fatalf("true->false must stop and clear with None: applied=%v hasCtrl=%v", got, holderHasCtrl(h))
+	}
+	drainChan()
+
+	if err := h.Apply(scheduleCfg(true, "4M", config.RateWindowConfig{
+		StartMinute: 0, EndMinute: 24 * 60, Limit: mustByteRate(t, "7M"),
+	}), config.SourceDefault); err != nil {
+		t.Fatalf("re-enable before Close: %v", err)
+	}
+	_ = drainApplied()
+	drainChan()
+	if err := h.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if got := drainApplied(); !slices.Equal(got, []algebraic.Option[option.ByteRate]{algebraic.None[option.ByteRate]()}) {
+		t.Fatalf("Close while active must clear with None: applied=%v", got)
 	}
 }
 
@@ -349,14 +408,14 @@ func TestScheduleHolder_NoWarnWithoutEnvLimit(t *testing.T) {
 	t.Cleanup(func() { goleak.VerifyNone(t) })
 	clk := newFakeScheduleClock(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
 	logger, buf := newTestLoggerBuf()
-	h, err := newScheduleHolder(context.Background(), clk, func(context.Context, option.ByteRate) error { return nil }, logger, false)
+	h, err := newScheduleHolder(context.Background(), clk, func(context.Context, algebraic.Option[option.ByteRate]) error { return nil }, logger)
 	if err != nil {
 		t.Fatalf("newScheduleHolder: %v", err)
 	}
 	t.Cleanup(func() { _ = h.Close() })
 	if err := h.Apply(scheduleCfg(true, "1M", config.RateWindowConfig{
 		StartMinute: 0, EndMinute: 24 * 60, Limit: mustByteRate(t, "2M"),
-	})); err != nil {
+	}), config.SourceDefault); err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 	if strings.Contains(buf.String(), config.EnvMaxOverallDownloadLimit) {
@@ -372,12 +431,12 @@ func TestScheduleHolder_StartFailureRestoreAndDoubleFailure(t *testing.T) {
 	var (
 		mu       sync.Mutex
 		nextErrs []error
-		calls    []int64
+		calls    []algebraic.Option[option.ByteRate]
 	)
-	onChange := func(_ context.Context, limit option.ByteRate) error {
+	onChange := func(_ context.Context, limit algebraic.Option[option.ByteRate]) error {
 		mu.Lock()
 		defer mu.Unlock()
-		calls = append(calls, limit.BytesPerSec())
+		calls = append(calls, limit)
 		if len(nextErrs) > 0 {
 			err := nextErrs[0]
 			nextErrs = nextErrs[1:]
@@ -392,7 +451,7 @@ func TestScheduleHolder_StartFailureRestoreAndDoubleFailure(t *testing.T) {
 		mu.Unlock()
 	}
 
-	h, err := newScheduleHolder(context.Background(), clk, onChange, logger, false)
+	h, err := newScheduleHolder(context.Background(), clk, onChange, logger)
 	if err != nil {
 		t.Fatalf("newScheduleHolder: %v", err)
 	}
@@ -403,7 +462,7 @@ func TestScheduleHolder_StartFailureRestoreAndDoubleFailure(t *testing.T) {
 
 	errInit := errors.New("init boom")
 	setErrs(errInit)
-	if err := h.Apply(cfg1); !errors.Is(err, errInit) {
+	if err := h.Apply(cfg1, config.SourceDefault); !errors.Is(err, errInit) {
 		t.Fatalf("initial Apply err = %v, want %v", err, errInit)
 	}
 	if holderHasCtrl(h) {
@@ -411,37 +470,47 @@ func TestScheduleHolder_StartFailureRestoreAndDoubleFailure(t *testing.T) {
 	}
 
 	setErrs()
-	if err := h.Apply(cfg1); err != nil {
+	if err := h.Apply(cfg1, config.SourceDefault); err != nil {
 		t.Fatalf("activate cfg1: %v", err)
 	}
 
 	errSwap := errors.New("swap boom")
 	setErrs(errSwap, nil)
-	if err := h.Apply(cfg2); !errors.Is(err, errSwap) {
+	if err := h.Apply(cfg2, config.SourceDefault); !errors.Is(err, errSwap) {
 		t.Fatalf("swap Apply err = %v, want %v", err, errSwap)
 	}
 	mu.Lock()
 	gotCalls := slices.Clone(calls)
 	mu.Unlock()
-	if !slices.Equal(gotCalls, []int64{2 << 20, 1 << 20}) || !holderHasCtrl(h) {
+	wantRestore := []algebraic.Option[option.ByteRate]{
+		algebraic.Some(mustByteRate(t, "2M")),
+		algebraic.Some(mustByteRate(t, "1M")),
+	}
+	if !slices.Equal(gotCalls, wantRestore) || !holderHasCtrl(h) {
 		t.Fatalf("expected restore to 1M: calls=%v hasCtrl=%v", gotCalls, holderHasCtrl(h))
 	}
 
 	errRestore := errors.New("restore boom")
-	setErrs(errSwap, errRestore)
-	err = h.Apply(cfg2)
+	setErrs(errSwap, errRestore, nil)
+	err = h.Apply(cfg2, config.SourceDefault)
 	if !errors.Is(err, errSwap) || !errors.Is(err, errRestore) {
 		t.Fatalf("double failure err = %v, want both swap and restore errors", err)
 	}
 	if holderHasCtrl(h) {
 		t.Fatal("expected ctrl == nil after double failure")
 	}
+	mu.Lock()
+	gotDouble := slices.Clone(calls)
+	mu.Unlock()
+	if len(gotDouble) == 0 || gotDouble[len(gotDouble)-1].IsSome() {
+		t.Fatalf("expected trailing None clear after double failure, got calls=%v", gotDouble)
+	}
 	if !strings.Contains(buf.String(), "level=WARN") || !strings.Contains(buf.String(), "restore previous rate schedule") {
 		t.Fatalf("expected restore failure WARN, got %q", buf.String())
 	}
 
 	setErrs()
-	if err := h.Apply(cfg1); err != nil || !holderHasCtrl(h) {
+	if err := h.Apply(cfg1, config.SourceDefault); err != nil || !holderHasCtrl(h) {
 		t.Fatalf("retry cfg1 after double failure: err=%v hasCtrl=%v", err, holderHasCtrl(h))
 	}
 }
@@ -451,17 +520,17 @@ func TestScheduleHolder_LifecycleCancelAndConcurrentClose(t *testing.T) {
 
 	lifeCtx, lifeCancel := context.WithCancel(context.Background())
 	clk := newFakeScheduleClock(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
-	h, err := newScheduleHolder(lifeCtx, clk, func(context.Context, option.ByteRate) error { return nil }, nil, false)
+	h, err := newScheduleHolder(lifeCtx, clk, func(context.Context, algebraic.Option[option.ByteRate]) error { return nil }, nil)
 	if err != nil {
 		t.Fatalf("newScheduleHolder: %v", err)
 	}
 	cfg := scheduleCfg(true, "1M", config.RateWindowConfig{StartMinute: 0, EndMinute: 12 * 60, Limit: mustByteRate(t, "1M")})
-	staged, err := h.Prepare(cfg)
+	staged, err := h.Prepare(cfg, config.SourceDefault)
 	if err != nil {
 		t.Fatalf("Prepare: %v", err)
 	}
 	lifeCancel()
-	if _, err := h.Prepare(cfg); !errors.Is(err, context.Canceled) {
+	if _, err := h.Prepare(cfg, config.SourceDefault); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Prepare after lifeCtx cancel err = %v", err)
 	}
 	if err := h.Commit(staged); !errors.Is(err, context.Canceled) {
@@ -472,15 +541,19 @@ func TestScheduleHolder_LifecycleCancelAndConcurrentClose(t *testing.T) {
 	}
 
 	entered := make(chan struct{})
-	h2, err := newScheduleHolder(context.Background(), clk, func(cbCtx context.Context, _ option.ByteRate) error {
-		close(entered)
+	var enteredOnce sync.Once
+	h2, err := newScheduleHolder(context.Background(), clk, func(cbCtx context.Context, limit algebraic.Option[option.ByteRate]) error {
+		if limit.IsNone() {
+			return nil
+		}
+		enteredOnce.Do(func() { close(entered) })
 		<-cbCtx.Done()
 		return cbCtx.Err()
-	}, nil, false)
+	}, nil)
 	if err != nil {
 		t.Fatalf("newScheduleHolder2: %v", err)
 	}
-	stagedBeforeClose, err := h2.Prepare(cfg)
+	stagedBeforeClose, err := h2.Prepare(cfg, config.SourceDefault)
 	if err != nil {
 		t.Fatalf("Prepare before close: %v", err)
 	}
@@ -491,7 +564,7 @@ func TestScheduleHolder_LifecycleCancelAndConcurrentClose(t *testing.T) {
 	}
 	applyDone := make(chan error, 1)
 	if err := nursery.Go(func(context.Context) error {
-		applyDone <- h2.Apply(cfg)
+		applyDone <- h2.Apply(cfg, config.SourceDefault)
 		return nil
 	}); err != nil {
 		_ = nursery.Close()
@@ -528,10 +601,10 @@ func TestWireDaemon_UnconditionalRateScheduleStageAndEnvWarn(t *testing.T) {
 	writeYAMLFile(t, cfgPath, "storage:\n  state_dir: "+filepath.Join(tmp, "state")+"\nschedule:\n  enabled: false\n")
 
 	flags := &cli.ServeFlags{
-		ConfigPath:    algebraic.Some(cfgPath),
-		Dir:           algebraic.Some(filepath.Join(tmp, "dl")),
-		RPCListenAddr: algebraic.Some("127.0.0.1"),
-		RPCListenPort: algebraic.Some(0),
+		ConfigPath: algebraic.Some(cfgPath),
+		Dir:        algebraic.Some(filepath.Join(tmp, "dl")),
+		ListenAddr: algebraic.Some("127.0.0.1"),
+		ListenPort: algebraic.Some(0),
 	}
 	stack := newShutdownStack(defaultShutdownGrace)
 	var stages []string
@@ -576,10 +649,10 @@ func TestWireDaemon_UnconditionalRateScheduleStageAndEnvWarn(t *testing.T) {
 		"",
 	}, "\n"))
 	flags2 := &cli.ServeFlags{
-		ConfigPath:    algebraic.Some(cfgPath2),
-		Dir:           algebraic.Some(filepath.Join(tmp, "dl2")),
-		RPCListenAddr: algebraic.Some("127.0.0.1"),
-		RPCListenPort: algebraic.Some(0),
+		ConfigPath: algebraic.Some(cfgPath2),
+		Dir:        algebraic.Some(filepath.Join(tmp, "dl2")),
+		ListenAddr: algebraic.Some("127.0.0.1"),
+		ListenPort: algebraic.Some(0),
 	}
 	stack2 := newShutdownStack(defaultShutdownGrace)
 	stderr2 := &lockedBuffer{}
@@ -587,6 +660,9 @@ func TestWireDaemon_UnconditionalRateScheduleStageAndEnvWarn(t *testing.T) {
 	daemon2, err := wireDaemon(ctx, flags2, env, stderr2, stack2, func(bool) {})
 	if err != nil {
 		t.Fatalf("wireDaemon enabled schedule with env override: %v", err)
+	}
+	if holderHasCtrl(daemon2.reloader.schedHolder) {
+		t.Fatal("expected scheduleHolder skipped when download.max_overall_download_limit is pinned by env")
 	}
 	if err := stack2.Shutdown(ctx); err != nil {
 		t.Fatalf("stack2.Shutdown: %v", err)

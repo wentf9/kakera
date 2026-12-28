@@ -117,7 +117,7 @@ func TestHTTPAuthReload_CookiesFileRotationPreservesRuntimeLayerAndRollback(t *t
 server:
   listen_addr: "127.0.0.1"
   listen_port: 0
-  rpc_secret: %q
+  secret: %q
 network:
   cookies_file: %q
 bt:
@@ -129,10 +129,10 @@ api:
 	fx := startEntryDaemon(t, yamlBody, nil, true)
 	baseURL := "http://" + fx.daemon.addr
 
-	// 1. 验证 /api/v2/version 包含新增全部能力标志（含 http-cookies）。
-	status, verRaw := doAuthAPIRequest(t, fx.client, http.MethodGet, baseURL+"/api/v2/version", rpcSecret, "")
+	// 1. 验证 /api/v1/version 包含新增全部能力标志（含 http-cookies）。
+	status, verRaw := doAuthAPIRequest(t, fx.client, http.MethodGet, baseURL+"/api/v1/version", rpcSecret, "")
 	if status != http.StatusOK {
-		t.Fatalf("GET /api/v2/version status=%d body=%s", status, verRaw)
+		t.Fatalf("GET /api/v1/version status=%d body=%s", status, verRaw)
 	}
 	var ver api.VersionResponse
 	if err := jsonv2.Unmarshal(verRaw, &ver); err != nil {
@@ -146,9 +146,9 @@ api:
 
 	// 2. 通过 API v2 导入内存层 Cookie，断言响应脱敏绝不含明文值。
 	importBody := `{"content":".example.com\tTRUE\t/\tFALSE\t0\trt_tok\truntime-secret-val\n","mode":"merge"}`
-	status, impRaw := doAuthAPIRequest(t, fx.client, http.MethodPost, baseURL+"/api/v2/http/cookies/import", rpcSecret, importBody)
+	status, impRaw := doAuthAPIRequest(t, fx.client, http.MethodPost, baseURL+"/api/v1/http/cookies/import", rpcSecret, importBody)
 	if status != http.StatusOK {
-		t.Fatalf("POST /api/v2/http/cookies/import status=%d body=%s", status, impRaw)
+		t.Fatalf("POST /api/v1/http/cookies/import status=%d body=%s", status, impRaw)
 	}
 	if strings.Contains(string(impRaw), "file-secret-v1") || strings.Contains(string(impRaw), "runtime-secret-val") {
 		t.Fatalf("import response leaked plaintext cookie value: %s", impRaw)
@@ -168,7 +168,7 @@ api:
 	if err := os.WriteFile(cookieFile, []byte(rotatedCookies), 0o600); err != nil {
 		t.Fatalf("write rotated cookies: %v", err)
 	}
-	rep, err := fx.daemon.reloader.ReloadFromYAML(context.Background(), true, false)
+	rep, err := fx.daemon.reloader.ReloadFromYAML(context.Background(), true, false, true)
 	if err != nil {
 		t.Fatalf("ReloadFromYAML(rotated cookies): %v", err)
 	}
@@ -183,17 +183,17 @@ api:
 	if err := os.WriteFile(cookieFile, []byte("bad\x00cookie"), 0o600); err != nil {
 		t.Fatalf("write invalid cookies: %v", err)
 	}
-	if _, err := fx.daemon.reloader.ReloadFromYAML(context.Background(), true, false); !errors.Is(err, config.ErrInvalidConfig) {
+	if _, err := fx.daemon.reloader.ReloadFromYAML(context.Background(), true, false, true); !errors.Is(err, config.ErrInvalidConfig) {
 		t.Fatalf("ReloadFromYAML(invalid cookies) err = %v, want config.ErrInvalidConfig", err)
 	}
 	assertCookieHeaderAfterReload(t, fx.daemon.reloader.cookieStore, "https://sub.example.com/file.bin",
 		[]string{"rt_tok=runtime-secret-val", "file_tok=file-secret-v2", "extra_tok=extra-secret-v2"},
 		nil)
 
-	// 5. DELETE /api/v2/http/cookies?domain=example.com 仅清空内存层，文件层不受影响。
-	status, delRaw := doAuthAPIRequest(t, fx.client, http.MethodDelete, baseURL+"/api/v2/http/cookies?domain=example.com", rpcSecret, "")
+	// 5. DELETE /api/v1/http/cookies?domain=example.com 仅清空内存层，文件层不受影响。
+	status, delRaw := doAuthAPIRequest(t, fx.client, http.MethodDelete, baseURL+"/api/v1/http/cookies?domain=example.com", rpcSecret, "")
 	if status != http.StatusOK {
-		t.Fatalf("DELETE /api/v2/http/cookies status=%d body=%s", status, delRaw)
+		t.Fatalf("DELETE /api/v1/http/cookies status=%d body=%s", status, delRaw)
 	}
 	var delResp api.ClearHTTPCookiesResponse
 	if err := jsonv2.Unmarshal(delRaw, &delResp); err != nil {
@@ -295,7 +295,7 @@ func assertNetrcDefaultProbeLifecycle(t *testing.T, reloader *configReloader, ho
 	if err := os.WriteFile(defaultNetrc, []byte("machine api.example login bob password pw1\n"), 0o600); err != nil {
 		t.Fatalf("write default .netrc: %v", err)
 	}
-	rep, err := reloader.ReloadFromYAML(context.Background(), true, false)
+	rep, err := reloader.ReloadFromYAML(context.Background(), true, false, true)
 	if err != nil {
 		t.Fatalf("ReloadFromYAML(create default .netrc): %v", err)
 	}
@@ -310,7 +310,7 @@ func assertNetrcDefaultProbeLifecycle(t *testing.T, reloader *configReloader, ho
 	if err := os.WriteFile(defaultNetrc, []byte("machine api.example login bob password pw2\n"), 0o600); err != nil {
 		t.Fatalf("rotate default .netrc: %v", err)
 	}
-	rep, err = reloader.ReloadFromYAML(context.Background(), true, false)
+	rep, err = reloader.ReloadFromYAML(context.Background(), true, false, true)
 	if err != nil {
 		t.Fatalf("ReloadFromYAML(rotate default .netrc): %v", err)
 	}
@@ -325,7 +325,7 @@ func assertNetrcDefaultProbeLifecycle(t *testing.T, reloader *configReloader, ho
 	if err := os.Remove(defaultNetrc); err != nil {
 		t.Fatalf("remove default .netrc: %v", err)
 	}
-	rep, err = reloader.ReloadFromYAML(context.Background(), true, false)
+	rep, err = reloader.ReloadFromYAML(context.Background(), true, false, true)
 	if err != nil {
 		t.Fatalf("ReloadFromYAML(remove default .netrc): %v", err)
 	}
@@ -382,7 +382,7 @@ func TestStreamingReload_DASHAndHLSHotReload(t *testing.T) {
 server:
   listen_addr: "127.0.0.1"
   listen_port: 0
-  rpc_secret: "stream-reload-sec"
+  secret: "stream-reload-sec"
 bt:
   enabled: false
 api:
@@ -511,12 +511,12 @@ func TestCLIMatchCookies_SameOriginAndCrossOriginIntersection(t *testing.T) {
 	// 6. 端到端验证 runClientSubcommand `kakera add --load-cookies` 仅发送跨源交集 Cookie。
 	var gotReq cli.AddTaskRequest
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && r.URL.Path == "/api/v2/tasks" {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/tasks" {
 			body, _ := io.ReadAll(r.Body)
 			_ = jsonv2.Unmarshal(body, &gotReq)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
-			_, _ = io.WriteString(w, `{"gid":"0000000000000001","protocol":"http","state":"waiting","uris":["https://a.example.com/dl/1.bin"]}`)
+			_, _ = io.WriteString(w, `{"id":"0000000000000001","protocol":"http","state":"pending","uris":["https://a.example.com/dl/1.bin"]}`)
 			return
 		}
 		http.NotFound(w, r)
@@ -535,8 +535,12 @@ func TestCLIMatchCookies_SameOriginAndCrossOriginIntersection(t *testing.T) {
 	if code != exitCodeOK {
 		t.Fatalf("runClientSubcommand exit=%d stderr=%s", code, stderr.String())
 	}
-	if !slices.Equal(gotReq.Headers, []string{"Cookie: shared=common-val"}) {
-		t.Fatalf("submitted headers = %v, want [Cookie: shared=common-val]", gotReq.Headers)
+	var gotHeaders []string
+	if gotReq.Options != nil {
+		gotHeaders, _ = gotReq.Options.Header.Get()
+	}
+	if !slices.Equal(gotHeaders, []string{"Cookie: shared=common-val"}) {
+		t.Fatalf("submitted headers = %v, want [Cookie: shared=common-val]", gotHeaders)
 	}
 }
 

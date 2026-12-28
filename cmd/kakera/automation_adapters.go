@@ -75,14 +75,14 @@ func (e *engineTaskEnqueuer) IsValid() bool {
 	return e != nil && e.valid && e.eng != nil && e.eng.IsValid()
 }
 
-func (e *engineTaskEnqueuer) AddURI(ctx context.Context, req automation.EnqueueURIRequest) (task.GID, error) {
-	var zeroGID task.GID
+func (e *engineTaskEnqueuer) AddURI(ctx context.Context, req automation.EnqueueURIRequest) (task.TaskID, error) {
+	var zeroID task.TaskID
 	if !e.IsValid() {
-		return zeroGID, automation.ErrControllerClosed
+		return zeroID, automation.ErrControllerClosed
 	}
 	opts, err := buildAutomationTaskOptions(req.SaveDir)
 	if err != nil {
-		return zeroGID, err
+		return zeroID, err
 	}
 	t, err := e.eng.Tasks().AddURI(ctx, engine.AddURIRequest{
 		URIs:     slices.Clone(req.URIs),
@@ -94,19 +94,19 @@ func (e *engineTaskEnqueuer) AddURI(ctx context.Context, req automation.EnqueueU
 		Paused:   req.Paused,
 	})
 	if err != nil {
-		return zeroGID, mapEngineEnqueueErr(err, req.Category.IsSome())
+		return zeroID, mapEngineEnqueueErr(err, req.Category.IsSome())
 	}
-	return t.GID, nil
+	return t.ID, nil
 }
 
-func (e *engineTaskEnqueuer) AddTorrent(ctx context.Context, req automation.EnqueueTorrentRequest) (task.GID, error) {
-	var zeroGID task.GID
+func (e *engineTaskEnqueuer) AddTorrent(ctx context.Context, req automation.EnqueueTorrentRequest) (task.TaskID, error) {
+	var zeroID task.TaskID
 	if !e.IsValid() {
-		return zeroGID, automation.ErrControllerClosed
+		return zeroID, automation.ErrControllerClosed
 	}
 	opts, err := buildAutomationTaskOptions(req.SaveDir)
 	if err != nil {
-		return zeroGID, err
+		return zeroID, err
 	}
 	t, err := e.eng.Tasks().AddTorrent(ctx, engine.AddTorrentRequest{
 		MetaBlob: req.MetaBlob,
@@ -116,9 +116,9 @@ func (e *engineTaskEnqueuer) AddTorrent(ctx context.Context, req automation.Enqu
 		Paused:   req.Paused,
 	})
 	if err != nil {
-		return zeroGID, mapEngineEnqueueErr(err, req.Category.IsSome())
+		return zeroID, mapEngineEnqueueErr(err, req.Category.IsSome())
 	}
-	return t.GID, nil
+	return t.ID, nil
 }
 
 func (e *engineTaskEnqueuer) EnsureCategory(ctx context.Context, name task.CategoryName) error {
@@ -138,8 +138,8 @@ func (e *engineTaskEnqueuer) EnsureCategory(ctx context.Context, name task.Categ
 	return err
 }
 
-func buildAutomationTaskOptions(saveDir string) (option.TaskOptionLayer, error) {
-	var opts option.TaskOptionLayer
+func buildAutomationTaskOptions(saveDir string) (option.TaskOptions, error) {
+	var opts option.TaskOptions
 	if saveDir == "" {
 		return opts, nil
 	}

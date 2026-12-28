@@ -143,23 +143,20 @@ func newTestReloader(
 		return openLogOutput(sfs, logCfg, stderr)
 	}
 	reloader, err := newConfigReloader(reloaderDeps{
-		sfs:          sfs,
-		store:        store,
-		clk:          stubClock{now: time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)},
-		cfgPath:      boot.cfgPath,
-		stderr:       stderr,
-		logger:       logger,
-		logCtrl:      logCtrl,
-		openLog:      opener,
-		boundAddr:    "127.0.0.1:6800",
-		yamlLayer:    boot.yamlLayer,
-		dbLayer:      dbLayer,
-		envLayer:     boot.envLayer,
-		cliLayer:     boot.cliLayer,
-		yamlDownload: boot.yamlDownload,
-		envDownload:  boot.envDownload,
-		cliDownload:  boot.cliDownload,
-		active:       active,
+		sfs:       sfs,
+		store:     store,
+		clk:       stubClock{now: time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)},
+		cfgPath:   boot.cfgPath,
+		stderr:    stderr,
+		logger:    logger,
+		logCtrl:   logCtrl,
+		openLog:   opener,
+		boundAddr: "127.0.0.1:6800",
+		yamlLayer: boot.yamlLayer,
+		dbLayer:   dbLayer,
+		envLayer:  boot.envLayer,
+		cliLayer:  boot.cliLayer,
+		active:    active,
 	})
 	if err != nil {
 		t.Fatalf("newConfigReloader: %v", err)
@@ -225,7 +222,7 @@ func TestResetScopeAndFailClosedReloader(t *testing.T) {
 		if r.IsValid() {
 			t.Fatal("expected IsValid() == false for invalid/nil reloader")
 		}
-		if _, err := r.ReloadFromYAML(context.Background(), false, false); !errors.Is(err, errReloaderClosed) {
+		if _, err := r.ReloadFromYAML(context.Background(), false, false, false); !errors.Is(err, errReloaderClosed) {
 			t.Fatalf("ReloadFromYAML err = %v, want errReloaderClosed", err)
 		}
 		if _, err := r.ApplyPatch(context.Background(), config.NewSparseLayer(), false, false); !errors.Is(err, errReloaderClosed) {
@@ -256,7 +253,7 @@ func TestReloadFromYAML_LogFieldsAndSIGHUP(t *testing.T) {
 	ctx := context.Background()
 
 	writeYAMLFile(t, h.cfgFile, "log:\n  level: debug\n  format: text\n  file: "+logA+"\n  max_size: 10M\n  max_backups: 2\n")
-	rep, err := h.reloader.ReloadFromYAML(ctx, false, false)
+	rep, err := h.reloader.ReloadFromYAML(ctx, false, false, true)
 	if err != nil {
 		t.Fatalf("level reload: %v", err)
 	}
@@ -271,7 +268,7 @@ func TestReloadFromYAML_LogFieldsAndSIGHUP(t *testing.T) {
 		t.Fatalf("expected debug message after SetLevel, stderr=%s", h.stderr.String())
 	}
 
-	rep, err = h.reloader.ReloadFromYAML(ctx, true, false)
+	rep, err = h.reloader.ReloadFromYAML(ctx, true, false, true)
 	if err != nil {
 		t.Fatalf("reopen reload: %v", err)
 	}
@@ -329,7 +326,7 @@ func TestReloadFromYAML_NoConfigPath(t *testing.T) {
 	h := newTestReloader(t, nil, nil, nil, nil)
 	ctx := context.Background()
 
-	rep, err := h.reloader.ReloadFromYAML(ctx, true, false)
+	rep, err := h.reloader.ReloadFromYAML(ctx, true, false, true)
 	if err != nil || rep.Reloaded || !rep.Unchanged {
 		t.Fatalf("expected unchanged no-op, got rep=%+v err=%v", rep, err)
 	}
@@ -338,14 +335,14 @@ func TestReloadFromYAML_NoConfigPath(t *testing.T) {
 	}
 
 	logPath := filepath.Join(t.TempDir(), "nf.log")
-	if _, err := h.reloader.ApplyPatch(ctx, makeSparse(t, map[string]any{"log.file": logPath}), false, false); err != nil {
+	if _, err := h.reloader.ApplyPatch(ctx, makeSparse(t, map[string]any{"log.file": logPath}), false, true); err != nil {
 		t.Fatalf("apply log.file: %v", err)
 	}
 	if _, err := h.reloader.ApplyPatch(ctx, makeSparse(t, map[string]any{"log.level": "debug"}), true, false); err != nil {
 		t.Fatalf("apply runtime log.level: %v", err)
 	}
 	before := h.openCount.Load()
-	rep, err = h.reloader.ReloadFromYAML(ctx, true, true)
+	rep, err = h.reloader.ReloadFromYAML(ctx, true, true, false)
 	if err != nil {
 		t.Fatalf("reload forceClearRuntime: %v", err)
 	}
@@ -370,7 +367,7 @@ func TestReloadFromYAML_ReadOnlyAndInvalidRollback(t *testing.T) {
 
 	updated := "storage:\n  state_dir: " + filepath.Join(tmp, "s2") + "\n  db_name: two.db\n  part_suffix: .p2\n  auto_resume: false\nlog:\n  level: debug\n"
 	writeYAMLFile(t, h.cfgFile, updated)
-	rep, err := h.reloader.ReloadFromYAML(ctx, false, false)
+	rep, err := h.reloader.ReloadFromYAML(ctx, false, false, true)
 	if err != nil {
 		t.Fatalf("reload with readonly changes: %v", err)
 	}
@@ -402,7 +399,7 @@ func TestReloadFromYAML_ReadOnlyAndInvalidRollback(t *testing.T) {
 		"log: [unclosed\n",
 	} {
 		writeYAMLFile(t, h.cfgFile, bad)
-		if _, err := h.reloader.ReloadFromYAML(ctx, false, false); err == nil {
+		if _, err := h.reloader.ReloadFromYAML(ctx, false, false, true); err == nil {
 			t.Fatalf("expected error for invalid YAML %q", bad)
 		}
 		snap = h.reloader.Snapshot()
@@ -425,27 +422,28 @@ func TestApplyPatch_TiersLocksAndPrivilege(t *testing.T) {
 	}
 	h := newTestReloader(t, &yaml, env, flags, nil)
 
-	_, err := h.reloader.ApplyPatch(ctx, makeSparse(t, map[string]any{"storage.db_name": "x.db"}), false, false)
+	_, err := h.reloader.ApplyPatch(ctx, makeSparse(t, map[string]any{"storage.db_name": "x.db"}), false, true)
 	if !errors.Is(err, errConfigReadOnly) || !errors.Is(err, config.ErrReadOnlyField) || !errors.Is(err, config.ErrInvalidConfig) {
 		t.Fatalf("readonly err = %v", err)
 	}
 
-	_, err = h.reloader.ApplyPatch(ctx, makeSparse(t, map[string]any{"server.rpc_secret": "newtok"}), false, true)
+	// Unauthenticated caller cannot mutate privileged server.secret.
+	_, err = h.reloader.ApplyPatch(ctx, makeSparse(t, map[string]any{"server.secret": "newtok"}), false, false)
 	if !errors.Is(err, errConfigForbidden) {
-		t.Fatalf("expected errConfigForbidden for rpc_secret, got %v", err)
+		t.Fatalf("expected errConfigForbidden for unauthenticated server.secret, got %v", err)
 	}
-	_, err = h.reloader.ApplyPatch(ctx, makeSparse(t, map[string]any{"server.rpc_secret": "[REDACTED]"}), false, true)
+	_, err = h.reloader.ApplyPatch(ctx, makeSparse(t, map[string]any{"server.secret": "[REDACTED]"}), false, false)
 	if !errors.Is(err, config.ErrInvalidConfig) || errors.Is(err, errConfigForbidden) {
 		t.Fatalf("expected ErrInvalidConfig (not forbidden) for unresolved redacted secret, got %v", err)
 	}
 
 	redactedProxy := h.reloader.Snapshot().Config.Proxy.Target.String()
-	rep, err := h.reloader.ApplyPatch(ctx, makeSparse(t, map[string]any{"proxy.all_proxy": redactedProxy}), false, true)
+	rep, err := h.reloader.ApplyPatch(ctx, makeSparse(t, map[string]any{"proxy.all_proxy": redactedProxy}), false, false)
 	if err != nil || !rep.Unchanged {
 		t.Fatalf("expected unchanged for redacted proxy, got rep=%+v err=%v", rep, err)
 	}
 
-	rep, err = h.reloader.ApplyPatch(ctx, makeSparse(t, map[string]any{"server.listen_port": 7000}), false, false)
+	rep, err = h.reloader.ApplyPatch(ctx, makeSparse(t, map[string]any{"server.listen_port": 7000}), false, true)
 	if err != nil || !rep.Reloaded {
 		t.Fatalf("tier 1 patch: rep=%+v err=%v", rep, err)
 	}
@@ -457,13 +455,24 @@ func TestApplyPatch_TiersLocksAndPrivilege(t *testing.T) {
 		t.Fatalf("unexpected runtime overrides: %v", h.reloader.Snapshot().RuntimeOverrides)
 	}
 
+	// Unauthenticated forceClearRuntime clearing a privileged runtime override (api.enable_pprof) fails closed.
+	if _, err := h.reloader.ApplyPatch(ctx, makeSparse(t, map[string]any{"api.enable_pprof": true}), true, true); err != nil {
+		t.Fatalf("seed privileged runtime override: %v", err)
+	}
+	if _, err := h.reloader.ReloadFromYAML(ctx, false, true, false); !errors.Is(err, errConfigForbidden) {
+		t.Fatalf("expected errConfigForbidden for unauthenticated forceClearRuntime clearing api.enable_pprof, got %v", err)
+	}
+	if _, err := h.reloader.ResetKeys(ctx, []string{"api.enable_pprof"}, ResetScopeRuntime, true); err != nil {
+		t.Fatalf("cleanup privileged runtime override: %v", err)
+	}
+
 	if _, err := h.reloader.ApplyPatch(ctx, makeSparse(t, map[string]any{"log.format": "json"}), true, false); err != nil {
 		t.Fatalf("temporary override of locked env key failed: %v", err)
 	}
 	if _, err := h.reloader.ApplyPatch(ctx, makeSparse(t, map[string]any{"log.format": "json"}), false, false); !errors.Is(err, errConfigLocked) {
 		t.Fatalf("expected errConfigLocked for shadowed env key, got %v", err)
 	}
-	if _, err := h.reloader.ApplyPatch(ctx, makeSparse(t, map[string]any{"log.file": ""}), false, false); !errors.Is(err, errConfigLocked) {
+	if _, err := h.reloader.ApplyPatch(ctx, makeSparse(t, map[string]any{"log.file": ""}), false, true); !errors.Is(err, errConfigLocked) {
 		t.Fatalf("expected errConfigLocked for cli key, got %v", err)
 	}
 }
@@ -499,7 +508,7 @@ func TestApplyPatch_StaleRuntimeAndRollback(t *testing.T) {
 	_, err := h.reloader.ApplyPatch(ctx, makeSparse(t, map[string]any{
 		"log.level": "debug",
 		"log.file":  filepath.Join(t.TempDir(), "fail.log"),
-	}), false, false)
+	}), false, true)
 	if err == nil {
 		t.Fatal("expected error when log open fails")
 	}
@@ -514,7 +523,7 @@ func TestApplyPatch_StaleRuntimeAndRollback(t *testing.T) {
 	h.store.saveErr = []error{nil, rbErr}
 	_, err = h.reloader.ApplyPatch(ctx, makeSparse(t, map[string]any{
 		"log.file": filepath.Join(t.TempDir(), "fail2.log"),
-	}), false, false)
+	}), false, true)
 	if !errors.Is(err, rbErr) {
 		t.Fatalf("expected joined rollback error, got %v", err)
 	}
@@ -532,25 +541,25 @@ func TestResetKeys_ExactWildcardScopeAndPrivilege(t *testing.T) {
 	if _, err := h.reloader.ApplyPatch(ctx, makeSparse(t, map[string]any{
 		"log.level":          "error",
 		"server.listen_port": 7123,
-	}), true, false); err != nil {
+	}), true, true); err != nil {
 		t.Fatalf("seed runtime: %v", err)
 	}
 
-	if _, err := h.reloader.ResetKeys(ctx, []string{"log.level"}, ResetScopeInvalid, false); !errors.Is(err, config.ErrInvalidConfig) {
+	if _, err := h.reloader.ResetKeys(ctx, []string{"log.level"}, ResetScopeInvalid, true); !errors.Is(err, config.ErrInvalidConfig) {
 		t.Fatalf("invalid scope err = %v", err)
 	}
-	if _, err := h.reloader.ResetKeys(ctx, []string{"nope.key"}, ResetScopeAll, false); !errors.Is(err, config.ErrInvalidConfig) {
+	if _, err := h.reloader.ResetKeys(ctx, []string{"nope.key"}, ResetScopeAll, true); !errors.Is(err, config.ErrInvalidConfig) {
 		t.Fatalf("unknown key err = %v", err)
 	}
-	if _, err := h.reloader.ResetKeys(ctx, []string{"nope.*"}, ResetScopeAll, false); !errors.Is(err, config.ErrInvalidConfig) {
+	if _, err := h.reloader.ResetKeys(ctx, []string{"nope.*"}, ResetScopeAll, true); !errors.Is(err, config.ErrInvalidConfig) {
 		t.Fatalf("unknown section err = %v", err)
 	}
-	if _, err := h.reloader.ResetKeys(ctx, []string{"storage.state_dir"}, ResetScopeAll, false); !errors.Is(err, errConfigReadOnly) {
+	if _, err := h.reloader.ResetKeys(ctx, []string{"storage.state_dir"}, ResetScopeAll, true); !errors.Is(err, errConfigReadOnly) {
 		t.Fatalf("exact readonly err = %v", err)
 	}
 
 	_, savesBefore := h.store.snapshot()
-	rep, err := h.reloader.ResetKeys(ctx, []string{"log.max_backups"}, ResetScopeAll, false)
+	rep, err := h.reloader.ResetKeys(ctx, []string{"log.max_backups"}, ResetScopeAll, true)
 	if err != nil || !rep.Unchanged {
 		t.Fatalf("expected unchanged, got rep=%+v err=%v", rep, err)
 	}
@@ -558,7 +567,7 @@ func TestResetKeys_ExactWildcardScopeAndPrivilege(t *testing.T) {
 		t.Fatalf("unchanged reset must not save DB")
 	}
 
-	rep, err = h.reloader.ResetKeys(ctx, []string{"log.level"}, ResetScopeRuntime, false)
+	rep, err = h.reloader.ResetKeys(ctx, []string{"log.level"}, ResetScopeRuntime, true)
 	if err != nil || !rep.Reloaded || !slices.Equal(rep.Applied, []string{"log.level"}) {
 		t.Fatalf("runtime reset: rep=%+v err=%v", rep, err)
 	}
@@ -566,12 +575,12 @@ func TestResetKeys_ExactWildcardScopeAndPrivilege(t *testing.T) {
 		t.Fatalf("expected debug from DB, got %s %s", snap.Config.Log.Level, snap.Sources["log.level"])
 	}
 
-	rep, err = h.reloader.ResetKeys(ctx, []string{"storage.*"}, ResetScopeDB, false)
+	rep, err = h.reloader.ResetKeys(ctx, []string{"storage.*"}, ResetScopeDB, true)
 	if err != nil || !slices.Equal(rep.Applied, []string{"storage.duplicate_policy"}) {
 		t.Fatalf("storage.* reset: rep=%+v err=%v", rep, err)
 	}
 
-	rep, err = h.reloader.ResetKeys(ctx, []string{"*"}, ResetScopeDB, false)
+	rep, err = h.reloader.ResetKeys(ctx, []string{"*"}, ResetScopeDB, true)
 	if err != nil {
 		t.Fatalf("* db reset: %v", err)
 	}
@@ -581,20 +590,20 @@ func TestResetKeys_ExactWildcardScopeAndPrivilege(t *testing.T) {
 	}
 
 	privPath := filepath.Join(t.TempDir(), "priv.log")
-	if _, err := h.reloader.ApplyPatch(ctx, makeSparse(t, map[string]any{"log.file": privPath}), false, false); err != nil {
+	if _, err := h.reloader.ApplyPatch(ctx, makeSparse(t, map[string]any{"log.file": privPath}), false, true); err != nil {
 		t.Fatalf("set log.file: %v", err)
 	}
-	if _, err := h.reloader.ResetKeys(ctx, []string{"log.file"}, ResetScopeAll, true); !errors.Is(err, errConfigForbidden) {
-		t.Fatalf("expected errConfigForbidden resetting privileged log.file, got %v", err)
+	if _, err := h.reloader.ResetKeys(ctx, []string{"log.file"}, ResetScopeAll, false); !errors.Is(err, errConfigForbidden) {
+		t.Fatalf("expected errConfigForbidden resetting privileged log.file unauthenticated, got %v", err)
 	}
-	if _, err := h.reloader.ApplyPatch(ctx, makeSparse(t, map[string]any{"log.file": privPath}), true, false); err != nil {
+	if _, err := h.reloader.ApplyPatch(ctx, makeSparse(t, map[string]any{"log.file": privPath}), true, true); err != nil {
 		t.Fatalf("set runtime log.file: %v", err)
 	}
-	if _, err := h.reloader.ResetKeys(ctx, []string{"log.file"}, ResetScopeDB, true); err != nil {
+	if _, err := h.reloader.ResetKeys(ctx, []string{"log.file"}, ResetScopeDB, false); err != nil {
 		t.Fatalf("reset shadowed privileged DB key should succeed: %v", err)
 	}
-	if _, err := h.reloader.ResetKeys(ctx, []string{"log.file"}, ResetScopeAll, false); err != nil {
-		t.Fatalf("reset log.file unprivileged: %v", err)
+	if _, err := h.reloader.ResetKeys(ctx, []string{"log.file"}, ResetScopeAll, true); err != nil {
+		t.Fatalf("reset log.file authenticated: %v", err)
 	}
 }
 
@@ -657,7 +666,7 @@ func TestSnapshotIsolationAndCloseDrainsInFlight(t *testing.T) {
 	if h.reloader.IsValid() {
 		t.Fatal("expected IsValid() == false after Close")
 	}
-	if _, err := h.reloader.ReloadFromYAML(context.Background(), false, false); !errors.Is(err, errReloaderClosed) {
+	if _, err := h.reloader.ReloadFromYAML(context.Background(), false, false, true); !errors.Is(err, errReloaderClosed) {
 		t.Fatalf("post-close ReloadFromYAML err = %v, want errReloaderClosed", err)
 	}
 	h.reloader.Close()
@@ -698,9 +707,9 @@ func TestWireDaemon_DBStartupRestoreDeferDirAndTamperFailClosed(t *testing.T) {
 	cfgPath := filepath.Join(tmp, "kakera.yaml")
 	writeYAMLFile(t, cfgPath, "storage:\n  dir: "+yamlDir+"\n  state_dir: "+stateDir+"\n")
 	flags := &cli.ServeFlags{
-		ConfigPath:    algebraic.Some(cfgPath),
-		RPCListenAddr: algebraic.Some("127.0.0.1"),
-		RPCListenPort: algebraic.Some(0),
+		ConfigPath: algebraic.Some(cfgPath),
+		ListenAddr: algebraic.Some("127.0.0.1"),
+		ListenPort: algebraic.Some(0),
 	}
 	stack := newShutdownStack(defaultShutdownGrace)
 	var stages []string
@@ -741,7 +750,7 @@ func TestWireDaemon_DBStartupRestoreDeferDirAndTamperFailClosed(t *testing.T) {
 	}
 	const rawSecret = "super-sensitive-db-secret-999"
 	for name, entries := range map[string]map[string]string{
-		"tier1-key":    {"server.rpc_secret": `"` + rawSecret + `"`},
+		"tier1-key":    {"server.secret": `"` + rawSecret + `"`},
 		"invalid-json": {"extproto.s3.secret_access_key": `{bad ` + rawSecret},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -764,23 +773,23 @@ func TestBuildCLILayerParityAndHelpers(t *testing.T) {
 	defer goleak.VerifyNone(t)
 	tmp := t.TempDir()
 	cfgPath := filepath.Join(tmp, "kakera.yaml")
-	writeYAMLFile(t, cfgPath, "server:\n  rpc_secret: yaml-secret\n  cors_allow_origin: https://app.example\n")
-	env := staticEnv{config.EnvRPCSecret: "env-secret"}
+	writeYAMLFile(t, cfgPath, "server:\n  secret: yaml-secret\n  cors_allow_origin: https://app.example\n")
+	env := staticEnv{config.EnvSecret: "env-secret"}
 
 	flags := &cli.ServeFlags{
 		ConfigPath:             algebraic.Some(cfgPath),
 		Dir:                    algebraic.Some(filepath.Join(tmp, "dl")),
 		TempDir:                algebraic.Some(filepath.Join(tmp, "tmp")),
 		StateDir:               algebraic.Some(filepath.Join(tmp, "st")),
-		RPCListenAddr:          algebraic.Some("127.0.0.1"),
-		RPCListenPort:          algebraic.Some(16800),
-		RPCSecret:              secret.None(),
-		RPCSecretSet:           true,
+		ListenAddr:             algebraic.Some("127.0.0.1"),
+		ListenPort:             algebraic.Some(16800),
+		Secret:                 secret.None(),
+		SecretSet:              true,
 		LogLevel:               algebraic.Some("warn"),
 		LogFormat:              algebraic.Some("json"),
 		LogFile:                algebraic.Some(""),
 		MaxConcurrentDownloads: algebraic.Some(7),
-		AllowOriginAll:         algebraic.Some(false),
+		CORSAllowOrigin:        algebraic.Some("https://cli.example"),
 		WebUIDir:               algebraic.Some(filepath.Join(tmp, "ui")),
 	}
 	boot, err := bootstrapLayeredConfig(osfs.NewScopedFS(), env, flags)
@@ -788,17 +797,18 @@ func TestBuildCLILayerParityAndHelpers(t *testing.T) {
 		t.Fatalf("bootstrapLayeredConfig: %v", err)
 	}
 	cfg := boot.resolved.Config
-	if cfg.Server.RPCSecret.IsValid() || boot.resolved.Sources["server.rpc_secret"] != config.SourceCLI {
-		t.Fatalf("expected --rpc-secret=\"\" to clear YAML/Env and attribute SourceCLI")
+	if cfg.Server.Secret.IsValid() || boot.resolved.Sources["server.secret"] != config.SourceCLI {
+		t.Fatalf("expected --secret=\"\" to clear YAML/Env and attribute SourceCLI")
 	}
-	if cfg.Server.CORSAllowOrigin != "https://app.example" || cfg.Server.AllowOriginAll {
-		t.Fatalf("expected non-* CORS preserved on allow_origin_all=false, got origin=%q allowAll=%v", cfg.Server.CORSAllowOrigin, cfg.Server.AllowOriginAll)
+	if cfg.Server.CORSAllowOrigin != "https://cli.example" {
+		t.Fatalf("expected CLI cors_allow_origin, got %q", cfg.Server.CORSAllowOrigin)
 	}
 	if !cfg.WebUI.Enabled || cfg.WebUI.Dir != filepath.Join(tmp, "ui") {
 		t.Fatalf("expected webui.dir to enable webui: %+v", cfg.WebUI)
 	}
-	if n, ok := cfg.EnvCLILayer.MaxConcurrentDownloads.Get(); !ok || n != 7 {
-		t.Fatalf("expected max_concurrent_downloads=7, got %d %v", n, ok)
+	if cfg.Download.MaxConcurrentDownloads != 7 || boot.resolved.Sources["download.max_concurrent_downloads"] != config.SourceCLI {
+		t.Fatalf("expected download.max_concurrent_downloads=7 (SourceCLI), got %d (%v)",
+			cfg.Download.MaxConcurrentDownloads, boot.resolved.Sources["download.max_concurrent_downloads"])
 	}
 	if cfg.Server.ListenPort != 16800 || cfg.Log.Level != "warn" || cfg.Log.Format != "json" {
 		t.Fatalf("unexpected CLI overlay values: port=%d log=%+v", cfg.Server.ListenPort, cfg.Log)
@@ -889,14 +899,14 @@ func TestLogDegradedStateAndStderrFallback(t *testing.T) {
 	h := newTestReloader(t, &initial, nil, nil, nil)
 
 	h.failOpen.Store(true)
-	if _, err := h.reloader.ReloadFromYAML(ctx, true, false); err == nil {
+	if _, err := h.reloader.ReloadFromYAML(ctx, true, false, true); err == nil {
 		t.Fatal("expected error on failed same-path reopen")
 	}
 	if !h.reloader.isLogDegraded() {
 		t.Fatal("expected isLogDegraded() == true after failed same-path reopen")
 	}
 
-	if _, err := h.reloader.ReloadFromYAML(ctx, false, false); err != nil {
+	if _, err := h.reloader.ReloadFromYAML(ctx, false, false, true); err != nil {
 		t.Fatalf("no-op reload: %v", err)
 	}
 	if _, err := h.reloader.ApplyPatch(ctx, makeSparse(t, map[string]any{"log.level": "debug"}), true, false); err != nil {
@@ -913,7 +923,7 @@ func TestLogDegradedStateAndStderrFallback(t *testing.T) {
 	}
 
 	h.failOpen.Store(false)
-	if _, err := h.reloader.ReloadFromYAML(ctx, true, false); err != nil {
+	if _, err := h.reloader.ReloadFromYAML(ctx, true, false, true); err != nil {
 		t.Fatalf("recovery reopen reload: %v", err)
 	}
 	if h.reloader.isLogDegraded() {
@@ -921,7 +931,7 @@ func TestLogDegradedStateAndStderrFallback(t *testing.T) {
 	}
 
 	h.failOpen.Store(true)
-	if _, err := h.reloader.ReloadFromYAML(ctx, true, false); err == nil {
+	if _, err := h.reloader.ReloadFromYAML(ctx, true, false, true); err == nil {
 		t.Fatal("expected error on second failed reopen")
 	}
 	h.reloader.Close()

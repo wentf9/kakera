@@ -39,17 +39,17 @@ type nopBTSessionCallbacks struct{}
 func (nopBTSessionCallbacks) OnMetadataResolved(context.Context, ports.ResolvedMetadata) error {
 	return nil
 }
-func (nopBTSessionCallbacks) OnProgress(task.TaskProgress)   {}
-func (nopBTSessionCallbacks) OnStateHint(task.TaskStateKind) {}
-func (nopBTSessionCallbacks) OnCompleted()                   {}
-func (nopBTSessionCallbacks) OnError(int, error)             {}
+func (nopBTSessionCallbacks) OnProgress(task.TaskProgress, task.TaskLiveMetrics) {}
+func (nopBTSessionCallbacks) OnStateHint(task.TaskStateKind)                     {}
+func (nopBTSessionCallbacks) OnCompleted()                                       {}
+func (nopBTSessionCallbacks) OnError(task.ErrorKind, error)                      {}
 
 type errRecordingBTSessionCallbacks struct {
 	nopBTSessionCallbacks
 	errCh chan error
 }
 
-func (c errRecordingBTSessionCallbacks) OnError(_ int, err error) {
+func (c errRecordingBTSessionCallbacks) OnError(_ task.ErrorKind, err error) {
 	select {
 	case c.errCh <- err:
 	default:
@@ -75,8 +75,10 @@ func (s *stubBTProtocolSession) Cancel(context.Context) error {
 }
 
 func (*stubBTProtocolSession) UpdateOptions(ports.SessionUpdate) error { return nil }
-func (*stubBTProtocolSession) Snapshot() task.TaskProgress             { return task.TaskProgress{} }
-func (*stubBTProtocolSession) Peers() []ports.PeerInfo                 { return nil }
+func (*stubBTProtocolSession) Snapshot() (task.TaskProgress, task.TaskLiveMetrics) {
+	return task.TaskProgress{}, task.TaskLiveMetrics{}
+}
+func (*stubBTProtocolSession) Peers() []ports.PeerInfo { return nil }
 
 type fakeManagedBTEngine struct {
 	mu                 sync.Mutex
@@ -611,10 +613,6 @@ func newTestBTAppConfig(enabled bool) *config.Config {
 func mustNewTestBTMagnetTask(t *testing.T, id uint64) (*task.Task, option.EffectiveTaskOptions) {
 	t.Helper()
 	tid := task.TaskID(id)
-	gid, err := task.GIDFromTaskID(tid)
-	if err != nil {
-		t.Fatalf("GIDFromTaskID: %v", err)
-	}
 	dir, err := osfs.ResolveLocalDir(t.TempDir())
 	if err != nil {
 		t.Fatalf("ResolveLocalDir: %v", err)
@@ -623,20 +621,18 @@ func mustNewTestBTMagnetTask(t *testing.T, id uint64) (*task.Task, option.Effect
 	if !ok {
 		t.Fatal("ParseMagnetInfoHash failed")
 	}
-	eff, err := option.ResolveEffectiveOptions(
-		option.TaskOptionLayer{},
-		option.TaskOptionLayer{},
-		option.GlobalOptionLayer{},
-		option.GlobalOptionLayer{},
-		option.GlobalOptionLayer{},
+	eff, err := option.Resolve(
+		option.TaskOptions{},
+		option.CategoryOptions{},
+		option.DomainOptions{},
+		option.DefaultGlobalOptions(),
 	)
 	if err != nil {
-		t.Fatalf("ResolveEffectiveOptions: %v", err)
+		t.Fatalf("option.Resolve: %v", err)
 	}
 	now := time.Now().UTC()
 	return &task.Task{
 		ID:              tid,
-		GID:             gid,
 		Protocol:        task.ProtocolBitTorrent,
 		State:           task.StateActive,
 		FinalizingPhase: task.FinalizingPhaseNone,

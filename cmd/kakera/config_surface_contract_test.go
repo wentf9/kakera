@@ -2,23 +2,23 @@ package main
 
 import (
 	"cmp"
+	jsonv2 "encoding/json/v2"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"maps"
-	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/wentf9/kakera/internal/entry/api"
 	"github.com/wentf9/kakera/internal/entry/cli"
 	"github.com/wentf9/kakera/internal/host/config"
 	"go.uber.org/goleak"
 )
 
-func TestConfigSurfaceContract_All86FieldSpecsAPIAndWebUIBijection(t *testing.T) {
+func TestConfigSurfaceContract_All155FieldSpecsAPISchemaCLIAndDiffBijection(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	specs := config.AllFieldSpecs()
@@ -27,8 +27,8 @@ func TestConfigSurfaceContract_All86FieldSpecsAPIAndWebUIBijection(t *testing.T)
 		wantKeys = append(wantKeys, spec.Key)
 	}
 	slices.Sort(wantKeys)
-	if len(wantKeys) != 129 {
-		t.Fatalf("config.AllFieldSpecs() count = %d, want 129", len(wantKeys))
+	if len(wantKeys) != 155 {
+		t.Fatalf("config.AllFieldSpecs() count = %d, want 155", len(wantKeys))
 	}
 
 	apiTypesPath := filepath.Join("..", "..", "internal", "entry", "api", "config_types.go")
@@ -41,43 +41,109 @@ func TestConfigSurfaceContract_All86FieldSpecsAPIAndWebUIBijection(t *testing.T)
 			len(apiKeys), apiKeys, len(wantKeys), wantKeys)
 	}
 
+	assertAPIConfigSchemaBijection(t, specs, wantKeys)
 	assertCLIRuntimeConfigSchemaBijection(t, specs, wantKeys, apiFieldKinds)
+	assertReloadDiffCoversAllFields(t, wantKeys)
+}
 
-	excludedWebUI := []string{
-		"proxy.rules",
-		"storage.auto_resume",
-		"storage.db_name",
-		"storage.part_suffix",
-		"storage.state_dir",
-	}
-	wantWebUI := make([]string, 0, len(wantKeys)-len(excludedWebUI))
-	for _, key := range wantKeys {
-		if !slices.Contains(excludedWebUI, key) {
-			wantWebUI = append(wantWebUI, key)
-		}
-	}
+func assertAPIConfigSchemaBijection(t *testing.T, specs []config.FieldSpec, wantKeys []string) {
+	t.Helper()
 
-	rtPath := filepath.Join("..", "..", "internal", "entry", "webui", "assets", "js", "runtime-config.js")
-	raw, err := os.ReadFile(rtPath)
+	schema, err := buildConfigSchemaDTO()
 	if err != nil {
-		t.Fatalf("read runtime-config.js: %v", err)
+		t.Fatalf("buildConfigSchemaDTO(): %v", err)
 	}
-	keyRE := regexp.MustCompile(`key:\s*"([a-z0-9_]+\.[a-z0-9_.]+)"`)
-	matches := keyRE.FindAllStringSubmatch(string(raw), -1)
-	seen := make(map[string]int, len(matches))
-	gotWebUI := make([]string, 0, len(matches))
-	for _, m := range matches {
-		k := m[1]
-		seen[k]++
-		if seen[k] > 1 {
-			t.Errorf("duplicate field key in runtime-config.js: %s", k)
+	if schema.Version != 1 {
+		t.Fatalf("ConfigSchemaDTO.Version = %d, want 1", schema.Version)
+	}
+	if len(schema.Sections) != 15 {
+		t.Fatalf("ConfigSchemaDTO.Sections count = %d, want 15 (%v)", len(schema.Sections), schema.Sections)
+	}
+	if len(schema.Fields) != len(wantKeys) {
+		t.Fatalf("ConfigSchemaDTO.Fields count = %d, want %d", len(schema.Fields), len(wantKeys))
+	}
+
+	seenWireKinds := make(map[string]bool, 11)
+	specByKey := make(map[string]config.FieldSpec, len(specs))
+	for _, spec := range specs {
+		specByKey[spec.Key] = spec
+	}
+
+	gotKeys := make([]string, 0, len(schema.Fields))
+	for _, field := range schema.Fields {
+		gotKeys = append(gotKeys, field.Key)
+		spec, ok := specByKey[field.Key]
+		if !ok {
+			t.Errorf("schema field %q missing from config.AllFieldSpecs()", field.Key)
+			continue
 		}
-		gotWebUI = append(gotWebUI, k)
+		seenWireKinds[field.ValueKind] = true
+		assertAPIConfigSchemaFieldMatchesSpec(t, field, spec)
 	}
-	slices.Sort(gotWebUI)
-	if !slices.Equal(gotWebUI, wantWebUI) {
-		t.Fatalf("runtime-config.js keys diverge from mutable config.AllFieldSpecs():\nwebui (%d): %v\nwant (%d):  %v",
-			len(gotWebUI), gotWebUI, len(wantWebUI), wantWebUI)
+	if !slices.Equal(gotKeys, wantKeys) {
+		t.Fatalf("ConfigSchemaDTO.Fields keys diverge from config.AllFieldSpecs()")
+	}
+	for _, wantKind := range []string{
+		"string", "bool", "int", "float", "duration",
+		"byte_size", "byte_rate", "seed_time", "enum", "string_slice", "json",
+	} {
+		if !seenWireKinds[wantKind] {
+			t.Errorf("ConfigSchemaDTO missing semantic WireKind %q", wantKind)
+		}
+	}
+}
+
+func assertAPIConfigSchemaFieldMatchesSpec(t *testing.T, field api.ConfigFieldSchemaDTO, spec config.FieldSpec) {
+	t.Helper()
+	if field.Section != spec.Section() || field.Tier != spec.Tier.String() || field.ValueKind != spec.ValueKind.WireKind() {
+		t.Errorf("schema field %q metadata mismatch: got=(%q,%q,%q) want=(%q,%q,%q)",
+			field.Key, field.Section, field.Tier, field.ValueKind, spec.Section(), spec.Tier.String(), spec.ValueKind.WireKind())
+	}
+	if len(field.Default) == 0 || !field.Default.IsValid() {
+		t.Errorf("schema field %q has missing or invalid Default %q", field.Key, string(field.Default))
+	}
+	if spec.SecretKind == config.SecretScalar && string(field.Default) != `""` {
+		t.Errorf("scalar secret schema field %q Default = %s, want empty string", field.Key, string(field.Default))
+	}
+	if field.EnvVar != spec.EnvVar ||
+		field.ReadOnly != spec.ReadOnly ||
+		field.StartupOnly != spec.StartupOnly ||
+		field.Privileged != spec.Privileged ||
+		field.DeferredWhenBTActive != spec.DeferredWhenBTActive ||
+		field.HasSecret != spec.HasSecret {
+		t.Errorf("schema field %q flags diverge from FieldSpec: got=%+v spec=%+v", field.Key, field, spec)
+	}
+	wantSecretKind := ""
+	if spec.SecretKind != config.SecretNone {
+		wantSecretKind = spec.SecretKind.String()
+	}
+	if field.SecretKind != wantSecretKind {
+		t.Errorf("schema field %q SecretKind = %q, want %q", field.Key, field.SecretKind, wantSecretKind)
+	}
+	if !slices.Equal(field.EnumValues, spec.EnumValues()) {
+		t.Errorf("schema field %q EnumValues = %v, want %v", field.Key, field.EnumValues, spec.EnumValues())
+	}
+	if spec.SecretKind == config.SecretNone {
+		raw, mErr := jsonv2.Marshal(field)
+		if mErr != nil {
+			t.Fatalf("marshal schema field %q: %v", field.Key, mErr)
+		}
+		if strings.Contains(string(raw), `"secret_kind"`) {
+			t.Errorf("non-secret schema field %q serialized secret_kind on wire: %s", field.Key, string(raw))
+		}
+	}
+}
+
+func assertReloadDiffCoversAllFields(t *testing.T, wantKeys []string) {
+	t.Helper()
+	defCfg := config.DefaultConfig()
+	for _, key := range wantKeys {
+		eq, handled := configFieldEqual(defCfg, defCfg, key)
+		if !handled {
+			t.Errorf("reload_diff.go:configFieldEqual does not handle %q", key)
+		} else if !eq {
+			t.Errorf("reload_diff.go:configFieldEqual(default, default, %q) = false, want true", key)
+		}
 	}
 }
 
@@ -159,6 +225,9 @@ func assertCLIRuntimeConfigSchemaBijection(
 		}
 		if meta.HasSecret != spec.HasSecret {
 			t.Errorf("cli field %q HasSecret = %v, want %v (from config.AllFieldSpecs())", meta.Key, meta.HasSecret, spec.HasSecret)
+		}
+		if meta.SecretKind.String() != spec.SecretKind.String() {
+			t.Errorf("cli field %q SecretKind = %s, want %s (from config.AllFieldSpecs())", meta.Key, meta.SecretKind, spec.SecretKind)
 		}
 	}
 	if !slices.Equal(gotCLIKeys, wantKeys) {

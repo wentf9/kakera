@@ -135,24 +135,27 @@ func getAria2EnabledFeatures(t *testing.T, client *http.Client, baseURL, token s
 
 func getNativeAPIVersionProtocols(t *testing.T, client *http.Client, baseURL, token string) []string {
 	t.Helper()
-	code, _, body := doEntryHTTP(t, client, http.MethodGet, baseURL+"/api/v2/version", map[string]string{
+	code, _, body := doEntryHTTP(t, client, http.MethodGet, baseURL+"/api/v1/version", map[string]string{
 		"Authorization": "Bearer " + token,
 	}, "")
 	if code != http.StatusOK {
-		t.Fatalf("GET /api/v2/version code=%d body=%s", code, body)
+		t.Fatalf("GET /api/v1/version code=%d body=%s", code, body)
 	}
 	var payload struct {
 		Protocols []string `json:"protocols"`
 	}
 	if err := jsonv2.Unmarshal([]byte(body), &payload); err != nil {
-		t.Fatalf("unmarshal /api/v2/version %q: %v", body, err)
+		t.Fatalf("unmarshal /api/v1/version %q: %v", body, err)
 	}
 	return payload.Protocols
 }
 
 func assertNoBTGlobalOptions(t *testing.T, opts map[string]string) {
 	t.Helper()
-	for _, k := range []string{"listen-port", "enable-dht", "enable-peer-exchange", "bt-enable-lpd", "peer-id-prefix", "peer-agent"} {
+	if opts["listen-port"] != "0" || opts["enable-dht"] != "false" || opts["enable-peer-exchange"] != "false" || opts["bt-enable-lpd"] != "false" {
+		t.Fatalf("expected disabled BT global options to be zero/false, got %v", opts)
+	}
+	for _, k := range []string{"peer-id-prefix", "peer-agent"} {
 		if v, ok := opts[k]; ok {
 			t.Fatalf("expected %q omitted from aria2 global options, got %q", k, v)
 		}
@@ -200,7 +203,7 @@ func TestProtocolReload_S3AndSFTPPreflightZeroSideEffects(t *testing.T) {
 server:
   listen_addr: 127.0.0.1
   listen_port: 0
-  rpc_secret: sec
+  secret: sec
 log:
   level: info
 bt:
@@ -283,7 +286,7 @@ func TestProtocolReload_SFTPSamePathRotationAndClear(t *testing.T) {
 server:
   listen_addr: 127.0.0.1
   listen_port: 0
-  rpc_secret: sec
+  secret: sec
 bt:
   enabled: false
 extproto:
@@ -297,7 +300,7 @@ extproto:
 	assertReloaderDigest(t, r, sftpKnownHostsDigestKey, kh1, "initial")
 	assertReloaderDigest(t, r, sftpPrivateKeyDigestKey, pk1, "initial")
 
-	if rep, err := r.ReloadFromYAML(ctx, false, false); err != nil || rep.Reloaded || !rep.Unchanged {
+	if rep, err := r.ReloadFromYAML(ctx, false, false, true); err != nil || rep.Reloaded || !rep.Unchanged {
 		t.Fatalf("unchanged ReloadFromYAML = (%+v, %v)", rep, err)
 	}
 
@@ -305,7 +308,7 @@ extproto:
 	pk2 := mustGeneratePKCS8ECDSAPEM(t)
 	mustWriteFile(t, khPath, kh2)
 	mustWriteFile(t, pkPath, pk2)
-	rep, err := r.ReloadFromYAML(ctx, false, false)
+	rep, err := r.ReloadFromYAML(ctx, false, false, true)
 	if err != nil || !rep.Reloaded || rep.Unchanged || len(rep.Applied) != 0 {
 		t.Fatalf("rotated ReloadFromYAML = (%+v, %v), want Reloaded=true Applied=nil", rep, err)
 	}
@@ -313,7 +316,7 @@ extproto:
 	assertReloaderDigest(t, r, sftpPrivateKeyDigestKey, pk2, "after ReloadFromYAML")
 
 	mustWriteFile(t, pkPath, []byte("corrupt"))
-	if _, err := r.ReloadFromYAML(ctx, false, false); !errors.Is(err, config.ErrInvalidConfig) {
+	if _, err := r.ReloadFromYAML(ctx, false, false, true); !errors.Is(err, config.ErrInvalidConfig) {
 		t.Fatalf("corrupt ReloadFromYAML = %v, want config.ErrInvalidConfig", err)
 	}
 	assertReloaderDigest(t, r, sftpPrivateKeyDigestKey, pk2, "after failed rotation")
@@ -361,7 +364,7 @@ func TestProtocolReload_SFTPRotationWithoutConfigFile(t *testing.T) {
 	kh1 := mustGenerateEd25519KnownHostsLine(t, "db-sftp.example:22")
 	mustWriteFile(t, khPath, kh1)
 
-	f := startEntryDaemon(t, "", staticEnv{"KAKERA_RPC_SECRET": "sec"}, false)
+	f := startEntryDaemon(t, "", staticEnv{"KAKERA_SECRET": "sec"}, false)
 	r := f.daemon.reloader
 	if r.cfgPath.IsSome() {
 		t.Fatal("expected cfgPath.IsNone()")
@@ -374,7 +377,7 @@ func TestProtocolReload_SFTPRotationWithoutConfigFile(t *testing.T) {
 
 	kh2 := mustGenerateEd25519KnownHostsLine(t, "db-sftp.example:22")
 	mustWriteFile(t, khPath, kh2)
-	rep, err := r.ReloadFromYAML(ctx, false, false)
+	rep, err := r.ReloadFromYAML(ctx, false, false, true)
 	if err != nil || !rep.Reloaded || rep.Unchanged || len(rep.Applied) != 0 {
 		t.Fatalf("ReloadFromYAML(no cfg file, rotated) = (%+v, %v)", rep, err)
 	}
@@ -391,9 +394,13 @@ func TestProtocolReload_BTToggleLimitsVersionAndRPCEcho(t *testing.T) {
 server:
   listen_addr: 127.0.0.1
   listen_port: 0
-  rpc_secret: sec
+  secret: sec
 api:
   enabled: true
+compat:
+  aria2:
+    enabled: true
+    secret: sec
 bt:
   enabled: false
 `, nil, true)
@@ -404,7 +411,7 @@ bt:
 		t.Fatal("daemon.btEnabled = true when bt.enabled=false")
 	}
 	if slices.Contains(getNativeAPIVersionProtocols(t, f.client, baseURL, tok), "bt") {
-		t.Fatal("/api/v2/version unexpectedly listed bt while disabled")
+		t.Fatal("/api/v1/version unexpectedly listed bt while disabled")
 	}
 	if slices.Contains(getAria2EnabledFeatures(t, f.client, baseURL, tok), "BitTorrent") {
 		t.Fatal("aria2.getVersion unexpectedly listed BitTorrent while disabled")
@@ -438,7 +445,7 @@ bt:
 	}
 	assertDisjointSorted(t, rep)
 	if !slices.Contains(getNativeAPIVersionProtocols(t, f.client, baseURL, tok), "bt") {
-		t.Fatal("/api/v2/version missing bt after enable")
+		t.Fatal("/api/v1/version missing bt after enable")
 	}
 	if !slices.Contains(getAria2EnabledFeatures(t, f.client, baseURL, tok), "BitTorrent") {
 		t.Fatal("aria2.getVersion missing BitTorrent after enable")
@@ -452,7 +459,7 @@ bt:
 		t.Fatalf("disable BT: %v", err)
 	}
 	if slices.Contains(getNativeAPIVersionProtocols(t, f.client, baseURL, tok), "bt") {
-		t.Fatal("/api/v2/version still listed bt after disable")
+		t.Fatal("/api/v1/version still listed bt after disable")
 	}
 	if slices.Contains(getAria2EnabledFeatures(t, f.client, baseURL, tok), "BitTorrent") {
 		t.Fatal("aria2.getVersion still listed BitTorrent after disable")
@@ -468,8 +475,12 @@ func TestProtocolReload_BTActiveDrainDeferralAndAsyncRefresh(t *testing.T) {
 server:
   listen_addr: 127.0.0.1
   listen_port: 0
-  rpc_secret: sec
+  secret: sec
   cors_allow_origin: https://ui.example
+compat:
+  aria2:
+    enabled: true
+    secret: sec
 log:
   level: info
 network:
@@ -559,7 +570,7 @@ func assertBTAsyncRefreshPreservedRuntime(t *testing.T, client *http.Client, r *
 	if pf := r.Snapshot().PendingFields; len(pf) != 0 {
 		t.Fatalf("PendingFields after promotion = %v, want empty", pf)
 	}
-	code, hdr, _ := doEntryHTTP(t, client, http.MethodPost, baseURL+"/jsonrpc", map[string]string{
+	code, hdr, _ := doEntryHTTP(t, client, http.MethodPost, baseURL+"/compat/aria2/jsonrpc", map[string]string{
 		"Origin":       "https://ui.example",
 		"Content-Type": "application/json",
 	}, `{"jsonrpc":"2.0","id":"1","method":"aria2.getVersion","params":["token:`+tok+`"]}`)
@@ -567,7 +578,7 @@ func assertBTAsyncRefreshPreservedRuntime(t *testing.T, client *http.Client, r *
 		t.Fatalf("CORS not preserved: code=%d header=%q", code, hdr.Get("Access-Control-Allow-Origin"))
 	}
 	if slices.Contains(getAria2EnabledFeatures(t, client, baseURL, tok), "IPv6") {
-		t.Fatal("DisableIPv6 was lost during refreshBTReadOnlyOptions")
+		t.Fatal("DisableIPv6 was lost after BT idle promotion")
 	}
 }
 
@@ -580,7 +591,7 @@ func TestProtocolReload_CommitFailureRollsBackAndDrainsCleanly(t *testing.T) {
 server:
   listen_addr: 127.0.0.1
   listen_port: 0
-  rpc_secret: sec
+  secret: sec
 api:
   enabled: false
 bt:
@@ -645,7 +656,6 @@ func TestProtocolReload_DrainNurseryConcurrentClose(t *testing.T) {
 					return nil
 				default:
 				}
-				r.scheduleBTClientActivated()
 				r.scheduleBTIdleRetire()
 			}
 		})
@@ -716,9 +726,13 @@ func TestProtocolReload_BTTrackerSubscribeSyncsImmediatelyAndHonorsProxy(t *test
 server:
   listen_addr: 127.0.0.1
   listen_port: 0
-  rpc_secret: sec
+  secret: sec
 api:
   enabled: true
+compat:
+  aria2:
+    enabled: true
+    secret: sec
 bt:
   enabled: true
   listen_port: 0
@@ -735,7 +749,7 @@ bt:
 	baseURL := "http://" + f.daemon.addr
 
 	patchOld := `{"patch":{"bt.tracker_subscribe_urls":["` + listSrv.URL + `/old"]}}`
-	status, _, body := doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/api/v2/config", authHdr, patchOld)
+	status, _, body := doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/api/v1/config", authHdr, patchOld)
 	if status != http.StatusOK {
 		t.Fatalf("PATCH /old status=%d body=%s", status, body)
 	}
@@ -744,7 +758,7 @@ bt:
 	}
 
 	patchNew := `{"patch":{"bt.tracker_subscribe_urls":["` + listSrv.URL + `/new"]}}`
-	status, _, body = doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/api/v2/config", authHdr, patchNew)
+	status, _, body = doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/api/v1/config", authHdr, patchNew)
 	if status != http.StatusOK {
 		t.Fatalf("PATCH /new status=%d body=%s", status, body)
 	}
@@ -757,7 +771,7 @@ bt:
 	torrentB64 := base64.StdEncoding.EncodeToString(torrentBencode)
 
 	addBody := `{"jsonrpc":"2.0","id":"1","method":"aria2.addTorrent","params":["token:sec","` + torrentB64 + `"]}`
-	status, _, respBody := doEntryHTTP(t, f.client, http.MethodPost, baseURL+"/jsonrpc", map[string]string{"Content-Type": "application/json"}, addBody)
+	status, _, respBody := doEntryHTTP(t, f.client, http.MethodPost, baseURL+"/compat/aria2/jsonrpc", map[string]string{"Content-Type": "application/json"}, addBody)
 	if status != http.StatusOK {
 		t.Fatalf("aria2.addTorrent status=%d body=%s", status, respBody)
 	}
@@ -768,14 +782,14 @@ bt:
 	if err := jsonv2.Unmarshal([]byte(respBody), &addEnv); err != nil || addEnv.Error != nil || len(addEnv.Result) != 16 {
 		t.Fatalf("aria2.addTorrent unexpected response: %s (err=%v)", respBody, err)
 	}
-	gid := addEnv.Result
+	taskID := addEnv.Result
 
 	waitUntil(t, 5*time.Second, "new task announces to trNew and tellStatus exposes trNew", func() bool {
 		if trNewHits.Load() == 0 {
 			return false
 		}
-		stReq := `{"jsonrpc":"2.0","id":"2","method":"aria2.tellStatus","params":["token:sec","` + gid + `"]}`
-		stCode, _, stBody := doEntryHTTP(t, f.client, http.MethodPost, baseURL+"/jsonrpc", map[string]string{"Content-Type": "application/json"}, stReq)
+		stReq := `{"jsonrpc":"2.0","id":"2","method":"aria2.tellStatus","params":["token:sec","` + taskID + `"]}`
+		stCode, _, stBody := doEntryHTTP(t, f.client, http.MethodPost, baseURL+"/compat/aria2/jsonrpc", map[string]string{"Content-Type": "application/json"}, stReq)
 		if stCode != http.StatusOK {
 			return false
 		}
@@ -785,12 +799,12 @@ bt:
 		t.Fatalf("new task unexpectedly announced to old tracker (old=%d)", trOldHits.Load())
 	}
 
-	rmReq := `{"jsonrpc":"2.0","id":"3","method":"aria2.forceRemove","params":["token:sec","` + gid + `"]}`
-	_, _, _ = doEntryHTTP(t, f.client, http.MethodPost, baseURL+"/jsonrpc", map[string]string{"Content-Type": "application/json"}, rmReq)
+	rmReq := `{"jsonrpc":"2.0","id":"3","method":"aria2.forceRemove","params":["token:sec","` + taskID + `"]}`
+	_, _, _ = doEntryHTTP(t, f.client, http.MethodPost, baseURL+"/compat/aria2/jsonrpc", map[string]string{"Content-Type": "application/json"}, rmReq)
 
 	patchProxy := `{"patch":{"proxy.all_proxy":"` + proxySrv.URL + `","bt.tracker_subscribe_urls":["` + directOrigin.URL + `/via-proxy.txt"]}}`
 	start := time.Now()
-	status, _, body = doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/api/v2/config", authHdr, patchProxy)
+	status, _, body = doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/api/v1/config", authHdr, patchProxy)
 	elapsed := time.Since(start)
 	if status != http.StatusOK {
 		t.Fatalf("PATCH proxy+tracker status=%d body=%s", status, body)
@@ -835,7 +849,7 @@ func TestProtocolReload_BTAntiLeechRuleSubscribeZeroDirectLeakWithProxy(t *testi
 server:
   listen_addr: 127.0.0.1
   listen_port: 0
-  rpc_secret: sec
+  secret: sec
 api:
   enabled: true
 bt:
@@ -854,7 +868,7 @@ bt:
 	baseURL := "http://" + f.daemon.addr
 
 	patchBody := `{"patch":{"proxy.all_proxy":"` + proxySrv.URL + `","bt.anti_leech.enabled":true,"bt.anti_leech.rule_subscribe_urls":["` + directOrigin.URL + `/rules.txt"]}}`
-	status, _, body := doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/api/v2/config", authHdr, patchBody)
+	status, _, body := doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/api/v1/config", authHdr, patchBody)
 	if status != http.StatusOK {
 		t.Fatalf("PATCH proxy+anti_leech status=%d body=%s", status, body)
 	}
@@ -889,9 +903,13 @@ func TestProtocolReload_UnrelatedChangesNeverBlockOnHangingTrackerSub(t *testing
 server:
   listen_addr: 127.0.0.1
   listen_port: 0
-  rpc_secret: sec
+  secret: sec
 api:
   enabled: true
+compat:
+  aria2:
+    enabled: true
+    secret: sec
 bt:
   enabled: true
   listen_port: 0
@@ -923,7 +941,7 @@ bt:
 		{"bt.tracker_refresh_interval", `{"patch":{"bt.tracker_refresh_interval":"2h"}}`},
 	} {
 		start := time.Now()
-		status, _, body := doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/api/v2/config", authHdr, tc.patch)
+		status, _, body := doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/api/v1/config", authHdr, tc.patch)
 		elapsed := time.Since(start)
 		if status != http.StatusOK {
 			t.Fatalf("PATCH %s status=%d body=%s", tc.name, status, body)
@@ -1010,7 +1028,7 @@ func TestProtocolReload_ProxyOnlyChangeTriggersNonBlockingAsyncRefresh(t *testin
 server:
   listen_addr: 127.0.0.1
   listen_port: 0
-  rpc_secret: sec
+  secret: sec
 api:
   enabled: true
 bt:
@@ -1039,7 +1057,7 @@ bt:
 	baseURL := "http://" + f.daemon.addr
 
 	start := time.Now()
-	status, _, body := doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/api/v2/config", authHdr, `{"patch":{"proxy.all_proxy":"`+proxySrv.URL+`"}}`)
+	status, _, body := doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/api/v1/config", authHdr, `{"patch":{"proxy.all_proxy":"`+proxySrv.URL+`"}}`)
 	elapsed := time.Since(start)
 	if status != http.StatusOK {
 		t.Fatalf("PATCH proxy-only status=%d body=%s", status, body)
@@ -1079,7 +1097,7 @@ func TestProtocolReload_ReloaderCloseAbortsInFlightTrackerWait(t *testing.T) {
 server:
   listen_addr: 127.0.0.1
   listen_port: 0
-  rpc_secret: sec
+  secret: sec
 api:
   enabled: true
 bt:
@@ -1177,7 +1195,7 @@ func TestProtocolReload_ProxyOnlyPreemptsHangingDirectTrackerAndRuleFetches(t *t
 server:
   listen_addr: 127.0.0.1
   listen_port: 0
-  rpc_secret: sec
+  secret: sec
 api:
   enabled: true
 bt:
@@ -1205,7 +1223,7 @@ bt:
 	baseURL := "http://" + f.daemon.addr
 
 	start := time.Now()
-	status, _, body := doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/api/v2/config", authHdr, `{"patch":{"proxy.all_proxy":"`+proxySrv.URL+`"}}`)
+	status, _, body := doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/api/v1/config", authHdr, `{"patch":{"proxy.all_proxy":"`+proxySrv.URL+`"}}`)
 	elapsed := time.Since(start)
 	if status != http.StatusOK {
 		t.Fatalf("PATCH proxy-only status=%d body=%s", status, body)
@@ -1262,7 +1280,7 @@ func TestProtocolReload_ProxyWithDefaultUserAgentNormalizationTriggersAsyncRefre
 server:
   listen_addr: 127.0.0.1
   listen_port: 0
-  rpc_secret: sec
+  secret: sec
 api:
   enabled: true
 bt:
@@ -1294,7 +1312,7 @@ bt:
 	}
 	baseURL := "http://" + f.daemon.addr
 	patchBody := `{"patch":{"proxy.all_proxy":"` + proxySrv.URL + `","bt.user_agent":"` + bt.DefaultUserAgent + `"}}`
-	status, _, body := doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/api/v2/config", authHdr, patchBody)
+	status, _, body := doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/api/v1/config", authHdr, patchBody)
 	if status != http.StatusOK {
 		t.Fatalf("PATCH proxy+default_ua status=%d body=%s", status, body)
 	}
@@ -1317,7 +1335,7 @@ func TestProtocolReload_CommitSkipsBTWhenS3Fails(t *testing.T) {
 server:
   listen_addr: 127.0.0.1
   listen_port: 0
-  rpc_secret: sec
+  secret: sec
 api:
   enabled: false
 bt:
@@ -1458,17 +1476,17 @@ func installClosingProxyOnCoreReload(t *testing.T, r *configReloader) {
 
 	r.mu.Lock()
 	origProxy := r.proxyWrapper
-	origReloadStatic := r.reloadStatic
+	origApplyGlobal := r.applyGlobal
 	r.proxyWrapper = failingProxy
-	r.reloadStatic = func(ctx context.Context, upd engine.StaticConfigUpdate) error {
+	r.applyGlobal = func(ctx context.Context, snap engine.GlobalRuntimeSnapshot) error {
 		_ = failingProxy.Close()
-		return origReloadStatic(ctx, upd)
+		return origApplyGlobal(ctx, snap)
 	}
 	r.mu.Unlock()
 	t.Cleanup(func() {
 		r.mu.Lock()
 		r.proxyWrapper = origProxy
-		r.reloadStatic = origReloadStatic
+		r.applyGlobal = origApplyGlobal
 		r.mu.Unlock()
 	})
 }
@@ -1497,7 +1515,7 @@ func testNetworkCommitFailureEmptyURLsHTTPPatch(t *testing.T) {
 server:
   listen_addr: 127.0.0.1
   listen_port: 0
-  rpc_secret: sec
+  secret: sec
 api:
   enabled: true
 bt:
@@ -1519,7 +1537,7 @@ bt:
 	patchBody := `{"patch":{"proxy.all_proxy":"http://127.0.0.1:1","bt.tracker_subscribe_urls":["` +
 		directOrigin.URL + `/trackers.txt"],"bt.anti_leech.enabled":true,"bt.anti_leech.rule_subscribe_urls":["` +
 		directOrigin.URL + `/rules.txt"]}}`
-	status, _, body := doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/api/v2/config", authHdr, patchBody)
+	status, _, body := doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/api/v1/config", authHdr, patchBody)
 	if status != http.StatusServiceUnavailable {
 		t.Fatalf("PATCH status = %d, want 503 (body=%s)", status, body)
 	}
@@ -1574,7 +1592,7 @@ func testNetworkCommitFailureExistingURLsHTTPPatch(t *testing.T) {
 server:
   listen_addr: 127.0.0.1
   listen_port: 0
-  rpc_secret: sec
+  secret: sec
 api:
   enabled: true
 bt:
@@ -1610,7 +1628,7 @@ bt:
 	patchBody := `{"patch":{"proxy.all_proxy":"http://127.0.0.1:1","bt.tracker_subscribe_urls":["` +
 		directOrigin.URL + `/trackers.txt"],"bt.anti_leech.enabled":true,"bt.anti_leech.rule_subscribe_urls":["` +
 		directOrigin.URL + `/rules.txt"]}}`
-	status, _, body := doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/api/v2/config", authHdr, patchBody)
+	status, _, body := doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/api/v1/config", authHdr, patchBody)
 	if status != http.StatusServiceUnavailable {
 		t.Fatalf("PATCH status = %d, want 503 (body=%s)", status, body)
 	}
@@ -1656,7 +1674,7 @@ func testNetworkCommitFailureDisabledToEnabledPatch(t *testing.T) {
 server:
   listen_addr: 127.0.0.1
   listen_port: 0
-  rpc_secret: sec
+  secret: sec
 api:
   enabled: true
 bt:
@@ -1710,7 +1728,7 @@ func testNetworkCommitFailureReloadFromYAML(t *testing.T) {
 server:
   listen_addr: 127.0.0.1
   listen_port: 0
-  rpc_secret: sec
+  secret: sec
 storage:
   duplicate_policy: reject
 bt:
@@ -1728,7 +1746,7 @@ bt:
 server:
   listen_addr: 127.0.0.1
   listen_port: 0
-  rpc_secret: sec
+  secret: sec
 storage:
   duplicate_policy: skip
 proxy:
@@ -1749,7 +1767,7 @@ bt:
 `
 	mustWriteFile(t, f.cfgFile, []byte(nextYAML))
 
-	if _, err := r.ReloadFromYAML(context.Background(), false, false); !errors.Is(err, sys.ErrRouterClosed) {
+	if _, err := r.ReloadFromYAML(context.Background(), false, false, true); !errors.Is(err, sys.ErrRouterClosed) {
 		t.Fatalf("ReloadFromYAML err = %v, want sys.ErrRouterClosed", err)
 	}
 	assertBTWaitTrackerSyncPrompt(t, r.btWrapper)

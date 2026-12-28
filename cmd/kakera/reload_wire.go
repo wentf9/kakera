@@ -15,7 +15,6 @@ import (
 	"strings"
 
 	"github.com/wentf9/kakera/core/domain/algebraic"
-	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/domain/pathalg"
 	"github.com/wentf9/kakera/core/domain/redact"
 	"github.com/wentf9/kakera/core/osfs"
@@ -24,26 +23,27 @@ import (
 	"github.com/wentf9/kakera/internal/host/config"
 )
 
-type layeredBootstrap struct {
-	cfgPath      algebraic.Option[string]
-	yamlLayer    config.SparseLayer
-	envLayer     config.SparseLayer
-	cliLayer     config.SparseLayer
-	yamlDownload option.GlobalOptionLayer
-	envDownload  option.GlobalOptionLayer
-	cliDownload  option.GlobalOptionLayer
-	resolved     config.ResolvedConfig
+type runtimeConfigReader interface {
+	GetRuntimeConfig(ctx context.Context) (map[string]string, error)
 }
 
-func loadYAMLSparse(sfs *osfs.ScopedFS, cfgPath algebraic.Option[string]) (config.SparseLayer, option.GlobalOptionLayer, error) {
+type layeredBootstrap struct {
+	cfgPath   algebraic.Option[string]
+	yamlLayer config.SparseLayer
+	envLayer  config.SparseLayer
+	cliLayer  config.SparseLayer
+	resolved  config.ResolvedConfig
+}
+
+func loadYAMLSparse(sfs *osfs.ScopedFS, cfgPath algebraic.Option[string]) (config.SparseLayer, error) {
 	var zeroLayer config.SparseLayer
 	path, ok := cfgPath.Get()
 	if !ok {
-		return config.NewSparseLayer(), option.GlobalOptionLayer{}, nil
+		return config.NewSparseLayer(), nil
 	}
 	dir, dest, err := osfs.SplitLocalFile(path)
 	if err != nil {
-		return zeroLayer, option.GlobalOptionLayer{}, fmt.Errorf("resolve config path: %w", err)
+		return zeroLayer, fmt.Errorf("resolve config path: %w", err)
 	}
 	return config.LoadSparseFromScopedFS(sfs, dir, dest)
 }
@@ -53,44 +53,38 @@ func bootstrapLayeredConfig(sfs *osfs.ScopedFS, env ports.EnvPort, flags *cli.Se
 	if flags != nil {
 		cfgPath = flags.ConfigPath
 	}
-	yamlLayer, yamlDownload, err := loadYAMLSparse(sfs, cfgPath)
+	yamlLayer, err := loadYAMLSparse(sfs, cfgPath)
 	if err != nil {
 		return layeredBootstrap{}, err
 	}
-	envLayer, envDownload, err := config.ParseEnvToSparse(env)
+	envLayer, err := config.ParseEnvToSparse(env)
 	if err != nil {
 		return layeredBootstrap{}, err
 	}
-	cliLayer, cliDownload, err := buildCLILayer(flags)
+	cliLayer, err := buildCLILayer(flags)
 	if err != nil {
 		return layeredBootstrap{}, err
 	}
 	resolved, err := config.ResolveLayers(config.LayerStack{
-		YAML:         yamlLayer,
-		Env:          envLayer,
-		CLI:          cliLayer,
-		YAMLDownload: yamlDownload,
-		EnvDownload:  envDownload,
-		CLIDownload:  cliDownload,
+		YAML: yamlLayer,
+		Env:  envLayer,
+		CLI:  cliLayer,
 	})
 	if err != nil {
 		return layeredBootstrap{}, err
 	}
 	return layeredBootstrap{
-		cfgPath:      cfgPath,
-		yamlLayer:    yamlLayer,
-		envLayer:     envLayer,
-		cliLayer:     cliLayer,
-		yamlDownload: yamlDownload,
-		envDownload:  envDownload,
-		cliDownload:  cliDownload,
-		resolved:     resolved,
+		cfgPath:   cfgPath,
+		yamlLayer: yamlLayer,
+		envLayer:  envLayer,
+		cliLayer:  cliLayer,
+		resolved:  resolved,
 	}, nil
 }
 
 func loadAndResolveWithDB(
 	ctx context.Context,
-	store runtimeConfigRepo,
+	store runtimeConfigReader,
 	boot layeredBootstrap,
 ) (config.SparseLayer, config.ResolvedConfig, error) {
 	var zeroLayer config.SparseLayer
@@ -106,13 +100,10 @@ func loadAndResolveWithDB(
 		)
 	}
 	resolved, err := config.ResolveLayers(config.LayerStack{
-		YAML:         boot.yamlLayer,
-		DB:           dbLayer,
-		Env:          boot.envLayer,
-		CLI:          boot.cliLayer,
-		YAMLDownload: boot.yamlDownload,
-		EnvDownload:  boot.envDownload,
-		CLIDownload:  boot.cliDownload,
+		YAML: boot.yamlLayer,
+		DB:   dbLayer,
+		Env:  boot.envLayer,
+		CLI:  boot.cliLayer,
 	})
 	if err != nil {
 		return zeroLayer, config.ResolvedConfig{}, fmt.Errorf(
@@ -123,21 +114,11 @@ func loadAndResolveWithDB(
 	return dbLayer, resolved, nil
 }
 
-func buildCLILayer(flags *cli.ServeFlags) (config.SparseLayer, option.GlobalOptionLayer, error) {
+func buildCLILayer(flags *cli.ServeFlags) (config.SparseLayer, error) {
 	var zeroLayer config.SparseLayer
 	layer := config.NewSparseLayer()
-	var dl option.GlobalOptionLayer
 	if flags == nil {
-		return layer, dl, nil
-	}
-	if d, ok := flags.Dir.Get(); ok {
-		dl.Dir = algebraic.Some(d)
-	}
-	if td, ok := flags.TempDir.Get(); ok {
-		dl.TempDir = algebraic.Some(td)
-	}
-	if n, ok := flags.MaxConcurrentDownloads.Get(); ok {
-		dl.MaxConcurrentDownloads = algebraic.Some(n)
+		return layer, nil
 	}
 	strFlags := []struct {
 		key string
@@ -146,7 +127,8 @@ func buildCLILayer(flags *cli.ServeFlags) (config.SparseLayer, option.GlobalOpti
 		{"storage.dir", flags.Dir},
 		{"storage.temp_dir", flags.TempDir},
 		{"storage.state_dir", flags.StateDir},
-		{"server.listen_addr", flags.RPCListenAddr},
+		{"server.listen_addr", flags.ListenAddr},
+		{"server.cors_allow_origin", flags.CORSAllowOrigin},
 		{"log.level", flags.LogLevel},
 		{"log.format", flags.LogFormat},
 		{"log.file", flags.LogFile},
@@ -154,24 +136,24 @@ func buildCLILayer(flags *cli.ServeFlags) (config.SparseLayer, option.GlobalOpti
 	}
 	for _, f := range strFlags {
 		if err := setOptionalSparseJSON(&layer, f.key, f.opt); err != nil {
-			return zeroLayer, option.GlobalOptionLayer{}, err
+			return zeroLayer, err
 		}
 	}
-	if err := setOptionalSparseJSON(&layer, "server.listen_port", flags.RPCListenPort); err != nil {
-		return zeroLayer, option.GlobalOptionLayer{}, err
+	if err := setOptionalSparseJSON(&layer, "server.listen_port", flags.ListenPort); err != nil {
+		return zeroLayer, err
 	}
-	if err := setOptionalSparseJSON(&layer, "server.allow_origin_all", flags.AllowOriginAll); err != nil {
-		return zeroLayer, option.GlobalOptionLayer{}, err
+	if err := setOptionalSparseJSON(&layer, "download.max_concurrent_downloads", flags.MaxConcurrentDownloads); err != nil {
+		return zeroLayer, err
 	}
 	if err := setOptionalSparseJSON(&layer, "webui.enabled", flags.WebUI); err != nil {
-		return zeroLayer, option.GlobalOptionLayer{}, err
+		return zeroLayer, err
 	}
-	if flags.RPCSecretSet {
-		if err := layer.SetSecret("server.rpc_secret", flags.RPCSecret); err != nil {
-			return zeroLayer, option.GlobalOptionLayer{}, err
+	if flags.SecretSet {
+		if err := layer.SetSecret("server.secret", flags.Secret); err != nil {
+			return zeroLayer, err
 		}
 	}
-	return layer, dl, nil
+	return layer, nil
 }
 
 func setOptionalSparseJSON[T any](layer *config.SparseLayer, key string, opt algebraic.Option[T]) error {
@@ -339,7 +321,7 @@ func makeSIGHUPHandler(reloader *configReloader, logger *slog.Logger, stderr io.
 		return nil
 	}
 	return func() {
-		report, err := reloader.ReloadFromYAML(ctx, true, false)
+		report, err := reloader.ReloadFromYAML(ctx, true, false, true)
 		if err != nil {
 			if errors.Is(err, errReloaderClosed) || (ctx != nil && ctx.Err() != nil && errors.Is(err, ctx.Err())) {
 				return

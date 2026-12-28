@@ -274,7 +274,7 @@ func loadSFTPConfigWithDigests(
 func (r *configReloader) canSkipYAMLReloadLocked(reopenLog, forceClearRuntime bool) bool {
 	return r.cfgPath.IsNone() && !forceClearRuntime &&
 		(!reopenLog || r.active.Config.Log.File == "") &&
-		(r.rpcServer == nil || r.active.Config.Server.TLSCert == "") &&
+		(r.httpServer == nil || r.active.Config.Server.TLSCert == "") &&
 		!r.hasConfiguredSFTPFilesLocked() &&
 		!r.hasConfiguredAuthFilesLocked()
 }
@@ -518,7 +518,6 @@ func (r *configReloader) rollbackDeferredBTSubscribersLocked(ctx context.Context
 			slog.String("error", redact.Error(rbErr)),
 		)
 	}
-	r.refreshBTReadOnlyOptionsLocked()
 }
 
 func (r *configReloader) updateSFTPDigestsLocked(staged *stagedProtocolReload) {

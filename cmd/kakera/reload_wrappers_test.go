@@ -55,10 +55,6 @@ func mustNewTestDNSResolver(t *testing.T, ip string) *sys.CustomDNSResolver {
 
 func mustNewTestHookEvent(t *testing.T, kind fsm.HookKind) ports.HookEvent {
 	t.Helper()
-	gid, err := task.ParseGID("0123456789abcdef")
-	if err != nil {
-		t.Fatalf("ParseGID: %v", err)
-	}
 	dir, err := osfs.ResolveLocalDir(t.TempDir())
 	if err != nil {
 		t.Fatalf("ResolveLocalDir: %v", err)
@@ -66,7 +62,6 @@ func mustNewTestHookEvent(t *testing.T, kind fsm.HookKind) ports.HookEvent {
 	return ports.HookEvent{
 		Hook:       kind,
 		TaskID:     task.TaskID(42),
-		GID:        gid,
 		Name:       "sample.bin",
 		TargetDir:  dir,
 		OccurredAt: time.Unix(1_700_000_000, 0).UTC(),

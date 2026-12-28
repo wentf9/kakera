@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"math"
 	"net/http"
@@ -109,8 +109,8 @@ func TestRunProcessWithContext_AddTorrentAndRetryWiring(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	const (
-		gidErr    = "00000000000000aa"
-		gidPaused = "00000000000000bb"
+		idErr    = "00000000000000aa"
+		idPaused = "00000000000000bb"
 	)
 	torrentBytes := buildMinimalTestTorrentBytes(t, "arch.iso")
 	wantB64 := base64.StdEncoding.EncodeToString(torrentBytes)
@@ -123,23 +123,23 @@ func TestRunProcessWithContext_AddTorrentAndRetryWiring(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/tasks/torrent":
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/tasks/torrent":
 			torrentHits.Add(1)
 			var req cli.AddTorrentRequest
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			if err := jsonv2.UnmarshalRead(r.Body, &req); err != nil {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
 			gotB64 = req.TorrentBase64
 			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(cli.TaskDTO{GID: gidErr, Protocol: "bt", State: "pending", Name: "arch.iso"})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/tasks/"+gidErr:
-			_ = json.NewEncoder(w).Encode(cli.TaskDTO{GID: gidErr, State: "error"})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/tasks/"+gidPaused:
-			_ = json.NewEncoder(w).Encode(cli.TaskDTO{GID: gidPaused, State: "paused"})
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/tasks/"+gidErr+"/resume":
+			_ = jsonv2.MarshalWrite(w, cli.TaskDTO{ID: idErr, Protocol: "bt", State: "pending", Name: "arch.iso"})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tasks/"+idErr:
+			_ = jsonv2.MarshalWrite(w, cli.TaskDTO{ID: idErr, State: "error"})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tasks/"+idPaused:
+			_ = jsonv2.MarshalWrite(w, cli.TaskDTO{ID: idPaused, State: "paused"})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/tasks/"+idErr+"/resume":
 			resumeHits.Add(1)
-			_ = json.NewEncoder(w).Encode(cli.StatusResponse{Status: "ok"})
+			_ = jsonv2.MarshalWrite(w, cli.StatusResponse{Status: "ok"})
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -173,7 +173,7 @@ func TestRunProcessWithContext_AddTorrentAndRetryWiring(t *testing.T) {
 	if code != exitCodeOK {
 		t.Fatalf("add-torrent valid code = %d, stderr = %q", code, stderr.String())
 	}
-	if gotB64 != wantB64 || !strings.Contains(stdout.String(), "Added "+gidErr) {
+	if gotB64 != wantB64 || !strings.Contains(stdout.String(), "Added "+idErr) {
 		t.Fatalf("unexpected add-torrent result: b64Match=%v stdout=%q", gotB64 == wantB64, stdout.String())
 	}
 
@@ -202,14 +202,14 @@ func TestRunProcessWithContext_AddTorrentAndRetryWiring(t *testing.T) {
 	if code := runProcessWithContext(context.Background(), []string{"add-torrent"}, strings.NewReader(""), &stdout, &stderr, staticEnv{}, nil); code != exitCodeUsage {
 		t.Fatalf("add-torrent missing arg code = %d, want %d", code, exitCodeUsage)
 	}
-	if code := runProcessWithContext(context.Background(), []string{"retry", "--all", gidErr}, strings.NewReader(""), &stdout, &stderr, staticEnv{}, nil); code != exitCodeUsage {
-		t.Fatalf("retry --all <gid> code = %d, want %d", code, exitCodeUsage)
+	if code := runProcessWithContext(context.Background(), []string{"retry", "--all", idErr}, strings.NewReader(""), &stdout, &stderr, staticEnv{}, nil); code != exitCodeUsage {
+		t.Fatalf("retry --all <id> code = %d, want %d", code, exitCodeUsage)
 	}
 
 	stderr.Reset()
 	code = runProcessWithContext(
 		context.Background(),
-		[]string{"retry", "--api-url", srv.URL, "--color", "never", gidPaused},
+		[]string{"retry", "--api-url", srv.URL, "--color", "never", idPaused},
 		strings.NewReader(""),
 		&stdout,
 		&stderr,
@@ -224,14 +224,14 @@ func TestRunProcessWithContext_AddTorrentAndRetryWiring(t *testing.T) {
 	stderr.Reset()
 	code = runProcessWithContext(
 		context.Background(),
-		[]string{"retry", "--api-url", srv.URL, "--color", "never", gidErr},
+		[]string{"retry", "--api-url", srv.URL, "--color", "never", idErr},
 		strings.NewReader(""),
 		&stdout,
 		&stderr,
 		staticEnv{},
 		nil,
 	)
-	if code != exitCodeOK || !strings.Contains(stdout.String(), "Retried "+gidErr) || resumeHits.Load() != 1 {
+	if code != exitCodeOK || !strings.Contains(stdout.String(), "Retried "+idErr) || resumeHits.Load() != 1 {
 		t.Fatalf("retry error = (%d, stdout=%q, stderr=%q, hits=%d)", code, stdout.String(), stderr.String(), resumeHits.Load())
 	}
 }
@@ -243,23 +243,23 @@ func TestRunProcessWithContext_WatchAndRSSDispatch(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/watch/status":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/watch/status":
 			watchHits.Add(1)
-			_ = json.NewEncoder(w).Encode(cli.WatchStatusDTO{
+			_ = jsonv2.MarshalWrite(w, cli.WatchStatusDTO{
 				Enabled: true, WatchEnabled: true, PollInterval: "10s", SettleDelay: "2s",
 				Dirs: []cli.WatchDirStatusDTO{{ID: "inbox", Path: "/watch", Enabled: true}},
 			})
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/watch/scan":
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/watch/scan":
 			watchHits.Add(1)
-			_ = json.NewEncoder(w).Encode(cli.WatchScanResultDTO{WatchID: "inbox", DirsScanned: 1, FilesEnqueued: 1})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/rss/feeds":
+			_ = jsonv2.MarshalWrite(w, cli.WatchScanResultDTO{WatchID: "inbox", DirsScanned: 1, FilesEnqueued: 1})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/rss/feeds":
 			rssHits.Add(1)
-			_ = json.NewEncoder(w).Encode(cli.RSSFeedListResponse{
+			_ = jsonv2.MarshalWrite(w, cli.RSSFeedListResponse{
 				Items: []cli.RSSFeedDTO{{ID: "feed-1", Name: "PT", URL: "https://pt.example/rss", Enabled: true}},
 			})
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/rss/rules/test":
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/rss/rules/test":
 			rssHits.Add(1)
-			_ = json.NewEncoder(w).Encode(cli.TestRSSRuleResponse{
+			_ = jsonv2.MarshalWrite(w, cli.TestRSSRuleResponse{
 				TotalItems: 1, MatchedItems: 1,
 				Items: []cli.TestRSSRuleItemDTO{{Title: "Show S01E01 1080p", Matched: true, EpisodeKeys: []string{"S01E01"}}},
 			})

@@ -14,12 +14,14 @@ import (
 
 	"github.com/wentf9/kakera/core/domain/algebraic"
 	"github.com/wentf9/kakera/core/domain/fsm"
+	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/domain/redact"
 	"github.com/wentf9/kakera/core/domain/secret"
 	"github.com/wentf9/kakera/core/engine"
 	"github.com/wentf9/kakera/core/ports"
 	"github.com/wentf9/kakera/internal/entry/api"
 	"github.com/wentf9/kakera/internal/entry/aria2rpc"
+	"github.com/wentf9/kakera/internal/entry/httpserver"
 	"github.com/wentf9/kakera/internal/host/automation"
 	"github.com/wentf9/kakera/internal/host/config"
 	"github.com/wentf9/kakera/internal/host/engine/bt"
@@ -30,7 +32,10 @@ import (
 	"github.com/wentf9/kakera/internal/host/sys"
 )
 
-const maxConfigPatchDepth = 3
+const (
+	maxConfigPatchDepth = 3
+	configSchemaVersion = 1
+)
 
 //kakera:opaque
 //kakera:failclosed
@@ -70,7 +75,7 @@ func (a *runtimeConfigStoreAdapter) GetConfig(_ context.Context) (api.RuntimeCon
 func (a *runtimeConfigStoreAdapter) PatchConfig(
 	ctx context.Context,
 	patch map[string]jsontext.Value,
-	temporary bool,
+	temporary, callerAuthenticated bool,
 ) (api.RuntimeConfigMutationDTO, func(), error) {
 	if !a.IsValid() {
 		return api.RuntimeConfigMutationDTO{}, nil, api.ErrHandlerClosed
@@ -83,7 +88,7 @@ func (a *runtimeConfigStoreAdapter) PatchConfig(
 	if err != nil {
 		return api.RuntimeConfigMutationDTO{}, nil, err
 	}
-	report, err := reloader.ApplyPatch(ctx, sparse, temporary, true)
+	report, err := reloader.ApplyPatch(ctx, sparse, temporary, callerAuthenticated)
 	if err != nil {
 		return api.RuntimeConfigMutationDTO{}, report.AfterResponseFlush, mapRuntimeConfigError(err)
 	}
@@ -102,6 +107,7 @@ func (a *runtimeConfigStoreAdapter) ResetConfig(
 	ctx context.Context,
 	keys []string,
 	scope string,
+	callerAuthenticated bool,
 ) (api.RuntimeConfigMutationDTO, func(), error) {
 	if !a.IsValid() {
 		return api.RuntimeConfigMutationDTO{}, nil, api.ErrHandlerClosed
@@ -117,7 +123,7 @@ func (a *runtimeConfigStoreAdapter) ResetConfig(
 	if err != nil {
 		return api.RuntimeConfigMutationDTO{}, nil, err
 	}
-	report, err := reloader.ResetKeys(ctx, keys, parsedScope, true)
+	report, err := reloader.ResetKeys(ctx, keys, parsedScope, callerAuthenticated)
 	if err != nil {
 		return api.RuntimeConfigMutationDTO{}, report.AfterResponseFlush, mapRuntimeConfigError(err)
 	}
@@ -132,7 +138,7 @@ func (a *runtimeConfigStoreAdapter) ResetConfig(
 	}, report.AfterResponseFlush, nil
 }
 
-func (a *runtimeConfigStoreAdapter) ReloadConfig(ctx context.Context, force bool) (api.ReloadResultDTO, func(), error) {
+func (a *runtimeConfigStoreAdapter) ReloadConfig(ctx context.Context, force, callerAuthenticated bool) (api.ReloadResultDTO, func(), error) {
 	if !a.IsValid() {
 		return api.ReloadResultDTO{}, nil, api.ErrHandlerClosed
 	}
@@ -140,7 +146,7 @@ func (a *runtimeConfigStoreAdapter) ReloadConfig(ctx context.Context, force bool
 	if reloader == nil {
 		return api.ReloadResultDTO{}, nil, api.ErrHandlerClosed
 	}
-	report, err := reloader.ReloadFromYAML(ctx, false, force)
+	report, err := reloader.ReloadFromYAML(ctx, false, force, callerAuthenticated)
 	if err != nil {
 		return api.ReloadResultDTO{}, report.AfterResponseFlush, mapRuntimeConfigError(err)
 	}
@@ -174,38 +180,112 @@ func buildRuntimeConfigSnapshotDTO(snap *ConfigSnapshot) (api.RuntimeConfigSnaps
 	if snap == nil || len(snap.Sources) == 0 {
 		return api.RuntimeConfigSnapshotDTO{}, api.ErrHandlerClosed
 	}
-	specs := config.AllFieldSpecs()
-	tier1 := make([]string, 0, 25)
-	readOnly := make([]string, 0, 4)
-	privileged := make([]string, 0, 24)
-	for _, spec := range specs {
-		if spec.Tier == config.FieldTier1Ops {
-			tier1 = append(tier1, spec.Key)
-		}
-		if spec.ReadOnly {
-			readOnly = append(readOnly, spec.Key)
-		}
-		if spec.Privileged {
-			privileged = append(privileged, spec.Key)
-		}
+	schema, err := buildConfigSchemaDTO()
+	if err != nil {
+		return api.RuntimeConfigSnapshotDTO{}, err
 	}
 	sources := make(map[string]string, len(snap.Sources))
 	for k, src := range snap.Sources {
 		sources[k] = src.String()
 	}
 	return api.RuntimeConfigSnapshotDTO{
-		Config:           buildRuntimeConfigDTO(&snap.Config),
+		Values:           buildRuntimeConfigDTO(&snap.Config),
 		Sources:          sources,
+		Schema:           schema,
 		DBOverrides:      nonNilConfigStrings(snap.DBOverrides),
 		RuntimeOverrides: nonNilConfigStrings(snap.RuntimeOverrides),
 		PendingFields:    nonNilConfigStrings(snap.PendingFields),
 		BoundAddr:        snap.BoundAddr,
 		ConfigFile:       snap.ConfigFile,
-		HasRPCSecret:     snap.HasRPCSecret,
-		Tier1Fields:      tier1,
-		ReadOnlyFields:   readOnly,
-		PrivilegedFields: privileged,
+		HasSecret:        snap.HasSecret,
 	}, nil
+}
+
+func buildConfigSchemaDTO() (api.ConfigSchemaDTO, error) {
+	defaults, err := buildDefaultConfigFieldValues()
+	if err != nil {
+		return api.ConfigSchemaDTO{}, err
+	}
+	specs := config.AllFieldSpecs()
+	sections := make([]string, 0, 15)
+	seenSections := make(map[string]struct{}, 15)
+	fields := make([]api.ConfigFieldSchemaDTO, 0, len(specs))
+	for _, spec := range specs {
+		sec := spec.Section()
+		if _, ok := seenSections[sec]; !ok {
+			seenSections[sec] = struct{}{}
+			sections = append(sections, sec)
+		}
+		secretKind := ""
+		if spec.SecretKind != config.SecretNone {
+			secretKind = spec.SecretKind.String()
+		}
+		defVal := defaults[spec.Key]
+		if spec.SecretKind == config.SecretScalar {
+			defVal = jsontext.Value(`""`)
+		}
+		fields = append(fields, api.ConfigFieldSchemaDTO{
+			Key:                  spec.Key,
+			Section:              sec,
+			Tier:                 spec.Tier.String(),
+			ValueKind:            spec.ValueKind.WireKind(),
+			Default:              defVal,
+			EnvVar:               spec.EnvVar,
+			ReadOnly:             spec.ReadOnly,
+			StartupOnly:          spec.StartupOnly,
+			Privileged:           spec.Privileged,
+			DeferredWhenBTActive: spec.DeferredWhenBTActive,
+			HasSecret:            spec.HasSecret,
+			SecretKind:           secretKind,
+			EnumValues:           spec.EnumValues(),
+		})
+	}
+	return api.ConfigSchemaDTO{
+		Version:  configSchemaVersion,
+		Sections: sections,
+		Fields:   fields,
+	}, nil
+}
+
+func buildDefaultConfigFieldValues() (map[string]jsontext.Value, error) {
+	raw, err := jsonv2.Marshal(buildRuntimeConfigDTO(config.DefaultConfig()), jsonv2.Deterministic(true))
+	if err != nil {
+		return nil, fmt.Errorf("marshal default config schema values: %w", err)
+	}
+	var root map[string]jsontext.Value
+	if err := jsonv2.Unmarshal(raw, &root); err != nil {
+		return nil, fmt.Errorf("unmarshal default config schema values: %w", err)
+	}
+	out := make(map[string]jsontext.Value, len(config.AllFieldSpecs()))
+	if err := flattenSchemaDefaults("", root, 1, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func flattenSchemaDefaults(prefix string, obj map[string]jsontext.Value, depth int, out map[string]jsontext.Value) error {
+	for _, key := range slices.Sorted(maps.Keys(obj)) {
+		fullKey := key
+		if prefix != "" {
+			fullKey = prefix + "." + key
+		}
+		val := jsontext.Value(bytes.TrimSpace(obj[key]))
+		if _, isLeaf := config.LookupFieldSpec(fullKey); isLeaf {
+			out[fullKey] = slices.Clone(val)
+			continue
+		}
+		if depth >= maxConfigPatchDepth || val.Kind() != '{' {
+			return fmt.Errorf("unexpected default config schema field %q", fullKey)
+		}
+		var nested map[string]jsontext.Value
+		if err := jsonv2.Unmarshal(val, &nested); err != nil {
+			return fmt.Errorf("decode default config schema section %q: %w", fullKey, err)
+		}
+		if err := flattenSchemaDefaults(fullKey, nested, depth+1, out); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func buildRuntimeConfigDTO(cfg *config.Config) api.RuntimeConfigDTO {
@@ -217,9 +297,8 @@ func buildRuntimeConfigDTO(cfg *config.Config) api.RuntimeConfigDTO {
 		Server: api.ServerConfigDTO{
 			ListenAddr:      cfg.Server.ListenAddr,
 			ListenPort:      cfg.Server.ListenPort,
-			RPCSecret:       redactConfigSecretBox(cfg.Server.RPCSecret),
+			Secret:          redactConfigSecretBox(cfg.Server.Secret),
 			CORSAllowOrigin: cfg.Server.CORSAllowOrigin,
-			AllowOriginAll:  cfg.Server.AllowOriginAll,
 			TLSCert:         cfg.Server.TLSCert,
 			TLSKey:          cfg.Server.TLSKey,
 		},
@@ -325,6 +404,12 @@ func buildRuntimeConfigDTO(cfg *config.Config) api.RuntimeConfigDTO {
 			EnablePprof:   cfg.API.EnablePprof,
 		},
 		Compat: api.CompatConfigDTO{
+			Aria2: api.CompatAria2ConfigDTO{
+				Enabled:       cfg.Compat.Aria2.Enabled,
+				PathPrefix:    cfg.Compat.Aria2.PathPrefix,
+				Secret:        redactConfigSecretBox(cfg.Compat.Aria2.Secret),
+				AllowShutdown: cfg.Compat.Aria2.AllowShutdown,
+			},
 			QBittorrent:  buildCompatProtocolDTO(cfg.Compat.QBittorrent),
 			Transmission: buildCompatProtocolDTO(cfg.Compat.Transmission),
 		},
@@ -347,6 +432,36 @@ func buildRuntimeConfigDTO(cfg *config.Config) api.RuntimeConfigDTO {
 				Passphrase:     redactConfigSecretBox(cfg.ExtProto.SFTP.Passphrase),
 			},
 		},
+		Download: buildDownloadConfigDTO(cfg.Download),
+	}
+}
+
+func buildDownloadConfigDTO(dl option.GlobalOptions) api.DownloadConfigDTO {
+	red := dl.Redacted()
+	return api.DownloadConfigDTO{
+		MaxOverallDownloadLimit: red.MaxOverallDownloadLimit.String(),
+		MaxOverallUploadLimit:   red.MaxOverallUploadLimit.String(),
+		MaxConcurrentDownloads:  red.MaxConcurrentDownloads,
+		MaxConnectionPerServer:  red.MaxConnectionPerServer,
+		Split:                   red.Split,
+		MinSplitSize:            red.MinSplitSize.String(),
+		MaxDownloadLimit:        red.MaxDownloadLimit.String(),
+		MaxUploadLimit:          red.MaxUploadLimit.String(),
+		Header:                  nonNilConfigStrings(red.Header),
+		UserAgent:               red.UserAgent,
+		Referer:                 red.Referer,
+		SeedRatio:               red.SeedRatio,
+		SeedTime:                red.SeedTime.String(),
+		MaxTries:                red.MaxTries,
+		RetryWait:               red.RetryWait.String(),
+		Timeout:                 red.Timeout.String(),
+		ConnectTimeout:          red.ConnectTimeout.String(),
+		LowestSpeedLimit:        red.LowestSpeedLimit.String(),
+		AutoFileRenaming:        red.AutoFileRenaming,
+		AllowOverwrite:          red.AllowOverwrite,
+		Continue:                red.Continue,
+		CheckCertificate:        red.CheckCertificate,
+		BTSequential:            red.SequentialDownload,
 	}
 }
 
@@ -618,8 +733,10 @@ func mapRuntimeConfigError(err error) error {
 
 func isRuntimeConfigClosedError(err error) bool {
 	return errors.Is(err, errReloaderClosed) ||
-		errors.Is(err, aria2rpc.ErrServerClosed) ||
-		errors.Is(err, aria2rpc.ErrServerInvalid) ||
+		errors.Is(err, httpserver.ErrServerClosed) ||
+		errors.Is(err, httpserver.ErrServerInvalid) ||
+		errors.Is(err, aria2rpc.ErrHandlerClosed) ||
+		errors.Is(err, aria2rpc.ErrHandlerInvalid) ||
 		errors.Is(err, sys.ErrSchedulerClosed) ||
 		errors.Is(err, sys.ErrRouterClosed) ||
 		errors.Is(err, sys.ErrInvalidDNSResolver) ||

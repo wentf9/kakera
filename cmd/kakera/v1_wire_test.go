@@ -28,6 +28,7 @@ import (
 	"github.com/wentf9/kakera/core/domain/task"
 	"github.com/wentf9/kakera/core/osfs"
 	"github.com/wentf9/kakera/core/ports"
+	"github.com/wentf9/kakera/internal/host/config"
 	"github.com/wentf9/kakera/internal/host/storage/sqlite"
 	"go.uber.org/goleak"
 )
@@ -161,10 +162,10 @@ func TestImportSession_EndToEndDryRunDuplicateSkipAndServePersistence(t *testing
 		"serve",
 		"--dir", dlDir,
 		"--state-dir", stateDir,
-		"--rpc-listen-addr", "127.0.0.1",
-		"--rpc-listen-port", "0",
+		"--listen-addr", "127.0.0.1",
+		"--listen-port", "0",
 	}
-	runServeTestSession(t, serveArgs, staticEnv{}, func(addr string) {
+	runServeTestSession(t, serveArgs, staticEnv{config.EnvCompatAria2Enabled: "true"}, func(addr string) {
 		verifyImportedTasksOnServe(t, addr, dlDir, wantHash, wantCustomDir, magnetHash)
 	})
 
@@ -267,7 +268,7 @@ func testWebUIEnabledByDefaultAndExplicitDisable(t *testing.T) {
 	root := t.TempDir()
 	defaultArgs := []string{
 		"serve", "--dir", filepath.Join(root, "dl"), "--state-dir", filepath.Join(root, "state"),
-		"--rpc-listen-addr", "127.0.0.1", "--rpc-listen-port", "0",
+		"--listen-addr", "127.0.0.1", "--listen-port", "0",
 	}
 	runServeTestSession(t, defaultArgs, staticEnv{}, func(addr string) {
 		tr := &http.Transport{}
@@ -287,7 +288,7 @@ func testWebUIEnabledByDefaultAndExplicitDisable(t *testing.T) {
 
 	disabledArgs := []string{
 		"serve", "--dir", filepath.Join(root, "dl2"), "--state-dir", filepath.Join(root, "state2"),
-		"--rpc-listen-addr", "127.0.0.1", "--rpc-listen-port", "0", "--web-ui=false",
+		"--listen-addr", "127.0.0.1", "--listen-port", "0", "--web-ui=false",
 	}
 	runServeTestSession(t, disabledArgs, staticEnv{}, func(addr string) {
 		tr := &http.Transport{}
@@ -310,9 +311,9 @@ func testWebUIEmbedded(t *testing.T) {
 	root := t.TempDir()
 	args := []string{
 		"serve", "--dir", filepath.Join(root, "dl"), "--state-dir", filepath.Join(root, "state"),
-		"--rpc-listen-addr", "127.0.0.1", "--rpc-listen-port", "0", "--web-ui",
+		"--listen-addr", "127.0.0.1", "--listen-port", "0", "--web-ui",
 	}
-	runServeTestSession(t, args, staticEnv{}, func(addr string) {
+	runServeTestSession(t, args, staticEnv{config.EnvCompatAria2Enabled: "true"}, func(addr string) {
 		tr := &http.Transport{}
 		defer tr.CloseIdleConnections()
 		client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
@@ -351,9 +352,9 @@ func testWebUIExternalReadOnlyFS(t *testing.T) {
 
 	args := []string{
 		"serve", "--dir", filepath.Join(root, "dl"), "--state-dir", filepath.Join(root, "state"),
-		"--rpc-listen-addr", "127.0.0.1", "--rpc-listen-port", "0", "--web-ui-dir", uiDir,
+		"--listen-addr", "127.0.0.1", "--listen-port", "0", "--web-ui-dir", uiDir,
 	}
-	runServeTestSession(t, args, staticEnv{}, func(addr string) {
+	runServeTestSession(t, args, staticEnv{config.EnvCompatAria2Enabled: "true"}, func(addr string) {
 		tr := &http.Transport{}
 		defer tr.CloseIdleConnections()
 		client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
@@ -435,12 +436,16 @@ func TestRunProcess_RPCShutdownAndForceShutdown(t *testing.T) {
 				"serve",
 				"--dir", filepath.Join(root, "dl"),
 				"--state-dir", filepath.Join(root, "state"),
-				"--rpc-listen-addr", "127.0.0.1",
-				"--rpc-listen-port", "0",
+				"--listen-addr", "127.0.0.1",
+				"--listen-port", "0",
+			}
+			env := staticEnv{
+				config.EnvCompatAria2Enabled:       "true",
+				config.EnvCompatAria2AllowShutdown: "true",
 			}
 			err := conc.RunWait(context.Background(), func(_ context.Context, n *conc.Nursery) error {
 				if gErr := n.Go(func(context.Context) error {
-					exitCode = runProcessWithContext(context.Background(), args, strings.NewReader(""), &stdout, &stderr, staticEnv{}, &serveHooks{
+					exitCode = runProcessWithContext(context.Background(), args, strings.NewReader(""), &stdout, &stderr, env, &serveHooks{
 						onReady: func(addr string) { readyCh <- addr },
 					})
 					return nil
@@ -511,6 +516,9 @@ func TestRunProcess_WebhookHMACSHA256OnDownloadComplete(t *testing.T) {
 server:
   listen_addr: 127.0.0.1
   listen_port: 0
+compat:
+  aria2:
+    enabled: true
 hooks:
   webhooks:
     - url: %s
@@ -536,7 +544,7 @@ hooks:
 		"--dir", filepath.Join(root, "dl"),
 		"--state-dir", filepath.Join(root, "state"),
 	}
-	var gotGID string
+	var gotTaskID string
 	err := conc.RunWait(context.Background(), func(_ context.Context, n *conc.Nursery) error {
 		if gErr := n.Go(func(context.Context) error {
 			exitCode = runProcessWithContext(ctx, args, strings.NewReader(""), io.Discard, &stderr, staticEnv{}, &serveHooks{
@@ -561,8 +569,8 @@ hooks:
 					t.Errorf("addUri failed: resp=%s err=%v", addResp, uErr)
 					return nil
 				}
-				gotGID = addEnv.Result
-				waitWireTaskComplete(t, client, addr, gotGID)
+				gotTaskID = addEnv.Result
+				waitWireTaskComplete(t, client, addr, gotTaskID)
 			case <-time.After(10 * time.Second):
 				t.Errorf("timed out waiting for readiness (stderr=%s)", stderr.String())
 			}
@@ -588,14 +596,14 @@ hooks:
 			t.Fatalf("X-Kakera-Signature-256 = %q, want %q", rec.sigHeader, wantSig)
 		}
 		var bodyObj struct {
-			Hook string `json:"hook"`
-			GID  string `json:"gid"`
+			Hook   string `json:"hook"`
+			TaskID string `json:"task_id"`
 		}
 		if err := jsonv2.Unmarshal(rec.body, &bodyObj); err != nil {
 			t.Fatalf("unmarshal webhook body: %v (%s)", err, string(rec.body))
 		}
-		if bodyObj.Hook != "on-download-complete" || bodyObj.GID != gotGID {
-			t.Fatalf("webhook payload = %+v, want hook=on-download-complete gid=%s", bodyObj, gotGID)
+		if bodyObj.Hook != "on-download-complete" || bodyObj.TaskID != gotTaskID {
+			t.Fatalf("webhook payload = %+v, want hook=on-download-complete task_id=%s", bodyObj, gotTaskID)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatalf("timed out waiting for webhook delivery (stderr=%s)", stderr.String())
@@ -615,6 +623,9 @@ func TestRunProcess_CustomDNSAndBitTorrentWired(t *testing.T) {
 server:
   listen_addr: 127.0.0.1
   listen_port: 0
+compat:
+  aria2:
+    enabled: true
 network:
   ip_preference: ipv4_first
 bt:
@@ -801,18 +812,8 @@ func seedPreExistingImportDB(
 	defer func() { _ = store.Close() }()
 
 	now := time.Unix(1_700_000_000, 0).UTC()
-	finGID, err := task.GIDFromTaskID(finID)
-	if err != nil {
-		t.Fatalf("GIDFromTaskID(finID): %v", err)
-	}
-	actGID, err := task.GIDFromTaskID(actID)
-	if err != nil {
-		t.Fatalf("GIDFromTaskID(actID): %v", err)
-	}
-
 	finTask := &task.Task{
 		ID:              finID,
-		GID:             finGID,
 		Protocol:        task.ProtocolHTTP,
 		State:           task.StateFinalizing,
 		FinalizingPhase: task.FinalizingPhaseCopying,
@@ -821,7 +822,7 @@ func seedPreExistingImportDB(
 		URIs:            []string{"http://127.0.0.1:1/fin.bin"},
 		TargetDir:       targetDir,
 		Files: []task.TaskFile{{
-			Index:           1,
+			Index:           0,
 			RelPath:         finRel,
 			Length:          partLen,
 			CompletedLength: partLen,
@@ -833,7 +834,6 @@ func seedPreExistingImportDB(
 	}
 	actTask := &task.Task{
 		ID:              actID,
-		GID:             actGID,
 		Protocol:        task.ProtocolHTTP,
 		State:           task.StateActive,
 		FinalizingPhase: task.FinalizingPhaseNone,

@@ -14,15 +14,14 @@ import (
 
 	"github.com/wentf9/kakera/core/conc"
 	"github.com/wentf9/kakera/core/domain/algebraic"
-	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/domain/pathalg"
 	"github.com/wentf9/kakera/core/domain/redact"
 	"github.com/wentf9/kakera/core/engine"
 	"github.com/wentf9/kakera/core/osfs"
 	"github.com/wentf9/kakera/core/ports"
 	"github.com/wentf9/kakera/internal/entry/api"
-	"github.com/wentf9/kakera/internal/entry/aria2rpc"
 	"github.com/wentf9/kakera/internal/entry/cli"
+	"github.com/wentf9/kakera/internal/entry/httpserver"
 	"github.com/wentf9/kakera/internal/entry/webui"
 	"github.com/wentf9/kakera/internal/host/config"
 	"github.com/wentf9/kakera/internal/host/disk"
@@ -38,7 +37,7 @@ const dbRollbackTimeout = 5 * time.Second
 
 var (
 	errConfigReadOnly  = fmt.Errorf("%w: cannot modify at runtime", config.ErrReadOnlyField)
-	errConfigForbidden = errors.New("config reload: privileged field requires rpc secret")
+	errConfigForbidden = errors.New("config reload: privileged field requires authenticated caller")
 	errConfigLocked    = errors.New("config reload: field is locked by env or cli")
 	errReloaderClosed  = errors.New("config reload: reloader is closed")
 )
@@ -94,7 +93,9 @@ type ConfigSnapshot struct {
 	PendingFields    []string
 	BoundAddr        string
 	ConfigFile       string
-	HasRPCSecret     bool
+	TargetDir        string
+	TempDir          string
+	HasSecret        bool
 }
 
 type logOutputOpener func(logCfg config.LogConfig) (io.Writer, io.Closer, error)
@@ -111,7 +112,7 @@ type reloaderDeps struct {
 	openLog           logOutputOpener
 	boundAddr         string
 	eng               *engine.Engine
-	reloadStatic      staticConfigReloader
+	applyGlobal       globalConfigApplier
 	sinkFactory       *disk.SinkFactory
 	schedHolder       *scheduleHolder
 	maintHolder       *maintenanceHolder
@@ -130,7 +131,7 @@ type reloaderDeps struct {
 	btWrapper         *toggleableBTEngine
 	currentTargetDir  pathalg.LocalDir
 	currentTempDir    algebraic.Option[pathalg.LocalDir]
-	rpcServer         *aria2rpc.Server
+	httpServer        *httpserver.Server
 	apiHandler        *api.Handler
 	uiHandler         *webui.ReloadableHandler
 	buildAPI          nativeAPIBuilder
@@ -141,9 +142,6 @@ type reloaderDeps struct {
 	envLayer          config.SparseLayer
 	cliLayer          config.SparseLayer
 	runtimeLayer      config.SparseLayer
-	yamlDownload      option.GlobalOptionLayer
-	envDownload       option.GlobalOptionLayer
-	cliDownload       option.GlobalOptionLayer
 	active            config.ResolvedConfig
 }
 
@@ -174,15 +172,11 @@ type configReloader struct {
 	cliLayer     config.SparseLayer
 	runtimeLayer config.SparseLayer
 
-	yamlDownload option.GlobalOptionLayer
-	envDownload  option.GlobalOptionLayer
-	cliDownload  option.GlobalOptionLayer
-
 	startupReadOnly        map[string]string
 	startupReadOnlySources map[string]config.LayerSource
 	active                 config.ResolvedConfig
 
-	rpcServer         *aria2rpc.Server
+	httpServer        *httpserver.Server
 	apiHandler        *api.Handler
 	uiHandler         *webui.ReloadableHandler
 	buildAPI          nativeAPIBuilder
@@ -192,9 +186,7 @@ type configReloader struct {
 	drainNursery      *conc.Nursery
 	retiredAPIs       []*api.Handler
 	fileDigests       map[string][32]byte
-	rpcDisableIPv6    bool
-	rpcReadOnlyOpts   map[string]string
-	reloadStatic      staticConfigReloader
+	applyGlobal       globalConfigApplier
 	sinkFactory       *disk.SinkFactory
 	schedHolder       *scheduleHolder
 	maintHolder       *maintenanceHolder
@@ -231,23 +223,19 @@ func newConfigReloader(deps reloaderDeps) (*configReloader, error) {
 	}
 	activeCfg := cloneConfig(deps.active.Config)
 	active := config.ResolvedConfig{
-		Config:       &activeCfg,
-		Sources:      maps.Clone(deps.active.Sources),
-		YAMLDownload: deps.active.YAMLDownload.Clone(),
+		Config:  &activeCfg,
+		Sources: maps.Clone(deps.active.Sources),
 	}
-	reloadStatic := deps.reloadStatic
-	if reloadStatic == nil && deps.eng != nil {
+	applyGlobal := deps.applyGlobal
+	if applyGlobal == nil && deps.eng != nil {
 		eng := deps.eng
-		reloadStatic = func(ctx context.Context, upd engine.StaticConfigUpdate) error {
-			return eng.Options().ReloadStaticConfig(ctx, upd)
+		applyGlobal = func(ctx context.Context, snap engine.GlobalRuntimeSnapshot) error {
+			return eng.RuntimeConfig().ApplyGlobalOptions(ctx, snap)
 		}
 	}
 	curTargetDir := deps.currentTargetDir
 	curTempDir := deps.currentTempDir
-	if reloadStatic != nil {
-		if err := normalizeOptionLayerDirs(deps.sfs, &active.Config.YAMLLayer, false); err != nil {
-			return nil, wrapCorePreflightErr(err)
-		}
+	if applyGlobal != nil {
 		if !curTargetDir.IsValid() {
 			var err error
 			if curTargetDir, err = resolveLocalTargetDir(active.Config.Storage.Dir); err != nil {
@@ -290,22 +278,17 @@ func newConfigReloader(deps reloaderDeps) (*configReloader, error) {
 		envLayer:               deps.envLayer.Clone(),
 		cliLayer:               deps.cliLayer.Clone(),
 		runtimeLayer:           deps.runtimeLayer.Clone(),
-		yamlDownload:           deps.yamlDownload.Clone(),
-		envDownload:            deps.envDownload.Clone(),
-		cliDownload:            deps.cliDownload.Clone(),
 		startupReadOnly:        roVals,
 		startupReadOnlySources: roSources,
 		active:                 active,
-		rpcServer:              deps.rpcServer,
+		httpServer:             deps.httpServer,
 		apiHandler:             deps.apiHandler,
 		uiHandler:              deps.uiHandler,
 		buildAPI:               deps.buildAPI,
 		compat:                 compatReloaderState{deps: deps.compat},
 		drainNursery:           drainNursery,
 		fileDigests:            digests,
-		rpcDisableIPv6:         isIPv6Disabled(active.Config),
-		rpcReadOnlyOpts:        initialReadOnlyGlobalOptions(active.Config, deps.btWrapper),
-		reloadStatic:           reloadStatic,
+		applyGlobal:            applyGlobal,
 		sinkFactory:            deps.sinkFactory,
 		schedHolder:            deps.schedHolder,
 		maintHolder:            deps.maintHolder,
@@ -379,6 +362,14 @@ func (r *configReloader) Snapshot() ConfigSnapshot {
 		return ConfigSnapshot{}
 	}
 	cfgFile, _ := r.cfgPath.Get()
+	targetDir := ""
+	if r.currentTargetDir.IsValid() {
+		targetDir = r.currentTargetDir.Raw()
+	}
+	tempDir := ""
+	if td, ok := r.currentTempDir.Get(); ok && td.IsValid() {
+		tempDir = td.Raw()
+	}
 	return ConfigSnapshot{
 		Config:           cloneConfig(r.active.Config),
 		Sources:          maps.Clone(r.active.Sources),
@@ -387,11 +378,13 @@ func (r *configReloader) Snapshot() ConfigSnapshot {
 		PendingFields:    r.btPendingFieldsLocked(),
 		BoundAddr:        r.boundAddr,
 		ConfigFile:       cfgFile,
-		HasRPCSecret:     r.active.Config.Server.RPCSecret.IsValid(),
+		TargetDir:        targetDir,
+		TempDir:          tempDir,
+		HasSecret:        r.active.Config.Server.Secret.IsValid(),
 	}
 }
 
-func (r *configReloader) ReloadFromYAML(ctx context.Context, reopenLog, forceClearRuntime bool) (ReloadReport, error) {
+func (r *configReloader) ReloadFromYAML(ctx context.Context, reopenLog, forceClearRuntime, callerAuthenticated bool) (ReloadReport, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -399,7 +392,7 @@ func (r *configReloader) ReloadFromYAML(ctx context.Context, reopenLog, forceCle
 		return ReloadReport{}, errReloaderClosed
 	}
 	r.mu.Lock()
-	report, postSync, err := r.reloadFromYAMLLocked(ctx, reopenLog, forceClearRuntime)
+	report, postSync, err := r.reloadFromYAMLLocked(ctx, reopenLog, forceClearRuntime, callerAuthenticated)
 	r.mu.Unlock()
 	if err == nil {
 		r.executeBTPostReloadSync(ctx, postSync)
@@ -407,7 +400,7 @@ func (r *configReloader) ReloadFromYAML(ctx context.Context, reopenLog, forceCle
 	return report, err
 }
 
-func (r *configReloader) reloadFromYAMLLocked(ctx context.Context, reopenLog, forceClearRuntime bool) (ReloadReport, btPostReloadSync, error) {
+func (r *configReloader) reloadFromYAMLLocked(ctx context.Context, reopenLog, forceClearRuntime, callerAuthenticated bool) (ReloadReport, btPostReloadSync, error) {
 	if !r.valid || r.closed {
 		return ReloadReport{}, btPostReloadSync{}, errReloaderClosed
 	}
@@ -419,10 +412,9 @@ func (r *configReloader) reloadFromYAMLLocked(ctx context.Context, reopenLog, fo
 	}
 
 	newYAML := config.NewSparseLayer()
-	var newYAMLDownload option.GlobalOptionLayer
 	if r.cfgPath.IsSome() {
 		var err error
-		newYAML, newYAMLDownload, err = loadYAMLSparse(r.sfs, r.cfgPath)
+		newYAML, err = loadYAMLSparse(r.sfs, r.cfgPath)
 		if err != nil {
 			return ReloadReport{}, btPostReloadSync{}, err
 		}
@@ -435,15 +427,17 @@ func (r *configReloader) reloadFromYAMLLocked(ctx context.Context, reopenLog, fo
 		runtimeCleared = true
 	}
 
-	candidate, err := r.resolveStackLocked(newYAML, r.dbLayer, nextRuntime, newYAMLDownload)
+	candidate, err := r.resolveStackLocked(newYAML, r.dbLayer, nextRuntime)
 	if err != nil {
 		return ReloadReport{}, btPostReloadSync{}, err
 	}
 	requiresRestart := r.enforceReadOnlyLocked(&candidate)
-	yamlChanged := diffOptionLayers(r.active.YAMLDownload, candidate.YAMLDownload)
-	applied := mergeAppliedKeys(diffConfigKeys(r.active.Config, candidate.Config), yamlChanged)
+	if err := r.checkForceClearPrivilegeLocked(runtimeCleared, callerAuthenticated, newYAML, candidate.Config); err != nil {
+		return ReloadReport{}, btPostReloadSync{}, err
+	}
+	applied := diffConfigKeys(r.active.Config, candidate.Config)
 
-	staged, stagedCore, stagedNet, stagedProto, err := r.prepareAllReloadLocked(ctx, candidate, yamlChanged, true, true, true)
+	staged, stagedCore, stagedNet, stagedProto, err := r.prepareAllReloadLocked(ctx, candidate, true, true, true)
 	if err != nil {
 		return ReloadReport{}, btPostReloadSync{}, err
 	}
@@ -479,9 +473,8 @@ func (r *configReloader) reloadFromYAMLLocked(ctx context.Context, reopenLog, fo
 	r.startDeferredBTSubscribersLocked(btSubStartDeferred)
 
 	postSync := r.classifyBTPostReloadSyncLocked(r.active.Config, candidate.Config)
-	r.applyCommittedCoreStateLocked(stagedCore, &candidate)
+	r.applyCommittedCoreStateLocked(stagedCore)
 	r.yamlLayer = newYAML
-	r.yamlDownload = newYAMLDownload
 	r.runtimeLayer = nextRuntime
 	r.active = candidate
 
@@ -501,11 +494,22 @@ func (r *configReloader) reloadFromYAMLLocked(ctx context.Context, reopenLog, fo
 	}, postSync, nil
 }
 
-func (r *configReloader) ApplyPatch(ctx context.Context, rawPatch config.SparseLayer, temporary, checkPrivilege bool) (ReloadReport, error) {
-	return r.applyPatchWithHook(ctx, rawPatch, temporary, checkPrivilege, nil)
+func (r *configReloader) checkForceClearPrivilegeLocked(
+	runtimeCleared, callerAuthenticated bool,
+	newYAML config.SparseLayer,
+	candidateCfg *config.Config,
+) error {
+	if !runtimeCleared || callerAuthenticated {
+		return nil
+	}
+	if keepCand, keepErr := r.resolveStackLocked(newYAML, r.dbLayer, r.runtimeLayer); keepErr == nil {
+		r.enforceReadOnlyLocked(&keepCand)
+		return checkPrivilegedChanges(diffConfigKeys(keepCand.Config, candidateCfg))
+	}
+	return checkPrivilegedChanges(r.runtimeLayer.Keys())
 }
 
-func (r *configReloader) applyPatchWithHook(ctx context.Context, rawPatch config.SparseLayer, temporary, checkPrivilege bool, onStaged patchStageHook) (ReloadReport, error) {
+func (r *configReloader) ApplyPatch(ctx context.Context, rawPatch config.SparseLayer, temporary, callerAuthenticated bool) (ReloadReport, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -513,7 +517,7 @@ func (r *configReloader) applyPatchWithHook(ctx context.Context, rawPatch config
 		return ReloadReport{}, errReloaderClosed
 	}
 	r.mu.Lock()
-	report, postSync, err := r.applyPatchLocked(ctx, rawPatch, temporary, checkPrivilege, onStaged)
+	report, postSync, err := r.applyPatchLocked(ctx, rawPatch, temporary, callerAuthenticated)
 	r.mu.Unlock()
 	if err == nil {
 		r.executeBTPostReloadSync(ctx, postSync)
@@ -521,7 +525,7 @@ func (r *configReloader) applyPatchWithHook(ctx context.Context, rawPatch config
 	return report, err
 }
 
-func (r *configReloader) applyPatchLocked(ctx context.Context, rawPatch config.SparseLayer, temporary, checkPrivilege bool, onStaged patchStageHook) (ReloadReport, btPostReloadSync, error) {
+func (r *configReloader) applyPatchLocked(ctx context.Context, rawPatch config.SparseLayer, temporary, callerAuthenticated bool) (ReloadReport, btPostReloadSync, error) {
 	if !r.valid || r.closed {
 		return ReloadReport{}, btPostReloadSync{}, errReloaderClosed
 	}
@@ -533,7 +537,7 @@ func (r *configReloader) applyPatchLocked(ctx context.Context, rawPatch config.S
 	if err != nil {
 		return ReloadReport{}, btPostReloadSync{}, err
 	}
-	keys, err := r.validatePatchKeysLocked(resolved, temporary, checkPrivilege)
+	keys, err := r.validatePatchKeysLocked(resolved, temporary, callerAuthenticated)
 	if err != nil {
 		return ReloadReport{}, btPostReloadSync{}, err
 	}
@@ -545,24 +549,19 @@ func (r *configReloader) applyPatchLocked(ctx context.Context, rawPatch config.S
 	if err != nil {
 		return ReloadReport{}, btPostReloadSync{}, err
 	}
-	candidate, err := r.resolveStackLocked(r.yamlLayer, nextDB, nextRuntime, r.yamlDownload)
+	candidate, err := r.resolveStackLocked(r.yamlLayer, nextDB, nextRuntime)
 	if err != nil {
 		return ReloadReport{}, btPostReloadSync{}, err
 	}
 	r.enforceReadOnlyLocked(&candidate)
 
-	if onStaged != nil {
-		if err := onStaged(r.dbLayer, r.runtimeLayer, nextDB, nextRuntime); err != nil {
-			return ReloadReport{}, btPostReloadSync{}, err
-		}
-	}
 	explicitTLSProbe := resolved.Has("server.tls_cert") || resolved.Has("server.tls_key")
 	explicitSFTPProbe := resolved.Has("extproto.sftp.known_hosts_file") || resolved.Has("extproto.sftp.private_key_file")
 	explicitAuthProbe := resolved.Has("network.cookies_file") || resolved.Has("network.netrc_enabled") || resolved.Has("network.netrc_path")
 	return r.commitLayerChangeLocked(ctx, nextDB, nextRuntime, candidate, explicitTLSProbe, explicitSFTPProbe, explicitAuthProbe)
 }
 
-func (r *configReloader) ResetKeys(ctx context.Context, keys []string, scope ResetScope, checkPrivilege bool) (ReloadReport, error) {
+func (r *configReloader) ResetKeys(ctx context.Context, keys []string, scope ResetScope, callerAuthenticated bool) (ReloadReport, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -570,7 +569,7 @@ func (r *configReloader) ResetKeys(ctx context.Context, keys []string, scope Res
 		return ReloadReport{}, errReloaderClosed
 	}
 	r.mu.Lock()
-	report, postSync, err := r.resetKeysLocked(ctx, keys, scope, checkPrivilege)
+	report, postSync, err := r.resetKeysLocked(ctx, keys, scope, callerAuthenticated)
 	r.mu.Unlock()
 	if err == nil {
 		r.executeBTPostReloadSync(ctx, postSync)
@@ -578,7 +577,7 @@ func (r *configReloader) ResetKeys(ctx context.Context, keys []string, scope Res
 	return report, err
 }
 
-func (r *configReloader) resetKeysLocked(ctx context.Context, keys []string, scope ResetScope, checkPrivilege bool) (ReloadReport, btPostReloadSync, error) {
+func (r *configReloader) resetKeysLocked(ctx context.Context, keys []string, scope ResetScope, callerAuthenticated bool) (ReloadReport, btPostReloadSync, error) {
 	if !r.valid || r.closed {
 		return ReloadReport{}, btPostReloadSync{}, errReloaderClosed
 	}
@@ -607,13 +606,13 @@ func (r *configReloader) resetKeysLocked(ctx context.Context, keys []string, sco
 		return ReloadReport{Unchanged: true}, btPostReloadSync{}, nil
 	}
 
-	candidate, err := r.resolveStackLocked(r.yamlLayer, nextDB, nextRuntime, r.yamlDownload)
+	candidate, err := r.resolveStackLocked(r.yamlLayer, nextDB, nextRuntime)
 	if err != nil {
 		return ReloadReport{}, btPostReloadSync{}, err
 	}
 	r.enforceReadOnlyLocked(&candidate)
 
-	if checkPrivilege && !r.active.Config.Server.RPCSecret.IsValid() {
+	if !callerAuthenticated {
 		if err := checkPrivilegedChanges(diffConfigKeys(r.active.Config, candidate.Config)); err != nil {
 			return ReloadReport{}, btPostReloadSync{}, err
 		}
@@ -624,27 +623,21 @@ func (r *configReloader) resetKeysLocked(ctx context.Context, keys []string, sco
 	return r.commitLayerChangeLocked(ctx, nextDB, nextRuntime, candidate, explicitTLSProbe, explicitSFTPProbe, explicitAuthProbe)
 }
 
-func (r *configReloader) resolveStackLocked(
-	yamlLayer, dbLayer, runtimeLayer config.SparseLayer,
-	yamlDownload option.GlobalOptionLayer,
-) (config.ResolvedConfig, error) {
+func (r *configReloader) resolveStackLocked(yamlLayer, dbLayer, runtimeLayer config.SparseLayer) (config.ResolvedConfig, error) {
 	return config.ResolveLayers(config.LayerStack{
-		YAML:         yamlLayer,
-		DB:           dbLayer,
-		Env:          r.envLayer,
-		CLI:          r.cliLayer,
-		Runtime:      runtimeLayer,
-		YAMLDownload: yamlDownload,
-		EnvDownload:  r.envDownload,
-		CLIDownload:  r.cliDownload,
+		YAML:    yamlLayer,
+		DB:      dbLayer,
+		Env:     r.envLayer,
+		CLI:     r.cliLayer,
+		Runtime: runtimeLayer,
 	})
 }
 
-func (r *configReloader) validatePatchKeysLocked(patch config.SparseLayer, temporary, checkPrivilege bool) ([]string, error) {
+func (r *configReloader) validatePatchKeysLocked(patch config.SparseLayer, temporary, callerAuthenticated bool) ([]string, error) {
 	keys := patch.Keys()
 	var locked []string
 	var forbidden []string
-	needSecret := checkPrivilege && !r.active.Config.Server.RPCSecret.IsValid()
+	needAuth := !callerAuthenticated
 
 	for _, key := range keys {
 		spec, ok := config.LookupFieldSpec(key)
@@ -657,7 +650,7 @@ func (r *configReloader) validatePatchKeysLocked(patch config.SparseLayer, tempo
 		if !temporary && spec.Tier == config.FieldTier2App && (r.envLayer.Has(key) || r.cliLayer.Has(key)) {
 			locked = append(locked, key)
 		}
-		if needSecret && spec.Privileged {
+		if needAuth && spec.Privileged {
 			forbidden = append(forbidden, key)
 		}
 	}
@@ -692,9 +685,6 @@ func (r *configReloader) stagePatchLayersLocked(
 		}
 		nextRuntime.Delete(key)
 	}
-	if err := reconcileRuntimeCORSPatch(patch, &nextRuntime); err != nil {
-		return zero, zero, err
-	}
 	return nextDB, nextRuntime, nil
 }
 
@@ -721,7 +711,7 @@ func (r *configReloader) commitLayerChangeLocked(
 		return ReloadReport{Unchanged: true}, btPostReloadSync{}, nil
 	}
 
-	staged, stagedCore, stagedNet, stagedProto, err := r.prepareAllReloadLocked(ctx, candidate, nil, explicitTLSProbe, explicitSFTPProbe, explicitAuthProbe)
+	staged, stagedCore, stagedNet, stagedProto, err := r.prepareAllReloadLocked(ctx, candidate, explicitTLSProbe, explicitSFTPProbe, explicitAuthProbe)
 	if err != nil {
 		return ReloadReport{}, btPostReloadSync{}, err
 	}
@@ -770,7 +760,7 @@ func (r *configReloader) commitLayerChangeLocked(
 
 	postSync := r.classifyBTPostReloadSyncLocked(r.active.Config, candidate.Config)
 	applied, deferred := partitionAppliedAndDeferred(diffConfigKeys(r.active.Config, candidate.Config), deferred, nil)
-	r.applyCommittedCoreStateLocked(stagedCore, &candidate)
+	r.applyCommittedCoreStateLocked(stagedCore)
 	r.dbLayer = nextDB
 	r.runtimeLayer = nextRuntime
 	r.active = candidate
@@ -788,14 +778,13 @@ func (r *configReloader) commitLayerChangeLocked(
 func (r *configReloader) prepareAllReloadLocked(
 	ctx context.Context,
 	candidate config.ResolvedConfig,
-	yamlChanged []string,
 	probeTLS, probeSFTP, probeAuth bool,
 ) (*stagedEntryReload, *stagedCoreReload, *stagedNetworkReload, *stagedProtocolReload, error) {
 	staged, err := r.prepareEntryReloadLocked(ctx, candidate.Config, probeTLS)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
-	stagedCore, err := r.prepareCoreReloadLocked(candidate, yamlChanged)
+	stagedCore, err := r.prepareCoreReloadLocked(candidate)
 	if err != nil {
 		staged.abort()
 		return nil, nil, nil, nil, err
@@ -813,15 +802,6 @@ func (r *configReloader) prepareAllReloadLocked(
 		return nil, nil, nil, nil, err
 	}
 	return staged, stagedCore, stagedNet, stagedProto, nil
-}
-
-func mergeAppliedKeys(base, extra []string) []string {
-	if len(extra) == 0 {
-		return base
-	}
-	merged := append(base, extra...)
-	slices.Sort(merged)
-	return merged
 }
 
 func (r *configReloader) failLayerChangeLocked(

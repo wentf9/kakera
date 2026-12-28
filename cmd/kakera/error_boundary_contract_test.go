@@ -86,7 +86,7 @@ func exportedEngineSentinelMap() map[string]error {
 		"ErrInvalidURI":          engine.ErrInvalidURI,
 		"ErrInvalidPath":         engine.ErrInvalidPath,
 		"ErrInvalidOption":       engine.ErrInvalidOption,
-		"ErrInvalidGID":          engine.ErrInvalidGID,
+		"ErrInvalidTaskID":       engine.ErrInvalidTaskID,
 		"ErrInvalidChecksum":     engine.ErrInvalidChecksum,
 		"ErrInvalidConfig":       engine.ErrInvalidConfig,
 		"ErrIllegalState":        engine.ErrIllegalState,
@@ -291,9 +291,9 @@ func assertAPIErrorNarrowPrecedence(t *testing.T) {
 	if status, code, _ := api.MapEngineError(badCS); status != 400 || code != api.CodeInvalidChecksum {
 		t.Fatalf("api.MapEngineError(ErrInvalidOption+ErrInvalidChecksum) = (%d, %q), want (400, %q)", status, code, api.CodeInvalidChecksum)
 	}
-	badGID := errors.Join(engine.ErrInvalidOption, engine.ErrInvalidGID)
-	if status, code, _ := api.MapEngineError(badGID); status != 400 || code != api.CodeInvalidGID {
-		t.Fatalf("api.MapEngineError(ErrInvalidOption+ErrInvalidGID) = (%d, %q), want (400, %q)", status, code, api.CodeInvalidGID)
+	badID := errors.Join(engine.ErrInvalidOption, engine.ErrInvalidTaskID)
+	if status, code, _ := api.MapEngineError(badID); status != 400 || code != api.CodeInvalidTaskID {
+		t.Fatalf("api.MapEngineError(ErrInvalidOption+ErrInvalidTaskID) = (%d, %q), want (400, %q)", status, code, api.CodeInvalidTaskID)
 	}
 	unauth := fmt.Errorf("bad token:super-secret-value: %w", api.ErrUnauthorized)
 	status, code, msg := api.MapEngineError(unauth)
@@ -389,9 +389,9 @@ func assertQBErrorNarrowPrecedence(t *testing.T) {
 	if status, msg := qbittorrent.MapEngineError(badCS); status != 400 || !strings.HasPrefix(msg, "invalid checksum") {
 		t.Fatalf("qbittorrent.MapEngineError(ErrInvalidOption+ErrInvalidChecksum) = (%d, %q)", status, msg)
 	}
-	badGID := errors.Join(engine.ErrInvalidOption, engine.ErrInvalidGID)
-	if status, msg := qbittorrent.MapEngineError(badGID); status != 400 || !strings.HasPrefix(msg, "invalid gid") {
-		t.Fatalf("qbittorrent.MapEngineError(ErrInvalidOption+ErrInvalidGID) = (%d, %q)", status, msg)
+	badID := errors.Join(engine.ErrInvalidOption, engine.ErrInvalidTaskID)
+	if status, msg := qbittorrent.MapEngineError(badID); status != 400 || !strings.HasPrefix(msg, "invalid task id") {
+		t.Fatalf("qbittorrent.MapEngineError(ErrInvalidOption+ErrInvalidTaskID) = (%d, %q)", status, msg)
 	}
 	unauth := fmt.Errorf("bad token:super-secret-value: %w", qbittorrent.ErrUnauthorized)
 	if status, msg := qbittorrent.MapEngineError(unauth); status != 401 || msg != "unauthorized" {
@@ -446,9 +446,9 @@ func assertTransmissionErrorPrecedenceAndRedaction(t *testing.T) {
 		if msg := transmission.MapEngineError(badCS); !strings.HasPrefix(msg, "invalid checksum") {
 			t.Fatalf("transmission.MapEngineError(ErrInvalidOption+ErrInvalidChecksum) = %q", msg)
 		}
-		badGID := errors.Join(engine.ErrInvalidOption, engine.ErrInvalidGID)
-		if msg := transmission.MapEngineError(badGID); !strings.HasPrefix(msg, "invalid gid") {
-			t.Fatalf("transmission.MapEngineError(ErrInvalidOption+ErrInvalidGID) = %q", msg)
+		badID := errors.Join(engine.ErrInvalidOption, engine.ErrInvalidTaskID)
+		if msg := transmission.MapEngineError(badID); !strings.HasPrefix(msg, "invalid task id") {
+			t.Fatalf("transmission.MapEngineError(ErrInvalidOption+ErrInvalidTaskID) = %q", msg)
 		}
 		unauth := fmt.Errorf("bad token:super-secret-value: %w", transmission.ErrUnauthorized)
 		if msg := transmission.MapEngineError(unauth); msg != "unauthorized" {

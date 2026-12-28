@@ -18,8 +18,8 @@ import (
 	"github.com/wentf9/kakera/core/osfs"
 	"github.com/wentf9/kakera/core/ports"
 	"github.com/wentf9/kakera/internal/entry/api"
-	"github.com/wentf9/kakera/internal/entry/aria2rpc"
 	"github.com/wentf9/kakera/internal/entry/cli"
+	"github.com/wentf9/kakera/internal/entry/httpserver"
 	"github.com/wentf9/kakera/internal/entry/webui"
 	"github.com/wentf9/kakera/internal/host/config"
 	"github.com/wentf9/kakera/internal/host/disk"
@@ -62,6 +62,7 @@ type wiredDaemon struct {
 	tlsEnabled        bool
 	webUIEnabled      bool
 	apiEnabled        bool
+	aria2Enabled      bool
 	qbEnabled         bool
 	trEnabled         bool
 	btEnabled         bool
@@ -76,7 +77,6 @@ type outboundDrivers struct {
 	fetcher           *hosthttp.Fetcher
 	dnsWrapper        *swappableDNSResolver
 	proxyWrapper      *swappableProxyRouter
-	proxyRuleStore    api.ProxyRuleStore
 	cookieStore       *httpauth.CookieStore
 	netrcStore        *httpauth.NetrcStore
 	authDigests       map[string][32]byte
@@ -97,22 +97,23 @@ type engineWireArgs struct {
 	logger      *slog.Logger
 	onShutdown  func(force bool)
 	reloaderRef *reloaderSlot
-	envLimitSet bool
+	limitSrc    config.LayerSource
 }
 
-type rpcWireInfo struct {
+type entryWireInfo struct {
 	addr         string
 	hasAuth      bool
 	hasTLS       bool
 	webUIEnabled bool
 	apiEnabled   bool
+	aria2Enabled bool
 	qbEnabled    bool
 	trEnabled    bool
 	eng          *engine.Engine
 	schedHolder  *scheduleHolder
 	maintHolder  *maintenanceHolder
 	autoHolder   *automationHolder
-	rpcServer    *aria2rpc.Server
+	httpServer   *httpserver.Server
 	apiHandler   *api.Handler
 	uiHandler    *webui.ReloadableHandler
 	buildAPI     nativeAPIBuilder
@@ -159,6 +160,7 @@ func runServe(
 		slog.Bool("tls_enabled", daemon.tlsEnabled),
 		slog.Bool("webui_enabled", daemon.webUIEnabled),
 		slog.Bool("api_enabled", daemon.apiEnabled),
+		slog.Bool("aria2_enabled", daemon.aria2Enabled),
 		slog.Bool("qbittorrent_enabled", daemon.qbEnabled),
 		slog.Bool("transmission_enabled", daemon.trEnabled),
 		slog.Bool("bt_enabled", daemon.btEnabled),
@@ -302,12 +304,6 @@ func wireDaemon(
 	if err != nil {
 		return nil, err
 	}
-	if err := normalizeOptionLayerDirs(sfs, &cfg.EnvCLILayer, true); err != nil {
-		return nil, err
-	}
-	if err := normalizeOptionLayerDirs(sfs, &cfg.YAMLLayer, true); err != nil {
-		return nil, err
-	}
 	dupPolicy, err := parseDuplicatePolicy(cfg.Storage.DuplicatePolicy)
 	if err != nil {
 		return nil, err
@@ -328,7 +324,7 @@ func wireDaemon(
 		return nil, err
 	}
 
-	rpcInfo, err := wireEngineAndRPC(ctx, engineWireArgs{
+	entryInfo, err := wireEngineAndServers(ctx, engineWireArgs{
 		cfg:         cfg,
 		sfs:         sfs,
 		store:       store,
@@ -341,7 +337,7 @@ func wireDaemon(
 		logger:      logger,
 		onShutdown:  onShutdown,
 		reloaderRef: reloaderRef,
-		envLimitSet: boot.envDownload.MaxOverallDownloadLimit.IsSome(),
+		limitSrc:    active.Sources[scheduleDynamicLimitKey],
 	}, stack)
 	if err != nil {
 		return nil, err
@@ -356,12 +352,12 @@ func wireDaemon(
 		stderr:            stderr,
 		logger:            logger,
 		logCtrl:           logCtrl,
-		boundAddr:         rpcInfo.addr,
-		eng:               rpcInfo.eng,
+		boundAddr:         entryInfo.addr,
+		eng:               entryInfo.eng,
 		sinkFactory:       drivers.sinkFactory,
-		schedHolder:       rpcInfo.schedHolder,
-		maintHolder:       rpcInfo.maintHolder,
-		autoHolder:        rpcInfo.autoHolder,
+		schedHolder:       entryInfo.schedHolder,
+		maintHolder:       entryInfo.maintHolder,
+		autoHolder:        entryInfo.autoHolder,
 		dnsWrapper:        drivers.dnsWrapper,
 		proxyWrapper:      drivers.proxyWrapper,
 		fetcher:           drivers.fetcher,
@@ -376,19 +372,16 @@ func wireDaemon(
 		btWrapper:         drivers.protocols.btWrapper,
 		currentTargetDir:  paths.targetDir,
 		currentTempDir:    paths.tempDir,
-		rpcServer:         rpcInfo.rpcServer,
-		apiHandler:        rpcInfo.apiHandler,
-		uiHandler:         rpcInfo.uiHandler,
-		buildAPI:          rpcInfo.buildAPI,
-		compat:            rpcInfo.compat,
-		fileDigests:       mergeFileDigests(rpcInfo.tlsDigests, drivers.protocols.sftpDigests, drivers.authDigests),
+		httpServer:        entryInfo.httpServer,
+		apiHandler:        entryInfo.apiHandler,
+		uiHandler:         entryInfo.uiHandler,
+		buildAPI:          entryInfo.buildAPI,
+		compat:            entryInfo.compat,
+		fileDigests:       mergeFileDigests(entryInfo.tlsDigests, drivers.protocols.sftpDigests, drivers.authDigests),
 		yamlLayer:         boot.yamlLayer,
 		dbLayer:           dbLayer,
 		envLayer:          boot.envLayer,
 		cliLayer:          boot.cliLayer,
-		yamlDownload:      boot.yamlDownload,
-		envDownload:       boot.envDownload,
-		cliDownload:       boot.cliDownload,
 		active:            active,
 	})
 	if err != nil {
@@ -407,15 +400,16 @@ func wireDaemon(
 		logger:            logger,
 		logCloser:         logCtrl,
 		reloader:          reloader,
-		addr:              rpcInfo.addr,
+		addr:              entryInfo.addr,
 		targetDir:         paths.targetDir.Raw(),
 		stateDir:          paths.stateDir.Raw(),
-		authEnabled:       rpcInfo.hasAuth,
-		tlsEnabled:        rpcInfo.hasTLS,
-		webUIEnabled:      rpcInfo.webUIEnabled,
-		apiEnabled:        rpcInfo.apiEnabled,
-		qbEnabled:         rpcInfo.qbEnabled,
-		trEnabled:         rpcInfo.trEnabled,
+		authEnabled:       entryInfo.hasAuth,
+		tlsEnabled:        entryInfo.hasTLS,
+		webUIEnabled:      entryInfo.webUIEnabled,
+		apiEnabled:        entryInfo.apiEnabled,
+		aria2Enabled:      entryInfo.aria2Enabled,
+		qbEnabled:         entryInfo.qbEnabled,
+		trEnabled:         entryInfo.trEnabled,
 		btEnabled:         cfg.BT.Enabled,
 		http3Enabled:      cfg.Network.EnableHTTP3,
 		automationEnabled: cfg.Automation.Enabled,
@@ -466,7 +460,7 @@ func wireDiskAndProtocols(
 		_ = initialDNS.Close()
 		return outboundDrivers{}, fmt.Errorf("init dns resolver wrapper: %w", err)
 	}
-	proxyWrapper, proxyRuleStore, err := wireProxyRouter(cfg, dnsWrapper, reloaderRef)
+	proxyWrapper, err := wireProxyRouter(cfg, dnsWrapper)
 	if err != nil {
 		_ = dnsWrapper.Close()
 		return outboundDrivers{}, fmt.Errorf("init proxy router: %w", err)
@@ -506,7 +500,6 @@ func wireDiskAndProtocols(
 		fetcher:           fetcher,
 		dnsWrapper:        dnsWrapper,
 		proxyWrapper:      proxyWrapper,
-		proxyRuleStore:    proxyRuleStore,
 		cookieStore:       authBundle.cookieStore,
 		netrcStore:        authBundle.netrcStore,
 		authDigests:       authBundle.digests,
@@ -548,55 +541,52 @@ func wireHooks(
 	return wrapper, nil
 }
 
-func wireEngineAndRPC(
+func wireEngineAndServers(
 	ctx context.Context,
 	args engineWireArgs,
 	stack *shutdownStack,
-) (rpcWireInfo, error) {
+) (entryWireInfo, error) {
 	eng, err := engine.New(engine.Config{
-		Repo:             args.store,
-		FS:               args.sfs,
-		Clock:            args.clk,
-		Entropy:          args.entropy,
-		DefaultTargetDir: args.paths.targetDir,
-		DefaultTempDir:   args.paths.tempDir,
-		RangeFetcher:     args.drivers.fetcher,
-		DiskSinkFactory:  args.drivers.sinkFactory,
-		ExtraEngines:     args.drivers.protocols.extraEngines(),
-		Hooks:            args.hooks,
-		StaticLayers: engine.StaticLayers{
-			EnvCLI: args.cfg.EnvCLILayer,
-			YAML:   args.cfg.YAMLLayer,
-		},
+		Repo:                  args.store,
+		FS:                    args.sfs,
+		Clock:                 args.clk,
+		Entropy:               args.entropy,
+		DefaultTargetDir:      args.paths.targetDir,
+		DefaultTempDir:        args.paths.tempDir,
+		RangeFetcher:          args.drivers.fetcher,
+		DiskSinkFactory:       args.drivers.sinkFactory,
+		ExtraEngines:          args.drivers.protocols.extraEngines(),
+		Hooks:                 args.hooks,
+		GlobalOptions:         algebraic.Some(args.cfg.GlobalOptions()),
 		PartSuffix:            args.cfg.Storage.PartSuffix,
 		AutoResumeOnBootstrap: args.cfg.Storage.AutoResume,
 		DuplicatePolicy:       args.dupPolicy,
 	})
 	if err != nil {
-		return rpcWireInfo{}, fmt.Errorf("create core engine: %w", err)
+		return entryWireInfo{}, fmt.Errorf("create core engine: %w", err)
 	}
 	stack.Add("core-engine", func(shutCtx context.Context) error {
 		return eng.Close(shutCtx)
 	})
 	if err := eng.Bootstrap(ctx); err != nil {
-		return rpcWireInfo{}, fmt.Errorf("bootstrap core engine: %w", err)
+		return entryWireInfo{}, fmt.Errorf("bootstrap core engine: %w", err)
 	}
-	schedHolder, err := wireRateSchedule(ctx, args.cfg, args.clk, eng, args.logger, args.envLimitSet, stack)
+	schedHolder, err := wireRateSchedule(ctx, args.cfg, args.clk, eng, args.logger, args.limitSrc, stack)
 	if err != nil {
-		return rpcWireInfo{}, err
+		return entryWireInfo{}, err
 	}
 	maintHolder, err := wireMaintenance(ctx, args.cfg, args.clk, args.sfs, eng, args.paths.targetDir, args.paths.tempDir, args.logger, stack)
 	if err != nil {
-		return rpcWireInfo{}, err
+		return entryWireInfo{}, err
 	}
 	autoHolder, err := wireAutomation(ctx, args.cfg, args.clk, args.entropy, args.sfs, args.store, args.drivers.fetcher, eng, args.logger, stack)
 	if err != nil {
-		return rpcWireInfo{}, err
+		return entryWireInfo{}, err
 	}
 
 	info, err := wireEntryServers(ctx, args, eng, maintHolder.Metrics, autoHolder, stack)
 	if err != nil {
-		return rpcWireInfo{}, err
+		return entryWireInfo{}, err
 	}
 	info.eng = eng
 	info.schedHolder = schedHolder
@@ -612,7 +602,7 @@ func wireEntryServers(
 	maintMetrics func() api.MaintenanceMetricsSnapshot,
 	autoHolder *automationHolder,
 	stack *shutdownStack,
-) (rpcWireInfo, error) {
+) (entryWireInfo, error) {
 	runtimeConfigStore := newRuntimeConfigStore(args.reloaderRef)
 	autoStore := newAPIAutomationStoreAdapter(autoHolder)
 	var autoMetrics func() api.AutomationMetricsSnapshot
@@ -621,7 +611,7 @@ func wireEntryServers(
 	}
 	apiHandler, err := buildNativeAPIHandlerWithAutomation(args.cfg, eng, args.drivers, runtimeConfigStore, maintMetrics, autoStore, autoMetrics, args.logger)
 	if err != nil {
-		return rpcWireInfo{}, err
+		return entryWireInfo{}, err
 	}
 	apiOwned := false
 	defer func() {
@@ -632,7 +622,7 @@ func wireEntryServers(
 
 	uiHandler, uiCloser, err := buildWebUIHandler(args.cfg.WebUI)
 	if err != nil {
-		return rpcWireInfo{}, err
+		return entryWireInfo{}, err
 	}
 	uiReloadable := webui.NewReloadableHandler(uiHandler, uiCloser)
 	uiOwned := false
@@ -644,53 +634,44 @@ func wireEntryServers(
 
 	compatWire, err := wireInitialCompatHandlers(args, eng)
 	if err != nil {
-		return rpcWireInfo{}, err
+		return entryWireInfo{}, err
 	}
 	compatOwned := false
 	defer func() {
 		if !compatOwned {
-			_ = shutdownCompatPair(context.Background(), compatWire.deps.qbHandler, compatWire.deps.trHandler)
+			_ = shutdownCompatTriple(context.Background(), compatWire.deps.aria2Handler, compatWire.deps.qbHandler, compatWire.deps.trHandler)
 		}
 	}()
 
-	tlsCertPEM, tlsKeyPEM, tlsDigests, err := loadRPCTLSPEMWithDigests(args.sfs, args.cfg.Server)
+	tlsCertPEM, tlsKeyPEM, tlsDigests, err := loadServerTLSPEMWithDigests(args.sfs, args.cfg.Server)
 	if err != nil {
-		return rpcWireInfo{}, err
+		return entryWireInfo{}, err
 	}
 
-	rpcCfg := aria2rpc.Config{
-		Engine:                eng,
-		ListenAddr:            formatListenAddr(args.cfg.Server.ListenAddr, args.cfg.Server.ListenPort),
-		Secret:                args.cfg.Server.RPCSecret,
-		CORSAllowOrigin:       args.cfg.Server.CORSAllowOrigin,
-		TLSCertPEM:            tlsCertPEM,
-		TLSKeyPEM:             tlsKeyPEM,
-		BuildVersion:          rpcBuildVersion(),
-		DisableIPv6:           isIPv6Disabled(args.cfg),
-		ReadOnlyGlobalOptions: initialReadOnlyGlobalOptions(args.cfg, args.drivers.protocols.btWrapper),
-		Logger:                args.logger,
-		OnShutdown:            args.onShutdown,
-		WebUI:                 uiReloadable,
-		Compat:                compatWire.mount,
+	srvCfg := httpserver.Config{
+		ListenAddr:      formatListenAddr(args.cfg.Server.ListenAddr, args.cfg.Server.ListenPort),
+		CORSAllowOrigin: args.cfg.Server.CORSAllowOrigin,
+		TLSCertPEM:      tlsCertPEM,
+		TLSKeyPEM:       tlsKeyPEM,
+		WebUI:           uiReloadable,
+		EnableMetrics:   args.cfg.API.EnableMetrics,
+		EnablePprof:     args.cfg.API.EnablePprof,
+		CompatMounts:    compatWire.mounts,
+		Logger:          args.logger,
 	}
 	// Guard non-nil to avoid wrapping typed-nil (*api.Handler)(nil) into http.Handler.
 	if apiHandler != nil {
-		rpcCfg.NativeAPI = apiHandler
+		srvCfg.NativeAPI = apiHandler
 	}
-	if rtStore := newRuntimeOptionsStoreAdapter(args.cfg, args.drivers.protocols.btWrapper, args.reloaderRef); rtStore != nil {
-		rpcCfg.RuntimeOptionsStore = rtStore
-	}
-	if btWrap := args.drivers.protocols.btWrapper; btWrap != nil {
-		rpcCfg.ActiveBTTrackers = btWrap.ActiveSessionTrackers
-	}
-	rpcServer, err := aria2rpc.NewServer(rpcCfg)
+	httpServer, err := httpserver.NewServer(srvCfg)
 	if err != nil {
-		return rpcWireInfo{}, fmt.Errorf("create aria2 rpc server: %w", err)
+		return entryWireInfo{}, fmt.Errorf("create http server: %w", err)
 	}
 	apiOwned = true
 	uiOwned = true
 	compatOwned = true
 	initialAPI := apiHandler
+	initialAria2 := compatWire.deps.aria2Handler
 	initialQB := compatWire.deps.qbHandler
 	initialTR := compatWire.deps.trHandler
 	reloaderRef := args.reloaderRef
@@ -701,27 +682,27 @@ func wireEntryServers(
 			func(apiCtx context.Context) error {
 				return shutdownTrackedAPIHandlers(apiCtx, reloaderRef, initialAPI)
 			},
-			rpcServer.Shutdown,
+			httpServer.Shutdown,
 			uiReloadable,
 		)
-		compatErr := shutdownTrackedCompatHandlers(shutCtx, reloaderRef, initialQB, initialTR)
+		compatErr := shutdownTrackedCompatHandlers(shutCtx, reloaderRef, initialAria2, initialQB, initialTR)
 		return errors.Join(entryErr, compatErr)
 	})
-	if err := rpcServer.Start(ctx); err != nil {
-		return rpcWireInfo{}, fmt.Errorf("start aria2 rpc server: %w", err)
+	if err := httpServer.Start(ctx); err != nil {
+		return entryWireInfo{}, fmt.Errorf("start http server: %w", err)
 	}
-	warnUnauthCompatIfNonLoopback(args.logger, rpcServer.Addr(), args.cfg)
 	drivers := args.drivers
 	logger := args.logger
-	return rpcWireInfo{
-		addr:         rpcServer.Addr(),
-		hasAuth:      args.cfg.Server.RPCSecret.IsValid(),
+	return entryWireInfo{
+		addr:         httpServer.Addr(),
+		hasAuth:      args.cfg.Server.Secret.IsValid(),
 		hasTLS:       len(tlsCertPEM) > 0,
 		webUIEnabled: uiHandler != nil,
 		apiEnabled:   apiHandler != nil,
+		aria2Enabled: compatWire.deps.aria2Handler != nil,
 		qbEnabled:    compatWire.deps.qbHandler != nil,
 		trEnabled:    compatWire.deps.trHandler != nil,
-		rpcServer:    rpcServer,
+		httpServer:   httpServer,
 		apiHandler:   apiHandler,
 		uiHandler:    uiReloadable,
 		buildAPI: func(cfg *config.Config) (*api.Handler, error) {
@@ -775,45 +756,11 @@ func readScopedFile(sfs *osfs.ScopedFS, rawPath, label string) ([]byte, error) {
 	return data, nil
 }
 
-func loadConfigFileOrEnv(sfs *osfs.ScopedFS, env ports.EnvPort, cfgPath algebraic.Option[string]) (*config.Config, error) {
-	if path, ok := cfgPath.Get(); ok {
-		dir, dest, err := osfs.SplitLocalFile(path)
-		if err != nil {
-			return nil, fmt.Errorf("resolve config path: %w", err)
-		}
-		return config.LoadFromScopedFS(sfs, dir, dest, env)
-	}
-	return config.LoadFromEnv(env)
-}
-
-func applyCommonStorageAndLogFlags(
-	cfg *config.Config,
-	dirOpt, tempDirOpt, stateDirOpt, logLevelOpt, logFormatOpt algebraic.Option[string],
-) {
-	if d, ok := dirOpt.Get(); ok {
-		cfg.Storage.Dir = d
-		cfg.EnvCLILayer.Dir = algebraic.Some(d)
-	}
-	if td, ok := tempDirOpt.Get(); ok {
-		cfg.Storage.TempDir = td
-		cfg.EnvCLILayer.TempDir = algebraic.Some(td)
-	}
-	if sd, ok := stateDirOpt.Get(); ok {
-		cfg.Storage.StateDir = sd
-	}
-	if lvl, ok := logLevelOpt.Get(); ok {
-		cfg.Log.Level = lvl
-	}
-	if format, ok := logFormatOpt.Get(); ok {
-		cfg.Log.Format = format
-	}
-}
-
-func normalizeOptionLayerDirs(sfs *osfs.ScopedFS, layer *option.OptionLayer, ensureDirs bool) error {
-	if layer == nil {
+func normalizeTaskOptionsDirs(sfs *osfs.ScopedFS, opts *option.TaskOptions, ensureDirs bool) error {
+	if opts == nil {
 		return nil
 	}
-	if rawDir, ok := layer.Dir.Get(); ok {
+	if rawDir, ok := opts.Dir.Get(); ok {
 		resolved, err := osfs.ResolveLocalDir(rawDir)
 		if err != nil {
 			return fmt.Errorf("resolve option dir: %w", err)
@@ -823,9 +770,9 @@ func normalizeOptionLayerDirs(sfs *osfs.ScopedFS, layer *option.OptionLayer, ens
 				return fmt.Errorf("ensure option dir: %w", err)
 			}
 		}
-		layer.Dir = algebraic.Some(resolved.Raw())
+		opts.Dir = algebraic.Some(resolved.Raw())
 	}
-	if rawTempDir, ok := layer.TempDir.Get(); ok {
+	if rawTempDir, ok := opts.TempDir.Get(); ok {
 		resolved, err := osfs.ResolveLocalDir(rawTempDir)
 		if err != nil {
 			return fmt.Errorf("resolve option temp-dir: %w", err)
@@ -835,7 +782,7 @@ func normalizeOptionLayerDirs(sfs *osfs.ScopedFS, layer *option.OptionLayer, ens
 				return fmt.Errorf("ensure option temp-dir: %w", err)
 			}
 		}
-		layer.TempDir = algebraic.Some(resolved.Raw())
+		opts.TempDir = algebraic.Some(resolved.Raw())
 	}
 	return nil
 }

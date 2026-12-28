@@ -20,7 +20,6 @@ import (
 	"github.com/wentf9/kakera/core/domain/fsm"
 	"github.com/wentf9/kakera/core/ports"
 	"github.com/wentf9/kakera/internal/entry/api"
-	"github.com/wentf9/kakera/internal/entry/aria2rpc"
 	"github.com/wentf9/kakera/internal/entry/cli"
 	"github.com/wentf9/kakera/internal/host/config"
 	"github.com/wentf9/kakera/internal/host/sys"
@@ -83,7 +82,11 @@ func TestNetworkReload_DNSDoHIPPreferenceAndHTTP3(t *testing.T) {
 server:
   listen_addr: 127.0.0.1
   listen_port: 0
-  rpc_secret: sec
+  secret: sec
+compat:
+  aria2:
+    enabled: true
+    secret: asec
 network:
   ip_preference: auto
   enable_http3: false
@@ -117,7 +120,7 @@ bt:
 	if _, err := dnsW.LookupIPAddr(ctx, "::1"); !errors.Is(err, sys.ErrNoMatchingIPAddress) {
 		t.Fatalf("ipv4_only LookupIPAddr(::1) = %v, want ErrNoMatchingIPAddress", err)
 	}
-	if slices.Contains(getRPCEnabledFeatures(t, f.client, base, "token:sec"), "IPv6") {
+	if slices.Contains(getRPCEnabledFeatures(t, f.client, base, "token:asec"), "IPv6") {
 		t.Fatal("expected IPv6 omitted from aria2.getVersion")
 	}
 
@@ -129,7 +132,7 @@ bt:
 	}), false, true); err != nil {
 		t.Fatalf("ApplyPatch(network restore): %v", err)
 	}
-	if !slices.Contains(getRPCEnabledFeatures(t, f.client, base, "token:sec"), "IPv6") {
+	if !slices.Contains(getRPCEnabledFeatures(t, f.client, base, "token:asec"), "IPv6") {
 		t.Fatal("expected IPv6 restored in aria2.getVersion")
 	}
 	if _, err := dnsW.LookupIPAddr(ctx, "::1"); err != nil {
@@ -172,7 +175,7 @@ func TestNetworkReload_ProxyRulesRedactedRoundTripPersistenceAndSIGHUP(t *testin
 server:
   listen_addr: 127.0.0.1
   listen_port: 0
-  rpc_secret: sec
+  secret: sec
 api:
   enabled: true
 bt:
@@ -195,39 +198,46 @@ proxy:
 	client := &http.Client{Transport: tr}
 	base1 := "http://" + d1.reloader.Snapshot().BoundAddr
 
-	st, body := doV2HTTP(t, client, http.MethodGet, base1+"/api/v2/proxy/rules", "sec", "")
+	st, body := doV1HTTP(t, client, http.MethodGet, base1+"/api/v1/config", "sec", "")
 	if st != http.StatusOK || strings.Contains(body, "GlobalSecret") {
-		t.Fatalf("initial GET = (%d, %s)", st, body)
+		t.Fatalf("initial GET /api/v1/config = (%d, %s)", st, body)
 	}
-	var initResp api.ProxyRulesResponse
-	if err := jsonv2.Unmarshal([]byte(body), &initResp); err != nil || len(initResp.Rules) != 1 || initResp.Rules[0].Pattern != "cn" {
-		t.Fatalf("initial GET rules = %+v (err=%v), want 1 user rule", initResp.Rules, err)
+	var initSnap api.RuntimeConfigSnapshotDTO
+	if err := jsonv2.Unmarshal([]byte(body), &initSnap); err != nil || len(initSnap.Values.Proxy.Rules) != 1 || initSnap.Values.Proxy.Rules[0].Pattern != "cn" {
+		t.Fatalf("initial GET proxy.rules = %+v (err=%v), want 1 user rule", initSnap.Values.Proxy.Rules, err)
 	}
 
-	putBody := `{"rules":[{"kind":"domain_suffix","pattern":"cn","action":"direct"},{"kind":"keyword","pattern":"mirror","action":"proxy","proxy_url":"http://alice:RulePass1@127.0.0.1:7890"}]}`
-	st, body = doV2HTTP(t, client, http.MethodPut, base1+"/api/v2/proxy/rules", "sec", putBody)
+	patchBody := `{"patch":{"proxy.rules":[{"kind":"domain_suffix","pattern":"cn","action":"direct"},{"kind":"keyword","pattern":"mirror","action":"proxy","proxy_url":"http://alice:RulePass1@127.0.0.1:7890"}]}}`
+	st, body = doV1HTTP(t, client, http.MethodPatch, base1+"/api/v1/config", "sec", patchBody)
 	if st != http.StatusOK || strings.Contains(body, "RulePass1") || strings.Contains(body, "GlobalSecret") {
-		t.Fatalf("PUT add rule = (%d, %s)", st, body)
+		t.Fatalf("PATCH add rule = (%d, %s)", st, body)
 	}
-	var afterPut api.ProxyRulesResponse
-	if err := jsonv2.Unmarshal([]byte(body), &afterPut); err != nil || len(afterPut.Rules) != 2 {
-		t.Fatalf("after PUT rules = %+v (err=%v), want 2", afterPut.Rules, err)
+	var afterPatch api.RuntimeConfigMutationDTO
+	if err := jsonv2.Unmarshal([]byte(body), &afterPatch); err != nil || len(afterPatch.Snapshot.Values.Proxy.Rules) != 2 {
+		t.Fatalf("after PATCH rules = %+v (err=%v), want 2", afterPatch.Snapshot.Values.Proxy.Rules, err)
 	}
 
-	reordered, err := jsonv2.Marshal(api.ProxyRulesResponse{Rules: []api.ProxyRuleDTO{afterPut.Rules[1], afterPut.Rules[0]}})
+	reordered, err := jsonv2.Marshal(map[string]any{
+		"patch": map[string]any{
+			"proxy.rules": []api.ProxyRuleDTO{
+				afterPatch.Snapshot.Values.Proxy.Rules[1],
+				afterPatch.Snapshot.Values.Proxy.Rules[0],
+			},
+		},
+	})
 	if err != nil {
 		t.Fatalf("marshal reordered: %v", err)
 	}
-	st, body = doV2HTTP(t, client, http.MethodPut, base1+"/api/v2/proxy/rules", "sec", string(reordered))
+	st, body = doV1HTTP(t, client, http.MethodPatch, base1+"/api/v1/config", "sec", string(reordered))
 	if st != http.StatusOK || strings.Contains(body, "RulePass1") {
-		t.Fatalf("round-trip PUT = (%d, %s)", st, body)
+		t.Fatalf("round-trip PATCH = (%d, %s)", st, body)
 	}
 
 	yamlV2 := strings.ReplaceAll(yamlV1, "pattern: cn", "pattern: yaml-only")
 	if err := os.WriteFile(cfgFile, []byte(yamlV2), 0o600); err != nil {
 		t.Fatalf("write yamlV2: %v", err)
 	}
-	if _, err := d1.reloader.ReloadFromYAML(ctx, false, false); err != nil {
+	if _, err := d1.reloader.ReloadFromYAML(ctx, false, false, true); err != nil {
 		t.Fatalf("ReloadFromYAML: %v", err)
 	}
 	assertProxyRouterRuleAndFallback(t, d1.reloader.proxyWrapper)
@@ -247,9 +257,9 @@ proxy:
 	assertProxyRouterRuleAndFallback(t, d2.reloader.proxyWrapper)
 
 	base2 := "http://" + d2.reloader.Snapshot().BoundAddr
-	st, body = doV2HTTP(t, client, http.MethodPut, base2+"/api/v2/proxy/rules", "sec", `{"rules":[]}`)
-	if st != http.StatusOK || body != `{"rules":[]}` {
-		t.Fatalf("PUT [] = (%d, %s), want 200 empty rules", st, body)
+	st, body = doV1HTTP(t, client, http.MethodPatch, base2+"/api/v1/config", "sec", `{"patch":{"proxy.rules":[]}}`)
+	if st != http.StatusOK {
+		t.Fatalf("PATCH proxy.rules [] = (%d, %s), want 200", st, body)
 	}
 	assertRouteKindAddr(t, d2.reloader.proxyWrapper, "https://local.test/file", ports.ProxyKindDirect, "")
 	assertRouteKindAddr(t, d2.reloader.proxyWrapper, "https://example.org/file", ports.ProxyKindHTTP, "127.0.0.1:8080")
@@ -276,9 +286,13 @@ func TestNetworkReload_ProxyStoreDBErrorAndNoProxyPreflight(t *testing.T) {
 server:
   listen_addr: 127.0.0.1
   listen_port: 0
-  rpc_secret: sec
+  secret: sec
 api:
   enabled: true
+compat:
+  aria2:
+    enabled: true
+    secret: asec
 bt:
   enabled: false
 proxy:
@@ -295,41 +309,40 @@ proxy:
 	r.store = failing
 	r.mu.Unlock()
 
-	st, body := doV2HTTP(t, f.client, http.MethodPut, base+"/api/v2/proxy/rules", "sec", `{"rules":[{"kind":"default","action":"direct"}]}`)
+	st, body := doV1HTTP(t, f.client, http.MethodPatch, base+"/api/v1/config", "sec", `{"patch":{"proxy.rules":[{"kind":"default","action":"direct"}]}}`)
 	r.mu.Lock()
 	r.store = origStore
 	r.mu.Unlock()
 	if st != http.StatusInternalServerError || !strings.Contains(body, `"code":"`+api.CodeInternalError+`"`) {
-		t.Fatalf("PUT with DB error = (%d, %s), want 500 %s", st, body, api.CodeInternalError)
+		t.Fatalf("PATCH with DB error = (%d, %s), want 500 %s", st, body, api.CodeInternalError)
 	}
 	assertRouteKindAddr(t, r.proxyWrapper, "https://example.org/a", ports.ProxyKindHTTP, "127.0.0.1:8080")
 
-	oversized := []string{strings.Repeat("a", aria2rpc.MaxReadOnlyGlobalOptionValueLen+1)}
-	if _, err := r.ApplyPatch(ctx, makeSparse(t, map[string]any{"proxy.no_proxy": oversized}), false, true); !errors.Is(err, config.ErrInvalidConfig) {
-		t.Fatalf("oversized no_proxy err = %v, want ErrInvalidConfig", err)
+	if _, err := r.ApplyPatch(ctx, makeSparse(t, map[string]any{"proxy.no_proxy": []string{"bad\x00host"}}), false, true); !errors.Is(err, config.ErrInvalidConfig) {
+		t.Fatalf("invalid no_proxy err = %v, want ErrInvalidConfig", err)
 	}
-	_, goptBefore := callEntryJSONRPC(t, f.client, base, "aria2.getGlobalOption", "token:sec")
+	_, goptBefore := callEntryJSONRPC(t, f.client, base, "aria2.getGlobalOption", "token:asec")
 	beforeMap, _ := goptBefore["result"].(map[string]any)
 	if beforeMap["no-proxy"] != "initial.local" {
-		t.Fatalf("no-proxy mutated after rejected oversized patch: %+v", beforeMap)
+		t.Fatalf("no-proxy mutated after rejected patch: %+v", beforeMap)
 	}
 
 	if _, err := r.ApplyPatch(ctx, makeSparse(t, map[string]any{"proxy.no_proxy": []string{}}), false, true); err != nil {
 		t.Fatalf("clear no_proxy: %v", err)
 	}
-	_, gopt := callEntryJSONRPC(t, f.client, base, "aria2.getGlobalOption", "token:sec")
+	_, gopt := callEntryJSONRPC(t, f.client, base, "aria2.getGlobalOption", "token:asec")
 	afterMap, _ := gopt["result"].(map[string]any)
 	if _, exists := afterMap["no-proxy"]; exists {
 		t.Fatalf("expected no-proxy removed after clear, got %+v", afterMap)
 	}
 }
 
-func TestNetworkReload_EnvNoProxyPromotionTriggersStaticReload(t *testing.T) {
+func TestNetworkReload_ProxyAllProxyAndNoProxyHotReload(t *testing.T) {
 	t.Cleanup(func() { goleak.VerifyNone(t) })
 	ctx := context.Background()
 
 	storeDir := filepath.Join(t.TempDir(), "dl")
-	yamlBody := "storage:\n  dir: " + storeDir + "\ndownload:\n  all_proxy: http://127.0.0.1:8080\n"
+	yamlBody := "storage:\n  dir: " + storeDir + "\nproxy:\n  all_proxy: http://127.0.0.1:8080\n"
 	env := staticEnv{config.EnvNoProxy: "localhost"}
 	h := newCoreReloaderHarness(t, yamlBody, env, false, true, false, nil)
 	snap := h.reloader.Snapshot()
@@ -342,23 +355,19 @@ func TestNetworkReload_EnvNoProxyPromotionTriggersStaticReload(t *testing.T) {
 	h.reloader.proxyWrapper = proxy
 	h.reloader.mu.Unlock()
 
-	if _, err := h.reloader.ApplyPatch(ctx, makeSparse(t, map[string]any{"proxy.all_proxy": "http://127.0.0.1:9090"}), false, false); err != nil {
+	if _, err := h.reloader.ApplyPatch(ctx, makeSparse(t, map[string]any{"proxy.all_proxy": "http://127.0.0.1:9090"}), false, true); err != nil {
 		t.Fatalf("set DB proxy.all_proxy: %v", err)
 	}
-	_, prevCalls := h.lastStatic()
+	assertRouteKindAddr(t, proxy, "https://localhost/file", ports.ProxyKindDirect, "")
+	assertRouteKindAddr(t, proxy, "https://example.org/file", ports.ProxyKindHTTP, "127.0.0.1:9090")
 
-	if _, err := h.reloader.ApplyPatch(ctx, makeSparse(t, map[string]any{"proxy.all_proxy": ""}), false, false); err != nil {
+	if _, err := h.reloader.ApplyPatch(ctx, makeSparse(t, map[string]any{"proxy.all_proxy": ""}), false, true); err != nil {
 		t.Fatalf("clear DB proxy.all_proxy: %v", err)
 	}
-	upd, calls := h.lastStatic()
-	if calls != prevCalls+1 {
-		t.Fatalf("ReloadStaticConfig calls = %d, want %d when EnvCLILayer.AllProxy flipped to Some(\"\")", calls, prevCalls+1)
+	assertRouteKindAddr(t, proxy, "https://example.org/file", ports.ProxyKindDirect, "")
+	if _, calls := h.lastGlobal(); calls != 0 {
+		t.Fatalf("proxy-only reload must not call ApplyGlobalOptions, got %d", calls)
 	}
-	if upd.YAMLLayer.AllProxy.IsSome() {
-		t.Fatalf("expected scheduler YAMLLayer.AllProxy stripped, got %v", upd.YAMLLayer.AllProxy)
-	}
-	assertRouteKindAddr(t, proxy, "https://localhost/file", ports.ProxyKindDirect, "")
-	assertRouteKindAddr(t, proxy, "https://example.org/file", ports.ProxyKindHTTP, "127.0.0.1:8080")
 }
 
 func TestNetworkReload_HooksLazyLifecycleAndPrepareAbort(t *testing.T) {
@@ -378,7 +387,7 @@ func TestNetworkReload_HooksLazyLifecycleAndPrepareAbort(t *testing.T) {
 	}))
 	defer srv2.Close()
 
-	f := startEntryDaemon(t, "server:\n  listen_addr: 127.0.0.1\n  listen_port: 0\n  rpc_secret: sec\nbt:\n  enabled: false\n", nil, true)
+	f := startEntryDaemon(t, "server:\n  listen_addr: 127.0.0.1\n  listen_port: 0\n  secret: sec\nbt:\n  enabled: false\n", nil, true)
 	r := f.daemon.reloader
 	if r.hookWrapper == nil || r.hookWrapper.cur != nil {
 		t.Fatalf("expected lazy hookWrapper with cur==nil, got %v", r.hookWrapper)
@@ -458,7 +467,7 @@ func TestNetworkReload_PrepareAbortOnDBFailure(t *testing.T) {
 		"network.ip_preference": "ipv4_only",
 		"proxy.all_proxy":       "http://127.0.0.1:8080",
 		"hooks.webhooks":        []map[string]any{{"url": "http://127.0.0.1:18080/hook", "max_retries": 0}},
-	}), false, false); err == nil {
+	}), false, true); err == nil {
 		t.Fatal("expected ApplyPatch to fail on injected DB error")
 	}
 	if hookW.cur != nil {

@@ -157,6 +157,11 @@ func doEntryHTTP(t *testing.T, client *http.Client, method, rawURL string, heade
 
 func callEntryJSONRPC(t *testing.T, client *http.Client, baseURL, method string, params ...any) (int, map[string]any) {
 	t.Helper()
+	return callEntryJSONRPCAt(t, client, baseURL+"/compat/aria2/jsonrpc", method, params...)
+}
+
+func callEntryJSONRPCAt(t *testing.T, client *http.Client, rpcURL, method string, params ...any) (int, map[string]any) {
+	t.Helper()
 	if params == nil {
 		params = []any{}
 	}
@@ -169,7 +174,7 @@ func callEntryJSONRPC(t *testing.T, client *http.Client, baseURL, method string,
 	if err != nil {
 		t.Fatalf("marshal rpc: %v", err)
 	}
-	code, _, body := doEntryHTTP(t, client, http.MethodPost, baseURL+"/jsonrpc", map[string]string{
+	code, _, body := doEntryHTTP(t, client, http.MethodPost, rpcURL, map[string]string{
 		"Content-Type": "application/json",
 	}, string(payload))
 	var out map[string]any
@@ -211,7 +216,7 @@ func waitUntil(t *testing.T, timeout time.Duration, desc string, cond func() boo
 	}
 }
 
-func TestEntryReload_All12Tier1FieldsAndZeroSQLitePersistence(t *testing.T) {
+func TestEntryReload_Tier1FieldsAndZeroSQLitePersistence(t *testing.T) {
 	verifyNoGoroutineLeaks(t)
 	ctx := context.Background()
 
@@ -219,14 +224,18 @@ func TestEntryReload_All12Tier1FieldsAndZeroSQLitePersistence(t *testing.T) {
 server:
   listen_addr: 127.0.0.1
   listen_port: 0
-  rpc_secret: init-sec
-  allow_origin_all: true
+  secret: init-sec
+  cors_allow_origin: "*"
 webui:
   enabled: false
 api:
   enabled: false
   enable_metrics: true
   enable_pprof: false
+compat:
+  aria2:
+    enabled: true
+    secret: aria2-init-sec
 log:
   level: info
 bt:
@@ -240,13 +249,13 @@ bt:
 	}
 	base := "http://" + f.daemon.addr
 
-	if st, _, _ := doEntryHTTP(t, f.client, http.MethodGet, base+"/api/v2/version", nil, ""); st != http.StatusNotFound {
-		t.Fatalf("initial /api/v2/version = %d, want 404", st)
+	if st, _, _ := doEntryHTTP(t, f.client, http.MethodGet, base+"/api/v1/version", nil, ""); st != http.StatusNotFound {
+		t.Fatalf("initial /api/v1/version = %d, want 404", st)
 	}
 	if st, _, _ := doEntryHTTP(t, f.client, http.MethodGet, base+"/", nil, ""); st != http.StatusNotFound {
 		t.Fatalf("initial / = %d, want 404", st)
 	}
-	rep, err := r.ReloadFromYAML(ctx, false, false)
+	rep, err := r.ReloadFromYAML(ctx, false, false, true)
 	if err != nil || !rep.Unchanged || rep.Reloaded {
 		t.Fatalf("initial noop reload = %+v, err=%v", rep, err)
 	}
@@ -265,31 +274,28 @@ func assertEntryReloadAPIToggles(t *testing.T, ctx context.Context, f *entryDaem
 	if err != nil || !rep.Reloaded {
 		t.Fatalf("enable api: %+v err=%v", rep, err)
 	}
-	if st, _ := doV2HTTP(t, f.client, http.MethodGet, base+"/api/v2/version", "init-sec", ""); st != http.StatusOK {
-		t.Fatalf("GET /api/v2/version after enable = %d, want 200", st)
+	if st, _ := doV1HTTP(t, f.client, http.MethodGet, base+"/api/v1/version", "init-sec", ""); st != http.StatusOK {
+		t.Fatalf("GET /api/v1/version after enable = %d, want 200", st)
 	}
-	if st, _ := doV2HTTP(t, f.client, http.MethodGet, base+"/api/v2/proxy/rules", "init-sec", ""); st != http.StatusOK {
-		t.Fatalf("GET /api/v2/proxy/rules after false->true = %d, want 200", st)
-	}
-	if st, _ := doV2HTTP(t, f.client, http.MethodGet, base+"/metrics", "init-sec", ""); st != http.StatusOK {
+	if st, _ := doV1HTTP(t, f.client, http.MethodGet, base+"/metrics", "init-sec", ""); st != http.StatusOK {
 		t.Fatalf("GET /metrics = %d, want 200", st)
 	}
-	if st, _ := doV2HTTP(t, f.client, http.MethodPost, base+"/metrics", "init-sec", ""); st != http.StatusNotFound {
+	if st, _ := doV1HTTP(t, f.client, http.MethodPost, base+"/metrics", "init-sec", ""); st != http.StatusNotFound {
 		t.Fatalf("POST /metrics enabled = %d, want 404", st)
 	}
 	if _, err := r.ApplyPatch(ctx, makeSparse(t, map[string]any{"api.enable_metrics": false, "api.enable_pprof": true}), false, true); err != nil {
 		t.Fatalf("toggle metrics/pprof: %v", err)
 	}
-	if st, _ := doV2HTTP(t, f.client, http.MethodGet, base+"/metrics", "init-sec", ""); st != http.StatusNotFound {
+	if st, _ := doV1HTTP(t, f.client, http.MethodGet, base+"/metrics", "init-sec", ""); st != http.StatusNotFound {
 		t.Fatalf("GET /metrics disabled = %d, want 404", st)
 	}
-	if st, _ := doV2HTTP(t, f.client, http.MethodGet, base+"/debug/pprof/", "init-sec", ""); st != http.StatusOK {
+	if st, _ := doV1HTTP(t, f.client, http.MethodGet, base+"/debug/pprof/", "init-sec", ""); st != http.StatusOK {
 		t.Fatalf("GET /debug/pprof/ enabled = %d, want 200", st)
 	}
 	if _, err := r.ApplyPatch(ctx, makeSparse(t, map[string]any{"api.enable_pprof": false}), false, true); err != nil {
 		t.Fatalf("disable pprof: %v", err)
 	}
-	if st, _ := doV2HTTP(t, f.client, http.MethodGet, base+"/debug/pprof/", "init-sec", ""); st != http.StatusNotFound {
+	if st, _ := doV1HTTP(t, f.client, http.MethodGet, base+"/debug/pprof/", "init-sec", ""); st != http.StatusNotFound {
 		t.Fatalf("GET /debug/pprof/ disabled = %d, want 404", st)
 	}
 }
@@ -346,14 +352,10 @@ func assertEntryReloadCORSToggles(t *testing.T, ctx context.Context, f *entryDae
 		patch map[string]any
 		want  string
 	}{
-		{map[string]any{"server.allow_origin_all": true}, "*"},
-		{map[string]any{"server.cors_allow_origin": "https://a.example"}, "https://a.example"},
-		{map[string]any{"server.allow_origin_all": true}, "*"},
-		{map[string]any{"server.allow_origin_all": false}, ""},
 		{map[string]any{"server.cors_allow_origin": "*"}, "*"},
-		{map[string]any{"server.allow_origin_all": false}, ""},
+		{map[string]any{"server.cors_allow_origin": "https://a.example"}, "https://a.example"},
+		{map[string]any{"server.cors_allow_origin": ""}, ""},
 		{map[string]any{"server.cors_allow_origin": "https://b.example"}, "https://b.example"},
-		{map[string]any{"server.allow_origin_all": false}, "https://b.example"},
 	}
 	for i, step := range corsSteps {
 		if _, err := r.ApplyPatch(ctx, makeSparse(t, step.patch), false, true); err != nil {
@@ -364,27 +366,24 @@ func assertEntryReloadCORSToggles(t *testing.T, ctx context.Context, f *entryDae
 			t.Fatalf("cors step %d header = %q, want %q", i, got, step.want)
 		}
 	}
-	if _, err := r.ApplyPatch(ctx, makeSparse(t, map[string]any{
-		"server.allow_origin_all":  true,
-		"server.cors_allow_origin": "https://conflict.example",
-	}), false, true); !errors.Is(err, config.ErrInvalidConfig) {
-		t.Fatalf("same-patch CORS conflict err = %v, want ErrInvalidConfig", err)
-	}
 }
 
 func assertEntryReloadTLSAndRebind(t *testing.T, ctx context.Context, f *entryDaemonFixture, base string) {
 	t.Helper()
 	r := f.daemon.reloader
-	if _, err := r.ApplyPatch(ctx, makeSparse(t, map[string]any{"server.rpc_secret": "new-sec"}), false, true); err != nil {
-		t.Fatalf("rotate secret: %v", err)
+	if _, err := r.ApplyPatch(ctx, makeSparse(t, map[string]any{
+		"server.secret":       "new-sec",
+		"compat.aria2.secret": "aria2-new-sec",
+	}), false, true); err != nil {
+		t.Fatalf("rotate secrets: %v", err)
 	}
-	if st, _ := doV2HTTP(t, f.client, http.MethodGet, base+"/api/v2/version", "init-sec", ""); st != http.StatusUnauthorized {
+	if st, _ := doV1HTTP(t, f.client, http.MethodGet, base+"/api/v1/version", "init-sec", ""); st != http.StatusUnauthorized {
 		t.Fatalf("old secret = %d, want 401", st)
 	}
-	if st, _ := doV2HTTP(t, f.client, http.MethodGet, base+"/api/v2/version", "new-sec", ""); st != http.StatusOK {
+	if st, _ := doV1HTTP(t, f.client, http.MethodGet, base+"/api/v1/version", "new-sec", ""); st != http.StatusOK {
 		t.Fatalf("new secret = %d, want 200", st)
 	}
-	if code, _ := callEntryJSONRPC(t, f.client, base, "aria2.getVersion", "token:new-sec"); code != http.StatusOK {
+	if code, _ := callEntryJSONRPC(t, f.client, base, "aria2.getVersion", "token:aria2-new-sec"); code != http.StatusOK {
 		t.Fatalf("rpc new secret = %d, want 200", code)
 	}
 
@@ -445,7 +444,7 @@ func assertEntryReloadYAMLAndRestart(t *testing.T, ctx context.Context, f *entry
 server:
   listen_addr: 127.0.0.1
   listen_port: %d
-  rpc_secret: yaml-sec
+  secret: yaml-sec
 webui:
   enabled: true
 api:
@@ -458,13 +457,13 @@ bt:
 	if err := os.WriteFile(f.cfgFile, []byte(updatedYAML), 0o600); err != nil {
 		t.Fatalf("rewrite yaml: %v", err)
 	}
-	rep, err := r.ReloadFromYAML(ctx, false, true)
+	rep, err := r.ReloadFromYAML(ctx, false, true, true)
 	if err != nil || !rep.Reloaded || rep.AfterResponseFlush == nil {
 		t.Fatalf("ReloadFromYAML: %+v err=%v", rep, err)
 	}
 	rep.AfterResponseFlush()
 	nextAddr := fmt.Sprintf("127.0.0.1:%d", nextPort)
-	if st, _ := doV2HTTP(t, f.client, http.MethodGet, "http://"+nextAddr+"/api/v2/version", "yaml-sec", ""); st != http.StatusOK {
+	if st, _ := doV1HTTP(t, f.client, http.MethodGet, "http://"+nextAddr+"/api/v1/version", "yaml-sec", ""); st != http.StatusOK {
 		t.Fatalf("yaml reload api = %d, want 200", st)
 	}
 
@@ -532,7 +531,7 @@ func TestEntryReload_TLSNoConfigRenewalInitialDigestAndProbeScope(t *testing.T) 
 	r := f.daemon.reloader
 	addr := r.Snapshot().BoundAddr
 
-	rep, err := r.ReloadFromYAML(ctx, false, false)
+	rep, err := r.ReloadFromYAML(ctx, false, false, true)
 	if err != nil || !rep.Unchanged || rep.Reloaded {
 		t.Fatalf("initial TLS noop reload = %+v err=%v", rep, err)
 	}
@@ -544,11 +543,11 @@ func TestEntryReload_TLSNoConfigRenewalInitialDigestAndProbeScope(t *testing.T) 
 	if err := os.WriteFile(certPath, []byte("not-a-valid-pem"), 0o600); err != nil {
 		t.Fatalf("corrupt cert: %v", err)
 	}
-	if _, err := r.ApplyPatch(ctx, makeSparse(t, map[string]any{"log.level": "debug"}), false, false); err != nil {
+	if _, err := r.ApplyPatch(ctx, makeSparse(t, map[string]any{"log.level": "debug"}), false, true); err != nil {
 		t.Fatalf("unrelated ApplyPatch failed on corrupt TLS file: %v", err)
 	}
 
-	if _, err := r.ReloadFromYAML(ctx, true, false); !errors.Is(err, config.ErrInvalidConfig) {
+	if _, err := r.ReloadFromYAML(ctx, true, false, true); !errors.Is(err, config.ErrInvalidConfig) {
 		t.Fatalf("ReloadFromYAML with corrupt TLS err = %v, want ErrInvalidConfig", err)
 	}
 	c1 := newTLSClient(pool1)
@@ -567,7 +566,7 @@ func TestEntryReload_TLSNoConfigRenewalInitialDigestAndProbeScope(t *testing.T) 
 	if err := os.WriteFile(keyPath, key2, 0o600); err != nil {
 		t.Fatalf("write key2: %v", err)
 	}
-	rep, err = r.ReloadFromYAML(ctx, true, false)
+	rep, err = r.ReloadFromYAML(ctx, true, false, true)
 	if err != nil || !rep.Reloaded || rep.Unchanged {
 		t.Fatalf("same-path TLS renewal (no config) = %+v err=%v", rep, err)
 	}
@@ -583,13 +582,13 @@ func TestEntryReload_TLSNoConfigRenewalInitialDigestAndProbeScope(t *testing.T) 
 	if _, err := r.ApplyPatch(ctx, makeSparse(t, map[string]any{
 		"server.tls_cert": certPath,
 		"server.tls_key":  keyPath,
-	}), false, false); err != nil {
+	}), false, true); err != nil {
 		t.Fatalf("stage same TLS path in runtime: %v", err)
 	}
 	rep, err = r.ApplyPatch(ctx, makeSparse(t, map[string]any{
 		"server.tls_cert": certPath,
 		"server.tls_key":  keyPath,
-	}), false, false)
+	}), false, true)
 	if err != nil || !rep.Unchanged || rep.Reloaded {
 		t.Fatalf("second same-path ApplyPatch (unchanged file) = %+v err=%v", rep, err)
 	}
@@ -597,13 +596,13 @@ func TestEntryReload_TLSNoConfigRenewalInitialDigestAndProbeScope(t *testing.T) 
 	if err := os.WriteFile(certPath, origCert, 0o600); err != nil {
 		t.Fatalf("restore origCert: %v", err)
 	}
-	if _, err := r.ResetKeys(ctx, []string{"server.tls_cert", "server.tls_key"}, ResetScopeRuntime, false); !errors.Is(err, config.ErrInvalidConfig) {
+	if _, err := r.ResetKeys(ctx, []string{"server.tls_cert", "server.tls_key"}, ResetScopeRuntime, true); !errors.Is(err, config.ErrInvalidConfig) {
 		t.Fatalf("ResetKeys mismatched TLS err = %v, want ErrInvalidConfig", err)
 	}
 	if err := os.WriteFile(certPath, cert2, 0o600); err != nil {
 		t.Fatalf("restore cert2: %v", err)
 	}
-	if _, err := r.ResetKeys(ctx, []string{"server.tls_cert", "server.tls_key"}, ResetScopeRuntime, false); err != nil {
+	if _, err := r.ResetKeys(ctx, []string{"server.tls_cert", "server.tls_key"}, ResetScopeRuntime, true); err != nil {
 		t.Fatalf("ResetKeys valid TLS: %v", err)
 	}
 }
@@ -618,7 +617,7 @@ func TestEntryReload_PortZeroNoRebindAndPreflightRollback(t *testing.T) {
 server:
   listen_addr: 127.0.0.1
   listen_port: 0
-  rpc_secret: sec1
+  secret: sec1
 webui:
   enabled: true
 api:
@@ -650,7 +649,7 @@ bt:
 
 	if _, err := r.ApplyPatch(ctx, makeSparse(t, map[string]any{
 		"server.listen_port": occupiedPort,
-		"server.rpc_secret":  "sec2",
+		"server.secret":      "sec2",
 		"api.enabled":        false,
 		"log.level":          "error",
 	}), false, true); !errors.Is(err, config.ErrInvalidConfig) {
@@ -659,7 +658,7 @@ bt:
 	if got := r.Snapshot().BoundAddr; got != origAddr {
 		t.Fatalf("BoundAddr changed on failed rebind: %q", got)
 	}
-	if st, _ := doV2HTTP(t, f.client, http.MethodGet, base+"/api/v2/version", "sec1", ""); st != http.StatusOK {
+	if st, _ := doV1HTTP(t, f.client, http.MethodGet, base+"/api/v1/version", "sec1", ""); st != http.StatusOK {
 		t.Fatalf("old secret/API broken after failed rebind: %d", st)
 	}
 	entries, err := r.store.GetRuntimeConfig(ctx)
@@ -672,13 +671,13 @@ bt:
 		t.Fatalf("write badCert: %v", err)
 	}
 	if _, err := r.ApplyPatch(ctx, makeSparse(t, map[string]any{
-		"server.tls_cert":   badCert,
-		"server.tls_key":    keyPath,
-		"server.rpc_secret": "sec3",
+		"server.tls_cert": badCert,
+		"server.tls_key":  keyPath,
+		"server.secret":   "sec3",
 	}), false, true); !errors.Is(err, config.ErrInvalidConfig) {
 		t.Fatalf("bad TLS PEM err = %v, want ErrInvalidConfig", err)
 	}
-	if st, _ := doV2HTTP(t, f.client, http.MethodGet, base+"/api/v2/version", "sec1", ""); st != http.StatusOK {
+	if st, _ := doV1HTTP(t, f.client, http.MethodGet, base+"/api/v1/version", "sec1", ""); st != http.StatusOK {
 		t.Fatalf("API broken after bad TLS PEM: %d", st)
 	}
 
@@ -700,13 +699,13 @@ bt:
 	if err := os.Remove(certPath); err != nil {
 		t.Fatalf("remove cert: %v", err)
 	}
-	if err := os.WriteFile(f.cfgFile, []byte(strings.ReplaceAll(yamlBody, "rpc_secret: sec1", "rpc_secret: sec-yaml")), 0o600); err != nil {
+	if err := os.WriteFile(f.cfgFile, []byte(strings.ReplaceAll(yamlBody, "secret: sec1", "secret: sec-yaml")), 0o600); err != nil {
 		t.Fatalf("rewrite yaml: %v", err)
 	}
-	if _, err := r.ReloadFromYAML(ctx, true, false); !errors.Is(err, config.ErrInvalidConfig) {
+	if _, err := r.ReloadFromYAML(ctx, true, false, true); !errors.Is(err, config.ErrInvalidConfig) {
 		t.Fatalf("ReloadFromYAML unreadable TLS err = %v, want ErrInvalidConfig", err)
 	}
-	if !r.Snapshot().Config.Server.RPCSecret.EqualString("sec1") {
+	if !r.Snapshot().Config.Server.Secret.EqualString("sec1") {
 		t.Fatal("secret mutated despite failed ReloadFromYAML")
 	}
 }
@@ -719,9 +718,13 @@ func TestEntryReload_APIDrainSIGHUPReadOnlyOptsAndShutdown(t *testing.T) {
 server:
   listen_addr: 127.0.0.1
   listen_port: 0
-  rpc_secret: s1
+  secret: s1
 api:
   enabled: true
+compat:
+  aria2:
+    enabled: true
+    secret: a1
 log:
   level: info
 network:
@@ -758,7 +761,7 @@ func assertReadOnlyOptionsSync(t *testing.T, ctx context.Context, f *entryDaemon
 	}), false, true); err != nil {
 		t.Fatalf("patch log/network/proxy: %v", err)
 	}
-	_, gopt := callEntryJSONRPC(t, f.client, base, "aria2.getGlobalOption", "token:s1")
+	_, gopt := callEntryJSONRPC(t, f.client, base, "aria2.getGlobalOption", "token:a1")
 	resMap, _ := gopt["result"].(map[string]any)
 	if resMap["log-level"] != "warn" {
 		t.Fatalf("getGlobalOption log-level = %v, want warn", resMap["log-level"])
@@ -766,7 +769,7 @@ func assertReadOnlyOptionsSync(t *testing.T, ctx context.Context, f *entryDaemon
 	if resMap["no-proxy"] != "example.com" {
 		t.Fatalf("getGlobalOption no-proxy = %v, want example.com", resMap["no-proxy"])
 	}
-	_, ver := callEntryJSONRPC(t, f.client, base, "aria2.getVersion", "token:s1")
+	_, ver := callEntryJSONRPC(t, f.client, base, "aria2.getVersion", "token:a1")
 	verMap, _ := ver["result"].(map[string]any)
 	featsAny, _ := verMap["enabledFeatures"].([]any)
 	var feats []string
@@ -791,7 +794,7 @@ func assertAPIDisableDrain(t *testing.T, ctx context.Context, f *entryDaemonFixt
 	if err != nil || rep.AfterResponseFlush == nil {
 		t.Fatalf("disable api: %+v err=%v", rep, err)
 	}
-	if st, _, _ := doEntryHTTP(t, f.client, http.MethodGet, base+"/api/v2/version", nil, ""); st != http.StatusNotFound {
+	if st, _, _ := doEntryHTTP(t, f.client, http.MethodGet, base+"/api/v1/version", nil, ""); st != http.StatusNotFound {
 		t.Fatalf("disabled api = %d, want 404", st)
 	}
 	rep.AfterResponseFlush()
@@ -811,9 +814,13 @@ func assertSIGHUPPostWriteAndClearSecret(t *testing.T, ctx context.Context, f *e
 server:
   listen_addr: 127.0.0.1
   listen_port: %d
-  rpc_secret: ""
+  secret: ""
 api:
   enabled: false
+compat:
+  aria2:
+    enabled: true
+    secret: ""
 log:
   level: info
 bt:
@@ -844,11 +851,11 @@ bt:
 func assertDroppedPostWriteAndNilReloaderShutdown(t *testing.T, ctx context.Context, f *entryDaemonFixture) {
 	t.Helper()
 	r := f.daemon.reloader
-	if _, err := r.ApplyPatch(ctx, makeSparse(t, map[string]any{"api.enabled": true}), false, false); err != nil {
+	if _, err := r.ApplyPatch(ctx, makeSparse(t, map[string]any{"api.enabled": true}), false, true); err != nil {
 		t.Fatalf("re-enable api: %v", err)
 	}
 	droppedAPI := currentAPIHandler(r)
-	rep, err := r.ApplyPatch(ctx, makeSparse(t, map[string]any{"api.enabled": false}), false, false)
+	rep, err := r.ApplyPatch(ctx, makeSparse(t, map[string]any{"api.enabled": false}), false, true)
 	if err != nil || rep.AfterResponseFlush == nil {
 		t.Fatalf("disable api (dropped PostWrite): %+v err=%v", rep, err)
 	}

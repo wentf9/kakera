@@ -12,7 +12,6 @@ import (
 	jsonv2 "encoding/json/v2"
 	"encoding/pem"
 	"io"
-	"maps"
 	"math/big"
 	"net"
 	"net/http"
@@ -27,10 +26,7 @@ import (
 	"time"
 
 	"github.com/wentf9/kakera/core/conc"
-	"github.com/wentf9/kakera/core/domain/secret"
-	"github.com/wentf9/kakera/core/ports"
 	"github.com/wentf9/kakera/internal/host/config"
-	"github.com/wentf9/kakera/internal/host/engine/bt"
 	"go.uber.org/goleak"
 )
 
@@ -86,7 +82,7 @@ func TestRunProcess_HelpVersionAndInvalidArgs(t *testing.T) {
 		if code != exitCodeOK {
 			t.Fatalf("exit code = %d, want 0", code)
 		}
-		if !strings.Contains(out.String(), "--rpc-listen-port") {
+		if !strings.Contains(out.String(), "--listen-port") {
 			t.Fatalf("serve help missing flag documentation: %q", out.String())
 		}
 	})
@@ -104,7 +100,7 @@ func TestRunProcess_HelpVersionAndInvalidArgs(t *testing.T) {
 
 	t.Run("invalid-args-redacts-secret", func(t *testing.T) {
 		var out, errBuf bytes.Buffer
-		code := runProcess([]string{"serve", "---rpc-secret=TopSecretCLI99"}, strings.NewReader(""), &out, &errBuf)
+		code := runProcess([]string{"serve", "---secret=TopSecretCLI99"}, strings.NewReader(""), &out, &errBuf)
 		if code != exitCodeUsage {
 			t.Fatalf("exit code = %d, want %d", code, exitCodeUsage)
 		}
@@ -124,7 +120,21 @@ func TestRunProcess_FullServeLifecycleHealthzAndJSONRPC(t *testing.T) {
 	logFile := filepath.Join(root, "logs", "kakera.log")
 	cfgPath := filepath.Join(root, "kakera.yaml")
 
-	yamlContent := "server:\n  listen_addr: 127.0.0.1\n  listen_port: 6899\n  rpc_secret: yaml-secret-ignored\nlog:\n  level: info\n  format: json\n"
+	const aria2Secret = "Aria2LifecycleSecret-42"
+	yamlContent := strings.Join([]string{
+		"server:",
+		"  listen_addr: 127.0.0.1",
+		"  listen_port: 6899",
+		"  secret: yaml-secret-ignored",
+		"compat:",
+		"  aria2:",
+		"    enabled: true",
+		"    secret: " + aria2Secret,
+		"log:",
+		"  level: info",
+		"  format: json",
+		"",
+	}, "\n")
 	if err := os.WriteFile(cfgPath, []byte(yamlContent), 0o600); err != nil {
 		t.Fatalf("write config file: %v", err)
 	}
@@ -141,14 +151,14 @@ func TestRunProcess_FullServeLifecycleHealthzAndJSONRPC(t *testing.T) {
 		"--dir", dlDir,
 		"--temp-dir", tmpDir,
 		"--state-dir", stateDir,
-		"--rpc-listen-addr", "127.0.0.1",
-		"--rpc-listen-port", "0",
-		"--rpc-secret", cliSecret,
+		"--listen-addr", "127.0.0.1",
+		"--listen-port", "0",
+		"--secret", cliSecret,
 		"--log-level", "info",
 		"--log-format", "json",
 		"--log-file", logFile,
 		"--max-concurrent-downloads", "3",
-		"--rpc-allow-origin-all=true",
+		"--cors-allow-origin", "*",
 	}
 
 	var exitCode int
@@ -165,7 +175,7 @@ func TestRunProcess_FullServeLifecycleHealthzAndJSONRPC(t *testing.T) {
 			defer cancel()
 			select {
 			case addr := <-readyCh:
-				verifyServeLiveEndpoints(t, addr, cliSecret)
+				verifyServeLiveEndpoints(t, addr, aria2Secret)
 			case <-time.After(10 * time.Second):
 				t.Errorf("timed out waiting for kakera serve readiness (stderr=%s)", stderr.String())
 			}
@@ -179,8 +189,8 @@ func TestRunProcess_FullServeLifecycleHealthzAndJSONRPC(t *testing.T) {
 		t.Fatalf("serve exit code = %d, want 0 (stderr=%s)", exitCode, stderr.String())
 	}
 
-	if strings.Contains(stderr.String(), cliSecret) || strings.Contains(stderr.String(), "yaml-secret-ignored") {
-		t.Fatalf("stderr leaked RPC secret: %s", stderr.String())
+	if strings.Contains(stderr.String(), cliSecret) || strings.Contains(stderr.String(), aria2Secret) || strings.Contains(stderr.String(), "yaml-secret-ignored") {
+		t.Fatalf("stderr leaked secret: %s", stderr.String())
 	}
 	logBytes, readErr := os.ReadFile(logFile)
 	if readErr != nil {
@@ -189,8 +199,8 @@ func TestRunProcess_FullServeLifecycleHealthzAndJSONRPC(t *testing.T) {
 	if !strings.Contains(string(logBytes), "kakera listening") || !strings.Contains(string(logBytes), "kakera stopped") {
 		t.Fatalf("rotating log file missing lifecycle records: %s", string(logBytes))
 	}
-	if strings.Contains(string(logBytes), cliSecret) {
-		t.Fatalf("log file leaked RPC secret: %s", string(logBytes))
+	if strings.Contains(string(logBytes), cliSecret) || strings.Contains(string(logBytes), aria2Secret) {
+		t.Fatalf("log file leaked secret: %s", string(logBytes))
 	}
 }
 
@@ -243,14 +253,14 @@ func verifyServeLiveEndpoints(t *testing.T, addr, secretToken string) {
 
 func postWireRPC(t *testing.T, client *http.Client, addr, payload string) string {
 	t.Helper()
-	resp, err := client.Post("http://"+addr+"/jsonrpc", "application/json", strings.NewReader(payload))
+	resp, err := client.Post("http://"+addr+"/compat/aria2/jsonrpc", "application/json", strings.NewReader(payload))
 	if err != nil {
-		t.Fatalf("POST /jsonrpc: %v", err)
+		t.Fatalf("POST /compat/aria2/jsonrpc: %v", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
-		t.Fatalf("read /jsonrpc body: %v", err)
+		t.Fatalf("read /compat/aria2/jsonrpc body: %v", err)
 	}
 	return string(data)
 }
@@ -268,7 +278,7 @@ func TestRunProcess_PartialStartupRollbackAndFailClosedTLS(t *testing.T) {
 		var out, errBuf bytes.Buffer
 		code := runProcessWithContext(context.Background(), []string{
 			"serve", "--config", cfgPath, "--dir", filepath.Join(root, "dl"), "--state-dir", filepath.Join(root, "state"),
-			"--rpc-listen-addr", "127.0.0.1", "--rpc-listen-port", "0",
+			"--listen-addr", "127.0.0.1", "--listen-port", "0",
 		}, strings.NewReader(""), &out, &errBuf, staticEnv{}, nil)
 		if code != exitCodeError {
 			t.Fatalf("exit code = %d, want %d", code, exitCodeError)
@@ -298,8 +308,8 @@ func TestRunProcess_PartialStartupRollbackAndFailClosedTLS(t *testing.T) {
 			"serve",
 			"--dir", filepath.Join(root, "dl"),
 			"--state-dir", filepath.Join(root, "state"),
-			"--rpc-listen-addr", "127.0.0.1",
-			"--rpc-listen-port", portStr,
+			"--listen-addr", "127.0.0.1",
+			"--listen-port", portStr,
 		}, strings.NewReader(""), &out, &errBuf, staticEnv{}, nil)
 		if code != exitCodeError {
 			t.Fatalf("exit code = %d, want %d", code, exitCodeError)
@@ -398,11 +408,11 @@ func TestRunProcess_RelativeDirsNormalizedEndToEnd(t *testing.T) {
 		"--dir", "./rel-dl",
 		"--temp-dir", "./rel-tmp",
 		"--state-dir", "./rel-state",
-		"--rpc-listen-addr", "127.0.0.1",
-		"--rpc-listen-port", "0",
+		"--listen-addr", "127.0.0.1",
+		"--listen-port", "0",
 	}
 
-	runServeTestSession(t, args, staticEnv{}, func(addr string) {
+	runServeTestSession(t, args, staticEnv{config.EnvCompatAria2Enabled: "true"}, func(addr string) {
 		tr := &http.Transport{}
 		defer tr.CloseIdleConnections()
 		client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
@@ -471,13 +481,17 @@ func TestRunProcess_RPCTLSHttpsAndWSS(t *testing.T) {
 	root := t.TempDir()
 	certPath, keyPath, pool := writeTestSelfSignedTLSFiles(t, root)
 	cfgPath := filepath.Join(root, "tls-serve.yaml")
-	const rpcSecret = "tls-wire-secret-77"
+	const aria2Secret = "tls-wire-secret-77"
 	yamlDoc := "server:\n" +
 		"  listen_addr: 127.0.0.1\n" +
 		"  listen_port: 0\n" +
-		"  rpc_secret: " + rpcSecret + "\n" +
+		"  secret: " + aria2Secret + "\n" +
 		"  tls_cert: " + strconv.Quote(certPath) + "\n" +
-		"  tls_key: " + strconv.Quote(keyPath) + "\n"
+		"  tls_key: " + strconv.Quote(keyPath) + "\n" +
+		"compat:\n" +
+		"  aria2:\n" +
+		"    enabled: true\n" +
+		"    secret: " + aria2Secret + "\n"
 	if err := os.WriteFile(cfgPath, []byte(yamlDoc), 0o600); err != nil {
 		t.Fatalf("write tls yaml: %v", err)
 	}
@@ -499,19 +513,19 @@ func TestRunProcess_RPCTLSHttpsAndWSS(t *testing.T) {
 		defer tr.CloseIdleConnections()
 		httpsClient := &http.Client{Transport: tr, Timeout: 5 * time.Second}
 
-		reqBody := `{"jsonrpc":"2.0","id":"https-1","method":"aria2.getVersion","params":["token:` + rpcSecret + `"]}`
-		resp, err := httpsClient.Post("https://"+addr+"/jsonrpc", "application/json", strings.NewReader(reqBody))
+		reqBody := `{"jsonrpc":"2.0","id":"https-1","method":"aria2.getVersion","params":["token:` + aria2Secret + `"]}`
+		resp, err := httpsClient.Post("https://"+addr+"/compat/aria2/jsonrpc", "application/json", strings.NewReader(reqBody))
 		if err != nil {
-			t.Fatalf("HTTPS POST /jsonrpc: %v", err)
+			t.Fatalf("HTTPS POST /compat/aria2/jsonrpc: %v", err)
 		}
 		body, _ := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "1.37.0-Kakera") {
-			t.Fatalf("HTTPS POST /jsonrpc = %d %s", resp.StatusCode, string(body))
+			t.Fatalf("HTTPS POST /compat/aria2/jsonrpc = %d %s", resp.StatusCode, string(body))
 		}
 
-		ws := dialTestWSTLS(t, addr, "/jsonrpc", "https://ariang.local", tlsCfg)
-		wsReq := `{"jsonrpc":"2.0","id":"wss-1","method":"aria2.getVersion","params":["token:` + rpcSecret + `"]}`
+		ws := dialTestWSTLS(t, addr, "/compat/aria2/jsonrpc", "https://ariang.local", tlsCfg)
+		wsReq := `{"jsonrpc":"2.0","id":"wss-1","method":"aria2.getVersion","params":["token:` + aria2Secret + `"]}`
 		if err := ws.SendText([]byte(wsReq)); err != nil {
 			_ = ws.Close()
 			t.Fatalf("WSS SendText: %v", err)
@@ -528,7 +542,7 @@ func TestRunProcess_RPCTLSHttpsAndWSS(t *testing.T) {
 		plainTr := &http.Transport{}
 		defer plainTr.CloseIdleConnections()
 		plainClient := &http.Client{Transport: plainTr, Timeout: 3 * time.Second}
-		plainResp, plainErr := plainClient.Post("http://"+addr+"/jsonrpc", "application/json", strings.NewReader(reqBody))
+		plainResp, plainErr := plainClient.Post("http://"+addr+"/compat/aria2/jsonrpc", "application/json", strings.NewReader(reqBody))
 		if plainErr == nil {
 			_ = plainResp.Body.Close()
 			if plainResp.StatusCode == http.StatusOK {
@@ -590,20 +604,20 @@ func TestRunProcess_CORSDisabledAndCrossOriginWSRejected(t *testing.T) {
 		"serve",
 		"--dir", filepath.Join(root, "dl"),
 		"--state-dir", filepath.Join(root, "state"),
-		"--rpc-listen-addr", "127.0.0.1",
-		"--rpc-listen-port", "0",
-		"--rpc-allow-origin-all=false",
+		"--listen-addr", "127.0.0.1",
+		"--listen-port", "0",
+		"--cors-allow-origin=",
 	}
 
-	runServeTestSession(t, args, staticEnv{}, func(addr string) {
+	runServeTestSession(t, args, staticEnv{config.EnvCompatAria2Enabled: "true"}, func(addr string) {
 		tr := &http.Transport{}
 		defer tr.CloseIdleConnections()
 		client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
 
-		postResp, err := client.Post("http://"+addr+"/jsonrpc", "application/json",
+		postResp, err := client.Post("http://"+addr+"/compat/aria2/jsonrpc", "application/json",
 			strings.NewReader(`{"jsonrpc":"2.0","id":"1","method":"aria2.getVersion","params":[]}`))
 		if err != nil {
-			t.Fatalf("POST /jsonrpc: %v", err)
+			t.Fatalf("POST /compat/aria2/jsonrpc: %v", err)
 		}
 		_, _ = io.ReadAll(postResp.Body)
 		_ = postResp.Body.Close()
@@ -611,13 +625,13 @@ func TestRunProcess_CORSDisabledAndCrossOriginWSRejected(t *testing.T) {
 			t.Fatalf("POST Access-Control-Allow-Origin = %q, want empty when CORS disabled", got)
 		}
 
-		optReq, err := http.NewRequestWithContext(context.Background(), http.MethodOptions, "http://"+addr+"/jsonrpc", http.NoBody)
+		optReq, err := http.NewRequestWithContext(context.Background(), http.MethodOptions, "http://"+addr+"/compat/aria2/jsonrpc", http.NoBody)
 		if err != nil {
 			t.Fatalf("NewRequest(OPTIONS): %v", err)
 		}
 		optResp, err := client.Do(optReq)
 		if err != nil {
-			t.Fatalf("OPTIONS /jsonrpc: %v", err)
+			t.Fatalf("OPTIONS /compat/aria2/jsonrpc: %v", err)
 		}
 		_ = optResp.Body.Close()
 		if optResp.StatusCode != http.StatusNoContent {
@@ -629,14 +643,14 @@ func TestRunProcess_CORSDisabledAndCrossOriginWSRejected(t *testing.T) {
 			}
 		}
 
-		if conn, status, wsErr := tryDialTestWS(addr, "/jsonrpc", "https://evil.example", nil); wsErr == nil {
+		if conn, status, wsErr := tryDialTestWS(addr, "/compat/aria2/jsonrpc", "https://evil.example", nil); wsErr == nil {
 			_ = conn.Close()
-			t.Fatal("cross-origin WebSocket upgrade unexpectedly succeeded when --rpc-allow-origin-all=false")
+			t.Fatal("cross-origin WebSocket upgrade unexpectedly succeeded when CORS is disabled")
 		} else if status != http.StatusForbidden {
 			t.Fatalf("cross-origin WebSocket status = %d, want 403 (err=%v)", status, wsErr)
 		}
 
-		sameConn, status, wsErr := tryDialTestWS(addr, "/jsonrpc", "http://"+addr, nil)
+		sameConn, status, wsErr := tryDialTestWS(addr, "/compat/aria2/jsonrpc", "http://"+addr, nil)
 		if wsErr != nil {
 			t.Fatalf("same-origin WebSocket upgrade failed (status=%d): %v", status, wsErr)
 		}
@@ -652,237 +666,27 @@ func TestRunProcess_CORSDisabledAndCrossOriginWSRejected(t *testing.T) {
 	})
 }
 
-func TestBuildReadOnlyGlobalOptions(t *testing.T) {
+func TestBTStringFieldsRejectControlChars(t *testing.T) {
 	defer goleak.VerifyNone(t)
-
-	t.Run("nil-config", func(t *testing.T) {
-		if got := buildReadOnlyGlobalOptions(nil); got != nil {
-			t.Fatalf("buildReadOnlyGlobalOptions(nil) = %v, want nil", got)
-		}
-	})
-
-	t.Run("bt-enabled-all-8-keys-zero-secret-leak", func(t *testing.T) {
-		cfg := config.DefaultConfig()
-
-		cfg.Server.RPCSecret = secret.New("SuperSecretRPC-123")
-		cfg.Proxy.Target = ports.ProxyTarget{
-			Kind:     ports.ProxyKindHTTP,
-			Address:  "proxy.internal:8080",
-			Username: "proxyuser",
-			Password: secret.New("SuperSecretProxyPass-456"),
-		}
-		cfg.Proxy.NoProxy = []string{"localhost", "127.0.0.1", ".internal.lan"}
-		cfg.ExtProto.S3.SecretAccessKey = secret.New("SuperSecretS3-789")
-		cfg.ExtProto.SFTP.Password = secret.New("SuperSecretSFTP-000")
-
-		cfg.BT.Enabled = true
-		cfg.BT.ListenPort = 51413
-		cfg.BT.EnableDHT = true
-		cfg.BT.EnablePEX = false
-		cfg.BT.EnableLPD = true
-		cfg.BT.PeerIDPrefix = "-KK9999-"
-		cfg.BT.UserAgent = "Kakera-Test/2.0"
-		cfg.Log.Level = "debug"
-
-		got := buildReadOnlyGlobalOptions(cfg)
-		want := map[string]string{
-			"listen-port":          "51413",
-			"enable-dht":           "true",
-			"enable-peer-exchange": "false",
-			"bt-enable-lpd":        "true",
-			"peer-id-prefix":       "-KK9999-",
-			"peer-agent":           "Kakera-Test/2.0",
-			"no-proxy":             "localhost,127.0.0.1,.internal.lan",
-			"log-level":            "debug",
-		}
-		if !maps.Equal(got, want) {
-			t.Fatalf("buildReadOnlyGlobalOptions =\n%v\nwant:\n%v", got, want)
-		}
-		assertNoSecretsInStringMap(t, got,
-			"SuperSecretRPC-123",
-			"SuperSecretProxyPass-456",
-			"SuperSecretS3-789",
-			"SuperSecretSFTP-000",
-			"proxyuser",
-			"proxy.internal",
-		)
-	})
-
-	t.Run("bt-disabled-omits-bt-keys", func(t *testing.T) {
-		cfg := config.DefaultConfig()
-
-		cfg.BT.Enabled = false
-		cfg.Proxy.NoProxy = nil
-		cfg.Log.Level = "error"
-
-		got := buildReadOnlyGlobalOptions(cfg)
-		want := map[string]string{"log-level": "error"}
-		if !maps.Equal(got, want) {
-			t.Fatalf("buildReadOnlyGlobalOptions(bt disabled) = %v, want %v", got, want)
-		}
-	})
-
-	t.Run("bt-enabled-omits-empty-prefix-and-agent", func(t *testing.T) {
-		cfg := config.DefaultConfig()
-
-		cfg.BT.Enabled = true
-		cfg.BT.ListenPort = 6881
-		cfg.BT.PeerIDPrefix = ""
-		cfg.BT.UserAgent = ""
-		cfg.Log.Level = "info"
-
-		got := buildReadOnlyGlobalOptions(cfg)
-		if _, ok := got["peer-id-prefix"]; ok {
-			t.Fatalf("empty PeerIDPrefix must be omitted: %v", got)
-		}
-		if _, ok := got["peer-agent"]; ok {
-			t.Fatalf("empty UserAgent must be omitted: %v", got)
-		}
-		if got["listen-port"] != "6881" || got["log-level"] != "info" {
-			t.Fatalf("unexpected remaining options: %v", got)
-		}
-	})
-
-	t.Run("log-level-mappings", func(t *testing.T) {
-		cases := []struct {
-			raw    string
-			want   string
-			wantOK bool
-		}{
-			{"debug", "debug", true},
-			{"DEBUG", "debug", true},
-			{"info", "info", true},
-			{" INFO ", "info", true},
-			{"warn", "warn", true},
-			{"warning", "warn", true},
-			{"WARNING", "warn", true},
-			{"error", "error", true},
-			{"", "", false},
-			{"trace", "", false},
-		}
-		for _, tc := range cases {
-			cfg := config.DefaultConfig()
-			cfg.BT.Enabled = false
-			cfg.Log.Level = tc.raw
-			got := buildReadOnlyGlobalOptions(cfg)
-			v, ok := got["log-level"]
-			if ok != tc.wantOK || v != tc.want {
-				t.Errorf("log.level %q -> (%q, %v), want (%q, %v)", tc.raw, v, ok, tc.want, tc.wantOK)
-			}
-		}
-	})
-
-	t.Run("no-proxy-canonical-normalization-and-empty-omission", testBuildReadOnlyNoProxyNormalization)
-	t.Run("bt-peer-id-prefix-and-user-agent-reject-control-chars-in-validate", testBTStringFieldsRejectControlChars)
-	t.Run("with-bt-normalized-and-disabled", testBuildReadOnlyGlobalOptionsWithBT)
-}
-
-func testBuildReadOnlyGlobalOptionsWithBT(t *testing.T) {
-	if got := buildReadOnlyGlobalOptionsWithBT(nil, bt.ClientRuntimeConfig{}, true); got != nil {
-		t.Fatalf("buildReadOnlyGlobalOptionsWithBT(nil) = %v, want nil", got)
-	}
-	cfg := config.DefaultConfig()
-	cfg.BT.Enabled = false
-	cfg.Log.Level = "info"
-	cfg.Proxy.NoProxy = []string{"localhost"}
-
-	gotNorm := buildReadOnlyGlobalOptionsWithBT(cfg, bt.ClientRuntimeConfig{
-		ListenPort: 0,
-		EnableDHT:  true,
-		EnablePEX:  false,
-		EnableLPD:  true,
-	}, true)
-	wantNorm := map[string]string{
-		"listen-port":          "0",
-		"enable-dht":           "true",
-		"enable-peer-exchange": "false",
-		"bt-enable-lpd":        "true",
-		"peer-id-prefix":       bt.DefaultPeerIDPrefix,
-		"peer-agent":           bt.DefaultUserAgent,
-		"no-proxy":             "localhost",
-		"log-level":            "info",
-	}
-	if !maps.Equal(gotNorm, wantNorm) {
-		t.Fatalf("buildReadOnlyGlobalOptionsWithBT(normalized) =\n%v\nwant:\n%v", gotNorm, wantNorm)
-	}
-
-	gotDisabled := buildReadOnlyGlobalOptionsWithBT(cfg, bt.ClientRuntimeConfig{
-		ListenPort:   51413,
-		PeerIDPrefix: "-KK9999-",
-		UserAgent:    "Custom/1.0",
-	}, false)
-	wantDisabled := map[string]string{
-		"no-proxy":  "localhost",
-		"log-level": "info",
-	}
-	if !maps.Equal(gotDisabled, wantDisabled) {
-		t.Fatalf("buildReadOnlyGlobalOptionsWithBT(disabled) = %v, want %v", gotDisabled, wantDisabled)
-	}
-
-	cfg.Log.Level = ""
-	cfg.Proxy.NoProxy = nil
-	if gotEmpty := buildReadOnlyGlobalOptionsWithBT(cfg, bt.ClientRuntimeConfig{}, false); gotEmpty != nil {
-		t.Fatalf("buildReadOnlyGlobalOptionsWithBT(empty) = %v, want nil", gotEmpty)
-	}
-}
-
-func testBuildReadOnlyNoProxyNormalization(t *testing.T) {
-	cfg := config.DefaultConfig()
-
-	cfg.BT.Enabled = false
-	cfg.Log.Level = "info"
-	cfg.Proxy.NoProxy = []string{"localhost\n", "  , 127.0.0.1 \t\n ", "   "}
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("cfg.Validate(padded no_proxy): %v", err)
-	}
-	got := buildReadOnlyGlobalOptions(cfg)
-	if got["no-proxy"] != "localhost,127.0.0.1" {
-		t.Fatalf("buildReadOnlyGlobalOptions[no-proxy] = %q, want %q", got["no-proxy"], "localhost,127.0.0.1")
-	}
-
-	cfg.Proxy.NoProxy = []string{"   ", "\t\r\n", " , , "}
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("cfg.Validate(all-empty no_proxy): %v", err)
-	}
-	gotEmpty := buildReadOnlyGlobalOptions(cfg)
-	if v, exists := gotEmpty["no-proxy"]; exists {
-		t.Fatalf("buildReadOnlyGlobalOptions unexpectedly emitted no-proxy=%q for empty tokens", v)
-	}
-}
-
-func testBTStringFieldsRejectControlChars(t *testing.T) {
 	for _, bad := range []string{"-KK\x00-", "-KK\x07-", "-KK\t-", "-KK\n-", "-KK\r-", "-KK\x1b-", "-KK\x7f-"} {
 		cfgPrefix := config.DefaultConfig()
 		cfgPrefix.BT.PeerIDPrefix = bad
-		errPrefix := cfgPrefix.Validate()
-		if errPrefix == nil {
+		if errPrefix := cfgPrefix.Validate(); errPrefix == nil {
 			t.Errorf("cfg.Validate() accepted control char in PeerIDPrefix %q", bad)
 		}
 
 		cfgUA := config.DefaultConfig()
 		cfgUA.BT.UserAgent = "Kakera" + bad
-		errUA := cfgUA.Validate()
-		if errUA == nil {
+		if errUA := cfgUA.Validate(); errUA == nil {
 			t.Errorf("cfg.Validate() accepted control char in UserAgent %q", bad)
 		}
 	}
 }
 
-func assertNoSecretsInStringMap(t *testing.T, m map[string]string, forbidden ...string) {
-	t.Helper()
-	for k, v := range m {
-		for _, secretStr := range forbidden {
-			if strings.Contains(k, secretStr) || strings.Contains(v, secretStr) {
-				t.Fatalf("read-only options leaked forbidden token %q in entry %q=%q", secretStr, k, v)
-			}
-		}
-	}
-}
-
-func TestRunProcess_WireDisableIPv6AndReadOnlyGlobalOptions(t *testing.T) {
+func TestRunProcess_WireDisableIPv6AndGlobalOptionsProjection(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
-	allReadOnlyKeys := []string{
+	globalOnlyKeys := []string{
 		"listen-port",
 		"enable-dht",
 		"enable-peer-exchange",
@@ -896,12 +700,16 @@ func TestRunProcess_WireDisableIPv6AndReadOnlyGlobalOptions(t *testing.T) {
 	t.Run("ipv4-only-bt-enabled-echoes-8-keys-and-omits-ipv6", func(t *testing.T) {
 		root := t.TempDir()
 		cfgPath := filepath.Join(root, "ipv4-ro.yaml")
-		const rpcSecret = "WireReadOnlySecret-99"
+		const aria2Secret = "WireReadOnlySecret-99"
 		const yamlDoc = `
 server:
   listen_addr: 127.0.0.1
   listen_port: 0
-  rpc_secret: WireReadOnlySecret-99
+  secret: WireServerSecret-99
+compat:
+  aria2:
+    enabled: true
+    secret: WireReadOnlySecret-99
 network:
   ip_preference: ipv4_only
 bt:
@@ -932,7 +740,7 @@ log:
 		}
 
 		runServeTestSession(t, args, staticEnv{}, func(addr string) {
-			verifyWiredIPv4OnlyAndReadOnlyOptions(t, addr, rpcSecret, allReadOnlyKeys)
+			verifyWiredIPv4OnlyAndReadOnlyOptions(t, addr, aria2Secret, globalOnlyKeys)
 		})
 	})
 
@@ -943,6 +751,9 @@ log:
 server:
   listen_addr: 127.0.0.1
   listen_port: 0
+compat:
+  aria2:
+    enabled: true
 network:
   ip_preference: auto
 bt:
@@ -966,13 +777,13 @@ log:
 	})
 }
 
-func verifyWiredIPv4OnlyAndReadOnlyOptions(t *testing.T, addr, rpcSecret string, allReadOnlyKeys []string) {
+func verifyWiredIPv4OnlyAndReadOnlyOptions(t *testing.T, addr, aria2Secret string, globalOnlyKeys []string) {
 	t.Helper()
 	tr := &http.Transport{}
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
 
-	verResp := postWireRPC(t, client, addr, `{"jsonrpc":"2.0","id":"1","method":"aria2.getVersion","params":["token:`+rpcSecret+`"]}`)
+	verResp := postWireRPC(t, client, addr, `{"jsonrpc":"2.0","id":"1","method":"aria2.getVersion","params":["token:`+aria2Secret+`"]}`)
 	var verEnv struct {
 		Result struct {
 			EnabledFeatures []string `json:"enabledFeatures"`
@@ -993,8 +804,8 @@ func verifyWiredIPv4OnlyAndReadOnlyOptions(t *testing.T, addr, rpcSecret string,
 		}
 	}
 
-	globalResp := postWireRPC(t, client, addr, `{"jsonrpc":"2.0","id":"2","method":"aria2.getGlobalOption","params":["token:`+rpcSecret+`"]}`)
-	for _, secretStr := range []string{"WireProxySecret-88", "WireReadOnlySecret-99", "proxyuser"} {
+	globalResp := postWireRPC(t, client, addr, `{"jsonrpc":"2.0","id":"2","method":"aria2.getGlobalOption","params":["token:`+aria2Secret+`"]}`)
+	for _, secretStr := range []string{"WireProxySecret-88", "WireReadOnlySecret-99", "WireServerSecret-99", "proxyuser"} {
 		if strings.Contains(globalResp, secretStr) {
 			t.Fatalf("getGlobalOption leaked secret %q: %s", secretStr, globalResp)
 		}
@@ -1021,7 +832,7 @@ func verifyWiredIPv4OnlyAndReadOnlyOptions(t *testing.T, addr, rpcSecret string,
 		}
 	}
 
-	addResp := postWireRPC(t, client, addr, `{"jsonrpc":"2.0","id":"3","method":"aria2.addUri","params":["token:`+rpcSecret+`",["https://example.invalid/file.bin"],{"pause":"true"}]}`)
+	addResp := postWireRPC(t, client, addr, `{"jsonrpc":"2.0","id":"3","method":"aria2.addUri","params":["token:`+aria2Secret+`",["https://example.invalid/file.bin"],{"pause":"true"}]}`)
 	var addEnv struct {
 		Result string         `json:"result"`
 		Error  map[string]any `json:"error"`
@@ -1030,16 +841,16 @@ func verifyWiredIPv4OnlyAndReadOnlyOptions(t *testing.T, addr, rpcSecret string,
 		t.Fatalf("addUri paused task failed: resp=%s err=%v", addResp, err)
 	}
 
-	taskOptResp := postWireRPC(t, client, addr, `{"jsonrpc":"2.0","id":"4","method":"aria2.getOption","params":["token:`+rpcSecret+`","`+addEnv.Result+`"]}`)
+	taskOptResp := postWireRPC(t, client, addr, `{"jsonrpc":"2.0","id":"4","method":"aria2.getOption","params":["token:`+aria2Secret+`","`+addEnv.Result+`"]}`)
 	var taskOptEnv struct {
 		Result map[string]string `json:"result"`
 	}
 	if err := jsonv2.Unmarshal([]byte(taskOptResp), &taskOptEnv); err != nil {
 		t.Fatalf("unmarshal getOption: %v (body=%s)", err, taskOptResp)
 	}
-	for _, k := range allReadOnlyKeys {
+	for _, k := range globalOnlyKeys {
 		if v, exists := taskOptEnv.Result[k]; exists {
-			t.Errorf("getOption unexpectedly echoed read-only global option %q=%q", k, v)
+			t.Errorf("getOption unexpectedly echoed global-only option %q=%q", k, v)
 		}
 	}
 	if taskOptEnv.Result["dir"] == "" {
@@ -1082,7 +893,11 @@ func verifyWiredIPv6AndBTDisabled(t *testing.T, addr string) {
 	if globalEnv.Result["log-level"] != "debug" {
 		t.Fatalf("getGlobalOption[log-level] = %q, want debug", globalEnv.Result["log-level"])
 	}
-	for _, omitted := range []string{"listen-port", "enable-dht", "enable-peer-exchange", "bt-enable-lpd", "peer-id-prefix", "peer-agent", "no-proxy"} {
+	if globalEnv.Result["listen-port"] != "0" || globalEnv.Result["enable-dht"] != "false" ||
+		globalEnv.Result["enable-peer-exchange"] != "false" || globalEnv.Result["bt-enable-lpd"] != "false" {
+		t.Fatalf("getGlobalOption BT fields unexpected when disabled: %v", globalEnv.Result)
+	}
+	for _, omitted := range []string{"peer-id-prefix", "peer-agent", "no-proxy"} {
 		if v, exists := globalEnv.Result[omitted]; exists {
 			t.Errorf("getGlobalOption unexpectedly emitted %q=%q when bt disabled and no_proxy empty", omitted, v)
 		}
@@ -1102,6 +917,9 @@ func testYAMLNoProxyBlockScalarBootsAndEchoes(t *testing.T) {
 	const yamlDoc = "server:\n" +
 		"  listen_addr: 127.0.0.1\n" +
 		"  listen_port: 0\n" +
+		"compat:\n" +
+		"  aria2:\n" +
+		"    enabled: true\n" +
 		"bt:\n" +
 		"  enabled: false\n" +
 		"proxy:\n" +
@@ -1148,6 +966,9 @@ func testYAMLNoProxyEmptyBootsAndOmits(t *testing.T) {
 	const yamlDoc = "server:\n" +
 		"  listen_addr: 127.0.0.1\n" +
 		"  listen_port: 0\n" +
+		"compat:\n" +
+		"  aria2:\n" +
+		"    enabled: true\n" +
 		"bt:\n" +
 		"  enabled: false\n" +
 		"proxy:\n" +

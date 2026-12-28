@@ -2,17 +2,11 @@ package main
 
 import (
 	"context"
-	"encoding/json/jsontext"
-	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
-	"strconv"
-	"strings"
 	"time"
 
-	"github.com/wentf9/kakera/core/domain/algebraic"
-	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/domain/redact"
 	"github.com/wentf9/kakera/core/engine"
 	"github.com/wentf9/kakera/core/osfs"
@@ -27,106 +21,13 @@ import (
 	hosthttp "github.com/wentf9/kakera/internal/host/engine/http"
 	"github.com/wentf9/kakera/internal/host/httpauth"
 	"github.com/wentf9/kakera/internal/host/storage/sqlite"
-	"github.com/wentf9/kakera/internal/host/sys"
 )
-
-//kakera:opaque
-//kakera:failclosed
-type ruleProxyStoreAdapter struct {
-	valid    bool
-	proxy    *swappableProxyRouter
-	reloader *reloaderSlot
-}
-
-var _ api.ProxyRuleStore = (*ruleProxyStoreAdapter)(nil)
-
-func newRuleProxyStoreAdapter(proxy *swappableProxyRouter, reloader *reloaderSlot) *ruleProxyStoreAdapter {
-	if proxy == nil || !proxy.IsValid() || reloader == nil {
-		return nil
-	}
-	return &ruleProxyStoreAdapter{
-		valid:    true,
-		proxy:    proxy,
-		reloader: reloader,
-	}
-}
-
-func (a *ruleProxyStoreAdapter) IsValid() bool {
-	return a != nil && a.valid && a.proxy != nil && a.proxy.IsValid() && a.reloader != nil
-}
-
-func (a *ruleProxyStoreAdapter) ListRules() []api.ProxyRuleDTO {
-	if !a.IsValid() {
-		return []api.ProxyRuleDTO{}
-	}
-	specs := a.proxy.ConfiguredRules()
-	out := make([]api.ProxyRuleDTO, 0, len(specs))
-	for _, spec := range specs {
-		action := "proxy"
-		proxyURL := spec.Target
-		if spec.Target == "direct" {
-			action = "direct"
-			proxyURL = ""
-		}
-		out = append(out, api.ProxyRuleDTO{
-			Kind:     spec.Kind.String(),
-			Pattern:  spec.Pattern,
-			Action:   action,
-			ProxyURL: proxyURL,
-		})
-	}
-	return out
-}
-
-func (a *ruleProxyStoreAdapter) ReplaceRules(ctx context.Context, dtos []api.ProxyRuleDTO) error {
-	if !a.IsValid() {
-		return api.ErrHandlerClosed
-	}
-	reloader := a.reloader.load()
-	if reloader == nil {
-		return api.ErrHandlerClosed
-	}
-	if dtos == nil {
-		dtos = []api.ProxyRuleDTO{}
-	}
-	raw, err := jsonv2.Marshal(dtos, jsonv2.Deterministic(true))
-	if err != nil {
-		return fmt.Errorf("%w: encode proxy rules", api.ErrBadRequest)
-	}
-	patch := config.NewSparseLayer()
-	if err := patch.Set("proxy.rules", jsontext.Value(raw)); err != nil {
-		return fmt.Errorf("%w: %w", api.ErrBadRequest, err)
-	}
-	if _, err := reloader.ApplyPatch(ctx, patch, false, false); err != nil {
-		return mapProxyRulePatchError(err)
-	}
-	return nil
-}
-
-func mapProxyRulePatchError(err error) error {
-	switch {
-	case errors.Is(err, errReloaderClosed), errors.Is(err, sys.ErrRouterClosed):
-		return fmt.Errorf("%w: %w", api.ErrHandlerClosed, err)
-	case errors.Is(err, config.ErrInvalidConfig):
-		return fmt.Errorf("%w: %w", api.ErrBadRequest, err)
-	default:
-		return err
-	}
-}
 
 func wireProxyRouter(
 	cfg *config.Config,
 	dnsResolver ports.DNSResolver,
-	reloaderRef *reloaderSlot,
-) (*swappableProxyRouter, api.ProxyRuleStore, error) {
-	if reloaderRef == nil {
-		return nil, nil, errors.New("proxy rule store requires non-nil reloader slot")
-	}
-	router, err := newSwappableProxyRouter(cfg, dnsResolver)
-	if err != nil {
-		return nil, nil, err
-	}
-	return router, newRuleProxyStoreAdapter(router, reloaderRef), nil
+) (*swappableProxyRouter, error) {
+	return newSwappableProxyRouter(cfg, dnsResolver)
 }
 
 func diskMetricsAdapter(sf *disk.SinkFactory) func() api.DiskMetricsSnapshot {
@@ -570,11 +471,6 @@ func buildBTWrapper(
 		Logger:            logger,
 		PartSuffix:        cfg.Storage.PartSuffix,
 		AntiLeechBanStore: newBTAntiLeechBanStoreAdapter(store),
-		OnClientActivated: func() {
-			if r := reloaderRef.load(); r != nil {
-				r.scheduleBTClientActivated()
-			}
-		},
 		OnIdle: func() {
 			if r := reloaderRef.load(); r != nil {
 				r.scheduleBTIdleRetire()
@@ -619,21 +515,17 @@ func wireRateSchedule(
 	clk ports.Clock,
 	eng *engine.Engine,
 	logger *slog.Logger,
-	envLimitSet bool,
+	limitSrc config.LayerSource,
 	stack *shutdownStack,
 ) (*scheduleHolder, error) {
-	holder, err := newScheduleHolder(ctx, clk, func(cbCtx context.Context, limit option.ByteRate) error {
-		return eng.Options().ChangeGlobalOption(cbCtx, option.GlobalOptionLayer{
-			MaxOverallDownloadLimit: algebraic.Some(limit),
-		})
-	}, logger, envLimitSet)
+	holder, err := newScheduleHolder(ctx, clk, eng.RuntimeConfig().SetDynamicDownloadLimit, logger)
 	if err != nil {
 		return nil, fmt.Errorf("init rate schedule holder: %w", err)
 	}
 	stack.Add("rate-schedule", func(context.Context) error {
 		return holder.Close()
 	})
-	if err := holder.Apply(cfg); err != nil {
+	if err := holder.Apply(cfg, limitSrc); err != nil {
 		return nil, err
 	}
 	return holder, nil
@@ -665,8 +557,7 @@ func buildNativeAPIHandlerWithAutomation(
 	}
 	apiHandler, err := api.NewHandler(api.Config{
 		Engine:                 eng,
-		Secret:                 cfg.Server.RPCSecret,
-		ProxyRuleStore:         drivers.proxyRuleStore,
+		Secret:                 cfg.Server.Secret,
 		RuntimeConfigStore:     runtimeConfigStore,
 		BTAntiLeechStore:       newBTAntiLeechStoreAdapter(drivers.protocols.btWrapper),
 		AutomationStore:        automationStore,
@@ -682,109 +573,7 @@ func buildNativeAPIHandlerWithAutomation(
 		Logger:                 logger,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("create native api v2 handler: %w", err)
+		return nil, fmt.Errorf("create native api v1 handler: %w", err)
 	}
 	return apiHandler, nil
-}
-
-func buildReadOnlyGlobalOptions(cfg *config.Config) map[string]string {
-	if cfg == nil {
-		return nil
-	}
-	out := make(map[string]string, 8)
-	if cfg.BT.Enabled {
-		out["listen-port"] = strconv.Itoa(cfg.BT.ListenPort)
-		out["enable-dht"] = strconv.FormatBool(cfg.BT.EnableDHT)
-		out["enable-peer-exchange"] = strconv.FormatBool(cfg.BT.EnablePEX)
-		out["bt-enable-lpd"] = strconv.FormatBool(cfg.BT.EnableLPD)
-		if cfg.BT.PeerIDPrefix != "" {
-			out["peer-id-prefix"] = cfg.BT.PeerIDPrefix
-		}
-		if cfg.BT.UserAgent != "" {
-			out["peer-agent"] = cfg.BT.UserAgent
-		}
-	}
-	if normalizedNoProxy := sys.NormalizeNoProxyEntries(cfg.Proxy.NoProxy); len(normalizedNoProxy) > 0 {
-		out["no-proxy"] = strings.Join(normalizedNoProxy, ",")
-	}
-	if lvl, ok := mapAria2LogLevel(cfg.Log.Level); ok {
-		out["log-level"] = lvl
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
-}
-
-func buildReadOnlyGlobalOptionsWithBT(
-	cfg *config.Config,
-	btCfg bt.ClientRuntimeConfig,
-	btEnabled bool,
-) map[string]string {
-	if cfg == nil {
-		return nil
-	}
-	out := make(map[string]string, 8)
-	if btEnabled {
-		applyBTReadOnlyGlobalOptions(out, btCfg)
-	}
-	if normalizedNoProxy := sys.NormalizeNoProxyEntries(cfg.Proxy.NoProxy); len(normalizedNoProxy) > 0 {
-		out["no-proxy"] = strings.Join(normalizedNoProxy, ",")
-	}
-	if lvl, ok := mapAria2LogLevel(cfg.Log.Level); ok {
-		out["log-level"] = lvl
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
-}
-
-func initialReadOnlyGlobalOptions(cfg *config.Config, btWrap *toggleableBTEngine) map[string]string {
-	if btWrap == nil {
-		return buildReadOnlyGlobalOptions(cfg)
-	}
-	btCfg, btEnabled := btWrap.EffectiveClientConfig()
-	return buildReadOnlyGlobalOptionsWithBT(cfg, btCfg, btEnabled)
-}
-
-func applyBTReadOnlyGlobalOptions(out map[string]string, btCfg bt.ClientRuntimeConfig) {
-	out["listen-port"] = strconv.Itoa(btCfg.ListenPort)
-	out["enable-dht"] = strconv.FormatBool(btCfg.EnableDHT)
-	out["enable-peer-exchange"] = strconv.FormatBool(btCfg.EnablePEX)
-	out["bt-enable-lpd"] = strconv.FormatBool(btCfg.EnableLPD)
-	peerIDPrefix := btCfg.PeerIDPrefix
-	if peerIDPrefix == "" {
-		peerIDPrefix = bt.DefaultPeerIDPrefix
-	}
-	out["peer-id-prefix"] = peerIDPrefix
-	userAgent := btCfg.UserAgent
-	if userAgent == "" {
-		userAgent = bt.DefaultUserAgent
-	}
-	out["peer-agent"] = userAgent
-}
-
-func deleteBTReadOnlyGlobalOptions(out map[string]string) {
-	delete(out, "listen-port")
-	delete(out, "enable-dht")
-	delete(out, "enable-peer-exchange")
-	delete(out, "bt-enable-lpd")
-	delete(out, "peer-id-prefix")
-	delete(out, "peer-agent")
-}
-
-func mapAria2LogLevel(raw string) (string, bool) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "debug":
-		return "debug", true
-	case "info":
-		return "info", true
-	case "warn", "warning":
-		return "warn", true
-	case "error":
-		return "error", true
-	default:
-		return "", false
-	}
 }

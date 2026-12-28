@@ -71,29 +71,21 @@ func TestMaintenanceHolder_HotReloadPreservesCounters(t *testing.T) {
 		avail:   100,
 		availBy: map[string]uint64{dir1.Raw(): 100, dir2.Raw(): 2000},
 	}
-	gid1, err := task.GIDFromTaskID(1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gid2, err := task.GIDFromTaskID(2)
-	if err != nil {
-		t.Fatal(err)
-	}
 	now := clk.Now()
 
 	mh, err := newMaintenanceHolder(ctx, maintenanceDeps{
 		clk: clk, fs: sfs,
 		listFn: func(context.Context, sys.HistoryCleanupScope) ([]sys.HistoryCandidate, error) {
 			return []sys.HistoryCandidate{
-				{ID: 1, GID: gid1, State: task.StateCompleted, CompletedAt: algebraic.Some(now.Add(-48 * time.Hour)), UpdatedAt: now},
-				{ID: 2, GID: gid2, State: task.StateCompleted, CompletedAt: algebraic.Some(now.Add(-1 * time.Hour)), UpdatedAt: now},
+				{ID: 1, State: task.StateCompleted, CompletedAt: algebraic.Some(now.Add(-48 * time.Hour)), UpdatedAt: now},
+				{ID: 2, State: task.StateCompleted, CompletedAt: algebraic.Some(now.Add(-1 * time.Hour)), UpdatedAt: now},
 			}, nil
 		},
-		deleteFn: func(context.Context, task.GID) error { return nil },
+		deleteFn: func(context.Context, task.TaskID) error { return nil },
 		inspectFn: func(context.Context) ([]sys.DiskGuardTask, error) {
-			return []sys.DiskGuardTask{{GID: gid2, State: task.StatePending, TargetDir: dir1}}, nil
+			return []sys.DiskGuardTask{{ID: 2, State: task.StatePending, TargetDir: dir1}}, nil
 		},
-		pauseFn: func(context.Context, task.GID) error { return nil },
+		pauseFn: func(context.Context, task.TaskID) error { return nil },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -178,28 +170,20 @@ func TestConfigReloader_MaintenanceHotReloadAndRollback(t *testing.T) {
 	}
 	clk := sys.NewRealClock()
 	sfs := &stubMaintFS{flavor: flavor, avail: 100}
-	gid1, err := task.GIDFromTaskID(1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gid2, err := task.GIDFromTaskID(2)
-	if err != nil {
-		t.Fatal(err)
-	}
 	now := clk.Now()
 	mh, err := newMaintenanceHolder(ctx, maintenanceDeps{
 		clk: clk, fs: sfs,
 		listFn: func(context.Context, sys.HistoryCleanupScope) ([]sys.HistoryCandidate, error) {
 			return []sys.HistoryCandidate{
-				{ID: 1, GID: gid1, State: task.StateCompleted, CompletedAt: algebraic.Some(now.Add(-48 * time.Hour)), UpdatedAt: now},
-				{ID: 2, GID: gid2, State: task.StateCompleted, CompletedAt: algebraic.Some(now.Add(-1 * time.Hour)), UpdatedAt: now},
+				{ID: 1, State: task.StateCompleted, CompletedAt: algebraic.Some(now.Add(-48 * time.Hour)), UpdatedAt: now},
+				{ID: 2, State: task.StateCompleted, CompletedAt: algebraic.Some(now.Add(-1 * time.Hour)), UpdatedAt: now},
 			}, nil
 		},
-		deleteFn: func(context.Context, task.GID) error { return nil },
+		deleteFn: func(context.Context, task.TaskID) error { return nil },
 		inspectFn: func(context.Context) ([]sys.DiskGuardTask, error) {
-			return []sys.DiskGuardTask{{GID: gid2, State: task.StatePending, TargetDir: dir}}, nil
+			return []sys.DiskGuardTask{{ID: 2, State: task.StatePending, TargetDir: dir}}, nil
 		},
-		pauseFn: func(context.Context, task.GID) error { return nil },
+		pauseFn: func(context.Context, task.TaskID) error { return nil },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -212,7 +196,7 @@ func TestConfigReloader_MaintenanceHotReloadAndRollback(t *testing.T) {
 
 	errSched := errors.New("injected sched commit failure")
 	h.mu.Lock()
-	h.schedErr = func(context.Context, option.ByteRate) error { return errSched }
+	h.schedErr = func(context.Context, algebraic.Option[option.ByteRate]) error { return errSched }
 	h.mu.Unlock()
 	bothPatch := makeSparse(t, map[string]any{
 		"schedule.enabled":                  true,
@@ -260,7 +244,7 @@ func TestConfigReloader_MaintenanceHotReloadAndRollback(t *testing.T) {
 	}
 	nextCfg.Storage.DiskSpaceMinFree = zeroFree
 	nextSnap.Config = &nextCfg
-	staged, err := h.reloader.prepareCoreReloadLocked(nextSnap, nil)
+	staged, err := h.reloader.prepareCoreReloadLocked(nextSnap)
 	if err != nil {
 		h.reloader.mu.Unlock()
 		t.Fatalf("prepareCoreReloadLocked disable: %v", err)

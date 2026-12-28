@@ -90,9 +90,9 @@ func (a *apiAutomationStoreAdapter) ScanWatch(ctx context.Context, watchID strin
 	if err != nil {
 		return api.WatchScanResultDTO{}, mapAutomationAPIError(err)
 	}
-	gids := make([]string, len(sum.TaskGIDs))
-	for i, g := range sum.TaskGIDs {
-		gids[i] = g.String()
+	ids := make([]string, len(sum.TaskIDs))
+	for i, id := range sum.TaskIDs {
+		ids[i] = id.String()
 	}
 	errs := make([]string, 0)
 	for _, d := range sum.Dirs {
@@ -115,7 +115,7 @@ func (a *apiAutomationStoreAdapter) ScanWatch(ctx context.Context, watchID strin
 		FilesPartial:   sum.PartialFiles,
 		FilesError:     sum.ErrorFiles,
 		TasksEnqueued:  sum.EnqueuedTasks,
-		TaskGIDs:       gids,
+		TaskIDs:        ids,
 		Errors:         errs,
 		ScannedAt:      formatAPITimestamp(sum.FinishedAt),
 	}, nil
@@ -144,9 +144,9 @@ func (a *apiAutomationStoreAdapter) ListWatchHistory(ctx context.Context, query 
 	}
 	items := make([]api.WatchHistoryItemDTO, len(page.Items))
 	for i, rec := range page.Items {
-		gids := make([]string, len(rec.TaskGIDs))
-		for j, g := range rec.TaskGIDs {
-			gids[j] = g.String()
+		ids := make([]string, len(rec.TaskIDs))
+		for j, id := range rec.TaskIDs {
+			ids[j] = id.String()
 		}
 		mtimeMs := int64(0)
 		if !rec.FileModTime.IsZero() {
@@ -164,7 +164,7 @@ func (a *apiAutomationStoreAdapter) ListWatchHistory(ctx context.Context, query 
 			EnqueuedCount:  rec.EnqueuedCount,
 			DuplicateCount: rec.DuplicateCount,
 			ErrorCount:     rec.ErrorCount,
-			TaskGIDs:       gids,
+			TaskIDs:        ids,
 			Category:       rec.Category,
 			ErrorMessage:   rec.ErrorMessage,
 			ProcessedAt:    formatAPITimestamp(rec.ProcessedAt),
@@ -497,6 +497,10 @@ func (a *apiAutomationStoreAdapter) ListRSSItems(ctx context.Context, query api.
 	}
 	items := make([]api.RSSSeenItemDTO, len(page.Items))
 	for i, it := range page.Items {
+		taskIDStr := ""
+		if it.TaskID.IsValid() {
+			taskIDStr = it.TaskID.String()
+		}
 		items[i] = api.RSSSeenItemDTO{
 			ID:                  it.ID,
 			FeedID:              it.FeedID,
@@ -511,7 +515,7 @@ func (a *apiAutomationStoreAdapter) ListRSSItems(ctx context.Context, query api.
 			PublishedAt:         formatAPITimestamp(it.PublishedAt),
 			Status:              it.Status.String(),
 			RuleID:              it.RuleID,
-			TaskGID:             it.TaskGID,
+			TaskID:              taskIDStr,
 			ErrorMessage:        it.ErrorMessage,
 			SeenAt:              formatAPITimestamp(it.SeenAt),
 		}
@@ -613,9 +617,9 @@ func rssFeedToDTO(f automation.RSSFeed) api.RSSFeedDTO {
 }
 
 func rssRefreshSummaryToDTO(s automation.RSSRefreshSummary) api.RSSRefreshSummaryDTO {
-	gids := make([]string, len(s.TaskGIDs))
-	for i, g := range s.TaskGIDs {
-		gids[i] = g.String()
+	ids := make([]string, len(s.TaskIDs))
+	for i, id := range s.TaskIDs {
+		ids[i] = id.String()
 	}
 	return api.RSSRefreshSummaryDTO{
 		FeedID:          s.FeedID,
@@ -629,7 +633,7 @@ func rssRefreshSummaryToDTO(s automation.RSSRefreshSummary) api.RSSRefreshSummar
 		ItemsEpisodeDup: s.ItemsEpisodeDup,
 		ItemsFiltered:   s.ItemsFiltered,
 		ItemsError:      s.ItemsError,
-		TaskGIDs:        gids,
+		TaskIDs:         ids,
 		Error:           s.Error,
 		RefreshedAt:     formatAPITimestamp(s.RefreshedAt),
 	}

@@ -237,7 +237,7 @@ func isAuthFileNotFound(err error) bool {
 	return errors.Is(err, ports.ErrNotFound) || errors.Is(err, fs.ErrNotExist)
 }
 
-// httpCookieStoreAdapter 将内部双层 httpauth.CookieStore 适配为 API v2 的 HTTPCookieStore 接口。
+// httpCookieStoreAdapter 将内部双层 httpauth.CookieStore 适配为 API v1 的 HTTPCookieStore 接口。
 //
 //kakera:opaque
 //kakera:failclosed

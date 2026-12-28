@@ -143,8 +143,8 @@ func executeDirectDownload(
 	env ports.EnvPort,
 	stdout, stderr io.Writer,
 ) int {
-	taskOpts := buildDirectTaskOptionLayer(flags)
-	if err := normalizeOptionLayerDirs(sfs, &taskOpts, true); err != nil {
+	taskOpts := buildDirectTaskOptions(flags)
+	if err := normalizeTaskOptionsDirs(sfs, &taskOpts, true); err != nil {
 		_, _ = fmt.Fprintf(stderr, "kakera: %s\n", redact.Error(err))
 		return exitCodeError
 	}
@@ -247,7 +247,7 @@ func fetchDirectFinalTasks(
 		if added == nil {
 			continue
 		}
-		if fetched, err := eng.Tasks().Get(fetchCtx, added.GID); err == nil && fetched != nil {
+		if fetched, err := eng.Tasks().Get(fetchCtx, added.ID); err == nil && fetched != nil {
 			out[i] = fetched
 			continue
 		}
@@ -400,8 +400,8 @@ func fallbackDirectTerminalTask(added *task.Task, watchRes directWatchResult) *t
 	if watchRes.state.IsValid() {
 		cp.State = watchRes.state
 	}
-	if watchRes.errCode != 0 {
-		cp.ErrorCode = watchRes.errCode
+	if watchRes.errKind.IsError() {
+		cp.ErrorKind = watchRes.errKind
 	}
 	if watchRes.errMsg != "" {
 		cp.ErrorMessage = watchRes.errMsg
@@ -449,11 +449,11 @@ func renderDirectCompletedOutcome(
 }
 
 func renderDirectErrorOutcome(watchRes directWatchResult, finalTask *task.Task, stderr io.Writer) int {
-	errCode := watchRes.errCode
+	errKind := watchRes.errKind
 	errMsg := watchRes.errMsg
 	if finalTask != nil {
-		if finalTask.ErrorCode != 0 {
-			errCode = finalTask.ErrorCode
+		if finalTask.ErrorKind.IsError() {
+			errKind = finalTask.ErrorKind
 		}
 		if finalTask.ErrorMessage != "" {
 			errMsg = finalTask.ErrorMessage
@@ -461,12 +461,12 @@ func renderDirectErrorOutcome(watchRes directWatchResult, finalTask *task.Task, 
 	}
 	errMsg = redact.Text(strings.TrimSpace(errMsg))
 	switch {
-	case errCode != 0 && errMsg != "":
-		_, _ = fmt.Fprintf(stderr, "kakera: download failed [%d]: %s\n", errCode, errMsg)
+	case errKind.IsError() && errMsg != "":
+		_, _ = fmt.Fprintf(stderr, "kakera: download failed [%s]: %s\n", errKind.String(), errMsg)
 	case errMsg != "":
 		_, _ = fmt.Fprintf(stderr, "kakera: download failed: %s\n", errMsg)
-	case errCode != 0:
-		_, _ = fmt.Fprintf(stderr, "kakera: download failed [%d]\n", errCode)
+	case errKind.IsError():
+		_, _ = fmt.Fprintf(stderr, "kakera: download failed [%s]\n", errKind.String())
 	default:
 		_, _ = fmt.Fprintln(stderr, "kakera: download failed")
 	}
@@ -530,19 +530,17 @@ func readDirectFileBounded(sfs *osfs.ScopedFS, rawPath string, maxBytes int64) (
 }
 
 func bootstrapDirectConfig(sfs *osfs.ScopedFS, env ports.EnvPort, flags *cli.DirectFlags) (*config.Config, error) {
-	yamlLayer, yamlDownload, err := loadYAMLSparse(sfs, flags.ConfigPath)
+	yamlLayer, err := loadYAMLSparse(sfs, flags.ConfigPath)
 	if err != nil {
 		return nil, err
 	}
-	envLayer, envDownload, err := config.ParseEnvToSparse(env)
+	envLayer, err := config.ParseEnvToSparse(env)
 	if err != nil {
 		return nil, err
 	}
 	resolved, err := config.ResolveLayers(config.LayerStack{
-		YAML:         yamlLayer,
-		Env:          envLayer,
-		YAMLDownload: yamlDownload,
-		EnvDownload:  envDownload,
+		YAML: yamlLayer,
+		Env:  envLayer,
 	})
 	if err != nil {
 		return nil, err
@@ -551,13 +549,11 @@ func bootstrapDirectConfig(sfs *osfs.ScopedFS, env ports.EnvPort, flags *cli.Dir
 
 	if d, ok := flags.Dir.Get(); ok {
 		cfg.Storage.Dir = d
-		cfg.EnvCLILayer.Dir = algebraic.Some(d)
 	} else if strings.TrimSpace(cfg.Storage.Dir) == "" {
 		cfg.Storage.Dir = defaultDirPath
 	}
 	if td, ok := flags.TempDir.Get(); ok {
 		cfg.Storage.TempDir = td
-		cfg.EnvCLILayer.TempDir = algebraic.Some(td)
 	}
 
 	applyDirectAuthAndStreamingFlags(cfg, flags)
@@ -654,12 +650,6 @@ func startDirectEngine(
 			return nil, fmt.Errorf("ensure temp dir: %w", err)
 		}
 	}
-	if err := normalizeOptionLayerDirs(sfs, &cfg.EnvCLILayer, true); err != nil {
-		return nil, err
-	}
-	if err := normalizeOptionLayerDirs(sfs, &cfg.YAMLLayer, true); err != nil {
-		return nil, err
-	}
 
 	dbName, err := pathalg.ParseLocalRootedDestFor(cfg.Storage.DBName, sfs.LocalPathFlavor())
 	if err != nil {
@@ -702,20 +692,17 @@ func startDirectEngine(
 	}
 
 	eng, err := engine.New(engine.Config{
-		Repo:             store,
-		FS:               sfs,
-		Clock:            clk,
-		Entropy:          entropy,
-		DefaultTargetDir: targetDir,
-		DefaultTempDir:   tempDirOpt,
-		RangeFetcher:     drivers.fetcher,
-		DiskSinkFactory:  drivers.sinkFactory,
-		ExtraEngines:     drivers.protocols.extraEngines(),
-		Hooks:            nil,
-		StaticLayers: engine.StaticLayers{
-			EnvCLI: cfg.EnvCLILayer,
-			YAML:   cfg.YAMLLayer,
-		},
+		Repo:                  store,
+		FS:                    sfs,
+		Clock:                 clk,
+		Entropy:               entropy,
+		DefaultTargetDir:      targetDir,
+		DefaultTempDir:        tempDirOpt,
+		RangeFetcher:          drivers.fetcher,
+		DiskSinkFactory:       drivers.sinkFactory,
+		ExtraEngines:          drivers.protocols.extraEngines(),
+		Hooks:                 nil,
+		GlobalOptions:         algebraic.Some(cfg.GlobalOptions()),
 		PartSuffix:            cfg.Storage.PartSuffix,
 		AutoResumeOnBootstrap: false,
 		DuplicatePolicy:       engine.DuplicateAllow,
@@ -741,42 +728,43 @@ func startDirectEngine(
 	}, nil
 }
 
-func buildDirectTaskOptionLayer(flags *cli.DirectFlags) option.TaskOptionLayer {
-	var layer option.TaskOptionLayer
+func buildDirectTaskOptions(flags *cli.DirectFlags) option.TaskOptions {
+	var opts option.TaskOptions
 	if flags == nil {
-		return layer
+		return opts
 	}
-	layer.Dir = flags.Dir
-	layer.Out = flags.Out
-	layer.TempDir = flags.TempDir
+	opts.Dir = flags.Dir
+	opts.Out = flags.Out
+	opts.TempDir = flags.TempDir
 	if len(flags.Headers) > 0 {
-		layer.Header = algebraic.Some(slices.Clone(flags.Headers))
+		opts.Header = algebraic.Some(slices.Clone(flags.Headers))
 	}
-	layer.Split = flags.Split
-	layer.MaxConnectionPerServer = flags.MaxConnectionPerServer
-	layer.MaxDownloadLimit = flags.MaxDownloadLimit
-	layer.MaxUploadLimit = flags.MaxUploadLimit
-	layer.AllProxy = flags.AllProxy
-	layer.UserAgent = flags.UserAgent
-	layer.Referer = flags.Referer
-	layer.Checksum = flags.Checksum
-	layer.SelectFile = flags.SelectFile
-	layer.SequentialDownload = flags.BTSequential
-	layer.SeedRatio = flags.SeedRatio
-	layer.SeedTime = flags.SeedTime
-	layer.CheckCertificate = flags.CheckCertificate
-	layer.AllowOverwrite = flags.AllowOverwrite
-	layer.AutoFileRenaming = flags.AutoFileRenaming
-	layer.Continue = flags.Continue
-	layer.MaxTries = flags.MaxTries
-	layer.RetryWait = flags.RetryWait
-	layer.Timeout = flags.Timeout
-	layer.ConnectTimeout = flags.ConnectTimeout
+	opts.Split = flags.Split
+	opts.MaxConnectionPerServer = flags.MaxConnectionPerServer
+	opts.MaxDownloadLimit = flags.MaxDownloadLimit
+	opts.MaxUploadLimit = flags.MaxUploadLimit
+	opts.ProxyOverride = flags.ProxyOverride
+	opts.UserAgent = flags.UserAgent
+	opts.Referer = flags.Referer
+	opts.Checksum = flags.Checksum
+	opts.SelectFile = flags.SelectFile
+	opts.SequentialDownload = flags.BTSequential
+	opts.SeedRatio = flags.SeedRatio
+	opts.SeedTime = flags.SeedTime
+	opts.CheckCertificate = flags.CheckCertificate
+	opts.AllowOverwrite = flags.AllowOverwrite
+	opts.AutoFileRenaming = flags.AutoFileRenaming
+	opts.Continue = flags.Continue
+	opts.MaxTries = flags.MaxTries
+	opts.RetryWait = flags.RetryWait
+	opts.Timeout = flags.Timeout
+	opts.ConnectTimeout = flags.ConnectTimeout
 
 	if !flags.SeedTime.IsSome() && !flags.SeedRatio.IsSome() {
-		layer.SeedTime = algebraic.Some(algebraic.ZeroDuration())
+		st, _ := option.SeedTimeDuration(algebraic.ZeroDuration())
+		opts.SeedTime = algebraic.Some(st)
 	}
-	return layer
+	return opts
 }
 
 func submitDirectTasks(
@@ -784,7 +772,7 @@ func submitDirectTasks(
 	eng *engine.Engine,
 	flags *cli.DirectFlags,
 	blobs directMetaBlobs,
-	taskOpts option.TaskOptionLayer,
+	taskOpts option.TaskOptions,
 ) ([]*task.Task, error) {
 	if flags.IsMetalinkFile {
 		created, err := eng.Tasks().AddMetalink(ctx, engine.AddMetalinkRequest{

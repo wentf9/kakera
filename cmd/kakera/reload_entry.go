@@ -3,22 +3,15 @@ package main
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json/jsontext"
-	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
-	"maps"
-	"slices"
-	"strings"
 	"sync"
 
-	"github.com/wentf9/kakera/core/domain/redact"
 	"github.com/wentf9/kakera/core/domain/secret"
 	"github.com/wentf9/kakera/core/osfs"
 	"github.com/wentf9/kakera/internal/entry/api"
-	"github.com/wentf9/kakera/internal/entry/aria2rpc"
+	"github.com/wentf9/kakera/internal/entry/httpserver"
 	"github.com/wentf9/kakera/internal/entry/webui"
 	"github.com/wentf9/kakera/internal/host/config"
 	"github.com/wentf9/kakera/internal/host/sys"
@@ -71,7 +64,7 @@ type stagedEntryReload struct {
 	tlsCertDigest [32]byte
 	tlsKeyDigest  [32]byte
 	rebind        bool
-	prepared      *aria2rpc.PreparedListener
+	prepared      *httpserver.PreparedListener
 	swapWebUI     bool
 	nextUI        *webui.Handler
 	nextUICloser  io.Closer
@@ -107,8 +100,8 @@ func isIPv6Disabled(cfg *config.Config) bool {
 func wrapEntryPreflightErr(err error) error {
 	if err == nil ||
 		errors.Is(err, config.ErrInvalidConfig) ||
-		errors.Is(err, aria2rpc.ErrServerClosed) ||
-		errors.Is(err, aria2rpc.ErrServerInvalid) ||
+		errors.Is(err, httpserver.ErrServerClosed) ||
+		errors.Is(err, httpserver.ErrServerInvalid) ||
 		errors.Is(err, context.Canceled) ||
 		errors.Is(err, context.DeadlineExceeded) {
 		return err
@@ -116,7 +109,7 @@ func wrapEntryPreflightErr(err error) error {
 	return fmt.Errorf("%w: %w", config.ErrInvalidConfig, err)
 }
 
-func loadRPCTLSPEMWithDigests(
+func loadServerTLSPEMWithDigests(
 	sfs *osfs.ScopedFS,
 	srvCfg config.ServerConfig,
 ) ([]byte, secret.Box, map[string][32]byte, error) {
@@ -138,40 +131,12 @@ func loadRPCTLSPEMWithDigests(
 	return certPEM, secret.New(string(keyBytes)), digests, nil
 }
 
-func reconcileRuntimeCORSPatch(patch config.SparseLayer, nextRuntime *config.SparseLayer) error {
-	hasOrigin := patch.Has("server.cors_allow_origin")
-	hasAllowAll := patch.Has("server.allow_origin_all")
-	if hasOrigin == hasAllowAll {
-		return nil
-	}
-	if hasOrigin {
-		nextRuntime.Delete("server.allow_origin_all")
-		return nil
-	}
-	rawAllowAll, _ := patch.Get("server.allow_origin_all")
-	var allowAll bool
-	if err := jsonv2.Unmarshal(rawAllowAll, &allowAll); err != nil {
-		return nil
-	}
-	if allowAll {
-		nextRuntime.Delete("server.cors_allow_origin")
-		return nil
-	}
-	if rawOrigin, ok := nextRuntime.Get("server.cors_allow_origin"); ok {
-		var origin string
-		if err := jsonv2.Unmarshal(rawOrigin, &origin); err == nil && strings.TrimSpace(origin) == "*" {
-			return nextRuntime.Set("server.cors_allow_origin", jsontext.Value(`""`))
-		}
-	}
-	return nil
-}
-
 func (r *configReloader) prepareEntryReloadLocked(
 	ctx context.Context,
 	next *config.Config,
 	probeTLS bool,
 ) (_ *stagedEntryReload, retErr error) {
-	if r.rpcServer == nil {
+	if r.httpServer == nil {
 		return nil, nil
 	}
 	prev := r.active.Config
@@ -195,17 +160,6 @@ func (r *configReloader) prepareEntryReloadLocked(
 	if err := r.stageCompatReloadLocked(&staged.compat, prev, next); err != nil {
 		return nil, err
 	}
-	if !slices.Equal(prev.Proxy.NoProxy, next.Proxy.NoProxy) {
-		if normalized := sys.NormalizeNoProxyEntries(next.Proxy.NoProxy); len(normalized) > 0 {
-			joined := strings.Join(normalized, ",")
-			if len(joined) > aria2rpc.MaxReadOnlyGlobalOptionValueLen {
-				return nil, fmt.Errorf(
-					"%w: proxy.no_proxy exceeds maximum RPC read-only option length (%d bytes)",
-					config.ErrInvalidConfig, aria2rpc.MaxReadOnlyGlobalOptionValueLen,
-				)
-			}
-		}
-	}
 
 	prevAddr := formatListenAddr(prev.Server.ListenAddr, prev.Server.ListenPort)
 	nextAddr := formatListenAddr(next.Server.ListenAddr, next.Server.ListenPort)
@@ -215,7 +169,7 @@ func (r *configReloader) prepareEntryReloadLocked(
 			certPEM = nil
 			keyPEM = secret.None()
 		}
-		prep, prepErr := r.rpcServer.PrepareListener(ctx, nextAddr, staged.tlsChanged, certPEM, keyPEM, staged.rebind)
+		prep, prepErr := r.httpServer.PrepareListener(ctx, nextAddr, staged.tlsChanged, certPEM, keyPEM, staged.rebind)
 		if prepErr != nil {
 			return nil, wrapEntryPreflightErr(prepErr)
 		}
@@ -242,7 +196,7 @@ func (r *configReloader) stageTLSReloadLocked(
 	if !pathChanged && !probeTLS {
 		return nil, secret.None(), nil
 	}
-	certPEM, keyPEM, digests, err := loadRPCTLSPEMWithDigests(r.sfs, next)
+	certPEM, keyPEM, digests, err := loadServerTLSPEMWithDigests(r.sfs, next)
 	if err != nil {
 		return nil, secret.None(), err
 	}
@@ -292,7 +246,7 @@ func (r *configReloader) stageAPIReloadLocked(staged *stagedEntryReload, prev, n
 	case next.API.Enabled && curAPI != nil:
 		if prev.API != next.API ||
 			prev.Server.CORSAllowOrigin != next.Server.CORSAllowOrigin ||
-			!secretBoxEqual(prev.Server.RPCSecret, next.Server.RPCSecret) {
+			!secretBoxEqual(prev.Server.Secret, next.Server.Secret) {
 			staged.apiTransition = apiReloadUpdate
 		}
 	}
@@ -303,7 +257,7 @@ func (r *configReloader) commitEntryReloadLocked(
 	staged *stagedEntryReload,
 	next *config.Config,
 ) (postWrite func(), tlsReloaded bool, err error) {
-	if r.rpcServer == nil || staged == nil {
+	if r.httpServer == nil || staged == nil {
 		return nil, false, nil
 	}
 	defer func() {
@@ -313,7 +267,7 @@ func (r *configReloader) commitEntryReloadLocked(
 	}()
 
 	prev := r.active.Config
-	clearingAuth := (prev.Server.RPCSecret.IsValid() && !next.Server.RPCSecret.IsValid()) || compatAuthWeakened(prev, next)
+	clearingAuth := (prev.Server.Secret.IsValid() && !next.Server.Secret.IsValid()) || compatAuthWeakened(prev, next)
 	var boundAddr string
 	var drainOld func()
 	if clearingAuth {
@@ -321,13 +275,23 @@ func (r *configReloader) commitEntryReloadLocked(
 			return nil, false, err
 		}
 	}
-	oldAPI, nextReadOnly, runtimeChanged, mutErr := r.applyEntryMutationsLocked(staged, prev, next)
-	if mutErr != nil {
-		return nil, false, mutErr
+	httpUpdated, err := r.applyHTTPServerRuntimeLocked(prev, next)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := r.applyAPIRuntimeUpdateLocked(staged.apiTransition, prev, next, httpUpdated); err != nil {
+		return nil, false, err
 	}
 	retiredCompat, compatErr := r.applyCompatTransitionsLocked(&staged.compat, prev, next)
 	if compatErr != nil {
+		r.rollbackHTTPAndAPIRuntimeLocked(staged.apiTransition, prev, httpUpdated)
 		return nil, false, compatErr
+	}
+	oldAPI := r.commitAPISwapLocked(staged)
+	if staged.swapWebUI && r.uiHandler != nil {
+		r.uiHandler.Swap(staged.nextUI, staged.nextUICloser)
+		staged.nextUI = nil
+		staged.nextUICloser = nil
 	}
 	if !clearingAuth {
 		if boundAddr, drainOld, err = commitPreparedListener(staged.prepared); err != nil {
@@ -335,90 +299,105 @@ func (r *configReloader) commitEntryReloadLocked(
 		}
 	}
 
-	prevBoundAddr := r.boundAddr
 	if staged.prepared != nil && boundAddr != "" {
 		r.boundAddr = boundAddr
-	}
-	r.warnCompatUnauthAfterReloadLocked(prevBoundAddr, r.boundAddr, prev, next, &staged.compat)
-	if runtimeChanged {
-		r.rpcDisableIPv6 = isIPv6Disabled(next)
-		r.rpcReadOnlyOpts = nextReadOnly
 	}
 	r.updateTLSDigestsLocked(staged)
 	return r.buildPostWrite(drainOld, oldAPI, retiredCompat), staged.tlsChanged, nil
 }
 
-func commitPreparedListener(prep *aria2rpc.PreparedListener) (string, func(), error) {
+func (r *configReloader) applyAPIRuntimeUpdateLocked(
+	apiTransition apiReloadKind,
+	prev, next *config.Config,
+	httpUpdated bool,
+) error {
+	if apiTransition != apiReloadUpdate {
+		return nil
+	}
+	if err := r.apiHandler.UpdateRuntime(api.RuntimeUpdate{
+		CORSAllowOrigin: next.Server.CORSAllowOrigin,
+		EnableMetrics:   next.API.EnableMetrics,
+		EnablePprof:     next.API.EnablePprof,
+		Secret:          next.Server.Secret,
+	}); err != nil {
+		if httpUpdated {
+			_ = r.httpServer.UpdateRuntime(httpserver.RuntimeUpdate{
+				CORSAllowOrigin: prev.Server.CORSAllowOrigin,
+				EnableMetrics:   prev.API.EnableMetrics,
+				EnablePprof:     prev.API.EnablePprof,
+			})
+		}
+		return err
+	}
+	return nil
+}
+
+func (r *configReloader) rollbackHTTPAndAPIRuntimeLocked(
+	apiTransition apiReloadKind,
+	prev *config.Config,
+	httpUpdated bool,
+) {
+	if apiTransition == apiReloadUpdate && r.apiHandler != nil {
+		_ = r.apiHandler.UpdateRuntime(api.RuntimeUpdate{
+			CORSAllowOrigin: prev.Server.CORSAllowOrigin,
+			EnableMetrics:   prev.API.EnableMetrics,
+			EnablePprof:     prev.API.EnablePprof,
+			Secret:          prev.Server.Secret,
+		})
+	}
+	if httpUpdated {
+		_ = r.httpServer.UpdateRuntime(httpserver.RuntimeUpdate{
+			CORSAllowOrigin: prev.Server.CORSAllowOrigin,
+			EnableMetrics:   prev.API.EnableMetrics,
+			EnablePprof:     prev.API.EnablePprof,
+		})
+	}
+}
+
+func (r *configReloader) applyHTTPServerRuntimeLocked(prev, next *config.Config) (bool, error) {
+	if prev.Server.CORSAllowOrigin == next.Server.CORSAllowOrigin &&
+		prev.API.EnableMetrics == next.API.EnableMetrics &&
+		prev.API.EnablePprof == next.API.EnablePprof {
+		return false, nil
+	}
+	if err := r.httpServer.UpdateRuntime(httpserver.RuntimeUpdate{
+		CORSAllowOrigin: next.Server.CORSAllowOrigin,
+		EnableMetrics:   next.API.EnableMetrics,
+		EnablePprof:     next.API.EnablePprof,
+	}); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func commitPreparedListener(prep *httpserver.PreparedListener) (string, func(), error) {
 	if prep == nil {
 		return "", nil, nil
 	}
 	return prep.Commit()
 }
 
-func (r *configReloader) applyEntryMutationsLocked(
-	staged *stagedEntryReload,
-	prev, next *config.Config,
-) (*api.Handler, map[string]string, bool, error) {
-	if !secretBoxEqual(prev.Server.RPCSecret, next.Server.RPCSecret) {
-		if err := r.rpcServer.UpdateSecret(next.Server.RPCSecret); err != nil {
-			return nil, nil, false, err
-		}
-	}
-	nextDisableIPv6 := isIPv6Disabled(next)
-	nextReadOnly := r.nextRPCReadOnlyOptsLocked(prev, next)
-	runtimeChanged := prev.Server.CORSAllowOrigin != next.Server.CORSAllowOrigin ||
-		nextDisableIPv6 != r.rpcDisableIPv6 ||
-		!maps.Equal(r.rpcReadOnlyOpts, nextReadOnly)
-	if runtimeChanged {
-		if err := r.rpcServer.UpdateRuntime(aria2rpc.RuntimeUpdate{
-			CORSAllowOrigin:       next.Server.CORSAllowOrigin,
-			DisableIPv6:           nextDisableIPv6,
-			ReadOnlyGlobalOptions: maps.Clone(nextReadOnly),
-		}); err != nil {
-			return nil, nil, false, err
-		}
-	}
-	oldAPI, err := r.applyAPITransitionLocked(staged, next)
-	if err != nil {
-		return nil, nil, false, err
-	}
-	if staged.swapWebUI && r.uiHandler != nil {
-		r.uiHandler.Swap(staged.nextUI, staged.nextUICloser)
-		staged.nextUI = nil
-		staged.nextUICloser = nil
-	}
-	return oldAPI, nextReadOnly, runtimeChanged, nil
-}
-
-func (r *configReloader) applyAPITransitionLocked(staged *stagedEntryReload, next *config.Config) (*api.Handler, error) {
+func (r *configReloader) commitAPISwapLocked(staged *stagedEntryReload) *api.Handler {
 	switch staged.apiTransition {
 	case apiReloadEnable:
 		nextAPI := staged.nextAPI
 		staged.nextAPI = nil
 		if nextAPI != nil {
-			r.rpcServer.SetNativeAPI(nextAPI)
+			r.httpServer.SetNativeAPI(nextAPI)
 		}
 		r.apiHandler = nextAPI
-		return nil, nil
+		return nil
 	case apiReloadDisable:
 		oldAPI := r.apiHandler
 		// Pass untyped nil so http.Handler never wraps typed-nil (*api.Handler)(nil).
-		r.rpcServer.SetNativeAPI(nil)
+		r.httpServer.SetNativeAPI(nil)
 		r.apiHandler = nil
 		if oldAPI != nil {
 			r.retiredAPIs = append(r.retiredAPIs, oldAPI)
 		}
-		return oldAPI, nil
-	case apiReloadUpdate:
-		err := r.apiHandler.UpdateRuntime(api.RuntimeUpdate{
-			CORSAllowOrigin: next.Server.CORSAllowOrigin,
-			EnableMetrics:   next.API.EnableMetrics,
-			EnablePprof:     next.API.EnablePprof,
-			Secret:          next.Server.RPCSecret,
-		})
-		return nil, err
+		return oldAPI
 	default:
-		return nil, nil
+		return nil
 	}
 }
 
@@ -435,87 +414,6 @@ func (r *configReloader) updateTLSDigestsLocked(staged *stagedEntryReload) {
 		r.fileDigests[tlsCertDigestKey] = staged.tlsCertDigest
 		r.fileDigests[tlsKeyDigestKey] = staged.tlsKeyDigest
 	}
-}
-
-func (r *configReloader) nextRPCReadOnlyOptsLocked(prev, next *config.Config) map[string]string {
-	logChanged := prev.Log.Level != next.Log.Level
-	noProxyChanged := !slices.Equal(prev.Proxy.NoProxy, next.Proxy.NoProxy)
-	if !logChanged && !noProxyChanged && r.btWrapper == nil {
-		return r.rpcReadOnlyOpts
-	}
-	cp := maps.Clone(r.rpcReadOnlyOpts)
-	if logChanged {
-		if lvl, ok := mapAria2LogLevel(next.Log.Level); ok {
-			if cp == nil {
-				cp = make(map[string]string, 2)
-			}
-			cp["log-level"] = lvl
-		} else {
-			delete(cp, "log-level")
-		}
-	}
-	if noProxyChanged {
-		if normalized := sys.NormalizeNoProxyEntries(next.Proxy.NoProxy); len(normalized) > 0 {
-			if cp == nil {
-				cp = make(map[string]string, 1)
-			}
-			cp["no-proxy"] = strings.Join(normalized, ",")
-		} else {
-			delete(cp, "no-proxy")
-		}
-	}
-	if r.btWrapper != nil {
-		cp = r.syncBTReadOnlyOptsLocked(cp)
-	}
-	if len(cp) == 0 {
-		return nil
-	}
-	return cp
-}
-
-func (r *configReloader) syncBTReadOnlyOptsLocked(opts map[string]string) map[string]string {
-	if btCfg, btEnabled := r.btWrapper.EffectiveClientConfig(); btEnabled {
-		if opts == nil {
-			opts = make(map[string]string, 6)
-		}
-		applyBTReadOnlyGlobalOptions(opts, btCfg)
-		return opts
-	}
-	deleteBTReadOnlyGlobalOptions(opts)
-	return opts
-}
-
-func (r *configReloader) refreshBTReadOnlyOptions() {
-	if r == nil {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.refreshBTReadOnlyOptionsLocked()
-}
-
-func (r *configReloader) refreshBTReadOnlyOptionsLocked() {
-	if !r.valid || r.closed || r.rpcServer == nil || r.btWrapper == nil || r.active.Config == nil {
-		return
-	}
-	nextOpts := r.syncBTReadOnlyOptsLocked(maps.Clone(r.rpcReadOnlyOpts))
-	if len(nextOpts) == 0 {
-		nextOpts = nil
-	}
-	if maps.Equal(r.rpcReadOnlyOpts, nextOpts) {
-		return
-	}
-	if err := r.rpcServer.UpdateRuntime(aria2rpc.RuntimeUpdate{
-		CORSAllowOrigin:       r.active.Config.Server.CORSAllowOrigin,
-		DisableIPv6:           r.rpcDisableIPv6,
-		ReadOnlyGlobalOptions: maps.Clone(nextOpts),
-	}); err != nil {
-		if r.logger != nil {
-			r.logger.Warn("refresh bt read-only rpc options failed", slog.String("error", redact.Error(err)))
-		}
-		return
-	}
-	r.rpcReadOnlyOpts = nextOpts
 }
 
 func (r *configReloader) buildPostWrite(
@@ -564,12 +462,6 @@ func (r *configReloader) scheduleRetiredAPIDrain(oldAPI *api.Handler) {
 		graceCtx, cancel := context.WithTimeout(nCtx, apiShutdownGrace)
 		defer cancel()
 		_ = oldAPI.Shutdown(graceCtx)
-	})
-}
-
-func (r *configReloader) scheduleBTClientActivated() {
-	r.goDrainTask(func(context.Context) {
-		r.refreshBTReadOnlyOptions()
 	})
 }
 

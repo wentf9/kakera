@@ -23,8 +23,8 @@ import (
 	"github.com/wentf9/kakera/core/engine"
 	"github.com/wentf9/kakera/core/osfs"
 	"github.com/wentf9/kakera/internal/entry/api"
-	"github.com/wentf9/kakera/internal/entry/aria2rpc"
 	"github.com/wentf9/kakera/internal/entry/cli"
+	"github.com/wentf9/kakera/internal/entry/httpserver"
 	"github.com/wentf9/kakera/internal/host/config"
 	"github.com/wentf9/kakera/internal/host/engine/bt"
 	"github.com/wentf9/kakera/internal/host/engine/extproto"
@@ -78,12 +78,12 @@ func collectDTOJSONLeafKeys(t *testing.T, dto api.RuntimeConfigDTO) []string {
 	return got
 }
 
-func TestRuntimeConfigStore_GetRedactionAndAll86Fields(t *testing.T) {
+func TestRuntimeConfigStore_GetRedactionAndAll155Fields(t *testing.T) {
 	verifyNoGoroutineLeaks(t)
 	dir := t.TempDir()
 	yamlBody := fmt.Sprintf(`
 server:
-  rpc_secret: "plain-rpc-secret-01"
+  secret: "plain-server-secret-01"
   listen_port: 6801
 proxy:
   all_proxy: "http://alice:plain-proxy-pw@proxy.example.com:8080"
@@ -133,6 +133,10 @@ extproto:
     private_key_file: "%s"
     passphrase: "plain-sftp-passphrase"
 compat:
+  aria2:
+    enabled: true
+    path_prefix: "/compat/aria2"
+    secret: "plain-aria2-secret"
   qbittorrent:
     enabled: true
     path_prefix: "/qb"
@@ -166,7 +170,8 @@ func assertSnapshotNoLeakedSecrets(t *testing.T, snap api.RuntimeConfigSnapshotD
 	}
 	rawStr := string(raw)
 	for _, leaked := range []string{
-		"plain-rpc-secret-01",
+		"plain-server-secret-01",
+		"plain-aria2-secret",
 		"plain-proxy-pw",
 		"plain-rule-pw",
 		"plain-webhook-sec",
@@ -187,58 +192,43 @@ func assertSnapshotMetadataMatchesSpecs(t *testing.T, snap api.RuntimeConfigSnap
 	t.Helper()
 	specs := config.AllFieldSpecs()
 	wantKeys := make([]string, len(specs))
-	var wantTier1, wantRO, wantPriv []string
 	for i, sp := range specs {
 		wantKeys[i] = sp.Key
-		if sp.Tier == config.FieldTier1Ops {
-			wantTier1 = append(wantTier1, sp.Key)
-		}
-		if sp.ReadOnly {
-			wantRO = append(wantRO, sp.Key)
-		}
-		if sp.Privileged {
-			wantPriv = append(wantPriv, sp.Key)
-		}
 	}
-	if gotKeys := collectDTOJSONLeafKeys(t, snap.Config); !slices.Equal(gotKeys, wantKeys) {
+	if gotKeys := collectDTOJSONLeafKeys(t, snap.Values); !slices.Equal(gotKeys, wantKeys) {
 		t.Errorf("DTO keys mismatch: got=%v want=%v", gotKeys, wantKeys)
 	}
-	if len(snap.Sources) != 129 {
-		t.Errorf("len(Sources) = %d, want 129", len(snap.Sources))
+	if len(snap.Sources) != 155 {
+		t.Errorf("len(Sources) = %d, want 155", len(snap.Sources))
 	}
-	if !slices.Equal(snap.Tier1Fields, wantTier1) || len(snap.Tier1Fields) != 25 {
-		t.Errorf("Tier1Fields mismatch: %v", snap.Tier1Fields)
-	}
-	if !slices.Equal(snap.ReadOnlyFields, wantRO) || len(snap.ReadOnlyFields) != 4 {
-		t.Errorf("ReadOnlyFields mismatch: %v", snap.ReadOnlyFields)
-	}
-	if !slices.Equal(snap.PrivilegedFields, wantPriv) || len(snap.PrivilegedFields) != 24 {
-		t.Errorf("PrivilegedFields mismatch: %v", snap.PrivilegedFields)
+	if snap.Schema.Version != 1 || len(snap.Schema.Fields) != 155 || len(snap.Schema.Sections) == 0 {
+		t.Errorf("Schema mismatch: version=%d fields=%d sections=%d",
+			snap.Schema.Version, len(snap.Schema.Fields), len(snap.Schema.Sections))
 	}
 }
 
 func assertSnapshotRedactedProjections(t *testing.T, snap api.RuntimeConfigSnapshotDTO) {
 	t.Helper()
-	if !snap.HasRPCSecret || snap.Config.Server.RPCSecret != redact.Placeholder {
-		t.Errorf("rpc_secret = %q has=%v", snap.Config.Server.RPCSecret, snap.HasRPCSecret)
+	if !snap.HasSecret || snap.Values.Server.Secret != redact.Placeholder {
+		t.Errorf("server.secret = %q has=%v", snap.Values.Server.Secret, snap.HasSecret)
 	}
-	if snap.Config.Proxy.AllProxy != "http://"+redact.Placeholder+"@proxy.example.com:8080" {
-		t.Errorf("all_proxy = %q", snap.Config.Proxy.AllProxy)
+	if snap.Values.Proxy.AllProxy != "http://"+redact.Placeholder+"@proxy.example.com:8080" {
+		t.Errorf("all_proxy = %q", snap.Values.Proxy.AllProxy)
 	}
-	rules := snap.Config.Proxy.Rules
+	rules := snap.Values.Proxy.Rules
 	if len(rules) != 2 ||
 		rules[0].Action != "direct" || rules[0].ProxyURL != "" ||
 		rules[1].Action != "proxy" || rules[1].ProxyURL != "socks5://"+redact.Placeholder+"@10.0.0.2:1080" {
 		t.Errorf("rules = %+v", rules)
 	}
-	wins := snap.Config.Schedule.Windows
+	wins := snap.Values.Schedule.Windows
 	if len(wins) != 1 || wins[0].Start != "09:00" || wins[0].End != "24:00" {
 		t.Errorf("windows = %+v", wins)
 	}
-	if len(snap.Config.Hooks.Webhooks) != 2 {
-		t.Fatalf("webhooks len = %d", len(snap.Config.Hooks.Webhooks))
+	if len(snap.Values.Hooks.Webhooks) != 2 {
+		t.Fatalf("webhooks len = %d", len(snap.Values.Hooks.Webhooks))
 	}
-	wh0 := snap.Config.Hooks.Webhooks[0]
+	wh0 := snap.Values.Hooks.Webhooks[0]
 	if wh0.URL != "https://hooks.example.com/kakera?env=prod" ||
 		wh0.Secret != redact.Placeholder ||
 		wh0.Headers["Authorization"] != redact.Placeholder ||
@@ -248,17 +238,19 @@ func assertSnapshotRedactedProjections(t *testing.T, snap api.RuntimeConfigSnaps
 		wh0.Timeout != "15s" || wh0.RetryBaseWait != "2s" {
 		t.Errorf("wh0 = %+v", wh0)
 	}
-	if wh1 := snap.Config.Hooks.Webhooks[1]; wh1.MaxRetries != nil || wh1.Secret != "" {
+	if wh1 := snap.Values.Hooks.Webhooks[1]; wh1.MaxRetries != nil || wh1.Secret != "" {
 		t.Errorf("wh1 = %+v", wh1)
 	}
-	if snap.Config.ExtProto.S3.SecretAccessKey != redact.Placeholder ||
-		snap.Config.ExtProto.SFTP.Password != redact.Placeholder ||
-		snap.Config.ExtProto.SFTP.Passphrase != redact.Placeholder {
-		t.Errorf("extproto secret redaction mismatch: s3=%+v sftp=%+v", snap.Config.ExtProto.S3, snap.Config.ExtProto.SFTP)
+	if snap.Values.ExtProto.S3.SecretAccessKey != redact.Placeholder ||
+		snap.Values.ExtProto.SFTP.Password != redact.Placeholder ||
+		snap.Values.ExtProto.SFTP.Passphrase != redact.Placeholder {
+		t.Errorf("extproto secret redaction mismatch: s3=%+v sftp=%+v", snap.Values.ExtProto.S3, snap.Values.ExtProto.SFTP)
 	}
-	if snap.Config.Compat.QBittorrent.Password != redact.Placeholder ||
-		snap.Config.Compat.Transmission.Password != redact.Placeholder {
-		t.Errorf("compat secret redaction mismatch: qb=%+v tr=%+v", snap.Config.Compat.QBittorrent, snap.Config.Compat.Transmission)
+	if snap.Values.Compat.Aria2.Secret != redact.Placeholder ||
+		snap.Values.Compat.QBittorrent.Password != redact.Placeholder ||
+		snap.Values.Compat.Transmission.Password != redact.Placeholder {
+		t.Errorf("compat secret redaction mismatch: aria2=%+v qb=%+v tr=%+v",
+			snap.Values.Compat.Aria2, snap.Values.Compat.QBittorrent, snap.Values.Compat.Transmission)
 	}
 	if snap.DBOverrides == nil || snap.RuntimeOverrides == nil || snap.PendingFields == nil {
 		t.Errorf("expected non-nil empty override slices")
@@ -272,14 +264,15 @@ func assertDefaultSnapshotEmptyCollections(t *testing.T) {
 	if err != nil {
 		t.Fatalf("default GetConfig: %v", err)
 	}
-	if defSnap.Config.Proxy.AllProxy != "" {
-		t.Errorf("default all_proxy = %q, want empty", defSnap.Config.Proxy.AllProxy)
+	if defSnap.Values.Proxy.AllProxy != "" {
+		t.Errorf("default all_proxy = %q, want empty", defSnap.Values.Proxy.AllProxy)
 	}
 	defRaw, _ := jsonv2.Marshal(defSnap)
 	emptyTokens := []string{
 		`"db_overrides":[]`,
 		`"runtime_overrides":[]`,
 		`"pending_fields":[]`,
+		`"header":[]`,
 		`"rules":[]`,
 		`"windows":[]`,
 		`"webhooks":[]`,
@@ -304,12 +297,12 @@ func assertDefaultSnapshotEmptyCollections(t *testing.T) {
 	}
 }
 
-func TestRuntimeConfigStore_PatchAll82KeysAndWebhookZeroDurationRoundTrip(t *testing.T) {
+func TestRuntimeConfigStore_PatchKeysAndWebhookZeroDurationRoundTrip(t *testing.T) {
 	verifyNoGoroutineLeaks(t)
 	dir := t.TempDir()
 	yamlBody := `
 server:
-  rpc_secret: "auth-token-01"
+  secret: "auth-token-01"
 `
 	h := newTestReloader(t, &yamlBody, nil, nil, nil)
 	store := newTestRuntimeConfigStore(h.reloader)
@@ -318,9 +311,8 @@ server:
 		"server": map[string]any{
 			"listen_addr":       "0.0.0.0",
 			"listen_port":       6900,
-			"rpc_secret":        "auth-token-02",
+			"secret":            "auth-token-02",
 			"cors_allow_origin": "https://panel.example.com",
-			"allow_origin_all":  false,
 			"tls_cert":          filepath.Join(dir, "cert.pem"),
 			"tls_key":           filepath.Join(dir, "key.pem"),
 		},
@@ -336,6 +328,31 @@ server:
 			"history_cleanup_interval":  "2h",
 			"disk_space_min_free":       "512M",
 			"disk_space_check_interval": "15s",
+		},
+		"download": map[string]any{
+			"max_concurrent_downloads":   8,
+			"max_connection_per_server":  8,
+			"split":                      8,
+			"min_split_size":             "2M",
+			"max_overall_download_limit": "20M",
+			"max_overall_upload_limit":   "5M",
+			"max_download_limit":         "10M",
+			"max_upload_limit":           "2M",
+			"lowest_speed_limit":         "1K",
+			"max_tries":                  6,
+			"retry_wait":                 "3s",
+			"timeout":                    "45s",
+			"connect_timeout":            "15s",
+			"user_agent":                 "KakeraTest/1",
+			"referer":                    "https://ref.example",
+			"header":                     []string{"X-Test: 1"},
+			"allow_overwrite":            true,
+			"auto_file_renaming":         false,
+			"continue":                   false,
+			"check_certificate":          false,
+			"bt_sequential":              true,
+			"seed_ratio":                 1.5,
+			"seed_time":                  "10m",
 		},
 		"log": map[string]any{
 			"level":       "debug",
@@ -439,6 +456,14 @@ server:
 			"enable_metrics": false,
 			"enable_pprof":   true,
 		},
+		"compat": map[string]any{
+			"aria2": map[string]any{
+				"enabled":        true,
+				"path_prefix":    "/compat/aria2",
+				"secret":         "aria2-sec-02",
+				"allow_shutdown": true,
+			},
+		},
 		"extproto": map[string]any{
 			"s3": map[string]any{
 				"endpoint":          "https://s3.local",
@@ -466,22 +491,22 @@ server:
 	if err != nil {
 		t.Fatalf("flattenConfigPatch: %v", err)
 	}
-	if sparse.Len() != 91 {
-		t.Fatalf("flattened count = %d, want 91", sparse.Len())
+	if sparse.Len() != 117 {
+		t.Fatalf("flattened count = %d, want 117", sparse.Len())
 	}
 
-	mut, pw, err := store.PatchConfig(context.Background(), rawMap, false)
+	mut, pw, err := store.PatchConfig(context.Background(), rawMap, false, true)
 	if pw != nil {
 		pw()
 	}
 	if err != nil {
-		t.Fatalf("PatchConfig(91 keys): %v", err)
+		t.Fatalf("PatchConfig(117 keys): %v", err)
 	}
 	if !mut.Result.Reloaded {
 		t.Errorf("expected Reloaded=true")
 	}
 
-	cfgRaw, err := jsonv2.Marshal(mut.Snapshot.Config)
+	cfgRaw, err := jsonv2.Marshal(mut.Snapshot.Values)
 	if err != nil {
 		t.Fatalf("marshal snapshot config: %v", err)
 	}
@@ -494,26 +519,29 @@ server:
 		delete(storageMap, ro)
 	}
 	echoBytes, _ := jsonv2.Marshal(cfgMap)
-	echoMut, pw2, err := store.PatchConfig(context.Background(), rawPatchFromJSON(t, string(echoBytes)), false)
+	echoMut, pw2, err := store.PatchConfig(context.Background(), rawPatchFromJSON(t, string(echoBytes)), false, true)
 	if pw2 != nil {
 		pw2()
 	}
 	if err != nil {
 		t.Fatalf("echo round-trip PatchConfig failed: %v", err)
 	}
-	if !echoMut.Snapshot.HasRPCSecret || echoMut.Snapshot.Config.ExtProto.S3.SecretAccessKey != redact.Placeholder {
+	if !echoMut.Snapshot.HasSecret || echoMut.Snapshot.Values.ExtProto.S3.SecretAccessKey != redact.Placeholder {
 		t.Errorf("secrets not preserved after redacted echo round-trip")
 	}
-	if !h.reloader.Snapshot().Config.Server.RPCSecret.EqualString("auth-token-02") {
-		t.Errorf("rpc_secret plaintext changed on redacted echo")
+	if !h.reloader.Snapshot().Config.Server.Secret.EqualString("auth-token-02") {
+		t.Errorf("server.secret plaintext changed on redacted echo")
 	}
-	alDTO := echoMut.Snapshot.Config.BT.AntiLeech
+	if !h.reloader.Snapshot().Config.Compat.Aria2.Secret.EqualString("aria2-sec-02") {
+		t.Errorf("compat.aria2.secret plaintext changed on redacted echo")
+	}
+	alDTO := echoMut.Snapshot.Values.BT.AntiLeech
 	if alDTO.PersistBans || alDTO.RuleRefreshInterval != "12h0m0s" ||
 		!slices.Equal(alDTO.RuleSubscribeURLs, []string{"https://rules.example.com/list.txt"}) {
 		t.Errorf("bt.anti_leech Stage 4 round-trip mismatch: %+v", alDTO)
 	}
 
-	whs := echoMut.Snapshot.Config.Hooks.Webhooks
+	whs := echoMut.Snapshot.Values.Hooks.Webhooks
 	if len(whs) != 3 || whs[0].MaxRetries == nil || *whs[0].MaxRetries != 0 ||
 		whs[1].MaxRetries == nil || *whs[1].MaxRetries != 3 ||
 		whs[2].MaxRetries != nil {
@@ -534,8 +562,8 @@ server:
 	if err != nil {
 		t.Fatalf("buildRuntimeConfigSnapshotDTO zero webhook: %v", err)
 	}
-	whZeroBytes, _ := jsonv2.Marshal(map[string]any{"hooks.webhooks": zeroSnapDTO.Config.Hooks.Webhooks})
-	if _, _, err := store.PatchConfig(context.Background(), rawPatchFromJSON(t, string(whZeroBytes)), false); err != nil {
+	whZeroBytes, _ := jsonv2.Marshal(map[string]any{"hooks.webhooks": zeroSnapDTO.Values.Hooks.Webhooks})
+	if _, _, err := store.PatchConfig(context.Background(), rawPatchFromJSON(t, string(whZeroBytes)), false, true); err != nil {
 		t.Fatalf("zero webhook duration DTO round-trip failed: %v", err)
 	}
 }
@@ -578,7 +606,7 @@ func TestRuntimeConfigStore_FlattenValidationAndSecretSafety(t *testing.T) {
 	}
 	for _, tc := range badCases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, _, err := store.PatchConfig(context.Background(), tc.patch, false)
+			_, _, err := store.PatchConfig(context.Background(), tc.patch, false, true)
 			if !errors.Is(err, api.ErrBadRequest) {
 				t.Errorf("err = %v, want api.ErrBadRequest", err)
 			}
@@ -609,50 +637,50 @@ hooks:
 	h := newTestReloader(t, &yamlBody, env, nil, nil)
 	store := newTestRuntimeConfigStore(h.reloader)
 
-	_, _, err := store.PatchConfig(context.Background(), rawPatchFromJSON(t, `{"server.rpc_secret":"[REDACTED]","api.enable_pprof":true}`), false)
+	_, _, err := store.PatchConfig(context.Background(), rawPatchFromJSON(t, `{"server.secret":"[REDACTED]","api.enable_pprof":true}`), false, false)
 	if !errors.Is(err, api.ErrBadRequest) {
-		t.Errorf("redacted rpc_secret without secret: err = %v, want ErrBadRequest (400)", err)
+		t.Errorf("redacted server.secret without secret: err = %v, want ErrBadRequest (400)", err)
 	}
 
-	if _, _, err := store.PatchConfig(context.Background(), rawPatchFromJSON(t, `{"extproto.s3.secret_access_key":"[REDACTED]"}`), false); err != nil {
+	if _, _, err := store.PatchConfig(context.Background(), rawPatchFromJSON(t, `{"extproto.s3.secret_access_key":"[REDACTED]"}`), false, false); err != nil {
 		t.Errorf("unchanged S3 [REDACTED] failed: %v", err)
 	}
 
-	_, _, err = store.PatchConfig(context.Background(), rawPatchFromJSON(t, `{"hooks.webhooks":[{"url":"https://dup.example.com/hook","secret":"[REDACTED]"}]}`), false)
+	_, _, err = store.PatchConfig(context.Background(), rawPatchFromJSON(t, `{"hooks.webhooks":[{"url":"https://dup.example.com/hook","secret":"[REDACTED]"}]}`), false, false)
 	if !errors.Is(err, api.ErrBadRequest) {
 		t.Errorf("ambiguous webhook [REDACTED]: err = %v, want ErrBadRequest", err)
 	}
 
-	mut, _, err := store.PatchConfig(context.Background(), rawPatchFromJSON(t, `{"extproto.s3.secret_access_key":""}`), false)
+	mut, _, err := store.PatchConfig(context.Background(), rawPatchFromJSON(t, `{"extproto.s3.secret_access_key":""}`), false, false)
 	if err != nil {
 		t.Fatalf("clear S3 secret: %v", err)
 	}
-	if mut.Snapshot.Config.ExtProto.S3.SecretAccessKey != "" {
-		t.Errorf("expected cleared S3 secret, got %q", mut.Snapshot.Config.ExtProto.S3.SecretAccessKey)
+	if mut.Snapshot.Values.ExtProto.S3.SecretAccessKey != "" {
+		t.Errorf("expected cleared S3 secret, got %q", mut.Snapshot.Values.ExtProto.S3.SecretAccessKey)
 	}
 
 	for _, body := range []string{
 		`{"api.enable_pprof":true}`,
-		`{"server.rpc_secret":"new-secret"}`,
+		`{"server.secret":"new-secret"}`,
 	} {
-		if _, _, err := store.PatchConfig(context.Background(), rawPatchFromJSON(t, body), false); !errors.Is(err, api.ErrForbidden) {
-			t.Errorf("S1 %s: err = %v, want ErrForbidden", body, err)
+		if _, _, err := store.PatchConfig(context.Background(), rawPatchFromJSON(t, body), false, false); !errors.Is(err, api.ErrForbidden) {
+			t.Errorf("unauthed %s: err = %v, want ErrForbidden", body, err)
 		}
 	}
 
-	_, _, err = store.PatchConfig(context.Background(), rawPatchFromJSON(t, `{"log.level":"debug","api.enable_pprof":true}`), false)
+	_, _, err = store.PatchConfig(context.Background(), rawPatchFromJSON(t, `{"log.level":"debug","api.enable_pprof":true}`), false, false)
 	if !errors.Is(err, api.ErrConfigLocked) {
 		t.Errorf("locked+privileged precedence: err = %v, want ErrConfigLocked (409)", err)
 	}
 
-	if _, _, err := store.PatchConfig(context.Background(), rawPatchFromJSON(t, `{"log.level":"debug"}`), true); err != nil {
+	if _, _, err := store.PatchConfig(context.Background(), rawPatchFromJSON(t, `{"log.level":"debug"}`), true, false); err != nil {
 		t.Fatalf("temporary override of env-locked key: %v", err)
 	}
-	if _, _, err := store.PatchConfig(context.Background(), rawPatchFromJSON(t, `{"log.level":"error"}`), false); !errors.Is(err, api.ErrConfigLocked) {
+	if _, _, err := store.PatchConfig(context.Background(), rawPatchFromJSON(t, `{"log.level":"error"}`), false, false); !errors.Is(err, api.ErrConfigLocked) {
 		t.Errorf("shadowed env-locked key permanent patch: err = %v, want ErrConfigLocked", err)
 	}
 
-	t1Mut, _, err := store.PatchConfig(context.Background(), rawPatchFromJSON(t, `{"api.enable_metrics":false}`), false)
+	t1Mut, _, err := store.PatchConfig(context.Background(), rawPatchFromJSON(t, `{"api.enable_metrics":false}`), false, true)
 	if err != nil {
 		t.Fatalf("tier1 patch: %v", err)
 	}
@@ -678,35 +706,35 @@ log:
 	})
 	store := newTestRuntimeConfigStore(h.reloader)
 
-	if _, _, err := store.PatchConfig(context.Background(), rawPatchFromJSON(t, `{"log.format":"json"}`), true); err != nil {
+	if _, _, err := store.PatchConfig(context.Background(), rawPatchFromJSON(t, `{"log.format":"json"}`), true, false); err != nil {
 		t.Fatalf("seed runtime override: %v", err)
 	}
 
-	if _, _, err := store.ResetConfig(context.Background(), nil, "all"); !errors.Is(err, api.ErrBadRequest) {
+	if _, _, err := store.ResetConfig(context.Background(), nil, "all", true); !errors.Is(err, api.ErrBadRequest) {
 		t.Errorf("empty keys: err = %v", err)
 	}
-	if _, _, err := store.ResetConfig(context.Background(), []string{"log.level"}, "bogus"); !errors.Is(err, api.ErrBadRequest) {
+	if _, _, err := store.ResetConfig(context.Background(), []string{"log.level"}, "bogus", true); !errors.Is(err, api.ErrBadRequest) {
 		t.Errorf("bad scope: err = %v", err)
 	}
-	if _, _, err := store.ResetConfig(context.Background(), []string{"storage.state_dir"}, "all"); !errors.Is(err, api.ErrBadRequest) {
+	if _, _, err := store.ResetConfig(context.Background(), []string{"storage.state_dir"}, "all", true); !errors.Is(err, api.ErrBadRequest) {
 		t.Errorf("exact read-only: err = %v", err)
 	}
-	if _, _, err := store.ResetConfig(context.Background(), []string{"nope.key"}, "all"); !errors.Is(err, api.ErrBadRequest) {
+	if _, _, err := store.ResetConfig(context.Background(), []string{"nope.key"}, "all", true); !errors.Is(err, api.ErrBadRequest) {
 		t.Errorf("unknown key: err = %v", err)
 	}
 
-	if _, _, err := store.ResetConfig(context.Background(), []string{"log.file"}, "db"); err != nil {
+	if _, _, err := store.ResetConfig(context.Background(), []string{"log.file"}, "db", false); err != nil {
 		t.Errorf("reset shadowed privileged DB key failed: %v", err)
 	}
 
 	hPriv := newTestReloader(t, nil, nil, nil, map[string]string{
 		"hooks.on_download_start": fmt.Sprintf("%q", filepath.Join(dir, "hook.sh")),
 	})
-	if _, _, err := newTestRuntimeConfigStore(hPriv.reloader).ResetConfig(context.Background(), []string{"hooks.on_download_start"}, "db"); !errors.Is(err, api.ErrForbidden) {
-		t.Errorf("reset unshadowed privileged DB key: err = %v, want ErrForbidden", err)
+	if _, _, err := newTestRuntimeConfigStore(hPriv.reloader).ResetConfig(context.Background(), []string{"hooks.on_download_start"}, "db", false); !errors.Is(err, api.ErrForbidden) {
+		t.Errorf("reset unshadowed privileged DB key unauthenticated: err = %v, want ErrForbidden", err)
 	}
 
-	if _, _, err := store.ResetConfig(context.Background(), []string{"storage.*"}, "db"); err != nil {
+	if _, _, err := store.ResetConfig(context.Background(), []string{"storage.*"}, "db", true); err != nil {
 		t.Errorf("wildcard storage.* db reset failed: %v", err)
 	}
 
@@ -714,7 +742,7 @@ log:
 	if err := os.WriteFile(h.cfgFile, []byte(updatedYAML), 0o600); err != nil {
 		t.Fatalf("write yaml: %v", err)
 	}
-	if _, _, err := store.ReloadConfig(context.Background(), false); err != nil {
+	if _, _, err := store.ReloadConfig(context.Background(), false, false); err != nil {
 		t.Fatalf("reload force=false: %v", err)
 	}
 	s1, _ := store.GetConfig(context.Background())
@@ -722,15 +750,15 @@ log:
 		t.Errorf("reload force=false dropped overrides: rt=%v db=%v", s1.RuntimeOverrides, s1.DBOverrides)
 	}
 
-	if _, _, err := store.ReloadConfig(context.Background(), true); err != nil {
-		t.Fatalf("reload force=true: %v", err)
+	if _, _, err := store.ReloadConfig(context.Background(), true, false); err != nil {
+		t.Fatalf("reload force=true (non-privileged runtime override): %v", err)
 	}
 	s2, _ := store.GetConfig(context.Background())
 	if len(s2.RuntimeOverrides) != 0 || !slices.Contains(s2.DBOverrides, "log.max_backups") {
 		t.Errorf("reload force=true wrong layers: rt=%v db=%v", s2.RuntimeOverrides, s2.DBOverrides)
 	}
 
-	s3, _, err := store.ResetConfig(context.Background(), []string{"log.max_backups"}, "")
+	s3, _, err := store.ResetConfig(context.Background(), []string{"log.max_backups"}, "", false)
 	if err != nil {
 		t.Fatalf("reset default scope: %v", err)
 	}
@@ -742,7 +770,7 @@ log:
 	if err := os.WriteFile(h.cfgFile, []byte(huge), 0o600); err != nil {
 		t.Fatalf("write huge yaml: %v", err)
 	}
-	if _, _, err := store.ReloadConfig(context.Background(), false); !errors.Is(err, api.ErrBadRequest) {
+	if _, _, err := store.ReloadConfig(context.Background(), false, true); !errors.Is(err, api.ErrBadRequest) {
 		t.Errorf("oversized YAML reload: err = %v, want ErrBadRequest", err)
 	}
 }
@@ -764,13 +792,13 @@ func TestRuntimeConfigStore_LifecycleAndErrorMapping(t *testing.T) {
 	if _, err := emptyStore.GetConfig(context.Background()); !errors.Is(err, api.ErrHandlerClosed) {
 		t.Errorf("empty slot GetConfig = %v", err)
 	}
-	if _, _, err := emptyStore.PatchConfig(context.Background(), rawPatchFromJSON(t, `{"log.level":"debug"}`), false); !errors.Is(err, api.ErrHandlerClosed) {
+	if _, _, err := emptyStore.PatchConfig(context.Background(), rawPatchFromJSON(t, `{"log.level":"debug"}`), false, false); !errors.Is(err, api.ErrHandlerClosed) {
 		t.Errorf("empty slot PatchConfig = %v", err)
 	}
-	if _, _, err := emptyStore.ResetConfig(context.Background(), []string{"log.level"}, "all"); !errors.Is(err, api.ErrHandlerClosed) {
+	if _, _, err := emptyStore.ResetConfig(context.Background(), []string{"log.level"}, "all", false); !errors.Is(err, api.ErrHandlerClosed) {
 		t.Errorf("empty slot ResetConfig = %v", err)
 	}
-	if _, _, err := emptyStore.ReloadConfig(context.Background(), false); !errors.Is(err, api.ErrHandlerClosed) {
+	if _, _, err := emptyStore.ReloadConfig(context.Background(), false, false); !errors.Is(err, api.ErrHandlerClosed) {
 		t.Errorf("empty slot ReloadConfig = %v", err)
 	}
 
@@ -780,7 +808,7 @@ func TestRuntimeConfigStore_LifecycleAndErrorMapping(t *testing.T) {
 	if _, err := store.GetConfig(context.Background()); !errors.Is(err, api.ErrHandlerClosed) {
 		t.Errorf("closed GetConfig = %v", err)
 	}
-	if _, _, err := store.PatchConfig(context.Background(), rawPatchFromJSON(t, `{"log.level":"debug"}`), false); !errors.Is(err, api.ErrHandlerClosed) {
+	if _, _, err := store.PatchConfig(context.Background(), rawPatchFromJSON(t, `{"log.level":"debug"}`), false, false); !errors.Is(err, api.ErrHandlerClosed) {
 		t.Errorf("closed PatchConfig = %v", err)
 	}
 
@@ -796,8 +824,8 @@ func TestRuntimeConfigStore_LifecycleAndErrorMapping(t *testing.T) {
 	}
 	for _, closedErr := range []error{
 		errReloaderClosed,
-		aria2rpc.ErrServerClosed,
-		aria2rpc.ErrServerInvalid,
+		httpserver.ErrServerClosed,
+		httpserver.ErrServerInvalid,
 		sys.ErrSchedulerClosed,
 		sys.ErrRouterClosed,
 		sys.ErrInvalidDNSResolver,
@@ -865,7 +893,7 @@ func TestRuntimeConfigStore_PostWriteOnPartialCommitError(t *testing.T) {
 	}
 	defer func() { _ = proxy.Close() }()
 
-	yamlBody := "server:\n  listen_addr: \"127.0.0.1\"\n  listen_port: 0\n  rpc_secret: \"tok\"\nbt:\n  enabled: false\napi:\n  enabled: true\n"
+	yamlBody := "server:\n  listen_addr: \"127.0.0.1\"\n  listen_port: 0\n  secret: \"tok\"\nbt:\n  enabled: false\napi:\n  enabled: true\n"
 	fx := startEntryDaemon(t, yamlBody, nil, true)
 	fx.daemon.reloader.mu.Lock()
 	origProxy := fx.daemon.reloader.proxyWrapper
@@ -884,7 +912,7 @@ func TestRuntimeConfigStore_PostWriteOnPartialCommitError(t *testing.T) {
 	})
 
 	store := newTestRuntimeConfigStore(fx.daemon.reloader)
-	_, pw, err := store.PatchConfig(context.Background(), rawPatchFromJSON(t, `{"api":{"enabled":false},"proxy":{"no_proxy":["example.com"]}}`), false)
+	_, pw, err := store.PatchConfig(context.Background(), rawPatchFromJSON(t, `{"api":{"enabled":false},"proxy":{"no_proxy":["example.com"]}}`), false, true)
 	if !errors.Is(err, api.ErrHandlerClosed) {
 		t.Fatalf("expected ErrHandlerClosed on closed proxyWrapper, got %v", err)
 	}
@@ -900,7 +928,7 @@ func TestRuntimeConfigStore_LiveDaemonToggleAndRebind(t *testing.T) {
 server:
   listen_addr: "127.0.0.1"
   listen_port: 0
-  rpc_secret: "live-tok-01"
+  secret: "live-tok-01"
 bt:
   enabled: false
 api:
@@ -927,7 +955,7 @@ api:
 		return resp
 	}
 
-	verResp := doReq(http.MethodGet, baseURL+"/api/v2/version", "")
+	verResp := doReq(http.MethodGet, baseURL+"/api/v1/version", "")
 	verBytes, _ := io.ReadAll(verResp.Body)
 	_ = verResp.Body.Close()
 	if verResp.StatusCode != http.StatusOK {
@@ -941,14 +969,14 @@ api:
 		t.Fatalf("missing version flags: %v", ver.Features)
 	}
 
-	disResp := doReq(http.MethodPatch, baseURL+"/api/v2/config", `{"patch":{"api":{"enabled":false}}}`)
+	disResp := doReq(http.MethodPatch, baseURL+"/api/v1/config", `{"patch":{"api":{"enabled":false}}}`)
 	disBytes, _ := io.ReadAll(disResp.Body)
 	_ = disResp.Body.Close()
 	if disResp.StatusCode != http.StatusOK {
 		t.Fatalf("disable api status = %d, want 200 (body=%s)", disResp.StatusCode, disBytes)
 	}
 
-	goneResp := doReq(http.MethodGet, baseURL+"/api/v2/config", "")
+	goneResp := doReq(http.MethodGet, baseURL+"/api/v1/config", "")
 	_ = goneResp.Body.Close()
 	if goneResp.StatusCode != http.StatusNotFound {
 		t.Fatalf("disabled GET status = %d, want 404", goneResp.StatusCode)
@@ -957,7 +985,7 @@ api:
 	if _, err := fx.daemon.reloader.ApplyPatch(context.Background(), makeSparse(t, map[string]any{"api.enabled": true}), false, true); err != nil {
 		t.Fatalf("re-enable api: %v", err)
 	}
-	backResp := doReq(http.MethodGet, baseURL+"/api/v2/config", "")
+	backResp := doReq(http.MethodGet, baseURL+"/api/v1/config", "")
 	backBytes, _ := io.ReadAll(backResp.Body)
 	_ = backResp.Body.Close()
 	if backResp.StatusCode != http.StatusOK {
@@ -970,7 +998,7 @@ api:
 	}
 	nextPort := ln.Addr().(*net.TCPAddr).Port
 	_ = ln.Close()
-	rebindResp := doReq(http.MethodPatch, baseURL+"/api/v2/config", fmt.Sprintf(`{"patch":{"server":{"listen_port":%d}}}`, nextPort))
+	rebindResp := doReq(http.MethodPatch, baseURL+"/api/v1/config", fmt.Sprintf(`{"patch":{"server":{"listen_port":%d}}}`, nextPort))
 	rebindBytes, _ := io.ReadAll(rebindResp.Body)
 	_ = rebindResp.Body.Close()
 	if rebindResp.StatusCode != http.StatusOK {
@@ -997,7 +1025,7 @@ func TestRuntimeConfigStore_RestartPersistence(t *testing.T) {
 	t.Cleanup(func() { _ = st.Close() })
 
 	cfgFile := filepath.Join(root, "kakera.yaml")
-	if err := os.WriteFile(cfgFile, []byte("server:\n  rpc_secret: \"boot-sec\"\n"), 0o600); err != nil {
+	if err := os.WriteFile(cfgFile, []byte("server:\n  secret: \"boot-sec\"\n"), 0o600); err != nil {
 		t.Fatalf("write yaml: %v", err)
 	}
 	openReloader := func() *configReloader {
@@ -1017,22 +1045,19 @@ func TestRuntimeConfigStore_RestartPersistence(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = logCtrl.Close() })
 		r, err := newConfigReloader(reloaderDeps{
-			sfs:          sfs,
-			store:        st,
-			clk:          stubClock{now: time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)},
-			cfgPath:      boot.cfgPath,
-			stderr:       stderr,
-			logger:       logger,
-			logCtrl:      logCtrl,
-			boundAddr:    "127.0.0.1:6800",
-			yamlLayer:    boot.yamlLayer,
-			dbLayer:      dbLayer,
-			envLayer:     boot.envLayer,
-			cliLayer:     boot.cliLayer,
-			yamlDownload: boot.yamlDownload,
-			envDownload:  boot.envDownload,
-			cliDownload:  boot.cliDownload,
-			active:       active,
+			sfs:       sfs,
+			store:     st,
+			clk:       stubClock{now: time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)},
+			cfgPath:   boot.cfgPath,
+			stderr:    stderr,
+			logger:    logger,
+			logCtrl:   logCtrl,
+			boundAddr: "127.0.0.1:6800",
+			yamlLayer: boot.yamlLayer,
+			dbLayer:   dbLayer,
+			envLayer:  boot.envLayer,
+			cliLayer:  boot.cliLayer,
+			active:    active,
 		})
 		if err != nil {
 			t.Fatalf("newConfigReloader: %v", err)
@@ -1046,10 +1071,10 @@ func TestRuntimeConfigStore_RestartPersistence(t *testing.T) {
 		"log":{"level":"debug"},
 		"extproto":{"s3":{"secret_access_key":"persisted-s3-secret"}},
 		"api":{"enable_metrics":false}
-	}`), false); err != nil {
+	}`), false, true); err != nil {
 		t.Fatalf("patch r1: %v", err)
 	}
-	if _, _, err := store1.PatchConfig(context.Background(), rawPatchFromJSON(t, `{"log":{"format":"json"}}`), true); err != nil {
+	if _, _, err := store1.PatchConfig(context.Background(), rawPatchFromJSON(t, `{"log":{"format":"json"}}`), true, true); err != nil {
 		t.Fatalf("temp patch r1: %v", err)
 	}
 	r1.Close()
@@ -1074,41 +1099,41 @@ func TestRuntimeConfigStore_RestartPersistence(t *testing.T) {
 func TestRuntimeConfigStore_AutomationPatchResetAndPrivilegedGuard(t *testing.T) {
 	verifyNoGoroutineLeaks(t)
 
-	// Without rpc_secret, patching privileged automation.watch.dirs must fail closed with 403.
+	// Unauthenticated caller patching privileged automation.watch.dirs must fail closed with 403.
 	hNoSecret := newTestReloader(t, nil, nil, nil, nil)
 	storeNoSecret := newTestRuntimeConfigStore(hNoSecret.reloader)
 	_, pw, err := storeNoSecret.PatchConfig(context.Background(), rawPatchFromJSON(t, `{
 		"automation.watch.dirs": [{"id": "main", "path": "/watch/main"}]
-	}`), false)
+	}`), false, false)
 	if pw != nil {
 		pw()
 	}
 	if !errors.Is(err, api.ErrForbidden) {
-		t.Fatalf("PatchConfig(automation.watch.dirs without rpc_secret) err = %v, want api.ErrForbidden", err)
+		t.Fatalf("PatchConfig(automation.watch.dirs unauthenticated) err = %v, want api.ErrForbidden", err)
 	}
 
-	// Tier 2 automation fields can still be patched without rpc_secret.
+	// Non-privileged Tier 2 automation fields can still be patched unauthenticated.
 	mutT2, pw, err := storeNoSecret.PatchConfig(context.Background(), rawPatchFromJSON(t, `{
 		"automation.enabled": true,
 		"automation.watch.settle_delay": "0s",
 		"automation.rss.default_interval": "10m",
 		"automation.rss.min_interval": "2m"
-	}`), false)
+	}`), false, false)
 	if pw != nil {
 		pw()
 	}
 	if err != nil {
 		t.Fatalf("PatchConfig(tier2 automation): %v", err)
 	}
-	if !mutT2.Result.Reloaded || !mutT2.Snapshot.Config.Automation.Enabled ||
-		mutT2.Snapshot.Config.Automation.Watch.SettleDelay != "0s" ||
-		mutT2.Snapshot.Config.Automation.RSS.DefaultInterval != "10m0s" ||
-		mutT2.Snapshot.Config.Automation.RSS.MinInterval != "2m0s" {
+	if !mutT2.Result.Reloaded || !mutT2.Snapshot.Values.Automation.Enabled ||
+		mutT2.Snapshot.Values.Automation.Watch.SettleDelay != "0s" ||
+		mutT2.Snapshot.Values.Automation.RSS.DefaultInterval != "10m0s" ||
+		mutT2.Snapshot.Values.Automation.RSS.MinInterval != "2m0s" {
 		t.Fatalf("unexpected tier2 automation mutation: %+v", mutT2)
 	}
 
-	// With rpc_secret, all 14 automation keys (including Tier 1 privileged watch.dirs) patch and reset cleanly.
-	yamlBody := "server:\n  rpc_secret: \"auto-secret-01\"\n"
+	// Authenticated caller can patch and reset all 14 automation keys (including Tier 1 privileged watch.dirs).
+	yamlBody := "server:\n  secret: \"auto-secret-01\"\n"
 	h := newTestReloader(t, &yamlBody, nil, nil, nil)
 	store := newTestRuntimeConfigStore(h.reloader)
 
@@ -1149,7 +1174,7 @@ func TestRuntimeConfigStore_AutomationPatchResetAndPrivilegedGuard(t *testing.T)
 				"seen_retention_days": 180
 			}
 		}
-	}`), false)
+	}`), false, true)
 	if pw != nil {
 		pw()
 	}
@@ -1164,10 +1189,10 @@ func TestRuntimeConfigStore_AutomationPatchResetAndPrivilegedGuard(t *testing.T)
 		t.Fatalf("automation.watch.dirs must be Tier 1 runtime override only: db=%v rt=%v",
 			mut.Snapshot.DBOverrides, mut.Snapshot.RuntimeOverrides)
 	}
-	if len(mut.Snapshot.Config.Automation.Watch.Dirs) != 1 {
-		t.Fatalf("Watch.Dirs len = %d, want 1", len(mut.Snapshot.Config.Automation.Watch.Dirs))
+	if len(mut.Snapshot.Values.Automation.Watch.Dirs) != 1 {
+		t.Fatalf("Watch.Dirs len = %d, want 1", len(mut.Snapshot.Values.Automation.Watch.Dirs))
 	}
-	wd := mut.Snapshot.Config.Automation.Watch.Dirs[0]
+	wd := mut.Snapshot.Values.Automation.Watch.Dirs[0]
 	if wd.ID != "anime-1" || wd.Path != "/watch/anime" || !wd.Recursive || !wd.MapSubdirsToCategory ||
 		!wd.AutoCreateCategory || wd.Category != "anime" || !slices.Equal(wd.Tags, []string{"pt", "4k"}) ||
 		wd.SaveDir != "/dl/anime" || !wd.Paused || wd.OnSuccess != "move" || wd.OnError != "keep" ||
@@ -1176,40 +1201,40 @@ func TestRuntimeConfigStore_AutomationPatchResetAndPrivilegedGuard(t *testing.T)
 	}
 
 	// Resetting automation.* reverts all 14 keys to defaults.
-	resetMut, pw, err := store.ResetConfig(context.Background(), []string{"automation.*"}, "all")
+	resetMut, pw, err := store.ResetConfig(context.Background(), []string{"automation.*"}, "all", true)
 	if pw != nil {
 		pw()
 	}
 	if err != nil {
 		t.Fatalf("ResetConfig(automation.*): %v", err)
 	}
-	if resetMut.Snapshot.Config.Automation.Enabled ||
-		len(resetMut.Snapshot.Config.Automation.Watch.Dirs) != 0 ||
-		resetMut.Snapshot.Config.Automation.RSS.DefaultInterval != "15m0s" {
-		t.Fatalf("unexpected automation state after reset: %+v", resetMut.Snapshot.Config.Automation)
+	if resetMut.Snapshot.Values.Automation.Enabled ||
+		len(resetMut.Snapshot.Values.Automation.Watch.Dirs) != 0 ||
+		resetMut.Snapshot.Values.Automation.RSS.DefaultInterval != "15m0s" {
+		t.Fatalf("unexpected automation state after reset: %+v", resetMut.Snapshot.Values.Automation)
 	}
 }
 
 func TestRuntimeConfigStore_StreamingAndNetworkAuthPatchResetAndPrivilegedGuard(t *testing.T) {
 	verifyNoGoroutineLeaks(t)
 
-	// 未配置 rpc_secret 时，修改受保护的 network.cookies_file 与 network.netrc_path 必须返回 403。
+	// Unauthenticated caller patching privileged network.cookies_file or network.netrc_path must return 403.
 	hNoSecret := newTestReloader(t, nil, nil, nil, nil)
 	storeNoSecret := newTestRuntimeConfigStore(hNoSecret.reloader)
 	for _, privPatch := range []string{
 		`{"network.cookies_file": "/etc/kakera/cookies.txt"}`,
 		`{"network.netrc_path": "/etc/kakera/.netrc"}`,
 	} {
-		_, pw, err := storeNoSecret.PatchConfig(context.Background(), rawPatchFromJSON(t, privPatch), false)
+		_, pw, err := storeNoSecret.PatchConfig(context.Background(), rawPatchFromJSON(t, privPatch), false, false)
 		if pw != nil {
 			pw()
 		}
 		if !errors.Is(err, api.ErrForbidden) {
-			t.Fatalf("PatchConfig(%s without rpc_secret) err = %v, want api.ErrForbidden", privPatch, err)
+			t.Fatalf("PatchConfig(%s unauthenticated) err = %v, want api.ErrForbidden", privPatch, err)
 		}
 	}
 
-	// 非特权 Tier 2 字段（network.netrc_enabled 与全部 8 项 streaming.*）无 rpc_secret 时允许持久化修改。
+	// Non-privileged Tier 2 fields (network.netrc_enabled + all 8 streaming.*) work unauthenticated.
 	mutT2, pw, err := storeNoSecret.PatchConfig(context.Background(), rawPatchFromJSON(t, `{
 		"network": {"netrc_enabled": true},
 		"streaming": {
@@ -1222,17 +1247,17 @@ func TestRuntimeConfigStore_StreamingAndNetworkAuthPatchResetAndPrivilegedGuard(
 			"hls_live_stall_timeout": "15s",
 			"hls_live_from_start": true
 		}
-	}`), false)
+	}`), false, false)
 	if pw != nil {
 		pw()
 	}
 	if err != nil {
 		t.Fatalf("PatchConfig(tier2 streaming + netrc_enabled): %v", err)
 	}
-	if len(mutT2.Result.Applied) != 9 || !mutT2.Snapshot.Config.Network.NetrcEnabled {
-		t.Fatalf("unexpected tier2 streaming/network mutation: applied=%v net=%+v", mutT2.Result.Applied, mutT2.Snapshot.Config.Network)
+	if len(mutT2.Result.Applied) != 9 || !mutT2.Snapshot.Values.Network.NetrcEnabled {
+		t.Fatalf("unexpected tier2 streaming/network mutation: applied=%v net=%+v", mutT2.Result.Applied, mutT2.Snapshot.Values.Network)
 	}
-	stDTO := mutT2.Snapshot.Config.Streaming
+	stDTO := mutT2.Snapshot.Values.Streaming
 	if stDTO.DASHEnabled || stDTO.TrackSelection != "all" ||
 		!slices.Equal(stDTO.AudioLanguages, []string{"en", "ja"}) ||
 		!slices.Equal(stDTO.SubtitleLanguages, []string{"zh-CN"}) ||
@@ -1246,8 +1271,8 @@ func TestRuntimeConfigStore_StreamingAndNetworkAuthPatchResetAndPrivilegedGuard(
 			mutT2.Snapshot.DBOverrides, mutT2.Snapshot.RuntimeOverrides)
 	}
 
-	// 配置 rpc_secret 后，全部 11 项（含两个特权路径）可持久化写入并通过 ResetConfig 还原默认值。
-	yamlBody := "server:\n  rpc_secret: \"stream-secret-01\"\n"
+	// Authenticated caller can persist all 11 fields and reset them back to defaults.
+	yamlBody := "server:\n  secret: \"stream-secret-01\"\n"
 	h := newTestReloader(t, &yamlBody, nil, nil, nil)
 	store := newTestRuntimeConfigStore(h.reloader)
 	mutAll, pw, err := store.PatchConfig(context.Background(), rawPatchFromJSON(t, `{
@@ -1266,7 +1291,7 @@ func TestRuntimeConfigStore_StreamingAndNetworkAuthPatchResetAndPrivilegedGuard(
 			"hls_live_stall_timeout": "20s",
 			"hls_live_from_start": true
 		}
-	}`), false)
+	}`), false, true)
 	if pw != nil {
 		pw()
 	}
@@ -1274,34 +1299,34 @@ func TestRuntimeConfigStore_StreamingAndNetworkAuthPatchResetAndPrivilegedGuard(
 		t.Fatalf("PatchConfig(all 11 network auth + streaming): %v", err)
 	}
 	if len(mutAll.Result.Applied) != 11 ||
-		mutAll.Snapshot.Config.Network.CookiesFile != "/etc/kakera/cookies.txt" ||
-		mutAll.Snapshot.Config.Network.NetrcPath != "/etc/kakera/.netrc" {
-		t.Fatalf("unexpected full mutation: applied=%v net=%+v", mutAll.Result.Applied, mutAll.Snapshot.Config.Network)
+		mutAll.Snapshot.Values.Network.CookiesFile != "/etc/kakera/cookies.txt" ||
+		mutAll.Snapshot.Values.Network.NetrcPath != "/etc/kakera/.netrc" {
+		t.Fatalf("unexpected full mutation: applied=%v net=%+v", mutAll.Result.Applied, mutAll.Snapshot.Values.Network)
 	}
 	if !slices.Contains(mutAll.Snapshot.DBOverrides, "network.cookies_file") ||
 		!slices.Contains(mutAll.Snapshot.DBOverrides, "network.netrc_path") {
 		t.Fatalf("privileged Tier 2 network paths must persist to DBOverrides: %v", mutAll.Snapshot.DBOverrides)
 	}
 
-	resetMut, pw, err := store.ResetConfig(context.Background(), []string{"network.*", "streaming.*"}, "all")
+	resetMut, pw, err := store.ResetConfig(context.Background(), []string{"network.*", "streaming.*"}, "all", true)
 	if pw != nil {
 		pw()
 	}
 	if err != nil {
 		t.Fatalf("ResetConfig(network.*, streaming.*): %v", err)
 	}
-	if resetMut.Snapshot.Config.Network.CookiesFile != "" ||
-		resetMut.Snapshot.Config.Network.NetrcEnabled ||
-		resetMut.Snapshot.Config.Network.NetrcPath != "" ||
-		!resetMut.Snapshot.Config.Streaming.DASHEnabled ||
-		resetMut.Snapshot.Config.Streaming.TrackSelection != "default" ||
-		len(resetMut.Snapshot.Config.Streaming.AudioLanguages) != 0 ||
-		len(resetMut.Snapshot.Config.Streaming.SubtitleLanguages) != 0 ||
-		resetMut.Snapshot.Config.Streaming.HLSLiveMaxDuration != "0s" ||
-		resetMut.Snapshot.Config.Streaming.HLSLiveMaxBytes != "0" ||
-		resetMut.Snapshot.Config.Streaming.HLSLiveStallTimeout != "1m0s" ||
-		resetMut.Snapshot.Config.Streaming.HLSLiveFromStart {
+	if resetMut.Snapshot.Values.Network.CookiesFile != "" ||
+		resetMut.Snapshot.Values.Network.NetrcEnabled ||
+		resetMut.Snapshot.Values.Network.NetrcPath != "" ||
+		!resetMut.Snapshot.Values.Streaming.DASHEnabled ||
+		resetMut.Snapshot.Values.Streaming.TrackSelection != "default" ||
+		len(resetMut.Snapshot.Values.Streaming.AudioLanguages) != 0 ||
+		len(resetMut.Snapshot.Values.Streaming.SubtitleLanguages) != 0 ||
+		resetMut.Snapshot.Values.Streaming.HLSLiveMaxDuration != "0s" ||
+		resetMut.Snapshot.Values.Streaming.HLSLiveMaxBytes != "0" ||
+		resetMut.Snapshot.Values.Streaming.HLSLiveStallTimeout != "1m0s" ||
+		resetMut.Snapshot.Values.Streaming.HLSLiveFromStart {
 		t.Fatalf("unexpected state after reset: net=%+v stream=%+v",
-			resetMut.Snapshot.Config.Network, resetMut.Snapshot.Config.Streaming)
+			resetMut.Snapshot.Values.Network, resetMut.Snapshot.Values.Streaming)
 	}
 }

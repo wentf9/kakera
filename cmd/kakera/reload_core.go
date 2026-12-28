@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/wentf9/kakera/core/domain/algebraic"
 	"github.com/wentf9/kakera/core/domain/option"
@@ -22,18 +23,24 @@ import (
 	"github.com/wentf9/kakera/internal/host/sys"
 )
 
+const (
+	scheduleDynamicLimitKey = "download.max_overall_download_limit"
+	scheduleClearTimeout    = 2 * time.Second
+)
+
 type (
-	rateScheduleChangeFunc func(ctx context.Context, limit option.ByteRate) error
-	staticConfigReloader   func(ctx context.Context, upd engine.StaticConfigUpdate) error
+	rateScheduleChangeFunc func(ctx context.Context, limit algebraic.Option[option.ByteRate]) error
+	globalConfigApplier    func(ctx context.Context, snap engine.GlobalRuntimeSnapshot) error
 )
 
 type stagedScheduleReload struct {
-	noop         bool
-	consumed     bool
-	nextActive   bool
-	envLimitWarn bool
-	nextCfg      config.ScheduleConfig
-	nextCtrl     *sys.RateScheduleController
+	noop           bool
+	consumed       bool
+	nextActive     bool
+	pinnedSkipWarn bool
+	limitSrc       config.LayerSource
+	nextCfg        config.ScheduleConfig
+	nextCtrl       *sys.RateScheduleController
 }
 
 func (s *stagedScheduleReload) abort() {
@@ -47,21 +54,25 @@ func (s *stagedScheduleReload) abort() {
 	}
 }
 
+func isDownloadLimitPinnedByEnvOrCLI(src config.LayerSource) bool {
+	return src == config.SourceEnv || src == config.SourceCLI
+}
+
 //kakera:opaque
 //kakera:failclosed
 type scheduleHolder struct {
-	runCtx      context.Context
-	cancel      context.CancelFunc
-	clk         ports.Clock
-	onChange    rateScheduleChangeFunc
-	logger      *slog.Logger
-	envLimitSet bool
+	runCtx   context.Context
+	cancel   context.CancelFunc
+	clk      ports.Clock
+	onChange rateScheduleChangeFunc
+	logger   *slog.Logger
 
 	mu        sync.Mutex
 	valid     bool
 	closed    bool
 	ctrl      *sys.RateScheduleController
 	activeCfg config.ScheduleConfig
+	limitSrc  config.LayerSource
 }
 
 func newScheduleHolder(
@@ -69,20 +80,18 @@ func newScheduleHolder(
 	clk ports.Clock,
 	onChange rateScheduleChangeFunc,
 	logger *slog.Logger,
-	envLimitSet bool,
 ) (*scheduleHolder, error) {
 	if lifeCtx == nil || clk == nil || onChange == nil {
 		return nil, fmt.Errorf("%w: incomplete scheduleHolder dependencies", config.ErrInvalidConfig)
 	}
 	runCtx, cancel := context.WithCancel(lifeCtx)
 	return &scheduleHolder{
-		runCtx:      runCtx,
-		cancel:      cancel,
-		clk:         clk,
-		onChange:    onChange,
-		logger:      logger,
-		envLimitSet: envLimitSet,
-		valid:       true,
+		runCtx:   runCtx,
+		cancel:   cancel,
+		clk:      clk,
+		onChange: onChange,
+		logger:   logger,
+		valid:    true,
 	}, nil
 }
 
@@ -95,7 +104,7 @@ func (h *scheduleHolder) IsValid() bool {
 	return h.valid && !h.closed
 }
 
-func (h *scheduleHolder) Prepare(cfg *config.Config) (*stagedScheduleReload, error) {
+func (h *scheduleHolder) Prepare(cfg *config.Config, limitSrc config.LayerSource) (*stagedScheduleReload, error) {
 	if h == nil {
 		return nil, sys.ErrSchedulerClosed
 	}
@@ -108,23 +117,29 @@ func (h *scheduleHolder) Prepare(cfg *config.Config) (*stagedScheduleReload, err
 		h.mu.Unlock()
 		return nil, err
 	}
-	prevActive := h.ctrl != nil || scheduleConfigActive(h.activeCfg)
+	prevActive := h.ctrl != nil
 	h.mu.Unlock()
 
 	if cfg == nil {
 		return nil, fmt.Errorf("%w: nil config", config.ErrInvalidConfig)
 	}
 	nextCfg := cloneScheduleConfig(cfg.Schedule)
-	nextActive := scheduleConfigActive(nextCfg)
+	wantSchedule := scheduleConfigActive(nextCfg)
+	pinned := isDownloadLimitPinnedByEnvOrCLI(limitSrc)
+	nextActive := wantSchedule && !pinned
 	if !prevActive && !nextActive {
 		return &stagedScheduleReload{
-			noop:    true,
-			nextCfg: nextCfg,
+			noop:           !wantSchedule,
+			pinnedSkipWarn: wantSchedule && pinned,
+			limitSrc:       limitSrc,
+			nextCfg:        nextCfg,
 		}, nil
 	}
 	if !nextActive {
 		return &stagedScheduleReload{
-			nextCfg: nextCfg,
+			pinnedSkipWarn: wantSchedule && pinned,
+			limitSrc:       limitSrc,
+			nextCfg:        nextCfg,
 		}, nil
 	}
 	ctrl, err := h.buildController(nextCfg)
@@ -132,10 +147,10 @@ func (h *scheduleHolder) Prepare(cfg *config.Config) (*stagedScheduleReload, err
 		return nil, err
 	}
 	return &stagedScheduleReload{
-		nextActive:   true,
-		envLimitWarn: h.envLimitSet,
-		nextCfg:      nextCfg,
-		nextCtrl:     ctrl,
+		nextActive: true,
+		limitSrc:   limitSrc,
+		nextCfg:    nextCfg,
+		nextCtrl:   ctrl,
 	}, nil
 }
 
@@ -164,6 +179,7 @@ func (h *scheduleHolder) Commit(staged *stagedScheduleReload) error {
 	if staged.noop && h.ctrl == nil && !staged.nextActive {
 		staged.consumed = true
 		h.activeCfg = cloneScheduleConfig(staged.nextCfg)
+		h.limitSrc = staged.limitSrc
 		return nil
 	}
 	if staged.nextActive {
@@ -180,7 +196,8 @@ func (h *scheduleHolder) Commit(staged *stagedScheduleReload) error {
 func (h *scheduleHolder) swapLocked(staged *stagedScheduleReload) error {
 	prevCtrl := h.ctrl
 	prevCfg := cloneScheduleConfig(h.activeCfg)
-	prevActive := prevCtrl != nil && scheduleConfigActive(prevCfg)
+	prevLimitSrc := h.limitSrc
+	prevActive := prevCtrl != nil
 
 	h.ctrl = nil
 	if prevCtrl != nil {
@@ -188,7 +205,20 @@ func (h *scheduleHolder) swapLocked(staged *stagedScheduleReload) error {
 	}
 
 	if !staged.nextActive {
+		if prevActive {
+			if clearErr := h.clearDynamicLimit(h.runCtx); clearErr != nil && !errors.Is(clearErr, engine.ErrEngineClosed) {
+				if h.logger != nil {
+					h.logger.Warn("clear dynamic download limit after disabling rate schedule failed",
+						slog.String("error", redact.Error(clearErr)),
+					)
+				}
+			}
+		}
 		h.activeCfg = cloneScheduleConfig(staged.nextCfg)
+		h.limitSrc = staged.limitSrc
+		if staged.pinnedSkipWarn {
+			h.warnPinnedOverride(staged.limitSrc)
+		}
 		return nil
 	}
 
@@ -197,28 +227,29 @@ func (h *scheduleHolder) swapLocked(staged *stagedScheduleReload) error {
 	if err := nextCtrl.Start(h.runCtx); err != nil {
 		_ = nextCtrl.Close()
 		startErr := fmt.Errorf("start rate schedule controller: %w", err)
-		return h.recoverAfterStartFailureLocked(startErr, prevCfg, prevActive)
+		return h.recoverAfterStartFailureLocked(startErr, prevCfg, prevLimitSrc, prevActive)
 	}
 	if ctxErr := h.runCtx.Err(); ctxErr != nil {
 		_ = nextCtrl.Close()
+		_ = h.clearDynamicLimit(context.Background())
 		h.activeCfg = config.ScheduleConfig{}
 		return ctxErr
 	}
 
 	h.ctrl = nextCtrl
 	h.activeCfg = cloneScheduleConfig(staged.nextCfg)
-	if staged.envLimitWarn {
-		h.warnEnvOverride()
-	}
+	h.limitSrc = staged.limitSrc
 	return nil
 }
 
 func (h *scheduleHolder) recoverAfterStartFailureLocked(
 	startErr error,
 	prevCfg config.ScheduleConfig,
+	prevLimitSrc config.LayerSource,
 	prevActive bool,
 ) error {
-	if !prevActive || h.runCtx.Err() != nil {
+	if !prevActive || !scheduleConfigActive(prevCfg) || isDownloadLimitPinnedByEnvOrCLI(prevLimitSrc) || h.runCtx.Err() != nil {
+		_ = h.clearDynamicLimit(context.Background())
 		if prevActive {
 			h.activeCfg = config.ScheduleConfig{}
 		}
@@ -226,23 +257,26 @@ func (h *scheduleHolder) recoverAfterStartFailureLocked(
 	}
 	restored, buildErr := h.buildController(prevCfg)
 	if buildErr != nil {
+		_ = h.clearDynamicLimit(context.Background())
 		h.activeCfg = config.ScheduleConfig{}
 		h.warnRestoreFailed(buildErr)
 		return errors.Join(startErr, fmt.Errorf("restore previous rate schedule: %w", buildErr))
 	}
 	if restartErr := restored.Start(h.runCtx); restartErr != nil {
 		_ = restored.Close()
+		_ = h.clearDynamicLimit(context.Background())
 		h.activeCfg = config.ScheduleConfig{}
 		h.warnRestoreFailed(restartErr)
 		return errors.Join(startErr, fmt.Errorf("restore previous rate schedule: %w", restartErr))
 	}
 	h.ctrl = restored
 	h.activeCfg = prevCfg
+	h.limitSrc = prevLimitSrc
 	return startErr
 }
 
-func (h *scheduleHolder) Apply(cfg *config.Config) error {
-	staged, err := h.Prepare(cfg)
+func (h *scheduleHolder) Apply(cfg *config.Config, limitSrc config.LayerSource) error {
+	staged, err := h.Prepare(cfg, limitSrc)
 	if err != nil {
 		return err
 	}
@@ -265,10 +299,28 @@ func (h *scheduleHolder) Close() error {
 	ctrl := h.ctrl
 	h.ctrl = nil
 	h.mu.Unlock()
+
+	var closeErr error
 	if ctrl != nil {
-		return ctrl.Close()
+		closeErr = ctrl.Close()
+		if clearErr := h.clearDynamicLimit(context.Background()); clearErr != nil && !errors.Is(clearErr, engine.ErrEngineClosed) {
+			closeErr = errors.Join(closeErr, clearErr)
+		}
 	}
-	return nil
+	return closeErr
+}
+
+func (h *scheduleHolder) clearDynamicLimit(parent context.Context) error {
+	if h == nil || h.onChange == nil {
+		return nil
+	}
+	base := context.Background()
+	if parent != nil {
+		base = context.WithoutCancel(parent)
+	}
+	clearCtx, cancel := context.WithTimeout(base, scheduleClearTimeout)
+	defer cancel()
+	return h.onChange(clearCtx, algebraic.None[option.ByteRate]())
 }
 
 func (h *scheduleHolder) buildController(sched config.ScheduleConfig) (*sys.RateScheduleController, error) {
@@ -282,7 +334,9 @@ func (h *scheduleHolder) buildController(sched config.ScheduleConfig) (*sys.Rate
 		Windows:      windows,
 		DefaultLimit: sched.DefaultLimit,
 		Logger:       h.logger,
-		OnChange:     h.onChange,
+		OnChange: func(cbCtx context.Context, limit option.ByteRate) error {
+			return h.onChange(cbCtx, algebraic.Some(limit))
+		},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("%w: init rate schedule controller: %w", config.ErrInvalidConfig, err)
@@ -290,12 +344,13 @@ func (h *scheduleHolder) buildController(sched config.ScheduleConfig) (*sys.Rate
 	return ctrl, nil
 }
 
-func (h *scheduleHolder) warnEnvOverride() {
+func (h *scheduleHolder) warnPinnedOverride(src config.LayerSource) {
 	if h.logger == nil {
 		return
 	}
 	h.logger.Warn(
-		"rate schedule active while environment download limit is set; environment variable takes precedence",
+		"rate schedule skipped because download.max_overall_download_limit is pinned by env or cli",
+		slog.String("source", src.String()),
 		slog.String("env", config.EnvMaxOverallDownloadLimit),
 	)
 }
@@ -335,19 +390,18 @@ type stagedCoreReload struct {
 	nextBlockSize   int
 	diskCommitted   bool
 
-	engineDirty        bool
-	hasNormalizedYAML  bool
-	nextNormalizedYAML option.GlobalOptionLayer
-	hasDirs            bool
-	nextTargetDir      pathalg.LocalDir
-	nextTempDir        algebraic.Option[pathalg.LocalDir]
-	prevStatic         engine.StaticConfigUpdate
-	nextStatic         engine.StaticConfigUpdate
-	engineCommitted    bool
+	engineDirty     bool
+	hasDirs         bool
+	nextTargetDir   pathalg.LocalDir
+	nextTempDir     algebraic.Option[pathalg.LocalDir]
+	prevSnap        engine.GlobalRuntimeSnapshot
+	nextSnap        engine.GlobalRuntimeSnapshot
+	engineCommitted bool
 
-	stagedSched    *stagedScheduleReload
-	prevSchedCfg   *config.Config
-	schedCommitted bool
+	stagedSched       *stagedScheduleReload
+	prevSchedCfg      *config.Config
+	prevSchedLimitSrc config.LayerSource
+	schedCommitted    bool
 
 	stagedMaint     *stagedMaintenanceReload
 	prevMaintCfg    *config.Config
@@ -418,17 +472,8 @@ func blockSizeToInt(sz option.ByteSize) (int, error) {
 	return int(b), nil
 }
 
-func schedulerYAMLLayer(normalizedYAML, envCLILayer option.GlobalOptionLayer) option.GlobalOptionLayer {
-	out := normalizedYAML.Clone()
-	if p, ok := envCLILayer.AllProxy.Get(); ok && p == "" {
-		out.AllProxy = algebraic.None[string]()
-	}
-	return out
-}
-
 func (r *configReloader) prepareCoreReloadLocked(
 	candidate config.ResolvedConfig,
-	yamlChanged []string,
 ) (_ *stagedCoreReload, retErr error) {
 	prev := r.active.Config
 	next := candidate.Config
@@ -439,11 +484,11 @@ func (r *configReloader) prepareCoreReloadLocked(
 		}
 	}()
 
-	prevDup, nextDup, err := r.validateCoreReloadInMemoryLocked(staged, prev, next)
+	prevDup, nextDup, err := r.validateCoreReloadInMemoryLocked(staged, prev, next, candidate.Sources)
 	if err != nil {
 		return nil, err
 	}
-	if err := r.resolveAndEnsureCoreDirsLocked(staged, prev, next, candidate, yamlChanged, prevDup, nextDup); err != nil {
+	if err := r.resolveAndEnsureCoreDirsLocked(staged, prev, next, prevDup, nextDup); err != nil {
 		return nil, err
 	}
 	return staged, nil
@@ -452,6 +497,7 @@ func (r *configReloader) prepareCoreReloadLocked(
 func (r *configReloader) validateCoreReloadInMemoryLocked(
 	staged *stagedCoreReload,
 	prev, next *config.Config,
+	nextSources map[string]config.LayerSource,
 ) (engine.DuplicatePolicy, engine.DuplicatePolicy, error) {
 	if err := r.stageDiskReloadLocked(staged, prev.Storage, next.Storage); err != nil {
 		return engine.DuplicatePolicyInvalid, engine.DuplicatePolicyInvalid, err
@@ -460,14 +506,20 @@ func (r *configReloader) validateCoreReloadInMemoryLocked(
 	if err != nil {
 		return engine.DuplicatePolicyInvalid, engine.DuplicatePolicyInvalid, err
 	}
-	if r.schedHolder != nil && !scheduleConfigEqual(prev.Schedule, next.Schedule) {
-		ss, prepErr := r.schedHolder.Prepare(next)
+	prevLimitSrc := r.active.Sources[scheduleDynamicLimitKey]
+	nextLimitSrc := nextSources[scheduleDynamicLimitKey]
+	needScheduleReload := !scheduleConfigEqual(prev.Schedule, next.Schedule) ||
+		isDownloadLimitPinnedByEnvOrCLI(prevLimitSrc) != isDownloadLimitPinnedByEnvOrCLI(nextLimitSrc) ||
+		(scheduleConfigActive(next.Schedule) && prevLimitSrc != nextLimitSrc)
+	if r.schedHolder != nil && needScheduleReload {
+		ss, prepErr := r.schedHolder.Prepare(next, nextLimitSrc)
 		if prepErr != nil {
 			return engine.DuplicatePolicyInvalid, engine.DuplicatePolicyInvalid, wrapCorePreflightErr(prepErr)
 		}
 		prevCopy := cloneConfig(prev)
 		staged.stagedSched = ss
 		staged.prevSchedCfg = &prevCopy
+		staged.prevSchedLimitSrc = prevLimitSrc
 	}
 	if r.autoHolder != nil {
 		sa, prepErr := r.autoHolder.Prepare(prev, next)
@@ -486,11 +538,9 @@ func (r *configReloader) validateCoreReloadInMemoryLocked(
 func (r *configReloader) resolveAndEnsureCoreDirsLocked(
 	staged *stagedCoreReload,
 	prev, next *config.Config,
-	candidate config.ResolvedConfig,
-	yamlChanged []string,
 	prevDup, nextDup engine.DuplicatePolicy,
 ) error {
-	if err := r.stageEngineReloadLocked(staged, candidate, yamlChanged, prevDup, nextDup); err != nil {
+	if err := r.stageEngineReloadLocked(staged, prev, next, prevDup, nextDup); err != nil {
 		return err
 	}
 	if r.maintHolder != nil {
@@ -560,20 +610,16 @@ func parseDuplicatePolicyPair(prevRaw, nextRaw string) (engine.DuplicatePolicy, 
 
 func (r *configReloader) stageEngineReloadLocked(
 	staged *stagedCoreReload,
-	candidate config.ResolvedConfig,
-	yamlChanged []string,
+	prev, next *config.Config,
 	prevDup, nextDup engine.DuplicatePolicy,
 ) error {
-	if r.reloadStatic == nil {
+	if r.applyGlobal == nil {
 		return nil
 	}
-	prev := r.active.Config
-	next := candidate.Config
 	dirChanged := prev.Storage.Dir != next.Storage.Dir
 	tempDirChanged := prev.Storage.TempDir != next.Storage.TempDir
 	dupChanged := prevDup != nextDup
-	yamlDirChanged := !optEqual(r.active.YAMLDownload.Dir, candidate.YAMLDownload.Dir)
-	yamlTempDirChanged := !optEqual(r.active.YAMLDownload.TempDir, candidate.YAMLDownload.TempDir)
+	downloadChanged := !prev.Download.Equal(next.Download)
 
 	var ensureList []pathalg.LocalDir
 	nextTargetDir := r.currentTargetDir
@@ -597,76 +643,33 @@ func (r *configReloader) stageEngineReloadLocked(
 		}
 	}
 
-	var err error
-	nextNormYAML := candidate.Config.YAMLLayer.Clone()
-	nextNormYAML.Dir, ensureList, err = prepareYAMLLayerDir(
-		yamlDirChanged, candidate.YAMLDownload.Dir, prev.YAMLLayer.Dir, "dir", ensureList,
-	)
-	if err != nil {
-		return wrapCorePreflightErr(err)
-	}
-	nextNormYAML.TempDir, ensureList, err = prepareYAMLLayerDir(
-		yamlTempDirChanged, candidate.YAMLDownload.TempDir, prev.YAMLLayer.TempDir, "temp-dir", ensureList,
-	)
-	if err != nil {
-		return wrapCorePreflightErr(err)
-	}
-
 	for _, dir := range ensureList {
 		if ensureErr := r.sfs.EnsureRoot(dir, defaultDirPerm); ensureErr != nil {
 			return wrapCorePreflightErr(fmt.Errorf("ensure directory: %w", ensureErr))
 		}
 	}
 
-	staged.hasNormalizedYAML = true
-	staged.nextNormalizedYAML = nextNormYAML
 	staged.hasDirs = true
 	staged.nextTargetDir = nextTargetDir
 	staged.nextTempDir = nextTempDir
 
-	envAllProxyChanged := !optEqual(prev.EnvCLILayer.AllProxy, next.EnvCLILayer.AllProxy)
-	if len(yamlChanged) == 0 && !dirChanged && !tempDirChanged && !dupChanged && !envAllProxyChanged {
+	if !downloadChanged && !dirChanged && !tempDirChanged && !dupChanged {
 		return nil
 	}
 	staged.engineDirty = true
-	staged.prevStatic = engine.StaticConfigUpdate{
-		YAMLLayer:        schedulerYAMLLayer(prev.YAMLLayer, prev.EnvCLILayer),
+	staged.prevSnap = engine.GlobalRuntimeSnapshot{
+		Options:          prev.GlobalOptions(),
 		DefaultTargetDir: r.currentTargetDir,
 		DefaultTempDir:   r.currentTempDir,
 		DuplicatePolicy:  prevDup,
 	}
-	staged.nextStatic = engine.StaticConfigUpdate{
-		YAMLLayer:        schedulerYAMLLayer(nextNormYAML, next.EnvCLILayer),
+	staged.nextSnap = engine.GlobalRuntimeSnapshot{
+		Options:          next.GlobalOptions(),
 		DefaultTargetDir: nextTargetDir,
 		DefaultTempDir:   nextTempDir,
 		DuplicatePolicy:  nextDup,
 	}
 	return nil
-}
-
-func prepareYAMLLayerDir(
-	changed bool,
-	candRaw, prevNorm algebraic.Option[string],
-	label string,
-	ensureList []pathalg.LocalDir,
-) (algebraic.Option[string], []pathalg.LocalDir, error) {
-	if !changed {
-		if candRaw.IsSome() {
-			if prev, ok := prevNorm.Get(); ok {
-				return algebraic.Some(prev), ensureList, nil
-			}
-		}
-		return candRaw, ensureList, nil
-	}
-	raw, ok := candRaw.Get()
-	if !ok {
-		return algebraic.None[string](), ensureList, nil
-	}
-	resolved, err := osfs.ResolveLocalDir(raw)
-	if err != nil {
-		return algebraic.None[string](), nil, fmt.Errorf("resolve option %s: %w", label, err)
-	}
-	return algebraic.Some(resolved.Raw()), append(ensureList, resolved), nil
 }
 
 func (r *configReloader) commitCoreReloadLocked(ctx context.Context, staged *stagedCoreReload) error {
@@ -680,8 +683,8 @@ func (r *configReloader) commitCoreReloadLocked(ctx context.Context, staged *sta
 		}
 		staged.diskCommitted = true
 	}
-	if staged.engineDirty && r.reloadStatic != nil {
-		if err := r.reloadStatic(ctx, staged.nextStatic); err != nil {
+	if staged.engineDirty && r.applyGlobal != nil {
+		if err := r.applyGlobal(ctx, staged.nextSnap); err != nil {
 			staged.abort()
 			r.rollbackCoreReloadLocked(ctx, staged)
 			return wrapCoreCommitErr(err)
@@ -733,12 +736,12 @@ func (r *configReloader) rollbackCoreReloadLocked(ctx context.Context, staged *s
 		staged.maintCommitted = false
 	}
 	if staged.schedCommitted && r.schedHolder != nil && staged.prevSchedCfg != nil {
-		_ = r.schedHolder.Apply(staged.prevSchedCfg)
+		_ = r.schedHolder.Apply(staged.prevSchedCfg, staged.prevSchedLimitSrc)
 		staged.schedCommitted = false
 	}
-	if staged.engineCommitted && r.reloadStatic != nil {
+	if staged.engineCommitted && r.applyGlobal != nil {
 		rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), dbRollbackTimeout)
-		_ = r.reloadStatic(rbCtx, staged.prevStatic)
+		_ = r.applyGlobal(rbCtx, staged.prevSnap)
 		rbCancel()
 		staged.engineCommitted = false
 	}
@@ -748,12 +751,9 @@ func (r *configReloader) rollbackCoreReloadLocked(ctx context.Context, staged *s
 	}
 }
 
-func (r *configReloader) applyCommittedCoreStateLocked(staged *stagedCoreReload, candidate *config.ResolvedConfig) {
+func (r *configReloader) applyCommittedCoreStateLocked(staged *stagedCoreReload) {
 	if staged == nil {
 		return
-	}
-	if staged.hasNormalizedYAML && candidate != nil && candidate.Config != nil {
-		candidate.Config.YAMLLayer = staged.nextNormalizedYAML.Clone()
 	}
 	if staged.hasDirs {
 		r.currentTargetDir = staged.nextTargetDir

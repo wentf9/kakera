@@ -21,25 +21,22 @@ import (
 	"time"
 
 	"github.com/wentf9/kakera/core/conc"
-	"github.com/wentf9/kakera/core/domain/secret"
-	"github.com/wentf9/kakera/core/ports"
 	"github.com/wentf9/kakera/internal/entry/api"
 	"github.com/wentf9/kakera/internal/host/config"
-	"github.com/wentf9/kakera/internal/host/sys"
 	"github.com/wentf9/kakera/internal/termstyle"
 	"go.uber.org/goleak"
 )
 
-func TestV2Wire_NativeAPIv2SSEMetricsPprofAndProxyRules(t *testing.T) {
+func TestV1Wire_NativeAPIv1SSEMetricsPprofAndConfigProxyRules(t *testing.T) {
 	t.Cleanup(func() { goleak.VerifyNone(t) })
 
 	const (
-		apiSecret    = "V2WireBearerSecret-91"
+		apiSecret    = "V1WireBearerSecret-91"
 		proxyPass    = "SuperSecretProxyPass88"
-		swapHdrValue = "v2-hotswap-header-ok"
+		swapHdrValue = "v1-hotswap-header-ok"
 	)
 
-	payload := bytes.Repeat([]byte("Kakera-v2-api-hotswap-payload-"), 256)
+	payload := bytes.Repeat([]byte("Kakera-v1-api-hotswap-payload-"), 256)
 	wantHash := sha256HexBytes(payload)
 
 	var (
@@ -69,9 +66,9 @@ func TestV2Wire_NativeAPIv2SSEMetricsPprofAndProxyRules(t *testing.T) {
 		"serve",
 		"--dir", dlDir,
 		"--state-dir", stateDir,
-		"--rpc-listen-addr", "127.0.0.1",
-		"--rpc-listen-port", "0",
-		"--rpc-secret", apiSecret,
+		"--listen-addr", "127.0.0.1",
+		"--listen-port", "0",
+		"--secret", apiSecret,
 	}
 
 	runServeTestSession(t, args, staticEnv{}, func(addr string) {
@@ -79,98 +76,102 @@ func TestV2Wire_NativeAPIv2SSEMetricsPprofAndProxyRules(t *testing.T) {
 		defer tr.CloseIdleConnections()
 		client := &http.Client{Transport: tr, Timeout: 10 * time.Second}
 
-		verifyV2HealthAuthAndPprofOff(t, client, addr, apiSecret)
-		verifyV2ProxyRulesRedacted(t, client, addr, apiSecret, proxyPass)
-		verifyV2TasksHotSwapSSEAndMetrics(t, client, addr, apiSecret, fileSrv.URL, dlDir, wantHash, &gotSwapHdr)
+		verifyV1HealthAuthAndPprofOff(t, client, addr, apiSecret)
+		verifyV1ConfigProxyRulesRedacted(t, client, addr, apiSecret, proxyPass)
+		verifyV1TasksHotSwapSSEAndMetrics(t, client, addr, apiSecret, fileSrv.URL, dlDir, wantHash, &gotSwapHdr)
 	})
 
-	verifyV2PprofOptInEnabled(t, apiSecret)
+	verifyV1PprofOptInEnabled(t, apiSecret)
 }
 
-func verifyV2HealthAuthAndPprofOff(t *testing.T, client *http.Client, addr, token string) {
+func verifyV1HealthAuthAndPprofOff(t *testing.T, client *http.Client, addr, token string) {
 	t.Helper()
 
-	status, body := doV2HTTP(t, client, http.MethodGet, "http://"+addr+"/api/v2/health", "", "")
+	status, body := doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/api/v1/health", "", "")
 	if status != http.StatusOK || !strings.Contains(body, `"ok"`) {
-		t.Fatalf("GET /api/v2/health = %d %s, want 200 ok", status, body)
+		t.Fatalf("GET /api/v1/health = %d %s, want 200 ok", status, body)
 	}
 
-	for _, path := range []string{"/api/v2/tasks", "/api/v2/events", "/metrics", "/debug/pprof/"} {
-		st, _ := doV2HTTP(t, client, http.MethodGet, "http://"+addr+path, "", "")
+	for _, path := range []string{"/api/v1/tasks", "/api/v1/events", "/metrics"} {
+		st, _ := doV1HTTP(t, client, http.MethodGet, "http://"+addr+path, "", "")
 		if st != http.StatusUnauthorized {
 			t.Fatalf("unauthenticated GET %s = %d, want 401", path, st)
 		}
 	}
 
-	pprofStatus, _ := doV2HTTP(t, client, http.MethodGet, "http://"+addr+"/debug/pprof/", token, "")
+	if unauthPprof, _ := doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/debug/pprof/", "", ""); unauthPprof != http.StatusNotFound {
+		t.Fatalf("default unauthenticated GET /debug/pprof/ = %d, want 404", unauthPprof)
+	}
+	pprofStatus, _ := doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/debug/pprof/", token, "")
 	if pprofStatus != http.StatusNotFound {
 		t.Fatalf("default GET /debug/pprof/ = %d, want 404", pprofStatus)
 	}
 }
 
-func verifyV2ProxyRulesRedacted(t *testing.T, client *http.Client, addr, token, proxyPass string) {
+func verifyV1ConfigProxyRulesRedacted(t *testing.T, client *http.Client, addr, token, proxyPass string) {
 	t.Helper()
 
-	st, body := doV2HTTP(t, client, http.MethodGet, "http://"+addr+"/api/v2/proxy/rules", token, "")
+	st, body := doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/api/v1/config", token, "")
 	if st != http.StatusOK {
-		t.Fatalf("initial GET /api/v2/proxy/rules = %d %s, want 200", st, body)
+		t.Fatalf("initial GET /api/v1/config = %d %s, want 200", st, body)
 	}
 
-	putBody := `{"rules":[` +
+	patchBody := `{"patch":{"proxy.rules":[` +
 		`{"kind":"domain_suffix","pattern":"internal.local","action":"direct"},` +
 		`{"kind":"keyword","pattern":"mirror","action":"proxy","proxy_url":"http://alice:` + proxyPass + `@127.0.0.1:7890"},` +
 		`{"kind":"default","action":"direct"}` +
-		`]}`
-	st, body = doV2HTTP(t, client, http.MethodPut, "http://"+addr+"/api/v2/proxy/rules", token, putBody)
+		`]}}`
+	st, body = doV1HTTP(t, client, http.MethodPatch, "http://"+addr+"/api/v1/config", token, patchBody)
 	if st != http.StatusOK {
-		t.Fatalf("PUT /api/v2/proxy/rules = %d %s, want 200", st, body)
+		t.Fatalf("PATCH /api/v1/config proxy.rules = %d %s, want 200", st, body)
 	}
 	if strings.Contains(body, proxyPass) {
-		t.Fatalf("PUT /api/v2/proxy/rules leaked proxy password: %s", body)
+		t.Fatalf("PATCH /api/v1/config leaked proxy password: %s", body)
 	}
 
-	st, body = doV2HTTP(t, client, http.MethodGet, "http://"+addr+"/api/v2/proxy/rules", token, "")
+	st, body = doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/api/v1/config", token, "")
 	if st != http.StatusOK {
-		t.Fatalf("GET /api/v2/proxy/rules = %d %s, want 200", st, body)
+		t.Fatalf("GET /api/v1/config = %d %s, want 200", st, body)
 	}
 	if strings.Contains(body, proxyPass) {
-		t.Fatalf("GET /api/v2/proxy/rules leaked proxy password: %s", body)
+		t.Fatalf("GET /api/v1/config leaked proxy password: %s", body)
 	}
-	var rulesResp api.ProxyRulesResponse
-	if err := jsonv2.Unmarshal([]byte(body), &rulesResp); err != nil {
-		t.Fatalf("unmarshal proxy rules: %v (%s)", err, body)
+	var cfgSnap api.RuntimeConfigSnapshotDTO
+	if err := jsonv2.Unmarshal([]byte(body), &cfgSnap); err != nil {
+		t.Fatalf("unmarshal config: %v (%s)", err, body)
 	}
-	if len(rulesResp.Rules) != 3 || rulesResp.Rules[1].Kind != "keyword" || !strings.Contains(rulesResp.Rules[1].ProxyURL, "[REDACTED]") {
-		t.Fatalf("unexpected proxy rules response: %+v", rulesResp.Rules)
+	rules := cfgSnap.Values.Proxy.Rules
+	if len(rules) != 3 || rules[1].Kind != "keyword" || !strings.Contains(rules[1].ProxyURL, "[REDACTED]") {
+		t.Fatalf("unexpected proxy rules response: %+v", rules)
 	}
 
-	roundTripBody := `{"rules":[` +
+	roundTripBody := `{"patch":{"proxy.rules":[` +
 		`{"kind":"cidr","pattern":"10.0.0.0/8","action":"direct"},` +
-		`{"kind":"keyword","pattern":"mirror","action":"proxy","proxy_url":` + strconv.Quote(rulesResp.Rules[1].ProxyURL) + `},` +
+		`{"kind":"keyword","pattern":"mirror","action":"proxy","proxy_url":` + strconv.Quote(rules[1].ProxyURL) + `},` +
 		`{"kind":"domain_suffix","pattern":"internal.local","action":"direct"},` +
 		`{"kind":"default","action":"direct"}` +
-		`]}`
-	st, body = doV2HTTP(t, client, http.MethodPut, "http://"+addr+"/api/v2/proxy/rules", token, roundTripBody)
+		`]}}`
+	st, body = doV1HTTP(t, client, http.MethodPatch, "http://"+addr+"/api/v1/config", token, roundTripBody)
 	if st != http.StatusOK {
-		t.Fatalf("round-trip PUT /api/v2/proxy/rules = %d %s, want 200", st, body)
+		t.Fatalf("round-trip PATCH /api/v1/config = %d %s, want 200", st, body)
 	}
 	if strings.Contains(body, proxyPass) {
-		t.Fatalf("round-trip PUT /api/v2/proxy/rules leaked proxy password: %s", body)
+		t.Fatalf("round-trip PATCH /api/v1/config leaked proxy password: %s", body)
 	}
 
-	tamperedBody := `{"rules":[{"kind":"keyword","pattern":"mirror","action":"proxy","proxy_url":"http://[REDACTED]@127.0.0.1:9999"}]}`
-	st, _ = doV2HTTP(t, client, http.MethodPut, "http://"+addr+"/api/v2/proxy/rules", token, tamperedBody)
+	tamperedBody := `{"patch":{"proxy.rules":[{"kind":"keyword","pattern":"mirror","action":"proxy","proxy_url":"http://[REDACTED]@127.0.0.1:9999"}]}}`
+	st, _ = doV1HTTP(t, client, http.MethodPatch, "http://"+addr+"/api/v1/config", token, tamperedBody)
 	if st != http.StatusBadRequest {
-		t.Fatalf("tampered redacted PUT /api/v2/proxy/rules = %d, want 400", st)
+		t.Fatalf("tampered redacted PATCH /api/v1/config = %d, want 400", st)
 	}
 
-	st, body = doV2HTTP(t, client, http.MethodPut, "http://"+addr+"/api/v2/proxy/rules", token, `{"rules":[]}`)
+	st, body = doV1HTTP(t, client, http.MethodPatch, "http://"+addr+"/api/v1/config", token, `{"patch":{"proxy.rules":[]}}`)
 	if st != http.StatusOK {
-		t.Fatalf("reset PUT /api/v2/proxy/rules = %d %s, want 200", st, body)
+		t.Fatalf("reset PATCH /api/v1/config = %d %s, want 200", st, body)
 	}
 }
 
-func verifyV2TasksHotSwapSSEAndMetrics(
+func verifyV1TasksHotSwapSSEAndMetrics(
 	t *testing.T,
 	client *http.Client,
 	addr, token, srvURL, dlDir, wantHash string,
@@ -194,7 +195,7 @@ func verifyV2TasksHotSwapSSEAndMetrics(
 		_ = sseNursery.Close()
 	}()
 	if err := sseNursery.Go(func(context.Context) error {
-		sseErrCh <- readV2SSEStream(sseCtx, addr, token, sseReady, sseEvents)
+		sseErrCh <- readV1SSEStream(sseCtx, addr, token, sseReady, sseEvents)
 		return nil
 	}); err != nil {
 		t.Fatalf("launch SSE reader: %v", err)
@@ -208,62 +209,62 @@ func verifyV2TasksHotSwapSSEAndMetrics(
 		t.Fatal("timed out waiting for SSE stream ready")
 	}
 
-	addReq := `{"uris":["` + srvURL + `/slow.bin"],"out":"v2-swap-target.bin","split":1}`
-	st, body := doV2HTTP(t, client, http.MethodPost, "http://"+addr+"/api/v2/tasks", token, addReq)
+	addReq := `{"uris":["` + srvURL + `/slow.bin"],"options":{"out":"v1-swap-target.bin","split":1}}`
+	st, body := doV1HTTP(t, client, http.MethodPost, "http://"+addr+"/api/v1/tasks", token, addReq)
 	if st != http.StatusCreated {
-		t.Fatalf("POST /api/v2/tasks = %d %s, want 201", st, body)
+		t.Fatalf("POST /api/v1/tasks = %d %s, want 201", st, body)
 	}
 	var added api.TaskDTO
-	if err := jsonv2.Unmarshal([]byte(body), &added); err != nil || len(added.GID) != 16 {
+	if err := jsonv2.Unmarshal([]byte(body), &added); err != nil || len(added.ID) != 16 {
 		t.Fatalf("unmarshal added task: err=%v dto=%+v", err, added)
 	}
 
-	st, body = doV2HTTP(t, client, http.MethodGet, "http://"+addr+"/api/v2/tasks?q=v2-swap-target", token, "")
+	st, body = doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/api/v1/tasks?q=v1-swap-target", token, "")
 	if st != http.StatusOK {
-		t.Fatalf("GET /api/v2/tasks?q= = %d %s, want 200", st, body)
+		t.Fatalf("GET /api/v1/tasks?q= = %d %s, want 200", st, body)
 	}
 	var listResp api.TaskListResponse
 	if err := jsonv2.Unmarshal([]byte(body), &listResp); err != nil {
 		t.Fatalf("unmarshal task list: %v (%s)", err, body)
 	}
-	if listResp.Total != 1 || len(listResp.Items) != 1 || listResp.Items[0].GID != added.GID {
+	if listResp.Total != 1 || len(listResp.Items) != 1 || listResp.Items[0].ID != added.ID {
 		t.Fatalf("search result mismatch: %+v", listResp)
 	}
 
-	st, body = doV2HTTP(t, client, http.MethodPost, "http://"+addr+"/api/v2/tasks/"+added.GID+"/pause", token, "")
+	st, body = doV1HTTP(t, client, http.MethodPost, "http://"+addr+"/api/v1/tasks/"+added.ID+"/pause", token, "")
 	if st != http.StatusOK {
 		t.Fatalf("POST pause = %d %s, want 200", st, body)
 	}
-	waitV2TaskState(t, client, addr, token, added.GID, "paused")
+	waitV1TaskState(t, client, addr, token, added.ID, "paused")
 
-	swapReq := `{"uris":["` + srvURL + `/fast.bin"],"headers":["X-HotSwap-Token: v2-hotswap-header-ok"]}`
-	st, body = doV2HTTP(t, client, http.MethodPost, "http://"+addr+"/api/v2/tasks/"+added.GID+"/hotswap", token, swapReq)
+	swapReq := `{"uris":["` + srvURL + `/fast.bin"],"header":["X-HotSwap-Token: v1-hotswap-header-ok"]}`
+	st, body = doV1HTTP(t, client, http.MethodPost, "http://"+addr+"/api/v1/tasks/"+added.ID+"/hotswap", token, swapReq)
 	if st != http.StatusOK {
 		t.Fatalf("POST hotswap = %d %s, want 200", st, body)
 	}
 
-	st, body = doV2HTTP(t, client, http.MethodPost, "http://"+addr+"/api/v2/tasks/"+added.GID+"/resume", token, "")
+	st, body = doV1HTTP(t, client, http.MethodPost, "http://"+addr+"/api/v1/tasks/"+added.ID+"/resume", token, "")
 	if st != http.StatusOK {
 		t.Fatalf("POST resume = %d %s, want 200", st, body)
 	}
-	waitV2TaskState(t, client, addr, token, added.GID, "completed")
+	waitV1TaskState(t, client, addr, token, added.ID, "completed")
 
-	waitV2SSEEvents(t, sseEvents, map[string]bool{"task_added": true, "task_completed": true})
+	waitV1SSEEvents(t, sseEvents, map[string]bool{"task_added": true, "task_completed": true})
 	cancelSSE()
 	_ = sseNursery.Close()
 
-	if got, _ := gotSwapHdr.Load().(string); got != "v2-hotswap-header-ok" {
-		t.Fatalf("hotswap X-HotSwap-Token = %q, want v2-hotswap-header-ok", got)
+	if got, _ := gotSwapHdr.Load().(string); got != "v1-hotswap-header-ok" {
+		t.Fatalf("hotswap X-HotSwap-Token = %q, want v1-hotswap-header-ok", got)
 	}
-	gotBytes, readErr := os.ReadFile(filepath.Join(dlDir, "v2-swap-target.bin"))
+	gotBytes, readErr := os.ReadFile(filepath.Join(dlDir, "v1-swap-target.bin"))
 	if readErr != nil {
-		t.Fatalf("read v2-swap-target.bin: %v", readErr)
+		t.Fatalf("read v1-swap-target.bin: %v", readErr)
 	}
 	if sha256HexBytes(gotBytes) != wantHash {
-		t.Fatalf("v2-swap-target.bin hash mismatch")
+		t.Fatalf("v1-swap-target.bin hash mismatch")
 	}
 
-	st, metricsBody := doV2HTTP(t, client, http.MethodGet, "http://"+addr+"/metrics", token, "")
+	st, metricsBody := doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/metrics", token, "")
 	if st != http.StatusOK {
 		t.Fatalf("GET /metrics = %d %s, want 200", st, metricsBody)
 	}
@@ -281,7 +282,7 @@ func verifyV2TasksHotSwapSSEAndMetrics(
 	}
 }
 
-func verifyV2PprofOptInEnabled(t *testing.T, token string) {
+func verifyV1PprofOptInEnabled(t *testing.T, token string) {
 	t.Helper()
 	root := t.TempDir()
 	cfgPath := filepath.Join(root, "pprof.yaml")
@@ -294,27 +295,27 @@ func verifyV2PprofOptInEnabled(t *testing.T, token string) {
 		"--config", cfgPath,
 		"--dir", filepath.Join(root, "dl"),
 		"--state-dir", filepath.Join(root, "state"),
-		"--rpc-listen-addr", "127.0.0.1",
-		"--rpc-listen-port", "0",
-		"--rpc-secret", token,
+		"--listen-addr", "127.0.0.1",
+		"--listen-port", "0",
+		"--secret", token,
 	}
 	runServeTestSession(t, args, staticEnv{}, func(addr string) {
 		tr := &http.Transport{}
 		defer tr.CloseIdleConnections()
 		client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
 
-		unauthSt, _ := doV2HTTP(t, client, http.MethodGet, "http://"+addr+"/debug/pprof/", "", "")
+		unauthSt, _ := doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/debug/pprof/", "", "")
 		if unauthSt != http.StatusUnauthorized {
 			t.Fatalf("unauthenticated opt-in /debug/pprof/ = %d, want 401", unauthSt)
 		}
-		st, body := doV2HTTP(t, client, http.MethodGet, "http://"+addr+"/debug/pprof/", token, "")
+		st, body := doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/debug/pprof/", token, "")
 		if st != http.StatusOK || !strings.Contains(body, "goroutine") {
 			t.Fatalf("authorized opt-in /debug/pprof/ = %d (len=%d), want 200 with goroutine profile link", st, len(body))
 		}
 	})
 }
 
-func TestV2Wire_RateScheduleLiveUpdate(t *testing.T) {
+func TestV1Wire_RateScheduleLiveUpdate(t *testing.T) {
 	t.Cleanup(func() { goleak.VerifyNone(t) })
 
 	root := t.TempDir()
@@ -338,8 +339,8 @@ func TestV2Wire_RateScheduleLiveUpdate(t *testing.T) {
 		"--config", cfgPath,
 		"--dir", filepath.Join(root, "dl"),
 		"--state-dir", filepath.Join(root, "state"),
-		"--rpc-listen-addr", "127.0.0.1",
-		"--rpc-listen-port", "0",
+		"--listen-addr", "127.0.0.1",
+		"--listen-port", "0",
 	}
 
 	runServeTestSession(t, args, staticEnv{}, func(addr string) {
@@ -347,22 +348,21 @@ func TestV2Wire_RateScheduleLiveUpdate(t *testing.T) {
 		defer tr.CloseIdleConnections()
 		client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
 
-		st, body := doV2HTTP(t, client, http.MethodGet, "http://"+addr+"/api/v2/options", "", "")
+		st, body := doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/api/v1/stats", "", "")
 		if st != http.StatusOK {
-			t.Fatalf("GET /api/v2/options = %d %s, want 200", st, body)
+			t.Fatalf("GET /api/v1/stats = %d %s, want 200", st, body)
 		}
-		var opts map[string]any
-		if err := jsonv2.Unmarshal([]byte(body), &opts); err != nil {
-			t.Fatalf("unmarshal /api/v2/options: %v (%s)", err, body)
+		var stats api.StatsResponse
+		if err := jsonv2.Unmarshal([]byte(body), &stats); err != nil {
+			t.Fatalf("unmarshal /api/v1/stats: %v (%s)", err, body)
 		}
-		wantBytes := strconv.Itoa(2 << 20)
-		if got, _ := opts["max-overall-download-limit"].(string); got != wantBytes {
-			t.Fatalf("max-overall-download-limit = %v, want %q (applied by RateScheduleController)", opts["max-overall-download-limit"], wantBytes)
+		if stats.EffectiveDownloadLimit != 2<<20 {
+			t.Fatalf("effective_download_limit = %d, want %d (applied by RateScheduleController)", stats.EffectiveDownloadLimit, 2<<20)
 		}
 	})
 }
 
-func TestV2Wire_HLSWebDAVFTPAndS3EndToEnd(t *testing.T) {
+func TestV1Wire_HLSWebDAVFTPAndS3EndToEnd(t *testing.T) {
 	t.Cleanup(func() { goleak.VerifyNone(t) })
 
 	seg1 := bytes.Repeat([]byte("HLS-SEG-1-"), 128)
@@ -398,7 +398,7 @@ func TestV2Wire_HLSWebDAVFTPAndS3EndToEnd(t *testing.T) {
 	root := t.TempDir()
 	dlDir := filepath.Join(root, "downloads")
 	stateDir := filepath.Join(root, "state")
-	cfgPath := filepath.Join(root, "v2-proto.yaml")
+	cfgPath := filepath.Join(root, "v1-proto.yaml")
 	yamlDoc := strings.Join([]string{
 		"bt:",
 		"  enabled: false",
@@ -406,13 +406,13 @@ func TestV2Wire_HLSWebDAVFTPAndS3EndToEnd(t *testing.T) {
 		"  s3:",
 		"    endpoint: " + strconv.Quote(httpSrv.URL),
 		"    region: us-east-1",
-		"    access_key_id: AKIAV2WIRETEST",
+		"    access_key_id: AKIAV1WIRETEST",
 		"    secret_access_key: S3WireSecretKey99",
 		"    use_path_style: true",
 		"",
 	}, "\n")
 	if err := os.WriteFile(cfgPath, []byte(yamlDoc), 0o600); err != nil {
-		t.Fatalf("write v2-proto.yaml: %v", err)
+		t.Fatalf("write v1-proto.yaml: %v", err)
 	}
 
 	args := []string{
@@ -420,8 +420,8 @@ func TestV2Wire_HLSWebDAVFTPAndS3EndToEnd(t *testing.T) {
 		"--config", cfgPath,
 		"--dir", dlDir,
 		"--state-dir", stateDir,
-		"--rpc-listen-addr", "127.0.0.1",
-		"--rpc-listen-port", "0",
+		"--listen-addr", "127.0.0.1",
+		"--listen-port", "0",
 	}
 
 	webdavURL := strings.Replace(httpSrv.URL, "http://", "webdav://", 1) + "/dav/report.bin"
@@ -468,10 +468,10 @@ func TestV2Wire_HLSWebDAVFTPAndS3EndToEnd(t *testing.T) {
 		client := &http.Client{Transport: tr, Timeout: 10 * time.Second}
 
 		for _, tc := range cases {
-			bodyReq := `{"uris":[` + strconv.Quote(tc.uri) + `],"out":` + strconv.Quote(tc.out) + `}`
-			st, respBody := doV2HTTP(t, client, http.MethodPost, "http://"+addr+"/api/v2/tasks", "", bodyReq)
+			bodyReq := `{"uris":[` + strconv.Quote(tc.uri) + `],"options":{"out":` + strconv.Quote(tc.out) + `}}`
+			st, respBody := doV1HTTP(t, client, http.MethodPost, "http://"+addr+"/api/v1/tasks", "", bodyReq)
 			if st != http.StatusCreated {
-				t.Fatalf("%s POST /api/v2/tasks = %d %s, want 201", tc.name, st, respBody)
+				t.Fatalf("%s POST /api/v1/tasks = %d %s, want 201", tc.name, st, respBody)
 			}
 			var dto api.TaskDTO
 			if err := jsonv2.Unmarshal([]byte(respBody), &dto); err != nil {
@@ -480,7 +480,7 @@ func TestV2Wire_HLSWebDAVFTPAndS3EndToEnd(t *testing.T) {
 			if dto.Protocol != tc.wantProto {
 				t.Fatalf("%s protocol = %q, want %q", tc.name, dto.Protocol, tc.wantProto)
 			}
-			waitV2TaskState(t, client, addr, "", dto.GID, "completed")
+			waitV1TaskState(t, client, addr, "", dto.ID, "completed")
 		}
 	})
 
@@ -498,7 +498,7 @@ func TestV2Wire_HLSWebDAVFTPAndS3EndToEnd(t *testing.T) {
 	}
 }
 
-func TestV2Wire_CLIClientSubcommandsAndTUI(t *testing.T) {
+func TestV1Wire_CLIClientSubcommandsAndTUI(t *testing.T) {
 	t.Cleanup(func() { goleak.VerifyNone(t) })
 
 	const token = "CLISubcmdToken-55"
@@ -528,9 +528,9 @@ func TestV2Wire_CLIClientSubcommandsAndTUI(t *testing.T) {
 		"serve",
 		"--dir", dlDir,
 		"--state-dir", stateDir,
-		"--rpc-listen-addr", "127.0.0.1",
-		"--rpc-listen-port", "0",
-		"--rpc-secret", token,
+		"--listen-addr", "127.0.0.1",
+		"--listen-port", "0",
+		"--secret", token,
 	}
 
 	runServeTestSession(t, serveArgs, staticEnv{}, func(addr string) {
@@ -549,41 +549,41 @@ func TestV2Wire_CLIClientSubcommandsAndTUI(t *testing.T) {
 func verifyCLIClientSubcommandsAndTUI(t *testing.T, addr, token, fileSrvURL string) {
 	t.Helper()
 	env := staticEnv{
-		"KAKERA_API_URL":    "http://" + addr,
-		"KAKERA_RPC_SECRET": token,
+		"KAKERA_API_URL": "http://" + addr,
+		config.EnvSecret: token,
 	}
 
 	addOut := mustRunClientCmd(t, env, "add", "--json", "--out", "cli-test.bin", "--split", "1", fileSrvURL+"/slow.bin")
 	var added api.TaskDTO
-	if err := jsonv2.Unmarshal([]byte(addOut), &added); err != nil || len(added.GID) != 16 {
+	if err := jsonv2.Unmarshal([]byte(addOut), &added); err != nil || len(added.ID) != 16 {
 		t.Fatalf("cli add --json failed: err=%v out=%s", err, addOut)
 	}
 
 	lsOut := mustRunClientCmd(t, env, "ls", "--json", "--q", "cli-test.bin")
-	if !strings.Contains(lsOut, added.GID) {
-		t.Fatalf("cli ls --json missing GID %s: %s", added.GID, lsOut)
+	if !strings.Contains(lsOut, added.ID) {
+		t.Fatalf("cli ls --json missing ID %s: %s", added.ID, lsOut)
 	}
 
-	statusOut := mustRunClientCmd(t, env, "status", "--color=never", added.GID)
-	if !strings.Contains(statusOut, added.GID) || termstyle.StripANSI(statusOut) != statusOut {
+	statusOut := mustRunClientCmd(t, env, "status", "--color=never", added.ID)
+	if !strings.Contains(statusOut, added.ID) || termstyle.StripANSI(statusOut) != statusOut {
 		t.Fatalf("cli status --color=never unexpected output: %q", statusOut)
 	}
 
-	if pauseOut := mustRunClientCmd(t, env, "pause", "--color=never", added.GID); !strings.Contains(pauseOut, added.GID) {
+	if pauseOut := mustRunClientCmd(t, env, "pause", "--color=never", added.ID); !strings.Contains(pauseOut, added.ID) {
 		t.Fatalf("cli pause unexpected output: %q", pauseOut)
 	}
 	tr := &http.Transport{}
 	defer tr.CloseIdleConnections()
 	httpClient := &http.Client{Transport: tr, Timeout: 5 * time.Second}
-	waitV2TaskState(t, httpClient, addr, token, added.GID, "paused")
+	waitV1TaskState(t, httpClient, addr, token, added.ID, "paused")
 
-	if swapOut := mustRunClientCmd(t, env, "hotswap", "--json", added.GID, fileSrvURL+"/fast.bin", "--header", "X-CLI: 1"); !strings.Contains(swapOut, added.GID) {
+	if swapOut := mustRunClientCmd(t, env, "hotswap", "--json", added.ID, fileSrvURL+"/fast.bin", "--header", "X-CLI: 1"); !strings.Contains(swapOut, added.ID) {
 		t.Fatalf("cli hotswap unexpected output: %q", swapOut)
 	}
-	if resumeOut := mustRunClientCmd(t, env, "resume", "--color=never", added.GID); !strings.Contains(resumeOut, added.GID) {
+	if resumeOut := mustRunClientCmd(t, env, "resume", "--color=never", added.ID); !strings.Contains(resumeOut, added.ID) {
 		t.Fatalf("cli resume unexpected output: %q", resumeOut)
 	}
-	waitV2TaskState(t, httpClient, addr, token, added.GID, "completed")
+	waitV1TaskState(t, httpClient, addr, token, added.ID, "completed")
 
 	tuiCtx, cancelTUI := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancelTUI()
@@ -605,238 +605,7 @@ func verifyCLIClientSubcommandsAndTUI(t *testing.T, addr, token, fileSrvURL stri
 	}
 }
 
-func newTestRuleProxyStore(t *testing.T, yamlBody string) (*swappableProxyRouter, *ruleProxyStoreAdapter, *stubRuntimeConfigRepo, *configReloader) {
-	t.Helper()
-	var yamlPtr *string
-	if yamlBody != "" {
-		yamlPtr = &yamlBody
-	}
-	h := newTestReloader(t, yamlPtr, nil, nil, nil)
-	snap := h.reloader.Snapshot()
-	slot := &reloaderSlot{}
-	proxy, store, err := wireProxyRouter(&snap.Config, nil, slot)
-	if err != nil {
-		t.Fatalf("wireProxyRouter: %v", err)
-	}
-	t.Cleanup(func() { _ = proxy.Close() })
-	h.reloader.mu.Lock()
-	h.reloader.proxyWrapper = proxy
-	h.reloader.mu.Unlock()
-	slot.store(h.reloader)
-	adapter, ok := store.(*ruleProxyStoreAdapter)
-	if !ok {
-		t.Fatalf("wireProxyRouter returned %T, want *ruleProxyStoreAdapter", store)
-	}
-	return proxy, adapter, h.store, h.reloader
-}
-
-func TestV2Adapters_FailClosedAndSwappableProxyRouter(t *testing.T) {
-	defer goleak.VerifyNone(t)
-
-	var zeroProxy swappableProxyRouter
-	if zeroProxy.IsValid() {
-		t.Fatal("zero swappableProxyRouter must be invalid")
-	}
-	if _, err := zeroProxy.Route(context.Background(), "https://example.com"); !errors.Is(err, sys.ErrRouterClosed) {
-		t.Fatalf("zero swappableProxyRouter.Route = %v, want ErrRouterClosed", err)
-	}
-	if err := zeroProxy.Close(); err != nil {
-		t.Fatalf("zero swappableProxyRouter.Close = %v, want nil", err)
-	}
-
-	var zeroStore ruleProxyStoreAdapter
-	if zeroStore.IsValid() {
-		t.Fatal("zero ruleProxyStoreAdapter must be invalid")
-	}
-	if len(zeroStore.ListRules()) != 0 {
-		t.Fatal("zero ruleProxyStoreAdapter.ListRules must be empty")
-	}
-	if err := zeroStore.ReplaceRules(context.Background(), nil); !errors.Is(err, api.ErrHandlerClosed) {
-		t.Fatalf("zero ruleProxyStoreAdapter.ReplaceRules = %v, want ErrHandlerClosed", err)
-	}
-
-	emptySlot := &reloaderSlot{}
-	tmpProxy, err := newSwappableProxyRouter(config.DefaultConfig(), nil)
-	if err != nil {
-		t.Fatalf("newSwappableProxyRouter: %v", err)
-	}
-	defer func() { _ = tmpProxy.Close() }()
-	unready := newRuleProxyStoreAdapter(tmpProxy, emptySlot)
-	if err := unready.ReplaceRules(context.Background(), nil); !errors.Is(err, api.ErrHandlerClosed) {
-		t.Fatalf("unready ReplaceRules = %v, want ErrHandlerClosed", err)
-	}
-
-	proxy, adapter, store, reloader := newTestRuleProxyStore(t, "proxy:\n  all_proxy: \"http://127.0.0.1:8080\"\n")
-
-	tgt, err := proxy.Route(context.Background(), "https://example.com/a")
-	if err != nil || tgt.Kind != ports.ProxyKindHTTP {
-		t.Fatalf("initial Route = (%+v, %v), want HTTP proxy", tgt, err)
-	}
-
-	if err := adapter.ReplaceRules(context.Background(), []api.ProxyRuleDTO{{Kind: "default", Action: "direct"}}); err != nil {
-		t.Fatalf("ReplaceRules(direct): %v", err)
-	}
-	tgt, err = proxy.Route(context.Background(), "https://example.com/a")
-	if err != nil || tgt.Kind != ports.ProxyKindDirect {
-		t.Fatalf("post-replace Route = (%+v, %v), want direct", tgt, err)
-	}
-	entries, _ := store.snapshot()
-	if _, ok := entries["proxy.rules"]; !ok {
-		t.Fatalf("expected proxy.rules persisted in runtime_config, got %+v", entries)
-	}
-
-	reloader.Close()
-	if err := adapter.ReplaceRules(context.Background(), nil); !errors.Is(err, api.ErrHandlerClosed) {
-		t.Fatalf("ReplaceRules after reloader.Close = %v, want ErrHandlerClosed", err)
-	}
-}
-
-func TestV2Adapters_ProxyRulesRedactedRoundTripAndWipeSafety(t *testing.T) {
-	defer goleak.VerifyNone(t)
-
-	ruleRouter, adapter, _, _ := newTestRuleProxyStore(t, "")
-	ctx := context.Background()
-
-	if err := adapter.ReplaceRules(ctx, []api.ProxyRuleDTO{
-		{Kind: "domain_suffix", Pattern: "alpha.example", Action: "proxy", ProxyURL: "http://alice:SuperPass1@127.0.0.1:7890"},
-	}); err != nil {
-		_ = ruleRouter.Close()
-		t.Fatalf("initial ReplaceRules: %v", err)
-	}
-	t1, err := ruleRouter.Route(ctx, "https://dl.alpha.example/file")
-	if err != nil || !t1.Password.EqualString("SuperPass1") {
-		_ = ruleRouter.Close()
-		t.Fatalf("initial Route = (%+v, %v)", t1, err)
-	}
-	box1 := t1.Password
-
-	listed := adapter.ListRules()
-	if len(listed) != 1 || listed[0].ProxyURL != "http://[REDACTED]@127.0.0.1:7890" {
-		_ = ruleRouter.Close()
-		t.Fatalf("ListRules = %+v, want redacted URL", listed)
-	}
-
-	if err := adapter.ReplaceRules(ctx, []api.ProxyRuleDTO{
-		{Kind: "cidr", Pattern: "10.0.0.0/8", Action: "direct"},
-		listed[0],
-	}); err != nil {
-		_ = ruleRouter.Close()
-		t.Fatalf("round-trip add/reorder ReplaceRules: %v", err)
-	}
-	t2, err := ruleRouter.Route(ctx, "https://sub.alpha.example/file")
-	if err != nil || !t2.Password.Equal(box1) || !box1.IsValid() || !box1.EqualString("SuperPass1") {
-		_ = ruleRouter.Close()
-		t.Fatalf("post-reorder Route = (%+v, %v), want exact intact box1", t2, err)
-	}
-
-	assertAdapterPartialBuildPreservesBox(t, adapter, box1)
-
-	assertAdapterAmbiguousAndReplacementLifecycle(t, adapter, ruleRouter, box1)
-}
-
-func assertAdapterPartialBuildPreservesBox(t *testing.T, adapter *ruleProxyStoreAdapter, box1 secret.Box) {
-	t.Helper()
-	err := adapter.ReplaceRules(context.Background(), []api.ProxyRuleDTO{
-		{Kind: "domain_suffix", Pattern: "alpha.example", Action: "proxy", ProxyURL: "http://[REDACTED]@127.0.0.1:7890"},
-		{Kind: "keyword", Pattern: "fresh", Action: "proxy", ProxyURL: "http://tmp:TmpSecret@127.0.0.1:7891"},
-		{Kind: "cidr", Pattern: "not-a-cidr", Action: "direct"},
-	})
-	if !errors.Is(err, api.ErrBadRequest) {
-		t.Fatalf("partial-build invalid Rule 2 err = %v, want api.ErrBadRequest", err)
-	}
-	if !box1.IsValid() || !box1.EqualString("SuperPass1") {
-		t.Fatal("partial-build failure wiped reused live box1")
-	}
-
-	err = adapter.ReplaceRules(context.Background(), []api.ProxyRuleDTO{
-		{Kind: "cidr", Pattern: "bad-cidr", Action: "proxy", ProxyURL: "http://[REDACTED]@127.0.0.1:7890"},
-	})
-	if !errors.Is(err, api.ErrBadRequest) {
-		t.Fatalf("reused action + bad pattern err = %v, want api.ErrBadRequest", err)
-	}
-	if !box1.IsValid() || !box1.EqualString("SuperPass1") {
-		t.Fatal("constructSysProxyRule failure wiped reused live box1")
-	}
-
-	err = adapter.ReplaceRules(context.Background(), []api.ProxyRuleDTO{
-		{Kind: "domain_suffix", Pattern: "alpha.example", Action: "proxy", ProxyURL: "http://[REDACTED]@127.0.0.1:9999"},
-	})
-	if !errors.Is(err, api.ErrBadRequest) {
-		t.Fatalf("changed host/port redacted err = %v, want api.ErrBadRequest", err)
-	}
-	if !box1.IsValid() || !box1.EqualString("SuperPass1") {
-		t.Fatal("tampered host/port failure wiped live box1")
-	}
-	if got := adapter.ListRules(); len(got) != 2 || got[1].Pattern != "alpha.example" {
-		t.Fatalf("active rules mutated on failed updates: %+v", got)
-	}
-}
-
-func assertAdapterAmbiguousAndReplacementLifecycle(t *testing.T, adapter *ruleProxyStoreAdapter, ruleRouter config.ClosableProxyRouter, box1 secret.Box) {
-	t.Helper()
-	ctx := context.Background()
-
-	if err := adapter.ReplaceRules(ctx, []api.ProxyRuleDTO{
-		{Kind: "domain_suffix", Pattern: "alpha.example", Action: "proxy", ProxyURL: "http://[REDACTED]@127.0.0.1:7890"},
-		{Kind: "domain_suffix", Pattern: "beta.example", Action: "proxy", ProxyURL: "http://bob:SuperPass2@127.0.0.1:7890"},
-	}); err != nil {
-		_ = ruleRouter.Close()
-		t.Fatalf("install two rules same endpoint: %v", err)
-	}
-	tBeta, err := ruleRouter.Route(ctx, "https://beta.example/file")
-	if err != nil || tBeta.Username != "bob" || !tBeta.Password.EqualString("SuperPass2") {
-		_ = ruleRouter.Close()
-		t.Fatalf("Route(beta) = (%+v, %v)", tBeta, err)
-	}
-	box2 := tBeta.Password
-
-	if err := adapter.ReplaceRules(ctx, []api.ProxyRuleDTO{
-		{Kind: "domain_suffix", Pattern: "beta.example", Action: "proxy", ProxyURL: "http://[REDACTED]@127.0.0.1:7890"},
-		{Kind: "domain_suffix", Pattern: "alpha.example", Action: "proxy", ProxyURL: "http://[REDACTED]@127.0.0.1:7890"},
-	}); err != nil {
-		_ = ruleRouter.Close()
-		t.Fatalf("reorder two ambiguous-endpoint rules: %v", err)
-	}
-	if tAfterBeta, rErr := ruleRouter.Route(ctx, "https://beta.example/file"); rErr != nil || tAfterBeta.Username != "bob" || !tAfterBeta.Password.Equal(box2) {
-		_ = ruleRouter.Close()
-		t.Fatalf("post-reorder Route(beta) = (%+v, %v), want bob/box2", tAfterBeta, rErr)
-	}
-	if tAfterAlpha, rErr := ruleRouter.Route(ctx, "https://alpha.example/file"); rErr != nil || tAfterAlpha.Username != "alice" || !tAfterAlpha.Password.Equal(box1) {
-		_ = ruleRouter.Close()
-		t.Fatalf("post-reorder Route(alpha) = (%+v, %v), want alice/box1", tAfterAlpha, rErr)
-	}
-
-	if err := adapter.ReplaceRules(ctx, []api.ProxyRuleDTO{
-		{Kind: "domain_suffix", Pattern: "gamma.example", Action: "proxy", ProxyURL: "http://[REDACTED]@127.0.0.1:7890"},
-	}); !errors.Is(err, api.ErrBadRequest) {
-		_ = ruleRouter.Close()
-		t.Fatalf("ambiguous pattern edit err = %v, want api.ErrBadRequest", err)
-	}
-	if !box1.IsValid() || !box2.IsValid() {
-		_ = ruleRouter.Close()
-		t.Fatal("ambiguous error corrupted live secret.Box values")
-	}
-
-	if err := adapter.ReplaceRules(ctx, []api.ProxyRuleDTO{
-		{Kind: "domain_suffix", Pattern: "alpha.example", Action: "proxy", ProxyURL: "http://carol:NewPass3@127.0.0.1:7890"},
-	}); err != nil {
-		_ = ruleRouter.Close()
-		t.Fatalf("replace with plaintext credentials: %v", err)
-	}
-	tNew, err := ruleRouter.Route(ctx, "https://alpha.example/file")
-	if err != nil || tNew.Username != "carol" || !tNew.Password.EqualString("NewPass3") {
-		_ = ruleRouter.Close()
-		t.Fatalf("Route after plaintext replace = (%+v, %v)", tNew, err)
-	}
-	if err := ruleRouter.Close(); err != nil {
-		t.Fatalf("ruleRouter.Close: %v", err)
-	}
-	if _, err := ruleRouter.Route(ctx, "https://alpha.example/file"); !errors.Is(err, sys.ErrRouterClosed) {
-		t.Fatalf("Route after Close = %v, want ErrRouterClosed", err)
-	}
-}
-
-func TestV2Wire_SFTPMissingKnownHostsFailsClosedAndRollsBack(t *testing.T) {
+func TestV1Wire_SFTPMissingKnownHostsFailsClosedAndRollsBack(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	root := t.TempDir()
@@ -848,7 +617,7 @@ func TestV2Wire_SFTPMissingKnownHostsFailsClosedAndRollsBack(t *testing.T) {
 	var out, errBuf bytes.Buffer
 	code := runProcessWithContext(context.Background(), []string{
 		"serve", "--config", cfgPath, "--dir", filepath.Join(root, "dl"), "--state-dir", filepath.Join(root, "state"),
-		"--rpc-listen-addr", "127.0.0.1", "--rpc-listen-port", "0",
+		"--listen-addr", "127.0.0.1", "--listen-port", "0",
 	}, strings.NewReader(""), &out, &errBuf, staticEnv{}, nil)
 	if code != exitCodeError {
 		t.Fatalf("exit code = %d, want %d", code, exitCodeError)
@@ -991,7 +760,7 @@ func mustRunClientCmd(t *testing.T, env staticEnv, args ...string) string {
 	return out.String()
 }
 
-func doV2HTTP(t *testing.T, client *http.Client, method, url, token, body string) (int, string) {
+func doV1HTTP(t *testing.T, client *http.Client, method, url, token, body string) (int, string) {
 	t.Helper()
 	var r io.Reader = http.NoBody
 	if body != "" {
@@ -1019,35 +788,35 @@ func doV2HTTP(t *testing.T, client *http.Client, method, url, token, body string
 	return resp.StatusCode, string(data)
 }
 
-func waitV2TaskState(t *testing.T, client *http.Client, addr, token, gid, wantState string) {
+func waitV1TaskState(t *testing.T, client *http.Client, addr, token, taskID, wantState string) {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
-		st, body := doV2HTTP(t, client, http.MethodGet, "http://"+addr+"/api/v2/tasks/"+gid, token, "")
+		st, body := doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/api/v1/tasks/"+taskID, token, "")
 		if st != http.StatusOK {
-			t.Fatalf("GET task %s = %d %s", gid, st, body)
+			t.Fatalf("GET task %s = %d %s", taskID, st, body)
 		}
 		var dto api.TaskDTO
 		if err := jsonv2.Unmarshal([]byte(body), &dto); err != nil {
-			t.Fatalf("unmarshal task %s: %v (%s)", gid, err, body)
+			t.Fatalf("unmarshal task %s: %v (%s)", taskID, err, body)
 		}
 		if dto.State == wantState {
 			return
 		}
 		if dto.State == "error" && wantState != "error" {
-			t.Fatalf("task %s entered error state: code=%d msg=%q", gid, dto.ErrorCode, dto.ErrorMessage)
+			t.Fatalf("task %s entered error state: kind=%q msg=%q", taskID, dto.ErrorKind, dto.ErrorMessage)
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	t.Fatalf("timed out waiting for task %s to reach state %q", gid, wantState)
+	t.Fatalf("timed out waiting for task %s to reach state %q", taskID, wantState)
 }
 
-func readV2SSEStream(ctx context.Context, addr, token string, ready chan<- struct{}, out chan<- string) error {
+func readV1SSEStream(ctx context.Context, addr, token string, ready chan<- struct{}, out chan<- string) error {
 	tr := &http.Transport{}
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/api/v2/events", http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/api/v1/events", http.NoBody)
 	if err != nil {
 		return err
 	}
@@ -1078,7 +847,7 @@ func readV2SSEStream(ctx context.Context, addr, token string, ready chan<- struc
 	return sc.Err()
 }
 
-func waitV2SSEEvents(t *testing.T, eventsCh <-chan string, want map[string]bool) {
+func waitV1SSEEvents(t *testing.T, eventsCh <-chan string, want map[string]bool) {
 	t.Helper()
 	remaining := make(map[string]bool, len(want))
 	for k, v := range want {

@@ -4,19 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
-	"net/netip"
 	"strings"
 	"time"
 
 	"github.com/wentf9/kakera/core/domain/pathalg"
-	"github.com/wentf9/kakera/core/domain/secret"
 	"github.com/wentf9/kakera/core/domain/task"
 	"github.com/wentf9/kakera/core/engine"
 	"github.com/wentf9/kakera/core/osfs"
 	"github.com/wentf9/kakera/core/ports"
 	"github.com/wentf9/kakera/internal/entry/aria2rpc"
 	"github.com/wentf9/kakera/internal/entry/compat"
+	"github.com/wentf9/kakera/internal/entry/httpserver"
 	"github.com/wentf9/kakera/internal/entry/qbittorrent"
 	"github.com/wentf9/kakera/internal/entry/transmission"
 	"github.com/wentf9/kakera/internal/host/config"
@@ -26,59 +24,90 @@ import (
 const compatTorrentFetchTimeout = 30 * time.Second
 
 type (
+	aria2HandlerBuilder   func(cfg *config.Config) (*aria2rpc.Handler, error)
 	qbHandlerBuilder      func(cfg *config.Config) (*qbittorrent.Handler, error)
 	trHandlerBuilder      func(cfg *config.Config) (*transmission.Handler, error)
 	compatShutdownHandler interface{ Shutdown(context.Context) error }
 	errSentinelMap        struct{ from, to error }
 
 	compatReloaderDeps struct {
-		qbHandler *qbittorrent.Handler
-		trHandler *transmission.Handler
-		buildQB   qbHandlerBuilder
-		buildTR   trHandlerBuilder
+		aria2Handler *aria2rpc.Handler
+		qbHandler    *qbittorrent.Handler
+		trHandler    *transmission.Handler
+		buildAria2   aria2HandlerBuilder
+		buildQB      qbHandlerBuilder
+		buildTR      trHandlerBuilder
 	}
 	compatReloaderState struct {
 		deps    compatReloaderDeps
 		retired []compatShutdownHandler
 	}
 	stagedCompatReload struct {
-		qbTransition apiReloadKind
-		trTransition apiReloadKind
-		nextQB       *qbittorrent.Handler
-		nextTR       *transmission.Handler
-		mountChanged bool
+		aria2Transition apiReloadKind
+		qbTransition    apiReloadKind
+		trTransition    apiReloadKind
+		nextAria2       *aria2rpc.Handler
+		nextQB          *qbittorrent.Handler
+		nextTR          *transmission.Handler
+		mountChanged    bool
 	}
 	compatWireResult struct {
-		deps  compatReloaderDeps
-		mount *aria2rpc.CompatMount
+		deps   compatReloaderDeps
+		mounts []httpserver.CompatMount
 	}
 )
 
 func (s *stagedCompatReload) abort() {
 	if s != nil {
-		_ = shutdownCompatPair(context.Background(), s.nextQB, s.nextTR)
-		s.nextQB, s.nextTR = nil, nil
+		_ = shutdownCompatTriple(context.Background(), s.nextAria2, s.nextQB, s.nextTR)
+		s.nextAria2, s.nextQB, s.nextTR = nil, nil, nil
 	}
 }
 
 func wireInitialCompatHandlers(args engineWireArgs, eng *engine.Engine) (compatWireResult, error) {
+	globalConfig := newCompatGlobalConfigBridge(args.reloaderRef, args.drivers.protocols.btWrapper)
 	torrentFetcher := buildCompatTorrentFetcher(args.drivers.fetcher)
 	diskSpace := buildCompatDiskSpaceFunc(args.sfs)
 	btInfo := buildCompatBTRuntimeInfoFunc(args.drivers.protocols.btWrapper)
 	logger := args.logger
+	onShutdown := args.onShutdown
+	aria2Ver := rpcBuildVersion()
 	qbVer := qbittorrent.DefaultBuildVersion
 	if v := strings.TrimSpace(buildVersion); v != "" && v != "dev" {
 		qbVer = v
+	}
+
+	buildAria2 := func(cfg *config.Config) (*aria2rpc.Handler, error) {
+		if cfg == nil || !cfg.Compat.Aria2.Enabled {
+			return nil, nil
+		}
+		return aria2rpc.NewHandler(aria2rpc.Config{
+			Engine:          eng,
+			GlobalConfig:    globalConfig,
+			Credentials:     aria2Credentials(cfg.Compat.Aria2),
+			CORSAllowOrigin: cfg.Server.CORSAllowOrigin,
+			BuildVersion:    aria2Ver,
+			Logger:          logger,
+			AllowShutdown:   cfg.Compat.Aria2.AllowShutdown,
+			OnShutdown:      onShutdown,
+			DisableIPv6:     isIPv6Disabled(cfg),
+		})
 	}
 	buildQB := func(cfg *config.Config) (*qbittorrent.Handler, error) {
 		if cfg == nil || !cfg.Compat.QBittorrent.Enabled {
 			return nil, nil
 		}
 		return qbittorrent.NewHandler(qbittorrent.Config{
-			Engine: eng, Credentials: compatCredentials(cfg.Compat.QBittorrent, cfg.Server.RPCSecret),
-			PathPrefix: cfg.Compat.QBittorrent.PathPrefix, CORSAllowOrigin: cfg.Server.CORSAllowOrigin,
-			BuildVersion: qbVer, TorrentFetcher: torrentFetcher,
-			DiskSpaceFunc: diskSpace, BTRuntimeInfoFunc: btInfo, Logger: logger,
+			Engine:            eng,
+			GlobalConfig:      globalConfig,
+			Credentials:       compatCredentials(cfg.Compat.QBittorrent),
+			PathPrefix:        cfg.Compat.QBittorrent.PathPrefix,
+			CORSAllowOrigin:   cfg.Server.CORSAllowOrigin,
+			BuildVersion:      qbVer,
+			TorrentFetcher:    torrentFetcher,
+			DiskSpaceFunc:     diskSpace,
+			BTRuntimeInfoFunc: btInfo,
+			Logger:            logger,
 		})
 	}
 	buildTR := func(cfg *config.Config) (*transmission.Handler, error) {
@@ -86,43 +115,86 @@ func wireInitialCompatHandlers(args engineWireArgs, eng *engine.Engine) (compatW
 			return nil, nil
 		}
 		return transmission.NewHandler(transmission.Config{
-			Engine: eng, Credentials: compatCredentials(cfg.Compat.Transmission, cfg.Server.RPCSecret),
-			CORSAllowOrigin: cfg.Server.CORSAllowOrigin, BuildVersion: transmission.DefaultBuildVersion,
-			TorrentFetcher: torrentFetcher, DiskSpaceFunc: diskSpace, BTRuntimeInfoFunc: btInfo, Logger: logger,
+			Engine:            eng,
+			GlobalConfig:      globalConfig,
+			Credentials:       compatCredentials(cfg.Compat.Transmission),
+			CORSAllowOrigin:   cfg.Server.CORSAllowOrigin,
+			BuildVersion:      transmission.DefaultBuildVersion,
+			TorrentFetcher:    torrentFetcher,
+			DiskSpaceFunc:     diskSpace,
+			BTRuntimeInfoFunc: btInfo,
+			Logger:            logger,
 		})
+	}
+
+	aria2Handler, err := buildAria2(args.cfg)
+	if err != nil {
+		return compatWireResult{}, fmt.Errorf("create aria2 compat handler: %w", err)
 	}
 	qbHandler, err := buildQB(args.cfg)
 	if err != nil {
+		_ = shutdownCompatTriple(context.Background(), aria2Handler, nil, nil)
 		return compatWireResult{}, fmt.Errorf("create qbittorrent compat handler: %w", err)
 	}
 	trHandler, err := buildTR(args.cfg)
 	if err != nil {
-		_ = shutdownCompatPair(context.Background(), qbHandler, nil)
+		_ = shutdownCompatTriple(context.Background(), aria2Handler, qbHandler, nil)
 		return compatWireResult{}, fmt.Errorf("create transmission compat handler: %w", err)
 	}
 	return compatWireResult{
-		deps:  compatReloaderDeps{qbHandler: qbHandler, trHandler: trHandler, buildQB: buildQB, buildTR: buildTR},
-		mount: buildCompatMount(args.cfg, qbHandler, trHandler),
+		deps: compatReloaderDeps{
+			aria2Handler: aria2Handler,
+			qbHandler:    qbHandler,
+			trHandler:    trHandler,
+			buildAria2:   buildAria2,
+			buildQB:      buildQB,
+			buildTR:      buildTR,
+		},
+		mounts: buildCompatMounts(args.cfg, aria2Handler, qbHandler, trHandler),
 	}, nil
 }
 
-func compatCredentials(proto config.CompatProtocolConfig, rpcSecret secret.Box) compat.Credentials {
-	return compat.Credentials{Username: proto.Username, Password: proto.Password, FallbackSecret: rpcSecret}
+func aria2Credentials(a config.CompatAria2Config) compat.Credentials {
+	return compat.Credentials{Password: a.Secret}
 }
 
-func buildCompatMount(cfg *config.Config, qb *qbittorrent.Handler, tr *transmission.Handler) *aria2rpc.CompatMount {
-	if cfg == nil || (qb == nil && tr == nil) {
+func compatCredentials(proto config.CompatProtocolConfig) compat.Credentials {
+	return compat.Credentials{Username: proto.Username, Password: proto.Password}
+}
+
+func buildCompatMounts(
+	cfg *config.Config,
+	aria2H *aria2rpc.Handler,
+	qb *qbittorrent.Handler,
+	tr *transmission.Handler,
+) []httpserver.CompatMount {
+	if cfg == nil || (aria2H == nil && qb == nil && tr == nil) {
 		return nil
 	}
 	// Guard non-nil pointers so http.Handler never wraps a typed-nil compat handler.
-	mount := &aria2rpc.CompatMount{}
+	mounts := make([]httpserver.CompatMount, 0, 3)
+	if aria2H != nil {
+		mounts = append(mounts, httpserver.CompatMount{
+			Name:    "aria2",
+			Prefix:  cfg.Compat.Aria2.PathPrefix,
+			Handler: aria2H,
+		})
+	}
 	if qb != nil {
-		mount.QBittorrentPrefix, mount.QBittorrent = cfg.Compat.QBittorrent.PathPrefix, qb
+		mounts = append(mounts, httpserver.CompatMount{
+			Name:    "qbittorrent",
+			Prefix:  cfg.Compat.QBittorrent.PathPrefix,
+			Handler: qb,
+		})
 	}
 	if tr != nil {
-		mount.TransmissionPrefix, mount.Transmission = cfg.Compat.Transmission.PathPrefix, tr
+		mounts = append(mounts, httpserver.CompatMount{
+			Name:    "transmission",
+			Prefix:  cfg.Compat.Transmission.PathPrefix,
+			Handler: tr,
+		})
 	}
-	return mount
+	return mounts
 }
 
 func mapSentinelError(err error, mappings []errSentinelMap) error {
@@ -192,11 +264,36 @@ func compatAuthWeakened(prev, next *config.Config) bool {
 	if prev == nil || next == nil {
 		return false
 	}
-	weak := func(p, n config.CompatProtocolConfig) bool {
-		return n.Enabled && !compatCredentials(n, next.Server.RPCSecret).AuthRequired() &&
-			(!p.Enabled || compatCredentials(p, prev.Server.RPCSecret).AuthRequired())
+	aria2Weak := next.Compat.Aria2.Enabled && !aria2Credentials(next.Compat.Aria2).AuthRequired() &&
+		(!prev.Compat.Aria2.Enabled || aria2Credentials(prev.Compat.Aria2).AuthRequired())
+	protoWeak := func(p, n config.CompatProtocolConfig) bool {
+		return n.Enabled && !compatCredentials(n).AuthRequired() &&
+			(!p.Enabled || compatCredentials(p).AuthRequired())
 	}
-	return weak(prev.Compat.QBittorrent, next.Compat.QBittorrent) || weak(prev.Compat.Transmission, next.Compat.Transmission)
+	return aria2Weak ||
+		protoWeak(prev.Compat.QBittorrent, next.Compat.QBittorrent) ||
+		protoWeak(prev.Compat.Transmission, next.Compat.Transmission)
+}
+
+func classifyAria2Transition(hasCur bool, prev, next *config.Config) (apiReloadKind, bool) {
+	prevA, nextA := prev.Compat.Aria2, next.Compat.Aria2
+	switch {
+	case !nextA.Enabled && hasCur:
+		return apiReloadDisable, true
+	case nextA.Enabled && !hasCur:
+		return apiReloadEnable, true
+	case nextA.Enabled && hasCur:
+		prefixDiff := prevA.PathPrefix != nextA.PathPrefix
+		if !secretBoxEqual(prevA.Secret, nextA.Secret) ||
+			prevA.AllowShutdown != nextA.AllowShutdown ||
+			prev.Server.CORSAllowOrigin != next.Server.CORSAllowOrigin ||
+			isIPv6Disabled(prev) != isIPv6Disabled(next) {
+			return apiReloadUpdate, prefixDiff
+		}
+		return apiReloadNone, prefixDiff
+	default:
+		return apiReloadNone, false
+	}
 }
 
 func classifyCompatTransition(
@@ -210,8 +307,7 @@ func classifyCompatTransition(
 	case nextP.Enabled && hasCur:
 		prefixDiff := prevP.PathPrefix != nextP.PathPrefix
 		if prevP.Username != nextP.Username || !secretBoxEqual(prevP.Password, nextP.Password) ||
-			(prefixAffectsRuntime && prefixDiff) || prev.Server.CORSAllowOrigin != next.Server.CORSAllowOrigin ||
-			!secretBoxEqual(prev.Server.RPCSecret, next.Server.RPCSecret) {
+			(prefixAffectsRuntime && prefixDiff) || prev.Server.CORSAllowOrigin != next.Server.CORSAllowOrigin {
 			return apiReloadUpdate, prefixDiff
 		}
 		return apiReloadNone, prefixDiff
@@ -221,8 +317,21 @@ func classifyCompatTransition(
 }
 
 func (r *configReloader) stageCompatReloadLocked(staged *stagedCompatReload, prev, next *config.Config) error {
+	aria2Kind, aria2Mount := classifyAria2Transition(r.compat.deps.aria2Handler != nil, prev, next)
+	staged.aria2Transition, staged.mountChanged = aria2Kind, aria2Mount
+	if aria2Kind == apiReloadEnable {
+		if r.compat.deps.buildAria2 == nil {
+			return fmt.Errorf("%w: aria2 compat builder is not configured", config.ErrInvalidConfig)
+		}
+		h, err := r.compat.deps.buildAria2(next)
+		if err != nil {
+			return wrapEntryPreflightErr(err)
+		}
+		staged.nextAria2 = h
+	}
+
 	qbKind, qbMount := classifyCompatTransition(r.compat.deps.qbHandler != nil, prev.Compat.QBittorrent, next.Compat.QBittorrent, prev, next, true)
-	staged.qbTransition, staged.mountChanged = qbKind, qbMount
+	staged.qbTransition, staged.mountChanged = qbKind, staged.mountChanged || qbMount
 	if qbKind == apiReloadEnable {
 		if r.compat.deps.buildQB == nil {
 			return fmt.Errorf("%w: qbittorrent compat builder is not configured", config.ErrInvalidConfig)
@@ -233,6 +342,7 @@ func (r *configReloader) stageCompatReloadLocked(staged *stagedCompatReload, pre
 		}
 		staged.nextQB = h
 	}
+
 	trKind, trMount := classifyCompatTransition(r.compat.deps.trHandler != nil, prev.Compat.Transmission, next.Compat.Transmission, prev, next, false)
 	staged.trTransition, staged.mountChanged = trKind, staged.mountChanged || trMount
 	if trKind == apiReloadEnable {
@@ -254,46 +364,174 @@ func (r *configReloader) applyCompatTransitionsLocked(
 	if err := r.applyCompatUpdatesLocked(staged, prev, next); err != nil {
 		return nil, err
 	}
-	var retired []compatShutdownHandler
-	if staged.qbTransition == apiReloadEnable {
-		r.compat.deps.qbHandler, staged.nextQB = staged.nextQB, nil
-	} else if staged.qbTransition == apiReloadDisable && r.compat.deps.qbHandler != nil {
-		retired, r.compat.retired, r.compat.deps.qbHandler = append(retired, r.compat.deps.qbHandler), append(r.compat.retired, r.compat.deps.qbHandler), nil
-	}
-	if staged.trTransition == apiReloadEnable {
-		r.compat.deps.trHandler, staged.nextTR = staged.nextTR, nil
-	} else if staged.trTransition == apiReloadDisable && r.compat.deps.trHandler != nil {
-		retired, r.compat.retired, r.compat.deps.trHandler = append(retired, r.compat.deps.trHandler), append(r.compat.retired, r.compat.deps.trHandler), nil
-	}
+
+	nextAria2 := selectNextAria2Handler(staged.aria2Transition, r.compat.deps.aria2Handler, staged.nextAria2)
+	nextQB := selectNextQBHandler(staged.qbTransition, r.compat.deps.qbHandler, staged.nextQB)
+	nextTR := selectNextTRHandler(staged.trTransition, r.compat.deps.trHandler, staged.nextTR)
+
 	if staged.mountChanged {
-		r.rpcServer.SetCompat(buildCompatMount(next, r.compat.deps.qbHandler, r.compat.deps.trHandler))
+		if err := r.httpServer.UpdateCompatMounts(buildCompatMounts(next, nextAria2, nextQB, nextTR)); err != nil {
+			r.rollbackCompatUpdatesLocked(staged, prev)
+			return nil, err
+		}
+	}
+
+	var retired []compatShutdownHandler
+	switch staged.aria2Transition {
+	case apiReloadEnable:
+		r.compat.deps.aria2Handler, staged.nextAria2 = staged.nextAria2, nil
+	case apiReloadDisable:
+		if r.compat.deps.aria2Handler != nil {
+			retired = append(retired, r.compat.deps.aria2Handler)
+			r.compat.retired = append(r.compat.retired, r.compat.deps.aria2Handler)
+			r.compat.deps.aria2Handler = nil
+		}
+	}
+	switch staged.qbTransition {
+	case apiReloadEnable:
+		r.compat.deps.qbHandler, staged.nextQB = staged.nextQB, nil
+	case apiReloadDisable:
+		if r.compat.deps.qbHandler != nil {
+			retired = append(retired, r.compat.deps.qbHandler)
+			r.compat.retired = append(r.compat.retired, r.compat.deps.qbHandler)
+			r.compat.deps.qbHandler = nil
+		}
+	}
+	switch staged.trTransition {
+	case apiReloadEnable:
+		r.compat.deps.trHandler, staged.nextTR = staged.nextTR, nil
+	case apiReloadDisable:
+		if r.compat.deps.trHandler != nil {
+			retired = append(retired, r.compat.deps.trHandler)
+			r.compat.retired = append(r.compat.retired, r.compat.deps.trHandler)
+			r.compat.deps.trHandler = nil
+		}
 	}
 	return retired, nil
 }
 
+func selectNextAria2Handler(kind apiReloadKind, cur, staged *aria2rpc.Handler) *aria2rpc.Handler {
+	switch kind {
+	case apiReloadEnable:
+		return staged
+	case apiReloadDisable:
+		return nil
+	default:
+		return cur
+	}
+}
+
+func selectNextQBHandler(kind apiReloadKind, cur, staged *qbittorrent.Handler) *qbittorrent.Handler {
+	switch kind {
+	case apiReloadEnable:
+		return staged
+	case apiReloadDisable:
+		return nil
+	default:
+		return cur
+	}
+}
+
+func selectNextTRHandler(kind apiReloadKind, cur, staged *transmission.Handler) *transmission.Handler {
+	switch kind {
+	case apiReloadEnable:
+		return staged
+	case apiReloadDisable:
+		return nil
+	default:
+		return cur
+	}
+}
+
 func (r *configReloader) applyCompatUpdatesLocked(staged *stagedCompatReload, prev, next *config.Config) error {
-	mkQB := func(c *config.Config) qbittorrent.RuntimeUpdate {
-		return qbittorrent.RuntimeUpdate{
-			Credentials: compatCredentials(c.Compat.QBittorrent, c.Server.RPCSecret),
-			PathPrefix:  c.Compat.QBittorrent.PathPrefix, CORSAllowOrigin: c.Server.CORSAllowOrigin,
+	if staged.aria2Transition == apiReloadUpdate {
+		if err := updateAria2HandlerRuntime(r.compat.deps.aria2Handler, prev, next); err != nil {
+			return err
 		}
 	}
 	if staged.qbTransition == apiReloadUpdate {
-		if err := r.compat.deps.qbHandler.UpdateRuntime(mkQB(next)); err != nil {
+		if err := r.compat.deps.qbHandler.UpdateRuntime(makeQBRuntimeUpdate(next)); err != nil {
+			if staged.aria2Transition == apiReloadUpdate {
+				_ = updateAria2HandlerRuntime(r.compat.deps.aria2Handler, next, prev)
+			}
 			return err
 		}
 	}
 	if staged.trTransition == apiReloadUpdate {
-		if err := r.compat.deps.trHandler.UpdateRuntime(transmission.RuntimeUpdate{
-			Credentials: compatCredentials(next.Compat.Transmission, next.Server.RPCSecret), CORSAllowOrigin: next.Server.CORSAllowOrigin,
-		}); err != nil {
+		if err := r.compat.deps.trHandler.UpdateRuntime(makeTRRuntimeUpdate(next)); err != nil {
 			if staged.qbTransition == apiReloadUpdate {
-				_ = r.compat.deps.qbHandler.UpdateRuntime(mkQB(prev))
+				_ = r.compat.deps.qbHandler.UpdateRuntime(makeQBRuntimeUpdate(prev))
+			}
+			if staged.aria2Transition == apiReloadUpdate {
+				_ = updateAria2HandlerRuntime(r.compat.deps.aria2Handler, next, prev)
 			}
 			return err
 		}
 	}
 	return nil
+}
+
+func (r *configReloader) rollbackCompatUpdatesLocked(staged *stagedCompatReload, prev *config.Config) {
+	if staged.trTransition == apiReloadUpdate && r.compat.deps.trHandler != nil {
+		_ = r.compat.deps.trHandler.UpdateRuntime(makeTRRuntimeUpdate(prev))
+	}
+	if staged.qbTransition == apiReloadUpdate && r.compat.deps.qbHandler != nil {
+		_ = r.compat.deps.qbHandler.UpdateRuntime(makeQBRuntimeUpdate(prev))
+	}
+	if staged.aria2Transition == apiReloadUpdate && r.compat.deps.aria2Handler != nil {
+		_ = applyAria2FullRuntime(r.compat.deps.aria2Handler, prev)
+	}
+}
+
+func updateAria2HandlerRuntime(h *aria2rpc.Handler, prev, next *config.Config) error {
+	if err := h.UpdateRuntime(aria2rpc.RuntimeUpdate{
+		CORSAllowOrigin: next.Server.CORSAllowOrigin,
+		DisableIPv6:     isIPv6Disabled(next),
+	}); err != nil {
+		return err
+	}
+	if err := h.UpdateCredentials(aria2Credentials(next.Compat.Aria2)); err != nil {
+		_ = h.UpdateRuntime(aria2rpc.RuntimeUpdate{
+			CORSAllowOrigin: prev.Server.CORSAllowOrigin,
+			DisableIPv6:     isIPv6Disabled(prev),
+		})
+		return err
+	}
+	if err := h.UpdateAllowShutdown(next.Compat.Aria2.AllowShutdown); err != nil {
+		_ = h.UpdateCredentials(aria2Credentials(prev.Compat.Aria2))
+		_ = h.UpdateRuntime(aria2rpc.RuntimeUpdate{
+			CORSAllowOrigin: prev.Server.CORSAllowOrigin,
+			DisableIPv6:     isIPv6Disabled(prev),
+		})
+		return err
+	}
+	return nil
+}
+
+func applyAria2FullRuntime(h *aria2rpc.Handler, cfg *config.Config) error {
+	return errors.Join(
+		h.UpdateRuntime(aria2rpc.RuntimeUpdate{
+			CORSAllowOrigin: cfg.Server.CORSAllowOrigin,
+			DisableIPv6:     isIPv6Disabled(cfg),
+		}),
+		h.UpdateCredentials(aria2Credentials(cfg.Compat.Aria2)),
+		h.UpdateAllowShutdown(cfg.Compat.Aria2.AllowShutdown),
+	)
+}
+
+func makeQBRuntimeUpdate(cfg *config.Config) qbittorrent.RuntimeUpdate {
+	return qbittorrent.RuntimeUpdate{
+		Credentials:     compatCredentials(cfg.Compat.QBittorrent),
+		PathPrefix:      cfg.Compat.QBittorrent.PathPrefix,
+		CORSAllowOrigin: cfg.Server.CORSAllowOrigin,
+	}
+}
+
+func makeTRRuntimeUpdate(cfg *config.Config) transmission.RuntimeUpdate {
+	return transmission.RuntimeUpdate{
+		Credentials:     compatCredentials(cfg.Compat.Transmission),
+		CORSAllowOrigin: cfg.Server.CORSAllowOrigin,
+	}
 }
 
 func (r *configReloader) scheduleRetiredCompatDrain(retired []compatShutdownHandler) {
@@ -332,7 +570,10 @@ func (r *configReloader) takeCompatHandlersForShutdown() []compatShutdownHandler
 	if !r.valid {
 		return nil
 	}
-	out := make([]compatShutdownHandler, 0, len(r.compat.retired)+2)
+	out := make([]compatShutdownHandler, 0, len(r.compat.retired)+3)
+	if r.compat.deps.aria2Handler != nil {
+		out, r.compat.deps.aria2Handler = append(out, r.compat.deps.aria2Handler), nil
+	}
 	if r.compat.deps.qbHandler != nil {
 		out, r.compat.deps.qbHandler = append(out, r.compat.deps.qbHandler), nil
 	}
@@ -344,7 +585,11 @@ func (r *configReloader) takeCompatHandlersForShutdown() []compatShutdownHandler
 }
 
 func shutdownTrackedCompatHandlers(
-	ctx context.Context, ref *reloaderSlot, initialQB *qbittorrent.Handler, initialTR *transmission.Handler,
+	ctx context.Context,
+	ref *reloaderSlot,
+	initialAria2 *aria2rpc.Handler,
+	initialQB *qbittorrent.Handler,
+	initialTR *transmission.Handler,
 ) error {
 	if reloader := ref.load(); reloader != nil {
 		var errs []error
@@ -355,11 +600,19 @@ func shutdownTrackedCompatHandlers(
 		}
 		return errors.Join(errs...)
 	}
-	return shutdownCompatPair(ctx, initialQB, initialTR)
+	return shutdownCompatTriple(ctx, initialAria2, initialQB, initialTR)
 }
 
-func shutdownCompatPair(ctx context.Context, qb *qbittorrent.Handler, tr *transmission.Handler) error {
+func shutdownCompatTriple(
+	ctx context.Context,
+	aria2H *aria2rpc.Handler,
+	qb *qbittorrent.Handler,
+	tr *transmission.Handler,
+) error {
 	var errs []error
+	if aria2H != nil {
+		errs = append(errs, aria2H.Shutdown(ctx))
+	}
 	if qb != nil {
 		errs = append(errs, qb.Shutdown(ctx))
 	}
@@ -367,60 +620,4 @@ func shutdownCompatPair(ctx context.Context, qb *qbittorrent.Handler, tr *transm
 		errs = append(errs, tr.Shutdown(ctx))
 	}
 	return errors.Join(errs...)
-}
-
-func parseBoundHost(raw string) (string, netip.Addr) {
-	s := strings.TrimSpace(raw)
-	if ap, err := netip.ParseAddrPort(s); err == nil {
-		return "", ap.Addr().WithZone("").Unmap()
-	}
-	if strings.HasPrefix(s, "[") {
-		if end := strings.IndexByte(s, ']'); end > 0 {
-			s = s[1:end]
-		}
-	} else if idx := strings.LastIndexByte(s, ':'); idx >= 0 && !strings.Contains(s[:idx], ":") {
-		s = s[:idx]
-	}
-	if addr, err := netip.ParseAddr(s); err == nil {
-		return "", addr.WithZone("").Unmap()
-	}
-	return s, netip.Addr{}
-}
-
-func unauthCompatNonLoopback(boundAddr string, cfg *config.Config) (bool, bool) {
-	host, addr := parseBoundHost(boundAddr)
-	if cfg == nil || (addr.IsValid() && addr.IsLoopback()) || strings.EqualFold(host, "localhost") {
-		return false, false
-	}
-	return cfg.Compat.QBittorrent.Enabled && !compatCredentials(cfg.Compat.QBittorrent, cfg.Server.RPCSecret).AuthRequired(),
-		cfg.Compat.Transmission.Enabled && !compatCredentials(cfg.Compat.Transmission, cfg.Server.RPCSecret).AuthRequired()
-}
-
-func warnUnauthCompatIfNonLoopback(logger *slog.Logger, boundAddr string, cfg *config.Config) {
-	warnQB, warnTR := unauthCompatNonLoopback(boundAddr, cfg)
-	emitUnauthCompatWarnings(logger, boundAddr, cfg, warnQB, warnTR)
-}
-
-func (r *configReloader) warnCompatUnauthAfterReloadLocked(
-	prevAddr, nextAddr string, prev, next *config.Config, staged *stagedCompatReload,
-) {
-	prevQB, prevTR := unauthCompatNonLoopback(prevAddr, prev)
-	nextQB, nextTR := unauthCompatNonLoopback(nextAddr, next)
-	addrChanged := prevAddr != nextAddr
-	emitUnauthCompatWarnings(r.logger, nextAddr, next,
-		nextQB && (!prevQB || staged.qbTransition == apiReloadEnable || addrChanged),
-		nextTR && (!prevTR || staged.trTransition == apiReloadEnable || addrChanged))
-}
-
-func emitUnauthCompatWarnings(logger *slog.Logger, boundAddr string, cfg *config.Config, warnQB, warnTR bool) {
-	if logger == nil || cfg == nil {
-		return
-	}
-	const msg = "compat endpoint enabled without authentication on non-loopback address"
-	if warnQB {
-		logger.Warn(msg, slog.String("protocol", "qbittorrent"), slog.String("addr", boundAddr), slog.String("path_prefix", cfg.Compat.QBittorrent.PathPrefix))
-	}
-	if warnTR {
-		logger.Warn(msg, slog.String("protocol", "transmission"), slog.String("addr", boundAddr), slog.String("path_prefix", cfg.Compat.Transmission.PathPrefix))
-	}
 }

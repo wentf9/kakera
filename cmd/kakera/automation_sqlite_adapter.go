@@ -49,13 +49,13 @@ func (s *sqliteAutomationStore) InsertWatchHistory(ctx context.Context, rec auto
 	if !s.IsValid() {
 		return automation.ErrControllerClosed
 	}
-	gids := make([]string, len(rec.TaskGIDs))
-	for i, g := range rec.TaskGIDs {
-		gids[i] = g.String()
+	ids := make([]string, len(rec.TaskIDs))
+	for i, id := range rec.TaskIDs {
+		ids[i] = id.String()
 	}
-	gidsJSON, err := marshalJSONStringSlice(gids)
+	idsJSON, err := marshalJSONStringSlice(ids)
 	if err != nil {
-		return fmt.Errorf("%w: encode watch task_gids: %w", automation.ErrInvalidArgument, err)
+		return fmt.Errorf("%w: encode watch task_ids: %w", automation.ErrInvalidArgument, err)
 	}
 	mtimeMs := int64(0)
 	if !rec.FileModTime.IsZero() {
@@ -72,7 +72,7 @@ func (s *sqliteAutomationStore) InsertWatchHistory(ctx context.Context, rec auto
 		EnqueuedCount:  rec.EnqueuedCount,
 		DuplicateCount: rec.DuplicateCount,
 		ErrorCount:     rec.ErrorCount,
-		TaskGIDsJSON:   gidsJSON,
+		TaskIDsJSON:    idsJSON,
 		Category:       rec.Category,
 		ErrorMessage:   rec.ErrorMessage,
 		ProcessedAt:    rec.ProcessedAt,
@@ -290,7 +290,7 @@ func (s *sqliteAutomationStore) InsertRSSSeenItems(ctx context.Context, items []
 			PublishedAt:         it.PublishedAt,
 			Status:              enumStringOrEmpty(it.Status.IsValid(), it.Status.String()),
 			RuleID:              it.RuleID,
-			TaskGID:             it.TaskGID,
+			TaskID:              it.TaskID,
 			ErrorMessage:        it.ErrorMessage,
 			SeenAt:              it.SeenAt,
 		}
@@ -341,7 +341,7 @@ func (s *sqliteAutomationStore) ListRSSSeenItems(ctx context.Context, filter aut
 			PublishedAt:         rec.PublishedAt,
 			Status:              st,
 			RuleID:              rec.RuleID,
-			TaskGID:             rec.TaskGID,
+			TaskID:              rec.TaskID,
 			ErrorMessage:        rec.ErrorMessage,
 			SeenAt:              rec.SeenAt,
 		}
@@ -367,7 +367,7 @@ func (s *sqliteAutomationStore) RecordRSSRuleEpisodes(ctx context.Context, recor
 			RuleID:     r.RuleID,
 			EpisodeKey: r.EpisodeKey,
 			Title:      r.Title,
-			TaskGID:    r.TaskGID,
+			TaskID:     r.TaskID,
 			InfoHash:   r.InfoHash,
 			CreatedAt:  r.CreatedAt,
 		}
@@ -420,17 +420,17 @@ func watchHistoryFromSQLite(rec sqlite.WatchHistoryRecord) (automation.WatchHist
 	if err != nil {
 		return automation.WatchHistoryRecord{}, fmt.Errorf("decode watch_history status: %w", err)
 	}
-	rawGIDs, err := unmarshalJSONStringSlice(rec.TaskGIDsJSON)
+	rawIDs, err := unmarshalJSONStringSlice(rec.TaskIDsJSON)
 	if err != nil {
-		return automation.WatchHistoryRecord{}, fmt.Errorf("decode watch_history task_gids: %w", err)
+		return automation.WatchHistoryRecord{}, fmt.Errorf("decode watch_history task_ids: %w", err)
 	}
-	gids := make([]task.GID, 0, len(rawGIDs))
-	for _, raw := range rawGIDs {
-		g, parseErr := task.ParseGID(raw)
+	ids := make([]task.TaskID, 0, len(rawIDs))
+	for _, raw := range rawIDs {
+		id, parseErr := task.ParseTaskID(raw)
 		if parseErr != nil {
-			return automation.WatchHistoryRecord{}, fmt.Errorf("decode watch_history gid: %w", parseErr)
+			return automation.WatchHistoryRecord{}, fmt.Errorf("decode watch_history task_id: %w", parseErr)
 		}
-		gids = append(gids, g)
+		ids = append(ids, id)
 	}
 	var modTime time.Time
 	if rec.FileMtimeMs > 0 {
@@ -448,7 +448,7 @@ func watchHistoryFromSQLite(rec sqlite.WatchHistoryRecord) (automation.WatchHist
 		EnqueuedCount:  rec.EnqueuedCount,
 		DuplicateCount: rec.DuplicateCount,
 		ErrorCount:     rec.ErrorCount,
-		TaskGIDs:       gids,
+		TaskIDs:        ids,
 		Category:       rec.Category,
 		ErrorMessage:   rec.ErrorMessage,
 		ProcessedAt:    rec.ProcessedAt,

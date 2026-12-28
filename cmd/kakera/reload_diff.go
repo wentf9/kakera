@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/wentf9/kakera/core/domain/algebraic"
 	"github.com/wentf9/kakera/core/domain/fsm"
 	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/domain/secret"
@@ -57,8 +56,7 @@ func cloneConfig(src *config.Config) config.Config {
 		}
 		cp.Automation.Watch.Dirs = dirs
 	}
-	cp.YAMLLayer = src.YAMLLayer.Clone()
-	cp.EnvCLILayer = src.EnvCLILayer.Clone()
+	cp.Download = src.Download.Clone()
 	return cp
 }
 
@@ -109,6 +107,8 @@ func configFieldEqual(a, b *config.Config, key string) (bool, bool) {
 		return streamingFieldEqual(&a.Streaming, &b.Streaming, key)
 	case "extproto":
 		return extProtoFieldEqual(&a.ExtProto, &b.ExtProto, key)
+	case "download":
+		return downloadFieldEqual(&a.Download, &b.Download, key)
 	default:
 		return false, false
 	}
@@ -180,16 +180,14 @@ func streamingFieldEqual(a, b *config.StreamingConfig, key string) (bool, bool) 
 
 func serverFieldEqual(a, b *config.ServerConfig, key string) (bool, bool) {
 	switch key {
-	case "server.allow_origin_all":
-		return a.AllowOriginAll == b.AllowOriginAll, true
 	case "server.cors_allow_origin":
 		return a.CORSAllowOrigin == b.CORSAllowOrigin, true
 	case "server.listen_addr":
 		return a.ListenAddr == b.ListenAddr, true
 	case "server.listen_port":
 		return a.ListenPort == b.ListenPort, true
-	case "server.rpc_secret":
-		return secretBoxEqual(a.RPCSecret, b.RPCSecret), true
+	case "server.secret":
+		return secretBoxEqual(a.Secret, b.Secret), true
 	case "server.tls_cert":
 		return a.TLSCert == b.TLSCert, true
 	case "server.tls_key":
@@ -367,6 +365,14 @@ func hooksFieldEqual(a, b *config.HooksConfig, key string) (bool, bool) {
 
 func compatFieldEqual(a, b *config.CompatConfig, key string) (bool, bool) {
 	switch key {
+	case "compat.aria2.allow_shutdown":
+		return a.Aria2.AllowShutdown == b.Aria2.AllowShutdown, true
+	case "compat.aria2.enabled":
+		return a.Aria2.Enabled == b.Aria2.Enabled, true
+	case "compat.aria2.path_prefix":
+		return a.Aria2.PathPrefix == b.Aria2.PathPrefix, true
+	case "compat.aria2.secret":
+		return secretBoxEqual(a.Aria2.Secret, b.Aria2.Secret), true
 	case "compat.qbittorrent.enabled":
 		return a.QBittorrent.Enabled == b.QBittorrent.Enabled, true
 	case "compat.qbittorrent.password":
@@ -518,96 +524,61 @@ func webhookConfigEqual(a, b config.WebhookConfig) bool {
 		a.RetryBaseWait.Std() == b.RetryBaseWait.Std()
 }
 
-func diffOptionLayers(prev, next option.GlobalOptionLayer) []string {
-	checks := []struct {
-		key string
-		eq  bool
-	}{
-		{"download.allow_overwrite", optEqual(prev.AllowOverwrite, next.AllowOverwrite)},
-		{"download.all_proxy", optEqual(prev.AllProxy, next.AllProxy)},
-		{"download.auto_file_renaming", optEqual(prev.AutoFileRenaming, next.AutoFileRenaming)},
-		{"download.bt_sequential", optEqual(prev.SequentialDownload, next.SequentialDownload)},
-		{"download.check_certificate", optEqual(prev.CheckCertificate, next.CheckCertificate)},
-		{"download.connect_timeout", optDurationEqual(prev.ConnectTimeout, next.ConnectTimeout)},
-		{"download.continue", optEqual(prev.Continue, next.Continue)},
-		{"download.dir", optEqual(prev.Dir, next.Dir)},
-		{"download.header", optStringSliceEqual(prev.Header, next.Header)},
-		{"download.legacy_passthrough", maps.Equal(prev.LegacyPassthrough, next.LegacyPassthrough)},
-		{"download.lowest_speed_limit", optByteRateEqual(prev.LowestSpeedLimit, next.LowestSpeedLimit)},
-		{"download.max_concurrent_downloads", optEqual(prev.MaxConcurrentDownloads, next.MaxConcurrentDownloads)},
-		{"download.max_connection_per_server", optEqual(prev.MaxConnectionPerServer, next.MaxConnectionPerServer)},
-		{"download.max_download_limit", optByteRateEqual(prev.MaxDownloadLimit, next.MaxDownloadLimit)},
-		{"download.max_overall_download_limit", optByteRateEqual(prev.MaxOverallDownloadLimit, next.MaxOverallDownloadLimit)},
-		{"download.max_overall_upload_limit", optByteRateEqual(prev.MaxOverallUploadLimit, next.MaxOverallUploadLimit)},
-		{"download.max_tries", optEqual(prev.MaxTries, next.MaxTries)},
-		{"download.max_upload_limit", optByteRateEqual(prev.MaxUploadLimit, next.MaxUploadLimit)},
-		{"download.min_split_size", optByteSizeEqual(prev.MinSplitSize, next.MinSplitSize)},
-		{"download.referer", optEqual(prev.Referer, next.Referer)},
-		{"download.retry_wait", optDurationEqual(prev.RetryWait, next.RetryWait)},
-		{"download.seed_ratio", optEqual(prev.SeedRatio, next.SeedRatio)},
-		{"download.seed_time", optDurationEqual(prev.SeedTime, next.SeedTime)},
-		{"download.split", optEqual(prev.Split, next.Split)},
-		{"download.temp_dir", optEqual(prev.TempDir, next.TempDir)},
-		{"download.timeout", optDurationEqual(prev.Timeout, next.Timeout)},
-		{"download.user_agent", optEqual(prev.UserAgent, next.UserAgent)},
+func downloadFieldEqual(a, b *option.GlobalOptions, key string) (bool, bool) {
+	switch key {
+	case "download.allow_overwrite":
+		return a.AllowOverwrite == b.AllowOverwrite, true
+	case "download.auto_file_renaming":
+		return a.AutoFileRenaming == b.AutoFileRenaming, true
+	case "download.bt_sequential":
+		return a.SequentialDownload == b.SequentialDownload, true
+	case "download.check_certificate":
+		return a.CheckCertificate == b.CheckCertificate, true
+	case "download.connect_timeout":
+		return a.ConnectTimeout.Equal(b.ConnectTimeout), true
+	case "download.continue":
+		return a.Continue == b.Continue, true
+	case "download.header":
+		return slices.Equal(a.Header, b.Header), true
+	case "download.lowest_speed_limit":
+		return a.LowestSpeedLimit.Equal(b.LowestSpeedLimit), true
+	case "download.max_concurrent_downloads":
+		return a.MaxConcurrentDownloads == b.MaxConcurrentDownloads, true
+	case "download.max_connection_per_server":
+		return a.MaxConnectionPerServer == b.MaxConnectionPerServer, true
+	case "download.max_download_limit":
+		return a.MaxDownloadLimit.Equal(b.MaxDownloadLimit), true
+	case "download.max_overall_download_limit":
+		return a.MaxOverallDownloadLimit.Equal(b.MaxOverallDownloadLimit), true
+	case "download.max_overall_upload_limit":
+		return a.MaxOverallUploadLimit.Equal(b.MaxOverallUploadLimit), true
+	case "download.max_tries":
+		return a.MaxTries == b.MaxTries, true
+	case "download.max_upload_limit":
+		return a.MaxUploadLimit.Equal(b.MaxUploadLimit), true
+	case "download.min_split_size":
+		return a.MinSplitSize.Equal(b.MinSplitSize), true
+	case "download.referer":
+		return a.Referer == b.Referer, true
+	case "download.retry_wait":
+		return a.RetryWait.Equal(b.RetryWait), true
+	case "download.seed_ratio":
+		return a.SeedRatio == b.SeedRatio, true
+	case "download.seed_time":
+		return a.SeedTime.Equal(b.SeedTime), true
+	case "download.split":
+		return a.Split == b.Split, true
+	case "download.timeout":
+		return a.Timeout.Equal(b.Timeout), true
+	case "download.user_agent":
+		return a.UserAgent == b.UserAgent, true
+	default:
+		return false, false
 	}
-	var changed []string
-	for _, c := range checks {
-		if !c.eq {
-			changed = append(changed, c.key)
-		}
-	}
-	slices.Sort(changed)
-	return changed
 }
 
 func scheduleConfigEqual(a, b config.ScheduleConfig) bool {
 	return a.Enabled == b.Enabled &&
 		a.DefaultLimit == b.DefaultLimit &&
 		slices.EqualFunc(a.Windows, b.Windows, rateWindowEqual)
-}
-
-func optEqual[T comparable](a, b algebraic.Option[T]) bool {
-	av, aok := a.Get()
-	bv, bok := b.Get()
-	if aok != bok {
-		return false
-	}
-	return !aok || av == bv
-}
-
-func optDurationEqual(a, b algebraic.Option[algebraic.Duration]) bool {
-	av, aok := a.Get()
-	bv, bok := b.Get()
-	if aok != bok {
-		return false
-	}
-	return !aok || av.Std() == bv.Std()
-}
-
-func optByteSizeEqual(a, b algebraic.Option[option.ByteSize]) bool {
-	av, aok := a.Get()
-	bv, bok := b.Get()
-	if aok != bok {
-		return false
-	}
-	return !aok || av.Equal(bv)
-}
-
-func optByteRateEqual(a, b algebraic.Option[option.ByteRate]) bool {
-	av, aok := a.Get()
-	bv, bok := b.Get()
-	if aok != bok {
-		return false
-	}
-	return !aok || av.Equal(bv)
-}
-
-func optStringSliceEqual(a, b algebraic.Option[[]string]) bool {
-	av, aok := a.Get()
-	bv, bok := b.Get()
-	if aok != bok {
-		return false
-	}
-	return !aok || slices.Equal(av, bv)
 }
