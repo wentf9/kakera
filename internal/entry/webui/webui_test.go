@@ -138,9 +138,9 @@ func TestHandler_EmbeddedDashboard(t *testing.T) {
 	}
 
 	assertEmbeddedAsset(t, h, "/app.js", "javascript", []string{
-		"/api/v1",
-		"/api/v1/stats",
-		"/api/v1/tasks",
+		"/kakera/api/v1",
+		"/kakera/api/v1/stats",
+		"/kakera/api/v1/tasks",
 		"kakera_api_secret",
 		"sessionStorage",
 		"task_progress_updated",
@@ -148,10 +148,10 @@ func TestHandler_EmbeddedDashboard(t *testing.T) {
 		"global_config_changed",
 	})
 	assertEmbeddedAsset(t, h, "/js/api-client.js", "javascript", []string{
-		"kakeraApiClient", "Authorization", "Bearer ", "/api/v1",
+		"kakeraApiClient", "Authorization", "Bearer ", "/kakera/api/v1",
 	})
 	assertEmbeddedAsset(t, h, "/js/sse-client.js", "javascript", []string{
-		"kakeraSseClient", "/api/v1/events", "text/event-stream", "dropped",
+		"kakeraSseClient", "/kakera/api/v1/events", "text/event-stream", "dropped",
 	})
 	assertEmbeddedAsset(t, h, "/style.css", "text/css", nil)
 
@@ -366,16 +366,16 @@ func TestHandler_NeverInterceptsReservedPaths(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	extFS := fstest.MapFS{
-		"index.html":       {Data: []byte("<html>ui</html>")},
-		"healthz":          {Data: []byte("should-never-serve")},
-		"Healthz":          {Data: []byte("should-never-serve")},
-		"api/v1/health":    {Data: []byte("should-never-serve")},
-		"API/V1/health":    {Data: []byte("should-never-serve")},
-		"api/v2/health":    {Data: []byte("should-never-serve")},
-		"metrics":          {Data: []byte("should-never-serve")},
-		"Metrics":          {Data: []byte("should-never-serve")},
-		"debug/pprof/heap": {Data: []byte("should-never-serve")},
-		"Debug/PProf/heap": {Data: []byte("should-never-serve")},
+		"index.html":           {Data: []byte("<html>ui</html>")},
+		"healthz":              {Data: []byte("should-never-serve")},
+		"Healthz":              {Data: []byte("should-never-serve")},
+		"kakera/api/v1/health": {Data: []byte("should-never-serve")},
+		"KAKERA/API/V1/health": {Data: []byte("should-never-serve")},
+		"kakera/api/v2/health": {Data: []byte("should-never-serve")},
+		"metrics":              {Data: []byte("should-never-serve")},
+		"Metrics":              {Data: []byte("should-never-serve")},
+		"debug/pprof/heap":     {Data: []byte("should-never-serve")},
+		"Debug/PProf/heap":     {Data: []byte("should-never-serve")},
 	}
 	extHandler, err := NewHandler(Config{ExternalFS: extFS})
 	if err != nil {
@@ -390,15 +390,15 @@ func TestHandler_NeverInterceptsReservedPaths(t *testing.T) {
 		method string
 		path   string
 	}{
-		{http.MethodGet, "/api"},
-		{http.MethodGet, "/api/v1"},
-		{http.MethodGet, "/api/v1/health"},
-		{http.MethodGet, "/api/v1/tasks"},
-		{http.MethodPost, "/api/v1/tasks"},
-		{http.MethodGet, "/api/v1/events"},
-		{http.MethodGet, "/API"},
-		{http.MethodGet, "/API/V1/tasks"},
-		{http.MethodGet, "/api/v2/health"},
+		{http.MethodGet, "/kakera"},
+		{http.MethodGet, "/kakera/api/v1"},
+		{http.MethodGet, "/kakera/api/v1/health"},
+		{http.MethodGet, "/kakera/api/v1/tasks"},
+		{http.MethodPost, "/kakera/api/v1/tasks"},
+		{http.MethodGet, "/kakera/api/v1/events"},
+		{http.MethodGet, "/KAKERA"},
+		{http.MethodGet, "/KAKERA/API/V1/tasks"},
+		{http.MethodGet, "/kakera/api/v2/health"},
 		{http.MethodGet, "/healthz"},
 		{http.MethodHead, "/healthz"},
 		{http.MethodGet, "/healthz/live"},
@@ -430,8 +430,8 @@ func TestHandler_NeverInterceptsReservedPaths(t *testing.T) {
 		}
 	}
 
-	// Non-reserved paths sharing a textual prefix must still resolve normally (SPA fallback).
-	for _, nonReserved := range []string{"/", "/apiece", "/debugging"} {
+	// Non-reserved paths (including released /api/* and textual prefix lookalikes) resolve normally.
+	for _, nonReserved := range []string{"/", "/kakerav2", "/api", "/debugging"} {
 		rec := httptest.NewRecorder()
 		embHandler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, nonReserved, nil))
 		if rec.Code != http.StatusOK {
@@ -581,6 +581,7 @@ func TestEmbeddedAssets_SingleProtocolGuard(t *testing.T) {
 		t.Fatalf("openEmbeddedAssets(): %v", err)
 	}
 	forbidden := []string{
+		"/api/v1",
 		"/jsonrpc",
 		"/api/v2",
 		"X-Kakera-Token",
@@ -605,8 +606,15 @@ func TestEmbeddedAssets_SingleProtocolGuard(t *testing.T) {
 			return readErr
 		}
 		src := string(raw)
-		// Permit legitimate v1 config key prefix "compat.aria2.*" while still forbidding JSON-RPC calls ("aria2.*").
-		sanitized := strings.ReplaceAll(src, "compat.aria2.", "compat_aria2_")
+		// Permit canonical native API v1 prefix "/kakera/api/v1" while forbidding legacy bare "/api/v1",
+		// and permit v1 config key prefix "compat.aria2.*" while forbidding JSON-RPC calls ("aria2.*").
+		sanitized := strings.ReplaceAll(src, "/kakera/api/v1", "/kakera_api_v1")
+		sanitized = strings.ReplaceAll(sanitized, "compat.aria2.", "compat_aria2_")
+		if rel == "js/config-validators.js" {
+			// Permit the static intrinsic compat route table used solely for client-side overlap validation.
+			sanitized = strings.ReplaceAll(sanitized, `aria2: "/jsonrpc"`, `aria2: "intrinsic_aria2"`)
+			sanitized = strings.ReplaceAll(sanitized, `qbittorrent: "/api/v2"`, `qbittorrent: "intrinsic_qb"`)
+		}
 		for _, tok := range forbidden {
 			if strings.Contains(sanitized, tok) {
 				t.Errorf("embedded asset %q contains forbidden legacy token %q", rel, tok)

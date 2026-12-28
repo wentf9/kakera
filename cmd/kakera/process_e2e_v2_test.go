@@ -77,11 +77,11 @@ func TestE2E_V1_CompiledBinaryCLIClientSSEMetricsAndHotSwap(t *testing.T) {
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr, Timeout: 10 * time.Second}
 
-	if st, _ := doV1HTTP(t, client, http.MethodGet, "http://"+daemon.addr+"/api/v1/events", "", ""); st != http.StatusUnauthorized {
-		t.Fatalf("unauthenticated GET /api/v1/events = %d, want 401", st)
+	if st, _ := doV1HTTP(t, client, http.MethodGet, "http://"+daemon.addr+"/kakera/api/v1/events", "", ""); st != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated GET /kakera/api/v1/events = %d, want 401", st)
 	}
-	if st, _ := doV1HTTP(t, client, http.MethodGet, "http://"+daemon.addr+"/api/v2/health", apiSecret, ""); st != http.StatusNotFound {
-		t.Fatalf("legacy GET /api/v2/health = %d, want 404", st)
+	if st, _ := doV1HTTP(t, client, http.MethodGet, "http://"+daemon.addr+"/kakera/api/v2/health", apiSecret, ""); st != http.StatusNotFound {
+		t.Fatalf("reserved GET /kakera/api/v2/health = %d, want 404", st)
 	}
 	if st, _ := doV1HTTP(t, client, http.MethodGet, "http://"+daemon.addr+"/debug/pprof/", apiSecret, ""); st != http.StatusNotFound {
 		t.Fatalf("default GET /debug/pprof/ = %d, want 404", st)
@@ -571,7 +571,7 @@ func verifyE2ECLI23AddTorrentAndRM(
 		t.Fatalf("rm --force --purge --delete-files --json = (%+v, %v), want status=ok (out=%s)", rmResp, err, rmOut)
 	}
 
-	if st, body := doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/api/v1/tasks/"+added.ID, apiSecret, ""); st != http.StatusNotFound {
+	if st, body := doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/kakera/api/v1/tasks/"+added.ID, apiSecret, ""); st != http.StatusNotFound {
 		t.Fatalf("GET purged torrent task %s = %d %s, want 404", added.ID, st, body)
 	}
 }
@@ -641,7 +641,7 @@ func mustAddE2ETaskJSON(t *testing.T, binPath string, cliEnv []string, extraArgs
 
 func assertV1TaskStateNow(t *testing.T, client *http.Client, addr, token, taskID, wantState string) {
 	t.Helper()
-	st, body := doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/api/v1/tasks/"+taskID, token, "")
+	st, body := doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/kakera/api/v1/tasks/"+taskID, token, "")
 	if st != http.StatusOK {
 		t.Fatalf("GET task %s = %d %s, want 200", taskID, st, body)
 	}

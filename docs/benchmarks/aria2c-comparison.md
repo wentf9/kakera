@@ -3,7 +3,7 @@
 > 测定时间：`2026-12-26T13:14:02Z`  
 > 基线提交：`953d7f5`  
 > 基准套件：[scripts/bench/aria2c_compare.go](../../scripts/bench/aria2c_compare.go)（纯 Go 标准库，零外部依赖，可一键复现）  
-> **v1.0.0 架构说明**：以下实测数据采集于 Pre-v1.0.0 基线提交 `953d7f5`。当前 `v1.0.0` 架构已将原生接口定型为 `/api/v1/*`、全栈统一 16 位十六进制 `TaskID`（仅在 Aria2 兼容边界无损映射为 GID），并将 Aria2 JSON-RPC 降格为默认关闭的可选边缘插件（`compat.aria2.enabled: true` → `/compat/aria2/jsonrpc`）。基准复现套件 `scripts/bench/aria2c_compare.go` 已同步适配上述参数与路径，执行第 5 节复现命令即可按 v1.0.0 架构自动启用 Aria2 兼容插件对比。
+> **v1.0.0 架构说明**：以下实测数据采集于 Pre-v1.0.0 基线提交 `953d7f5`。当前 `v1.0.0` 架构已将原生接口前缀退避至 `/kakera/api/v1/*`、全栈统一 16 位十六进制 `TaskID`（仅在 Aria2 兼容边界无损映射为 GID），并将 Aria2 JSON-RPC 降格为默认关闭的可选边缘插件（`compat.aria2.enabled: true`，默认无前缀暴露 `/jsonrpc`）。基准复现套件 `scripts/bench/aria2c_compare.go` 已同步适配上述参数与路径，执行第 5 节复现命令即可按 v1.0.0 架构自动启用 Aria2 兼容插件对比。
 
 本报告在**完全同构的运行环境**下，对 **Kakera**（纯 Go、零 CGO 静态二进制）与 **`aria2c 1.36.0`**（C++ 参考实现）执行端到端对比测试，覆盖三个核心工程维度：
 

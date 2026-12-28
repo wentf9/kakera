@@ -170,7 +170,7 @@ type ConfigFlags struct {
 
 func (c *APIClient) GetConfig(ctx context.Context) (RuntimeConfigSnapshotDTO, error) {
 	var out RuntimeConfigSnapshotDTO
-	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/config", nil, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, "/kakera/api/v1/config", nil, nil, &out); err != nil {
 		return RuntimeConfigSnapshotDTO{}, err
 	}
 	return out, nil
@@ -181,7 +181,7 @@ func (c *APIClient) PatchConfig(ctx context.Context, req PatchConfigRequest) (Ru
 		return RuntimeConfigMutationDTO{}, fmt.Errorf("%w: config patch must not be empty", ErrInvalidArgs)
 	}
 	var out RuntimeConfigMutationDTO
-	if err := c.doJSON(ctx, http.MethodPatch, "/api/v1/config", nil, req, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPatch, "/kakera/api/v1/config", nil, req, &out); err != nil {
 		return RuntimeConfigMutationDTO{}, err
 	}
 	return out, nil
@@ -192,7 +192,7 @@ func (c *APIClient) ResetConfig(ctx context.Context, req ResetConfigRequest) (Ru
 		return RuntimeConfigMutationDTO{}, fmt.Errorf("%w: reset requires at least one key or pattern", ErrInvalidArgs)
 	}
 	var out RuntimeConfigMutationDTO
-	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/config/reset", nil, req, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, "/kakera/api/v1/config/reset", nil, req, &out); err != nil {
 		return RuntimeConfigMutationDTO{}, err
 	}
 	return out, nil
@@ -200,7 +200,7 @@ func (c *APIClient) ResetConfig(ctx context.Context, req ResetConfigRequest) (Ru
 
 func (c *APIClient) ReloadConfig(ctx context.Context, force bool) (ReloadResultDTO, error) {
 	var out ReloadResultDTO
-	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/config/reload", nil, ReloadConfigRequest{Force: force}, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, "/kakera/api/v1/config/reload", nil, ReloadConfigRequest{Force: force}, &out); err != nil {
 		return ReloadResultDTO{}, err
 	}
 	return out, nil

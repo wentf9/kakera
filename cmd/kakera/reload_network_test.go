@@ -198,9 +198,9 @@ proxy:
 	client := &http.Client{Transport: tr}
 	base1 := "http://" + d1.reloader.Snapshot().BoundAddr
 
-	st, body := doV1HTTP(t, client, http.MethodGet, base1+"/api/v1/config", "sec", "")
+	st, body := doV1HTTP(t, client, http.MethodGet, base1+"/kakera/api/v1/config", "sec", "")
 	if st != http.StatusOK || strings.Contains(body, "GlobalSecret") {
-		t.Fatalf("initial GET /api/v1/config = (%d, %s)", st, body)
+		t.Fatalf("initial GET /kakera/api/v1/config = (%d, %s)", st, body)
 	}
 	var initSnap api.RuntimeConfigSnapshotDTO
 	if err := jsonv2.Unmarshal([]byte(body), &initSnap); err != nil || len(initSnap.Values.Proxy.Rules) != 1 || initSnap.Values.Proxy.Rules[0].Pattern != "cn" {
@@ -208,7 +208,7 @@ proxy:
 	}
 
 	patchBody := `{"patch":{"proxy.rules":[{"kind":"domain_suffix","pattern":"cn","action":"direct"},{"kind":"keyword","pattern":"mirror","action":"proxy","proxy_url":"http://alice:RulePass1@127.0.0.1:7890"}]}}`
-	st, body = doV1HTTP(t, client, http.MethodPatch, base1+"/api/v1/config", "sec", patchBody)
+	st, body = doV1HTTP(t, client, http.MethodPatch, base1+"/kakera/api/v1/config", "sec", patchBody)
 	if st != http.StatusOK || strings.Contains(body, "RulePass1") || strings.Contains(body, "GlobalSecret") {
 		t.Fatalf("PATCH add rule = (%d, %s)", st, body)
 	}
@@ -228,7 +228,7 @@ proxy:
 	if err != nil {
 		t.Fatalf("marshal reordered: %v", err)
 	}
-	st, body = doV1HTTP(t, client, http.MethodPatch, base1+"/api/v1/config", "sec", string(reordered))
+	st, body = doV1HTTP(t, client, http.MethodPatch, base1+"/kakera/api/v1/config", "sec", string(reordered))
 	if st != http.StatusOK || strings.Contains(body, "RulePass1") {
 		t.Fatalf("round-trip PATCH = (%d, %s)", st, body)
 	}
@@ -257,7 +257,7 @@ proxy:
 	assertProxyRouterRuleAndFallback(t, d2.reloader.proxyWrapper)
 
 	base2 := "http://" + d2.reloader.Snapshot().BoundAddr
-	st, body = doV1HTTP(t, client, http.MethodPatch, base2+"/api/v1/config", "sec", `{"patch":{"proxy.rules":[]}}`)
+	st, body = doV1HTTP(t, client, http.MethodPatch, base2+"/kakera/api/v1/config", "sec", `{"patch":{"proxy.rules":[]}}`)
 	if st != http.StatusOK {
 		t.Fatalf("PATCH proxy.rules [] = (%d, %s), want 200", st, body)
 	}
@@ -309,7 +309,7 @@ proxy:
 	r.store = failing
 	r.mu.Unlock()
 
-	st, body := doV1HTTP(t, f.client, http.MethodPatch, base+"/api/v1/config", "sec", `{"patch":{"proxy.rules":[{"kind":"default","action":"direct"}]}}`)
+	st, body := doV1HTTP(t, f.client, http.MethodPatch, base+"/kakera/api/v1/config", "sec", `{"patch":{"proxy.rules":[{"kind":"default","action":"direct"}]}}`)
 	r.mu.Lock()
 	r.store = origStore
 	r.mu.Unlock()

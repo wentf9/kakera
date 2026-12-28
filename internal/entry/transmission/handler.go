@@ -30,8 +30,8 @@ const (
 	RPCVersion          = 17
 	RPCVersionMinimum   = 14
 	sessionIDTokenBytes = 24
-	rpcPath             = "/rpc"
-	rpcPathSlash        = "/rpc/"
+	rpcPath             = "/transmission/rpc"
+	rpcPathSlash        = "/transmission/rpc/"
 	corsMethods         = "GET, POST, OPTIONS"
 	rpcPostAllowMethods = "POST, OPTIONS"
 	corsAllowHeaders    = "Content-Type, Authorization, X-Transmission-Session-Id"
@@ -368,7 +368,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // authorizeRequest evaluates closed state, Basic Auth + IPBanTracker, and CSRF session ID under one RLock to prevent TOCTOU races with UpdateRuntime/Shutdown.
-// GET is permitted through auth and the 409 X-Transmission-Session-Id handshake because *arr TransmissionProxy authenticates via GET /rpc.
+// GET is permitted through auth and the 409 X-Transmission-Session-Id handshake because *arr TransmissionProxy authenticates via GET /transmission/rpc.
 func (h *Handler) authorizeRequest(r *http.Request) authDecision {
 	h.mu.RLock()
 	defer h.mu.RUnlock()

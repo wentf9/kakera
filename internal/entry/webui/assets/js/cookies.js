@@ -201,7 +201,7 @@
       requestRender();
 
       try {
-        const res = await kakera.apiFetch("/api/v1/http/cookies", { cache: "no-cache" });
+        const res = await kakera.apiFetch("/kakera/api/v1/http/cookies", { cache: "no-cache" });
         if (seq !== state.loadSeq || gen !== state.sessionGen) return;
         state.summary = normalizeSummary(res);
         state.status = PANEL_STATUS.READY;
@@ -264,7 +264,7 @@
       requestRender();
 
       try {
-        const res = await kakera.apiFetch("/api/v1/http/cookies/import", {
+        const res = await kakera.apiFetch("/kakera/api/v1/http/cookies/import", {
           method: "POST",
           body: payload,
         });
@@ -338,8 +338,8 @@
 
       try {
         const endpoint = isDomain
-          ? "/api/v1/http/cookies?domain=" + encodeURIComponent(domain)
-          : "/api/v1/http/cookies";
+          ? "/kakera/api/v1/http/cookies?domain=" + encodeURIComponent(domain)
+          : "/kakera/api/v1/http/cookies";
         const res = await kakera.apiFetch(endpoint, { method: "DELETE" });
         if (gen !== state.sessionGen) return;
         const cleared = Math.max(0, Number(res && res.cleared) || 0);

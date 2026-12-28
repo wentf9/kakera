@@ -34,8 +34,8 @@ func TestBTAntiLeechStaticContracts(t *testing.T) {
 
 	for _, needle := range []string{
 		"kakeraBtBans",
-		`"/api/v1/bt/bans"`,
-		`"/api/v1/bt/rules/refresh"`,
+		`"/kakera/api/v1/bt/bans"`,
+		`"/kakera/api/v1/bt/rules/refresh"`,
 		`"data-bt-rules-refresh"`,
 		`encodeURIComponent(prefix)`,
 		`kakera.confirm`,

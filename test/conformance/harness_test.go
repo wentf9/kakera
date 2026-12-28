@@ -36,6 +36,7 @@ import (
 	hosthttp "github.com/wentf9/kakera/internal/host/engine/http"
 	"github.com/wentf9/kakera/internal/host/storage/sqlite"
 	"github.com/wentf9/kakera/internal/host/sys"
+	"github.com/wentf9/kakera/internal/routeprefix"
 )
 
 const (
@@ -650,9 +651,10 @@ func startEnvRPCServer(
 		CORSAllowOrigin: corsOrigin,
 		Logger:          logger,
 		CompatMounts: []httpserver.CompatMount{{
-			Name:    "aria2",
-			Prefix:  aria2rpc.DefaultPathPrefix,
-			Handler: rpcHandler,
+			Name:           "aria2",
+			Prefix:         aria2rpc.DefaultPathPrefix,
+			IntrinsicRoute: routeprefix.Aria2IntrinsicRoute,
+			Handler:        rpcHandler,
 		}},
 	})
 	if err != nil {

@@ -66,11 +66,11 @@ func doCategoryByName[T any](ctx context.Context, c *APIClient, method, name str
 	if err != nil {
 		return zero, err
 	}
-	return doAPIJSON[T](ctx, c, method, "/api/v1/categories/"+escapeCategoryPath(cat), body)
+	return doAPIJSON[T](ctx, c, method, "/kakera/api/v1/categories/"+escapeCategoryPath(cat), body)
 }
 
 func (c *APIClient) ListCategories(ctx context.Context) (CategoryListDTO, error) {
-	out, err := doAPIJSON[CategoryListDTO](ctx, c, http.MethodGet, "/api/v1/categories", nil)
+	out, err := doAPIJSON[CategoryListDTO](ctx, c, http.MethodGet, "/kakera/api/v1/categories", nil)
 	if err == nil && out.Items == nil {
 		out.Items = []CategoryDTO{}
 	}
@@ -90,7 +90,7 @@ func (c *APIClient) CreateCategory(ctx context.Context, req UpsertCategoryReques
 		return CategoryDTO{}, err
 	}
 	req.Name = cat.String()
-	return doAPIJSON[CategoryDTO](ctx, c, http.MethodPost, "/api/v1/categories", req)
+	return doAPIJSON[CategoryDTO](ctx, c, http.MethodPost, "/kakera/api/v1/categories", req)
 }
 
 func (c *APIClient) UpdateCategory(ctx context.Context, name string, req UpsertCategoryRequest) (CategoryDTO, error) {
@@ -110,7 +110,7 @@ func (c *APIClient) DeleteCategory(ctx context.Context, name string) (DeleteTaxo
 }
 
 func (c *APIClient) ListTags(ctx context.Context) (TagListDTO, error) {
-	out, err := doAPIJSON[TagListDTO](ctx, c, http.MethodGet, "/api/v1/tags", nil)
+	out, err := doAPIJSON[TagListDTO](ctx, c, http.MethodGet, "/kakera/api/v1/tags", nil)
 	if err == nil && out.Items == nil {
 		out.Items = []TagDTO{}
 	}
@@ -128,7 +128,7 @@ func (c *APIClient) CreateTags(ctx context.Context, names []string) (TagListDTO,
 	if len(norm) == 0 {
 		return TagListDTO{}, fmt.Errorf("%w: at least one tag name is required", ErrInvalidArgs)
 	}
-	out, err := doAPIJSON[TagListDTO](ctx, c, http.MethodPost, "/api/v1/tags", struct {
+	out, err := doAPIJSON[TagListDTO](ctx, c, http.MethodPost, "/kakera/api/v1/tags", struct {
 		Tags []string `json:"tags"`
 	}{Tags: norm})
 	if err == nil && out.Items == nil {
@@ -145,7 +145,7 @@ func (c *APIClient) DeleteTag(ctx context.Context, name string) (DeleteTaxonomyR
 	if err != nil {
 		return DeleteTaxonomyResponse{}, err
 	}
-	return doAPIJSON[DeleteTaxonomyResponse](ctx, c, http.MethodDelete, "/api/v1/tags/"+url.PathEscape(tg.String()), nil)
+	return doAPIJSON[DeleteTaxonomyResponse](ctx, c, http.MethodDelete, "/kakera/api/v1/tags/"+url.PathEscape(tg.String()), nil)
 }
 
 func (c *APIClient) SetTaskCategory(ctx context.Context, id string, category algebraic.Option[string]) (TaskDTO, error) {
@@ -164,7 +164,7 @@ func (c *APIClient) SetTaskCategory(ctx context.Context, id string, category alg
 		}
 		catPatch = algebraic.SetPatch(parsed.String())
 	}
-	return doAPIJSON[TaskDTO](ctx, c, http.MethodPut, "/api/v1/tasks/"+cleanID+"/category", struct {
+	return doAPIJSON[TaskDTO](ctx, c, http.MethodPut, "/kakera/api/v1/tasks/"+cleanID+"/category", struct {
 		Category algebraic.Patch[string] `json:"category"`
 	}{Category: catPatch})
 }
@@ -199,7 +199,7 @@ func (c *APIClient) mutateTaskTags(ctx context.Context, method, id string, tags 
 	if norm == nil {
 		norm = []string{}
 	}
-	return doAPIJSON[TaskDTO](ctx, c, method, "/api/v1/tasks/"+cleanID+"/tags", struct {
+	return doAPIJSON[TaskDTO](ctx, c, method, "/kakera/api/v1/tasks/"+cleanID+"/tags", struct {
 		Tags []string `json:"tags"`
 	}{Tags: norm})
 }

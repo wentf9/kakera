@@ -7,13 +7,14 @@
 #   Temporary runtime overrides > CLI flags > KAKERA_* env vars > SQLite persistent overrides > kakera.yaml > built-in defaults
 #
 # Reload YAML configuration without restarting:
-#   kill -HUP <pid>   (or POST /api/v1/config/reload)
+#   kill -HUP <pid>   (or POST /kakera/api/v1/config/reload)
 #
 # Strict YAML decoding is enforced (unknown keys fail startup).
 # Avoid committing real credentials; inject secrets via KAKERA_* environment variables when possible.
 
 server:
-  # Bind address for Native REST/SSE API v1 (/api/v1/*), optional compat plugins (/compat/*),
+  # Bind address for Native REST/SSE API v1 (/kakera/api/v1/*), optional compat plugins
+  # (default unprefixed /jsonrpc, /api/v2/*, /transmission/rpc or custom path_prefix),
   # embedded WebUI (/), health checks (/healthz), and Prometheus metrics (/metrics).
   listen_addr: "127.0.0.1"
   listen_port: 6800
@@ -160,7 +161,7 @@ webui:
   # dir: "/var/www/ariang"
 
 api:
-  # Native REST & SSE API v1 (/api/v1/*).
+  # Native REST & SSE API v1 (/kakera/api/v1/*).
   enabled: true
   # Prometheus metrics endpoint (/metrics).
   enable_metrics: true
@@ -168,24 +169,26 @@ api:
   enable_pprof: false
 
 compat:
-  # Thin edge protocol adapters mounted on the main listener under disjoint path_prefix mounts.
+  # Thin edge protocol adapters mounted on the main listener.
+  # path_prefix defaults to "" (unprefixed standard protocol routes: /jsonrpc, /api/v2/*, /transmission/rpc),
+  # or may be set to a custom non-overlapping canonical prefix (e.g. "/compat/aria2", "/qb", "/tr").
   # Fail-closed: listening on a non-loopback address requires an explicit non-empty credential
   # for every enabled compat plugin (never falls back to server.secret).
   aria2:
     enabled: false
-    path_prefix: "/compat/aria2"
+    path_prefix: ""
     allow_shutdown: false
     # Prefer KAKERA_COMPAT_ARIA2_SECRET over plaintext in YAML.
     # secret: ""
   qbittorrent:
     enabled: false
-    path_prefix: "/compat/qbittorrent"
+    path_prefix: ""
     username: "admin"
     # Prefer KAKERA_COMPAT_QBITTORRENT_PASSWORD over plaintext in YAML.
     # password: ""
   transmission:
     enabled: false
-    path_prefix: "/compat/transmission"
+    path_prefix: ""
     username: "admin"
     # Prefer KAKERA_COMPAT_TRANSMISSION_PASSWORD over plaintext in YAML.
     # password: ""

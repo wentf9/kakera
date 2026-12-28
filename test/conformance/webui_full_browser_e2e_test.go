@@ -380,7 +380,7 @@ func startWebUIFullServers(t *testing.T, env *webuiFullEnv, opts webuiFullEnvOpt
 	}
 	t.Cleanup(env.closeAPIHandler)
 
-	// compat.aria2.enabled=false: NO Aria2 compat handler mounted — pure /api/v1/* + SSE + WebUI!
+	// compat.aria2.enabled=false: NO Aria2 compat handler mounted — pure /kakera/api/v1/* + SSE + WebUI!
 	env.gwSrv, err = httpserver.NewServer(httpserver.Config{
 		NativeAPI:     env.apiHandler,
 		WebUI:         uiHandler,
@@ -540,27 +540,27 @@ func (e *webuiFullEnv) addHTTPURL(rawURL, outName string) api.TaskDTO {
 	if err != nil {
 		e.t.Fatalf("marshal addHTTPURL: %v", err)
 	}
-	code, _, raw := e.apiRequest(http.MethodPost, "/api/v1/tasks", body, e.secret)
+	code, _, raw := e.apiRequest(http.MethodPost, "/kakera/api/v1/tasks", body, e.secret)
 	if code != http.StatusCreated {
-		e.t.Fatalf("POST /api/v1/tasks = %d: %s", code, string(raw))
+		e.t.Fatalf("POST /kakera/api/v1/tasks = %d: %s", code, string(raw))
 	}
 	return mustDecodeJSONInto[api.TaskDTO](e.t, raw)
 }
 
 func (e *webuiFullEnv) getTask(taskID string) api.TaskDTO {
 	e.t.Helper()
-	code, _, raw := e.apiRequest(http.MethodGet, "/api/v1/tasks/"+taskID, nil, e.secret)
+	code, _, raw := e.apiRequest(http.MethodGet, "/kakera/api/v1/tasks/"+taskID, nil, e.secret)
 	if code != http.StatusOK {
-		e.t.Fatalf("GET /api/v1/tasks/%s = %d: %s", taskID, code, string(raw))
+		e.t.Fatalf("GET /kakera/api/v1/tasks/%s = %d: %s", taskID, code, string(raw))
 	}
 	return mustDecodeJSONInto[api.TaskDTO](e.t, raw)
 }
 
 func (e *webuiFullEnv) getTaskOptions(taskID string) api.TaskOptionsResponse {
 	e.t.Helper()
-	code, _, raw := e.apiRequest(http.MethodGet, "/api/v1/tasks/"+taskID+"/options", nil, e.secret)
+	code, _, raw := e.apiRequest(http.MethodGet, "/kakera/api/v1/tasks/"+taskID+"/options", nil, e.secret)
 	if code != http.StatusOK {
-		e.t.Fatalf("GET /api/v1/tasks/%s/options = %d: %s", taskID, code, string(raw))
+		e.t.Fatalf("GET /kakera/api/v1/tasks/%s/options = %d: %s", taskID, code, string(raw))
 	}
 	return mustDecodeJSONInto[api.TaskOptionsResponse](e.t, raw)
 }
@@ -571,17 +571,17 @@ func (e *webuiFullEnv) patchTaskOptions(taskID string, patch map[string]any) {
 	if err != nil {
 		e.t.Fatalf("marshal patchTaskOptions: %v", err)
 	}
-	code, _, raw := e.apiRequest(http.MethodPatch, "/api/v1/tasks/"+taskID+"/options", body, e.secret)
+	code, _, raw := e.apiRequest(http.MethodPatch, "/kakera/api/v1/tasks/"+taskID+"/options", body, e.secret)
 	if code != http.StatusOK {
-		e.t.Fatalf("PATCH /api/v1/tasks/%s/options = %d: %s", taskID, code, string(raw))
+		e.t.Fatalf("PATCH /kakera/api/v1/tasks/%s/options = %d: %s", taskID, code, string(raw))
 	}
 }
 
 func (e *webuiFullEnv) pauseTask(taskID string) {
 	e.t.Helper()
-	code, _, raw := e.apiRequest(http.MethodPost, "/api/v1/tasks/"+taskID+"/pause", nil, e.secret)
+	code, _, raw := e.apiRequest(http.MethodPost, "/kakera/api/v1/tasks/"+taskID+"/pause", nil, e.secret)
 	if code != http.StatusOK {
-		e.t.Fatalf("POST /api/v1/tasks/%s/pause = %d: %s", taskID, code, string(raw))
+		e.t.Fatalf("POST /kakera/api/v1/tasks/%s/pause = %d: %s", taskID, code, string(raw))
 	}
 }
 
@@ -647,8 +647,8 @@ func TestBuiltInWebUI_FullStackBrowserE2E(t *testing.T) {
 	defer env.close()
 
 	// Confirm compat.aria2 is NOT mounted: POST falls through to WebUI (405 Method Not Allowed).
-	if code, _, _ := env.apiRequest(http.MethodPost, "/compat/aria2/jsonrpc", []byte(`{}`), ""); code != http.StatusMethodNotAllowed {
-		t.Fatalf("disabled POST /compat/aria2/jsonrpc = %d, want 405 (Aria2 compat unmounted)", code)
+	if code, _, _ := env.apiRequest(http.MethodPost, "/jsonrpc", []byte(`{}`), ""); code != http.StatusMethodNotAllowed {
+		t.Fatalf("disabled POST /jsonrpc = %d, want 405 (Aria2 compat unmounted)", code)
 	}
 
 	browser := startAriaNgBrowser(t, chromeBin)
@@ -788,7 +788,7 @@ func verifyWebUIBatchAndGlobalBulk(t *testing.T, browser *ariaNgBrowserSession, 
 		`Boolean(document.querySelector('#confirm-dialog-mount .confirm-dialog')) && `+
 			`Boolean(document.querySelector('#confirm-dialog-mount .confirm-actions .btn-danger'))`)
 	_ = browser.evalAny(`document.querySelector('#confirm-dialog-mount .confirm-actions .btn-danger').click()`)
-	browser.waitFor(browserStepTimeout, "stopped tasks purged via /api/v1/tasks/purge-stopped",
+	browser.waitFor(browserStepTimeout, "stopped tasks purged via /kakera/api/v1/tasks/purge-stopped",
 		`!document.querySelector('#confirm-dialog-mount .confirm-dialog') && `+
 			`document.getElementById('stat-stopped').textContent.trim() === '0' && `+
 			`document.querySelectorAll('.task-card').length === 0`)

@@ -34,7 +34,7 @@ type AddMetalinkFlags struct {
 	ProxyOverride    algebraic.Option[option.ProxyOverride]
 }
 
-// AddMetalinkRequest 对应 Native API v1 POST /api/v1/tasks/metalink 请求体。
+// AddMetalinkRequest 对应 Native API v1 POST /kakera/api/v1/tasks/metalink 请求体。
 type AddMetalinkRequest struct {
 	MetalinkBase64 string              `json:"metalink_base64"`
 	Category       string              `json:"category,omitempty"`
@@ -44,7 +44,7 @@ type AddMetalinkRequest struct {
 	Options        *option.TaskOptions `json:"options,omitzero"`
 }
 
-// AddMetalinkResponse 对应 Native API v1 POST /api/v1/tasks/metalink 响应体。
+// AddMetalinkResponse 对应 Native API v1 POST /kakera/api/v1/tasks/metalink 响应体。
 type AddMetalinkResponse struct {
 	Items []TaskDTO `json:"items"`
 }
@@ -67,7 +67,7 @@ func FormatAddMetalinkUsage(progName string) string {
 	return b.String()
 }
 
-// AddMetalink 调用 POST /api/v1/tasks/metalink 提交 Metalink 文档并拆单创建下载任务。
+// AddMetalink 调用 POST /kakera/api/v1/tasks/metalink 提交 Metalink 文档并拆单创建下载任务。
 func (c *APIClient) AddMetalink(ctx context.Context, req AddMetalinkRequest) (AddMetalinkResponse, error) {
 	if !c.IsValid() {
 		return AddMetalinkResponse{}, ErrInvalidAPIConfig
@@ -76,7 +76,7 @@ func (c *APIClient) AddMetalink(ctx context.Context, req AddMetalinkRequest) (Ad
 		return AddMetalinkResponse{}, fmt.Errorf("%w: metalink_base64 must not be empty", ErrInvalidArgs)
 	}
 	var out AddMetalinkResponse
-	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/tasks/metalink", nil, req, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, "/kakera/api/v1/tasks/metalink", nil, req, &out); err != nil {
 		return AddMetalinkResponse{}, err
 	}
 	return out, nil

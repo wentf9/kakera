@@ -346,7 +346,7 @@
       "other": "タグ「{name}」を削除しました ({count} 件のタスクに影響)。"
     },
     "tagDeleteFailed": "タグの削除に失敗しました: {message}",
-    "apiDisabled": "カテゴリとタグの管理にはネイティブ API v1（/api/v1/categories、/api/v1/tags）が必要です。",
+    "apiDisabled": "カテゴリとタグの管理にはネイティブ API v1（/kakera/api/v1/categories、/kakera/api/v1/tags）が必要です。",
     "fieldProxyOverride": "プロキシ上書き",
     "fieldProxyOverridePlaceholder": "空＝継承、direct、または http://127.0.0.1:7890"
   },
@@ -747,7 +747,7 @@
       "expires": "有効期限",
       "actions": "操作"
     },
-    "apiDisabled": "BT アンチリーチ BAN 管理にはネイティブ API v1（/api/v1/bt/bans）が必要です。"
+    "apiDisabled": "BT アンチリーチ BAN 管理にはネイティブ API v1（/kakera/api/v1/bt/bans）が必要です。"
   },
   "automation": {
     "title": "自動化 (監視ディレクトリ & RSS)",
@@ -1018,7 +1018,7 @@
     "errInvalidMaxPerPoll": "1 回の最大登録数は 0 以上の整数で入力してください (0 = 無制限)。",
     "errTooManySamples": "サンプル項目は最大 {max} 件までです。",
     "errSamplesRequired": "サンプルタイトルを 1 件以上 (1 行に 1 件) 入力してください。",
-    "apiDisabled": "自動化管理にはネイティブ API v1（/api/v1/watch/*、/api/v1/rss/*）が必要です。"
+    "apiDisabled": "自動化管理にはネイティブ API v1（/kakera/api/v1/watch/*、/kakera/api/v1/rss/*）が必要です。"
   },
   "diag": {
     "title": "サーバーステータスと診断",
@@ -1038,7 +1038,7 @@
     "transportSse": "SSE（ネイティブ API v1）",
     "transportPoll": "HTTP ポーリング",
     "transportPaused": "一時停止",
-    "sseStream": "SSE ストリーム（/api/v1/events）",
+    "sseStream": "SSE ストリーム（/kakera/api/v1/events）",
     "linkAuthed": "接続済み (認証済み)",
     "linkConnected": "接続済み",
     "linkConnecting": "接続中",
@@ -1118,11 +1118,11 @@
     "apiStatus": "ネイティブ API v1",
     "apiEnabled": "有効",
     "apiDisabled": "無効",
-    "protocols": "対応プロトコル（/api/v1/version）",
+    "protocols": "対応プロトコル（/kakera/api/v1/version）",
     "features": "API v1 機能",
     "sseReconnects": "SSE 再接続回数",
     "sseDropped": "SSE ドロップイベント",
-    "stateSourceV1": "API v1 /api/v1/stats",
+    "stateSourceV1": "API v1 /kakera/api/v1/stats",
     "effectiveLimits": "現在の実効速度制限"
   },
   "confirm": {
@@ -1231,7 +1231,7 @@
     "section": {
       "api": {
         "title": "ネイティブ API v1",
-        "desc": "ネイティブ API v1 エンドポイント（/api/v1/*）、Prometheus /metrics、Go pprof プロファイリングを設定します。"
+        "desc": "ネイティブ API v1 エンドポイント（/kakera/api/v1/*）、Prometheus /metrics、Go pprof プロファイリングを設定します。"
       },
       "automation": {
         "title": "自動化 (監視ディレクトリ / RSS)",
@@ -1302,7 +1302,7 @@
         },
         "enabled": {
           "label": "ネイティブ API v1 を有効化",
-          "desc": "/api/v1/* エンドポイントと SSE イベントを公開します。無効化すると YAML または CLI で再有効化するまでオンライン設定は利用できません。"
+          "desc": "/kakera/api/v1/* エンドポイントと SSE イベントを公開します。無効化すると YAML または CLI で再有効化するまでオンライン設定は利用できません。"
         }
       },
       "automation": {
@@ -1523,7 +1523,7 @@
           },
           "path_prefix": {
             "label": "aria2 パスプレフィックス",
-            "desc": "aria2 JSON-RPC 用の必須パスプレフィックス（既定 /compat/aria2）。他の互換プレフィックスと重複不可。"
+            "desc": "aria2 JSON-RPC 用の任意パスプレフィックス（既定空欄 = /jsonrpc）。他の互換ルートと重複不可。"
           },
           "secret": {
             "label": "aria2 RPC シークレット",
@@ -1541,7 +1541,7 @@
           },
           "path_prefix": {
             "label": "qBittorrent パスプレフィックス",
-            "desc": "/api/v2/* の前にマウントする必須パスプレフィックス（既定 /compat/qbittorrent）。他の互換プレフィックスと重複不可。"
+            "desc": "/api/v2/* の前にマウントする任意パスプレフィックス（既定空欄 = /api/v2/*）。他の互換ルートと重複不可。"
           },
           "username": {
             "label": "qBittorrent ユーザー名",
@@ -1551,7 +1551,7 @@
         "transmission": {
           "enabled": {
             "label": "Transmission RPC を有効化",
-            "desc": "メインの HTTP/TLS リスナーで Transmission RPC（<prefix>/rpc）を公開します。"
+            "desc": "メインの HTTP/TLS リスナーで Transmission RPC（<prefix>/transmission/rpc）を公開します。"
           },
           "password": {
             "label": "Transmission パスワード",
@@ -1559,7 +1559,7 @@
           },
           "path_prefix": {
             "label": "Transmission パスプレフィックス",
-            "desc": "/rpc の前にマウントする必須パスプレフィックス（既定 /compat/transmission）。他の互換プレフィックスと重複不可。"
+            "desc": "/transmission/rpc の前にマウントする任意パスプレフィックス（既定空欄 = /transmission/rpc）。他の互換ルートと重複不可。"
           },
           "username": {
             "label": "Transmission ユーザー名",
@@ -2274,9 +2274,8 @@
       "invalidChecksum": "'形式=16進数'（md5, sha-1, sha-224, sha-256, sha-384, sha-512）を正しい桁数で入力してください。",
       "invalidHeader": "各ヘッダー行は有効な 'Name: value' 形式で入力してください。",
       "invalidJson": "有効な JSON を入力してください。",
-      "compatPrefixRequired": "パスプレフィックスは必須です（例：/compat/aria2、/compat/qbittorrent、/compat/transmission）。",
-      "invalidPathPrefix": "'/' で始まる必要があります（末尾 '/'、'..'、予約パス /api・/healthz・/metrics・/debug は不可）。",
-      "compatPrefixCollision": "互換アダプターのパスプレフィックスは互いに重複できません。",
+      "invalidPathPrefix": "空欄で既定パスを使用するか、'/' で始めてください（末尾 '/'、'..'、予約パス /kakera・/healthz・/metrics・/debug は不可）。",
+      "compatPrefixCollision": "互換アダプターの有効ルートは互いに重複できません。",
       "compatAria2SecretNonLoopback": "非ループバック待受時は compat.aria2.secret の設定が必須です。",
       "compatPasswordNonLoopback": "非ループバック待受時は互換パスワードの設定が必須です。",
       "proxyInvalidKind": "ルール {row}：有効な一致タイプを選択してください。",

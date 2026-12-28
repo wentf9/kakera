@@ -274,29 +274,29 @@ func (s *mockAPIState) dispatchAuthedRequest(
 	optsSnap cli.TaskOptionsResponse,
 ) {
 	switch {
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/stats":
+	case r.Method == http.MethodGet && r.URL.Path == "/kakera/api/v1/stats":
 		writeMockJSON(w, http.StatusOK, statsSnap)
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tasks":
+	case r.Method == http.MethodGet && r.URL.Path == "/kakera/api/v1/tasks":
 		writeMockJSON(w, http.StatusOK, cli.TaskListDTO{Total: 1, Items: []cli.TaskDTO{taskSnap}})
-	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/tasks":
+	case r.Method == http.MethodPost && r.URL.Path == "/kakera/api/v1/tasks":
 		s.handleAddTask(w, r, taskSnap)
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tasks/"+testTaskID:
+	case r.Method == http.MethodGet && r.URL.Path == "/kakera/api/v1/tasks/"+testTaskID:
 		writeMockJSON(w, http.StatusOK, taskSnap)
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tasks/"+testTaskID+"/options":
+	case r.Method == http.MethodGet && r.URL.Path == "/kakera/api/v1/tasks/"+testTaskID+"/options":
 		writeMockJSON(w, http.StatusOK, optsSnap)
-	case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/tasks/"+testTaskID+"/options":
+	case r.Method == http.MethodPatch && r.URL.Path == "/kakera/api/v1/tasks/"+testTaskID+"/options":
 		raw, _ := io.ReadAll(r.Body)
 		s.mu.Lock()
 		s.lastBodyRaw = string(raw)
 		s.mu.Unlock()
 		writeMockJSON(w, http.StatusOK, optsSnap)
-	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/tasks/"+testTaskID+"/pause":
+	case r.Method == http.MethodPost && r.URL.Path == "/kakera/api/v1/tasks/"+testTaskID+"/pause":
 		writeMockJSON(w, http.StatusOK, cli.StatusResponse{Status: "ok"})
-	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/tasks/"+testTaskID+"/resume":
+	case r.Method == http.MethodPost && r.URL.Path == "/kakera/api/v1/tasks/"+testTaskID+"/resume":
 		writeMockJSON(w, http.StatusOK, cli.StatusResponse{Status: "ok"})
-	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/tasks/"+testTaskID+"/hotswap":
+	case r.Method == http.MethodPost && r.URL.Path == "/kakera/api/v1/tasks/"+testTaskID+"/hotswap":
 		s.handleHotSwap(w, r, taskSnap)
-	case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/tasks/"+testTaskID:
+	case r.Method == http.MethodDelete && r.URL.Path == "/kakera/api/v1/tasks/"+testTaskID:
 		writeMockJSON(w, http.StatusOK, cli.StatusResponse{Status: "ok"})
 	default:
 		writeMockJSON(w, http.StatusNotFound, map[string]string{"code": "not_found", "message": "not found"})
@@ -708,7 +708,7 @@ func TestAPIClientStatsDeleteAndStreamEvents(t *testing.T) {
 
 	sseServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/stats":
+		case r.Method == http.MethodGet && r.URL.Path == "/kakera/api/v1/stats":
 			writeMockJSON(w, http.StatusOK, cli.StatsDTO{
 				DownloadSpeed:          4096,
 				UploadSpeed:            1024,
@@ -719,13 +719,13 @@ func TestAPIClientStatsDeleteAndStreamEvents(t *testing.T) {
 				NumWaiting:             2,
 				NumStopped:             4,
 			})
-		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/tasks/"+testTaskID:
+		case r.Method == http.MethodDelete && r.URL.Path == "/kakera/api/v1/tasks/"+testTaskID:
 			if r.URL.Query().Get("force") != "true" || r.URL.Query().Get("purge") != "true" {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
 			writeMockJSON(w, http.StatusOK, cli.StatusResponse{Status: "ok"})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/events":
+		case r.Method == http.MethodGet && r.URL.Path == "/kakera/api/v1/events":
 			w.Header().Set("Content-Type", "text/event-stream")
 			flusher, _ := w.(http.Flusher)
 			_, _ = fmt.Fprint(w, ": keepalive\n\n")

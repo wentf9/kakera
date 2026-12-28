@@ -752,9 +752,9 @@ func fetchLiveConfigV1(t *testing.T, addr string) api.RuntimeConfigSnapshotDTO {
 	tr := &http.Transport{}
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
-	st, body := doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/api/v1/config", "", "")
+	st, body := doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/kakera/api/v1/config", "", "")
 	if st != http.StatusOK {
-		t.Fatalf("GET /api/v1/config = %d %s", st, body)
+		t.Fatalf("GET /kakera/api/v1/config = %d %s", st, body)
 	}
 	var snap api.RuntimeConfigSnapshotDTO
 	if err := jsonv2.Unmarshal([]byte(body), &snap); err != nil {
@@ -768,9 +768,9 @@ func fetchLiveStatsV1(t *testing.T, addr string) api.StatsResponse {
 	tr := &http.Transport{}
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
-	st, body := doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/api/v1/stats", "", "")
+	st, body := doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/kakera/api/v1/stats", "", "")
 	if st != http.StatusOK {
-		t.Fatalf("GET /api/v1/stats = %d %s", st, body)
+		t.Fatalf("GET /kakera/api/v1/stats = %d %s", st, body)
 	}
 	var stats api.StatsResponse
 	if err := jsonv2.Unmarshal([]byte(body), &stats); err != nil {

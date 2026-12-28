@@ -38,15 +38,15 @@
 - **扩展协议（`extproto`）**：支持 S3（SigV4 `ListObjectsV2` 分页与整桶/前缀递归）、WebDAV/WebDAVS（`PROPFIND Depth: 0/1` 同源防环 BFS 递归）、FTP/FTPS（`MLSD`/`LIST` 回退与 `421` 自降级）、SFTP v3（多连接 `SSH_FXP_READ` 异步流水线），统一支持多连接 Range 并发下载、单任务多文件递归、虚拟连续字节空间非连续断点续传与引用计数 `fileSinkPool`。
 
 #### 接入层、兼容生态与自动化（`internal/entry/`、`internal/host/automation/`）
-- **独立 HTTP 网关与路由命名空间隔离**：新建 `internal/entry/httpserver` 统一托管 Listener/TLS/CORS/优雅排空与 `internal/routeprefix` 唯一前缀校验，`/api/*` 永久归原生 API 专属（未匹配路径返回标准 JSON `404`）。
-- **原生 REST & SSE API v1**：提供 `/api/v1/*` 与 `/api/v1/events` SSE 实时事件流，全量启用 `RejectUnknownMembers(true)`、纯 `snake_case`、统一 Go duration、仅 `Authorization: Bearer` 鉴权（移除 `X-Kakera-Token`）、RFC 7396 `null` 清除覆盖、`GET /api/v1/config` 下发 155 字段结构化 `schema` 元数据（移除冗余 `/options` 与 `/proxy/rules` 入口），并内置 Prometheus `/metrics` 与按需 `/debug/pprof/*`。
+- **独立 HTTP 网关与路由命名空间隔离**：新建 `internal/entry/httpserver` 统一托管 Listener/TLS/CORS/优雅排空与 `internal/routeprefix` 有效路由不交校验；原生 API 前缀退避至 `/kakera/api/v1/*`（`/kakera/*` 永久归原生 API 专属，未匹配路径返回标准 JSON `404`，向兼容层让出 `/api/*` 等根路径）。
+- **原生 REST & SSE API v1**：提供 `/kakera/api/v1/*` 与 `/kakera/api/v1/events` SSE 实时事件流，全量启用 `RejectUnknownMembers(true)`、纯 `snake_case`、统一 Go duration、仅 `Authorization: Bearer` 鉴权（移除 `X-Kakera-Token`）、RFC 7396 `null` 清除覆盖、`GET /kakera/api/v1/config` 下发 155 字段结构化 `schema` 元数据（移除冗余 `/options` 与 `/proxy/rules` 入口），并内置 Prometheus `/metrics` 与按需 `/debug/pprof/*`。
 - **统一 155 字段 `SparseLayer` 配置热重载与瞬态定时限速**：将全部 `download.*` 字段并入单一 `runtime_config` / `AllFieldSpecs()`（移除 `server.allow_origin_all` 与 `download.{dir,temp_dir,all_proxy}`），规范化 `server.secret`（`KAKERA_SECRET`）与 `KAKERA_LISTEN_ADDR`，以调用方真实鉴权态 `callerAuthenticated` 守卫特权字段；`schedule` 改走内存瞬态动态限速（`SetDynamicDownloadLimit`、禁用必清、遵循 Env/CLI 优先级、`effective_*_limit` 实时可见）。
 - **三大平等可选边缘兼容插件（默认均关闭）**：
-  - **Aria2 JSON-RPC 2.0**（`compat.aria2`，默认 `/compat/aria2/jsonrpc`，HTTP POST & WebSocket + `system.multicall`，默认 `allow_shutdown: false`，仅在边界做 `TaskID <-> GID` 与 `0-based <-> 1-based` 映射），通过未修改官方 AriaNg 1.3.15 的纯 Go 契约与真浏览器 Chrome CDP 双层测试。
-  - **qBittorrent WebUI API v2**（`compat.qbittorrent`，默认 `/compat/qbittorrent/api/v2/*`，诚实 `buildInfo` 并移除假 `altSpeedMode`）与 **Transmission RPC**（`compat.transmission`，默认 `/compat/transmission/rpc`，单层 `/rpc`），共享 `compat.GlobalConfigBridge`，直接对接 Sonarr / Radarr / Prowlarr / Lidarr。
-  - 三大插件强制非空不交 `path_prefix`、独立凭据（不再回退 `server.secret`），且在非回环监听下对未配置凭据的已启用插件执行 **Fail-Closed 拒绝启动/热重载**。
+  - **Aria2 JSON-RPC 2.0**（`compat.aria2`，默认无前缀 `/jsonrpc`，HTTP POST & WebSocket + `system.multicall`，默认 `allow_shutdown: false`，仅在边界做 `TaskID <-> GID` 与 `0-based <-> 1-based` 映射），开箱兼容 Aria2 Explorer 浏览器插件并通过未修改官方 AriaNg 1.3.15 的纯 Go 契约与真浏览器 Chrome CDP 双层测试。
+  - **qBittorrent WebUI API v2**（`compat.qbittorrent`，默认无前缀 `/api/v2/*`，诚实 `buildInfo` 并移除假 `altSpeedMode`）与 **Transmission RPC**（`compat.transmission`，默认无前缀 `/transmission/rpc`，自定义前缀则暴露 `<prefix>/transmission/rpc`），共享 `compat.GlobalConfigBridge`，直接对接 Sonarr / Radarr / Prowlarr / Lidarr。
+  - 三大插件默认不配前缀（`path_prefix: ""`）且彼此天然零路径冲突，亦支持按需配置非重复自定义前缀（有效路由两两不交）、独立凭据（不再回退 `server.secret`），且在非回环监听下对未配置凭据的已启用插件执行 **Fail-Closed 拒绝启动/热重载**。
 - **内嵌 WebUI、TUI 与 CLI**：
-  - 通过 `go:embed` 直接内嵌纯 `/api/v1/*` + SSE 单协议 WebUI（支持 `en` / `zh-CN` / `zh-TW` / `ja` 4 种语言、由 `/api/v1/config` `schema` 驱动的 155 字段单一配置面板，移除 `/jsonrpc`/WS/双配置面板与远程 Shutdown 按钮，涵盖任务/文件/Peer 详情、反吸血封禁、Cookie、Metalink 上传、直播录制停止、Watch/RSS 自动化面板），亦支持挂载外部 WebUI 目录（`webui.dir`）。
+  - 通过 `go:embed` 直接内嵌纯 `/kakera/api/v1/*` + SSE 单协议 WebUI（支持 `en` / `zh-CN` / `zh-TW` / `ja` 4 种语言、由 `/kakera/api/v1/config` `schema` 驱动的 155 字段单一配置面板，移除 `/jsonrpc`/WS/双配置面板与远程 Shutdown 按钮，涵盖任务/文件/Peer 详情、反吸血封禁、Cookie、Metalink 上传、直播录制停止、Watch/RSS 自动化面板），亦支持挂载外部 WebUI 目录（`webui.dir`）。
   - 基于 Bubble Tea v2 的交互式终端面板 `kakera tui`（基于 Native API v1 + SSE，支持任务详情、状态过滤 Tab、批量操作与 0-based 文件优先级调节）。
   - 完整 CLI 客户端子命令（`serve` 规范化为 `--listen-addr`/`--listen-port`/`--secret`/`--cors-allow-origin`；统一 `config` 移除旧 `config options`；双模式 `import-session` 支持 `--api-url` 在线导入守护进程与离线 `PRAGMA locking_mode = EXCLUSIVE` 写库；涵盖 `get`、`add`、`add-torrent`、`add-metalink`、`ls`、`status`、`pause`、`resume`、`retry`、`recheck`、`finish`、`rm`、`hotswap`、`cookies`、`bt-bans`、`category`、`tag`、`watch`、`rss`）。
 - **NAS / HomeLab 自动化与任务守护**：
@@ -71,4 +71,4 @@
 ### 变更（Changed）
 - 项目正式更名为 **Kakera**，统一模块路径（`github.com/wentf9/kakera`）、环境变量前缀（`KAKERA_*`）、Prometheus 指标前缀（`kakera_*`）、分析器与指令（`tools/kakeravet`、`//kakera:*`）及默认 User-Agent（`Kakera/0.1.0`）。
 - 优化开箱默认配置：默认启用内嵌 WebUI 与 HTTP/3，BT 默认端口调整为 `26881` 并默认启用公开种子 UPnP/NAT-PMP 端口转发（私有种子强制关闭），统一 `connect_timeout` 为 `30s`、BT Tracker 刷新周期为 `24h`。
-- 重构内嵌 WebUI 为纯 `/api/v1/*` + SSE 与 155 字段 Schema 驱动单协议架构，支持 4 种语言并移除外部构建打包依赖直接由 `go:embed` 静态嵌入。
+- 重构内嵌 WebUI 为纯 `/kakera/api/v1/*` + SSE 与 155 字段 Schema 驱动单协议架构，支持 4 种语言并移除外部构建打包依赖直接由 `go:embed` 静态嵌入。

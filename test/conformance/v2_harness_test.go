@@ -32,6 +32,7 @@ import (
 	hosthttp "github.com/wentf9/kakera/internal/host/engine/http"
 	"github.com/wentf9/kakera/internal/host/storage/sqlite"
 	"github.com/wentf9/kakera/internal/host/sys"
+	"github.com/wentf9/kakera/internal/routeprefix"
 )
 
 const testV2BuildVersion = "v0.1.0"
@@ -572,9 +573,10 @@ func startV2Servers(
 		EnablePprof:     opts.enablePprof,
 		Logger:          logger,
 		CompatMounts: []httpserver.CompatMount{{
-			Name:    "aria2",
-			Prefix:  aria2rpc.DefaultPathPrefix,
-			Handler: rpcHandler,
+			Name:           "aria2",
+			Prefix:         aria2rpc.DefaultPathPrefix,
+			IntrinsicRoute: routeprefix.Aria2IntrinsicRoute,
+			Handler:        rpcHandler,
 		}},
 	})
 	if err != nil {
@@ -674,9 +676,9 @@ func (e *v2ConformanceEnv) waitV2TaskState(taskID, wantState string, timeout tim
 
 	var last api.TaskDTO
 	for {
-		code, _, raw := e.apiRequest(http.MethodGet, "/api/v1/tasks/"+taskID, nil, e.secret)
+		code, _, raw := e.apiRequest(http.MethodGet, "/kakera/api/v1/tasks/"+taskID, nil, e.secret)
 		if code != http.StatusOK {
-			e.t.Fatalf("GET /api/v1/tasks/%s = %d: %s", taskID, code, string(raw))
+			e.t.Fatalf("GET /kakera/api/v1/tasks/%s = %d: %s", taskID, code, string(raw))
 		}
 		if err := jsonv2.Unmarshal(raw, &last); err != nil {
 			e.t.Fatalf("unmarshal TaskDTO: %v (raw=%s)", err, string(raw))

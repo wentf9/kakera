@@ -21,9 +21,9 @@ English | [简体中文](README_zh.md)
   - **Streaming**: HLS (`.m3u8`, AES-128-CBC, `#EXT-X-MEDIA` multi-track audio/WebVTT subtitles, sliding-window live/event recording with graceful `finish`) and static VOD MPEG-DASH (`.mpd`, fail-closed on DRM & dynamic streams).
   - **Extended Protocols**: S3 (SigV4), WebDAV/WebDAVS, FTP/FTPS, and SFTP v3 with concurrent range stealing, multi-file recursive downloads, and non-contiguous resume.
 - **Rich Interfaces & Ecosystem Integration**:
-  - **Native REST & SSE API v1** (`/api/v1/*`, `/api/*` permanently reserved), strict unknown-field rejection, `Authorization: Bearer` authentication only, RFC 7396 `null` option clearing, `GET /api/v1/config` exporting the unified 155-field `schema`, Prometheus `/metrics`, on-demand `/debug/pprof/*`, and unified layered hot-reload (`SIGHUP` / API / WebUI).
-  - **Embedded WebUI** (`go:embed`, pure `/api/v1/*` + SSE, 155-field Schema-driven config panel, i18n `en`/`zh-CN`/`zh-TW`/`ja`), **Bubble Tea v2 TUI** (`kakera tui`), and full **CLI** (including foreground `aria2c`-style `kakera <url>` / `kakera get` and dual-mode `import-session`).
-  - **Optional Edge Compat Plugins** (disabled by default under mandatory non-empty disjoint prefixes, with independent credentials and non-loopback Fail-Closed auth): **Aria2 JSON-RPC 2.0** (`/compat/aria2/jsonrpc`, HTTP + WebSocket + `system.multicall`, `allow_shutdown: false` by default, verified against unmodified AriaNg 1.3.15 in headless Chrome CDP E2E), **qBittorrent WebUI API v2** (`/compat/qbittorrent/api/v2/*`), and **Transmission RPC** (`/compat/transmission/rpc`) for Sonarr / Radarr / Prowlarr / Lidarr.
+  - **Native REST & SSE API v1** (`/kakera/api/v1/*`, `/kakera/*` permanently reserved to leave root compat paths conflict-free), strict unknown-field rejection, `Authorization: Bearer` authentication only, RFC 7396 `null` option clearing, `GET /kakera/api/v1/config` exporting the unified 155-field `schema`, Prometheus `/metrics`, on-demand `/debug/pprof/*`, and unified layered hot-reload (`SIGHUP` / API / WebUI).
+  - **Embedded WebUI** (`go:embed`, pure `/kakera/api/v1/*` + SSE, 155-field Schema-driven config panel, i18n `en`/`zh-CN`/`zh-TW`/`ja`), **Bubble Tea v2 TUI** (`kakera tui`), and full **CLI** (including foreground `aria2c`-style `kakera <url>` / `kakera get` and dual-mode `import-session`).
+  - **Optional Edge Compat Plugins** (disabled by default; default unprefixed standard routes with optional non-overlapping custom `path_prefix`, independent credentials, and non-loopback Fail-Closed auth): **Aria2 JSON-RPC 2.0** (`/jsonrpc`, HTTP + WebSocket + `system.multicall`, `allow_shutdown: false` by default, verified against unmodified AriaNg 1.3.15 in headless Chrome CDP E2E and Aria2 Explorer), **qBittorrent WebUI API v2** (`/api/v2/*`), and **Transmission RPC** (`/transmission/rpc`) for Sonarr / Radarr / Prowlarr / Lidarr.
   - **HomeLab / NAS Automation**: Task categories & tags, Watch Directory scanner, and RSS/Atom/RDF/Torznab engine with Smart Episode deduplication.
 - **Six-Layer Formal & Engineering Verification (L0–L5)**: Pure-stdlib Lean 4 proofs (`specs/lean/`), 7 protocol-tier TLA+ specifications (`docs/tla/`, `defects=0`, `open boundary_gaps=0`), custom `tools/kakeravet` AST analyzers, `-race`/`synctest`/`goleak`/TCK/Fuzz, 10,000-seed Deterministic Simulation Testing (DST), and compiled-binary/browser E2E.
 
@@ -68,12 +68,12 @@ Default endpoints on `http://127.0.0.1:6800`:
 
 | Endpoint | Purpose |
 | :--- | :--- |
-| `/` | Built-in WebUI (pure `/api/v1/*` + SSE, or external WebUI via `webui.dir`) |
-| `/api/v1/*` | Native REST API v1 & `/api/v1/events` SSE stream (`Authorization: Bearer`; `/api/*` reserved) |
+| `/` | Built-in WebUI (pure `/kakera/api/v1/*` + SSE, or external WebUI via `webui.dir`) |
+| `/kakera/api/v1/*` | Native REST API v1 & `/kakera/api/v1/events` SSE stream (`Authorization: Bearer`; `/kakera/*` reserved) |
 | `/healthz` | Liveness probe (`200 OK`) |
 | `/metrics` | Prometheus metrics (`Authorization: Bearer` when `server.secret` is set) |
-| `/compat/aria2/jsonrpc` | Optional Aria2 JSON-RPC 2.0 plugin (HTTP POST & WebSocket; disabled by default, `compat.aria2.*`) |
-| `/compat/qbittorrent/api/v2/*`, `/compat/transmission/rpc` | Optional qBittorrent / Transmission compat plugins (disabled by default, `compat.{qbittorrent,transmission}.*`; mandatory non-empty disjoint prefixes & independent credentials) |
+| `/jsonrpc` | Optional Aria2 JSON-RPC 2.0 plugin (HTTP POST & WebSocket; disabled by default, `compat.aria2.*`, optional custom `path_prefix`) |
+| `/api/v2/*`, `/transmission/rpc` | Optional qBittorrent / Transmission compat plugins (disabled by default, `compat.{qbittorrent,transmission}.*`; default unprefixed or custom non-overlapping `path_prefix` & independent credentials) |
 
 ### CLI & Direct Download Examples
 

@@ -245,7 +245,7 @@ func (c *APIClient) Close() {
 
 func (c *APIClient) GetStats(ctx context.Context) (StatsDTO, error) {
 	var out StatsDTO
-	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/stats", nil, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, "/kakera/api/v1/stats", nil, nil, &out); err != nil {
 		return StatsDTO{}, err
 	}
 	return out, nil
@@ -275,7 +275,7 @@ func (c *APIClient) ListTasks(ctx context.Context, filter ListTasksFilter) (Task
 		q.Set("limit", strconv.Itoa(filter.Limit))
 	}
 	var out TaskListDTO
-	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/tasks", q, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, "/kakera/api/v1/tasks", q, nil, &out); err != nil {
 		return TaskListDTO{}, err
 	}
 	return out, nil
@@ -316,7 +316,7 @@ func (c *APIClient) AddTask(ctx context.Context, req AddTaskRequest) (TaskDTO, e
 		return TaskDTO{}, fmt.Errorf("%w: at least one URI is required", ErrInvalidArgs)
 	}
 	var out TaskDTO
-	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/tasks", nil, req, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, "/kakera/api/v1/tasks", nil, req, &out); err != nil {
 		return TaskDTO{}, err
 	}
 	return out, nil
@@ -328,7 +328,7 @@ func (c *APIClient) GetTask(ctx context.Context, id string) (TaskDTO, error) {
 		return TaskDTO{}, err
 	}
 	var out TaskDTO
-	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/tasks/"+cleanID, nil, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, "/kakera/api/v1/tasks/"+cleanID, nil, nil, &out); err != nil {
 		return TaskDTO{}, err
 	}
 	return out, nil
@@ -340,7 +340,7 @@ func (c *APIClient) GetTaskOptions(ctx context.Context, id string) (TaskOptionsR
 		return TaskOptionsResponse{}, err
 	}
 	var out TaskOptionsResponse
-	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/tasks/"+cleanID+"/options", nil, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, "/kakera/api/v1/tasks/"+cleanID+"/options", nil, nil, &out); err != nil {
 		return TaskOptionsResponse{}, err
 	}
 	return out, nil
@@ -355,7 +355,7 @@ func (c *APIClient) PatchTaskOptions(ctx context.Context, id string, patch optio
 		return TaskOptionsResponse{}, fmt.Errorf("%w: task options patch must not be empty", ErrInvalidArgs)
 	}
 	var out TaskOptionsResponse
-	if err := c.doJSON(ctx, http.MethodPatch, "/api/v1/tasks/"+cleanID+"/options", nil, patch, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPatch, "/kakera/api/v1/tasks/"+cleanID+"/options", nil, patch, &out); err != nil {
 		return TaskOptionsResponse{}, err
 	}
 	return out, nil
@@ -371,7 +371,7 @@ func (c *APIClient) PauseTask(ctx context.Context, id string, force bool) error 
 		q = url.Values{"force": []string{"true"}}
 	}
 	var ack StatusResponse
-	return c.doJSON(ctx, http.MethodPost, "/api/v1/tasks/"+cleanID+"/pause", q, nil, &ack)
+	return c.doJSON(ctx, http.MethodPost, "/kakera/api/v1/tasks/"+cleanID+"/pause", q, nil, &ack)
 }
 
 func (c *APIClient) ResumeTask(ctx context.Context, id string) error {
@@ -380,7 +380,7 @@ func (c *APIClient) ResumeTask(ctx context.Context, id string) error {
 		return err
 	}
 	var ack StatusResponse
-	return c.doJSON(ctx, http.MethodPost, "/api/v1/tasks/"+cleanID+"/resume", nil, nil, &ack)
+	return c.doJSON(ctx, http.MethodPost, "/kakera/api/v1/tasks/"+cleanID+"/resume", nil, nil, &ack)
 }
 
 func (c *APIClient) RecheckTask(ctx context.Context, id string) error {
@@ -389,7 +389,7 @@ func (c *APIClient) RecheckTask(ctx context.Context, id string) error {
 		return err
 	}
 	var ack StatusResponse
-	return c.doJSON(ctx, http.MethodPost, "/api/v1/tasks/"+cleanID+"/recheck", nil, nil, &ack)
+	return c.doJSON(ctx, http.MethodPost, "/kakera/api/v1/tasks/"+cleanID+"/recheck", nil, nil, &ack)
 }
 
 func (c *APIClient) HotSwapTask(ctx context.Context, id string, req HotSwapRequest) (TaskDTO, error) {
@@ -401,7 +401,7 @@ func (c *APIClient) HotSwapTask(ctx context.Context, id string, req HotSwapReque
 		return TaskDTO{}, fmt.Errorf("%w: at least one URI is required", ErrInvalidArgs)
 	}
 	var out TaskDTO
-	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/tasks/"+cleanID+"/hotswap", nil, req, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, "/kakera/api/v1/tasks/"+cleanID+"/hotswap", nil, req, &out); err != nil {
 		return TaskDTO{}, err
 	}
 	return out, nil
@@ -428,7 +428,7 @@ func (c *APIClient) DeleteTaskWithOptions(ctx context.Context, id string, opts D
 		q.Set("delete_files", "true")
 	}
 	var out DeleteTaskResponse
-	if err := c.doJSON(ctx, http.MethodDelete, "/api/v1/tasks/"+cleanID, q, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodDelete, "/kakera/api/v1/tasks/"+cleanID, q, nil, &out); err != nil {
 		return DeleteTaskResponse{}, err
 	}
 	for i, w := range out.Warnings {
@@ -447,7 +447,7 @@ func (c *APIClient) StreamEvents(ctx context.Context, onEvent func(SSEEvent) err
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	req, err := c.newRequest(ctx, http.MethodGet, "/api/v1/events", nil, nil)
+	req, err := c.newRequest(ctx, http.MethodGet, "/kakera/api/v1/events", nil, nil)
 	if err != nil {
 		return err
 	}

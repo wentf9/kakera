@@ -77,7 +77,7 @@ func (c *APIClient) AddTorrent(ctx context.Context, req AddTorrentRequest) (Task
 		return TaskDTO{}, fmt.Errorf("%w: torrent_base64 must not be empty", ErrInvalidArgs)
 	}
 	var out TaskDTO
-	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/tasks/torrent", nil, req, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, "/kakera/api/v1/tasks/torrent", nil, req, &out); err != nil {
 		return TaskDTO{}, err
 	}
 	return out, nil

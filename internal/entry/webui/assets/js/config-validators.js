@@ -26,7 +26,12 @@
   const SUPPORTED_VALUE_KIND_SET = new Set(SUPPORTED_VALUE_KINDS);
 
   const ALLOWED_PROXY_SCHEMES = new Set(["http:", "https:", "socks5:", "socks5h:"]);
-  const COMPAT_RESERVED_PREFIXES = Object.freeze(["/api", "/healthz", "/metrics", "/debug"]);
+  const COMPAT_RESERVED_PREFIXES = Object.freeze(["/kakera", "/healthz", "/metrics", "/debug"]);
+  const COMPAT_INTRINSIC_ROUTES = Object.freeze({
+    aria2: "/jsonrpc",
+    qbittorrent: "/api/v2",
+    transmission: "/transmission/rpc",
+  });
   const COMPAT_PATH_SEGMENT_RE = /^[A-Za-z0-9._~-]+$/;
   const HEADER_NAME_RE = /^[A-Za-z0-9!#$%&'*+\-.^_`|~]+$/;
   const STRICT_FLOAT_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
@@ -545,11 +550,7 @@
       );
     }
     if (str === "") {
-      return failResult(
-        i18nKey("cfg.err.compatPrefixRequired"),
-        null,
-        "Path prefix is required (e.g. /compat/aria2, /compat/qbittorrent, /compat/transmission)."
-      );
+      return okResult("");
     }
     if (hasAnyControlChar(str)) {
       return failResult(
@@ -569,7 +570,7 @@
       return failResult(
         i18nKey("cfg.err.invalidPathPrefix"),
         null,
-        "Enter a non-empty URL path prefix like /compat/qbittorrent (starting with '/', no trailing '/', valid segments, and not colliding with reserved routes)."
+        "Leave empty for the default protocol path, or enter a URL path prefix like /compat/qbittorrent (starting with '/', no trailing '/', valid segments, and not colliding with reserved routes)."
       );
     }
     const segs = str.slice(1).split("/");
@@ -578,7 +579,7 @@
         return failResult(
           i18nKey("cfg.err.invalidPathPrefix"),
           null,
-          "Enter a non-empty URL path prefix like /compat/qbittorrent (starting with '/', no trailing '/', valid segments, and not colliding with reserved routes)."
+          "Leave empty for the default protocol path, or enter a URL path prefix like /compat/qbittorrent (starting with '/', no trailing '/', valid segments, and not colliding with reserved routes)."
         );
       }
     }
@@ -588,7 +589,7 @@
         return failResult(
           i18nKey("cfg.err.invalidPathPrefix"),
           null,
-          "Enter a non-empty URL path prefix like /compat/qbittorrent (starting with '/', no trailing '/', valid segments, and not colliding with reserved routes)."
+          "Leave empty for the default protocol path, or enter a URL path prefix like /compat/qbittorrent (starting with '/', no trailing '/', valid segments, and not colliding with reserved routes)."
         );
       }
     }
@@ -618,9 +619,9 @@
       tr = aria2PrefixOrObj.transmission;
     }
     const pairs = [
-      ["compat.aria2.path_prefix", String(a || "")],
-      ["compat.qbittorrent.path_prefix", String(q || "")],
-      ["compat.transmission.path_prefix", String(tr || "")],
+      ["compat.aria2.path_prefix", String(a || "") || COMPAT_INTRINSIC_ROUTES.aria2],
+      ["compat.qbittorrent.path_prefix", String(q || "") || COMPAT_INTRINSIC_ROUTES.qbittorrent],
+      ["compat.transmission.path_prefix", String(tr || "") || COMPAT_INTRINSIC_ROUTES.transmission],
     ];
     const collisions = [];
     for (let i = 0; i < pairs.length; i++) {

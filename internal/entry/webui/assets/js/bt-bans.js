@@ -449,7 +449,7 @@
       if (isActive()) requestRender();
 
       try {
-        const data = await kakera.apiFetch("/api/v1/bt/bans", { method: "GET" });
+        const data = await kakera.apiFetch("/kakera/api/v1/bt/bans", { method: "GET" });
         if (seq !== loadSeq) return;
         state.data = normalizeBTBansResponse(data);
         state.status = SECTION_STATUS.READY;
@@ -499,7 +499,7 @@
       if (isActive()) requestRender();
 
       try {
-        await kakera.apiFetch("/api/v1/bt/bans", {
+        await kakera.apiFetch("/kakera/api/v1/bt/bans", {
           method: "POST",
           body: check.payload,
         });
@@ -544,7 +544,7 @@
       if (isActive()) requestRender();
 
       try {
-        const res = await kakera.apiFetch("/api/v1/bt/bans?prefix=" + encodeURIComponent(prefix), {
+        const res = await kakera.apiFetch("/kakera/api/v1/bt/bans?prefix=" + encodeURIComponent(prefix), {
           method: "DELETE",
         });
         if (seq !== loadSeq) return;
@@ -607,7 +607,7 @@
       if (isActive()) requestRender();
 
       try {
-        const res = await kakera.apiFetch("/api/v1/bt/bans?all=true", {
+        const res = await kakera.apiFetch("/kakera/api/v1/bt/bans?all=true", {
           method: "DELETE",
         });
         if (seq !== loadSeq) return;
@@ -656,7 +656,7 @@
       if (isActive()) requestRender();
 
       try {
-        const res = await kakera.apiFetch("/api/v1/bt/rules/refresh", {
+        const res = await kakera.apiFetch("/kakera/api/v1/bt/rules/refresh", {
           method: "POST",
         });
         if (seq !== loadSeq) return;
@@ -1093,7 +1093,7 @@
           makeEl(
             "div",
             "settings-notice settings-notice--info",
-            t("btBans.apiDisabled", null, "BT anti-leech ban management requires Native API v1 (/api/v1/bt/bans), which is currently disabled or unavailable on this daemon.")
+            t("btBans.apiDisabled", null, "BT anti-leech ban management requires Native API v1 (/kakera/api/v1/bt/bans), which is currently disabled or unavailable on this daemon.")
           )
         );
         return sec;

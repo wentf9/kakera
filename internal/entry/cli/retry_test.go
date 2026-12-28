@@ -117,9 +117,9 @@ func TestRetry_SingleIDStateValidationAndExecution(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tasks/"+id:
+		case r.Method == http.MethodGet && r.URL.Path == "/kakera/api/v1/tasks/"+id:
 			_ = jsonv2.MarshalWrite(w, TaskDTO{ID: id, State: st})
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/tasks/"+id+"/resume":
+		case r.Method == http.MethodPost && r.URL.Path == "/kakera/api/v1/tasks/"+id+"/resume":
 			mu.Lock()
 			resumeCalls++
 			mu.Unlock()
@@ -230,12 +230,12 @@ func (m *retryBatchMockState) reset(empty, dup bool) {
 
 func (m *retryBatchMockState) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	if r.Method == http.MethodGet && r.URL.Path == "/api/v1/tasks" {
+	if r.Method == http.MethodGet && r.URL.Path == "/kakera/api/v1/tasks" {
 		m.handleList(w, r)
 		return
 	}
-	if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/tasks/") && strings.HasSuffix(r.URL.Path, "/resume") {
-		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/tasks/"), "/resume")
+	if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/kakera/api/v1/tasks/") && strings.HasSuffix(r.URL.Path, "/resume") {
+		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/kakera/api/v1/tasks/"), "/resume")
 		m.mu.Lock()
 		m.resumedIDs = append(m.resumedIDs, id)
 		m.mu.Unlock()
@@ -397,7 +397,7 @@ func TestRetry_AllPartialFailureAndSecretRedaction(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tasks":
+		case r.Method == http.MethodGet && r.URL.Path == "/kakera/api/v1/tasks":
 			_ = jsonv2.MarshalWrite(w, TaskListDTO{
 				Total: 3,
 				Items: []TaskDTO{
@@ -406,7 +406,7 @@ func TestRetry_AllPartialFailureAndSecretRedaction(t *testing.T) {
 					{ID: idOK2, State: "error"},
 				},
 			})
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/tasks/"+idFail+"/resume":
+		case r.Method == http.MethodPost && r.URL.Path == "/kakera/api/v1/tasks/"+idFail+"/resume":
 			w.WriteHeader(http.StatusConflict)
 			_ = jsonv2.MarshalWrite(w, map[string]string{
 				"code":    "illegal_state",

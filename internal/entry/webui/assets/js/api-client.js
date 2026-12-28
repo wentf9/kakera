@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const API_BASE = "/api/v1";
+  const API_BASE = "/kakera/api/v1";
   const MAX_BODY_BYTES = 4 * 1024 * 1024;
   const SECRET_STORAGE_KEY = "kakera_api_secret";
 

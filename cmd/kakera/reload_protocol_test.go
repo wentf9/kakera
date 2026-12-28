@@ -135,17 +135,17 @@ func getAria2EnabledFeatures(t *testing.T, client *http.Client, baseURL, token s
 
 func getNativeAPIVersionProtocols(t *testing.T, client *http.Client, baseURL, token string) []string {
 	t.Helper()
-	code, _, body := doEntryHTTP(t, client, http.MethodGet, baseURL+"/api/v1/version", map[string]string{
+	code, _, body := doEntryHTTP(t, client, http.MethodGet, baseURL+"/kakera/api/v1/version", map[string]string{
 		"Authorization": "Bearer " + token,
 	}, "")
 	if code != http.StatusOK {
-		t.Fatalf("GET /api/v1/version code=%d body=%s", code, body)
+		t.Fatalf("GET /kakera/api/v1/version code=%d body=%s", code, body)
 	}
 	var payload struct {
 		Protocols []string `json:"protocols"`
 	}
 	if err := jsonv2.Unmarshal([]byte(body), &payload); err != nil {
-		t.Fatalf("unmarshal /api/v1/version %q: %v", body, err)
+		t.Fatalf("unmarshal /kakera/api/v1/version %q: %v", body, err)
 	}
 	return payload.Protocols
 }
@@ -411,7 +411,7 @@ bt:
 		t.Fatal("daemon.btEnabled = true when bt.enabled=false")
 	}
 	if slices.Contains(getNativeAPIVersionProtocols(t, f.client, baseURL, tok), "bt") {
-		t.Fatal("/api/v1/version unexpectedly listed bt while disabled")
+		t.Fatal("/kakera/api/v1/version unexpectedly listed bt while disabled")
 	}
 	if slices.Contains(getAria2EnabledFeatures(t, f.client, baseURL, tok), "BitTorrent") {
 		t.Fatal("aria2.getVersion unexpectedly listed BitTorrent while disabled")
@@ -445,7 +445,7 @@ bt:
 	}
 	assertDisjointSorted(t, rep)
 	if !slices.Contains(getNativeAPIVersionProtocols(t, f.client, baseURL, tok), "bt") {
-		t.Fatal("/api/v1/version missing bt after enable")
+		t.Fatal("/kakera/api/v1/version missing bt after enable")
 	}
 	if !slices.Contains(getAria2EnabledFeatures(t, f.client, baseURL, tok), "BitTorrent") {
 		t.Fatal("aria2.getVersion missing BitTorrent after enable")
@@ -459,7 +459,7 @@ bt:
 		t.Fatalf("disable BT: %v", err)
 	}
 	if slices.Contains(getNativeAPIVersionProtocols(t, f.client, baseURL, tok), "bt") {
-		t.Fatal("/api/v1/version still listed bt after disable")
+		t.Fatal("/kakera/api/v1/version still listed bt after disable")
 	}
 	if slices.Contains(getAria2EnabledFeatures(t, f.client, baseURL, tok), "BitTorrent") {
 		t.Fatal("aria2.getVersion still listed BitTorrent after disable")
@@ -570,7 +570,7 @@ func assertBTAsyncRefreshPreservedRuntime(t *testing.T, client *http.Client, r *
 	if pf := r.Snapshot().PendingFields; len(pf) != 0 {
 		t.Fatalf("PendingFields after promotion = %v, want empty", pf)
 	}
-	code, hdr, _ := doEntryHTTP(t, client, http.MethodPost, baseURL+"/compat/aria2/jsonrpc", map[string]string{
+	code, hdr, _ := doEntryHTTP(t, client, http.MethodPost, baseURL+"/jsonrpc", map[string]string{
 		"Origin":       "https://ui.example",
 		"Content-Type": "application/json",
 	}, `{"jsonrpc":"2.0","id":"1","method":"aria2.getVersion","params":["token:`+tok+`"]}`)
@@ -749,7 +749,7 @@ bt:
 	baseURL := "http://" + f.daemon.addr
 
 	patchOld := `{"patch":{"bt.tracker_subscribe_urls":["` + listSrv.URL + `/old"]}}`
-	status, _, body := doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/api/v1/config", authHdr, patchOld)
+	status, _, body := doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/kakera/api/v1/config", authHdr, patchOld)
 	if status != http.StatusOK {
 		t.Fatalf("PATCH /old status=%d body=%s", status, body)
 	}
@@ -758,7 +758,7 @@ bt:
 	}
 
 	patchNew := `{"patch":{"bt.tracker_subscribe_urls":["` + listSrv.URL + `/new"]}}`
-	status, _, body = doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/api/v1/config", authHdr, patchNew)
+	status, _, body = doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/kakera/api/v1/config", authHdr, patchNew)
 	if status != http.StatusOK {
 		t.Fatalf("PATCH /new status=%d body=%s", status, body)
 	}
@@ -771,7 +771,7 @@ bt:
 	torrentB64 := base64.StdEncoding.EncodeToString(torrentBencode)
 
 	addBody := `{"jsonrpc":"2.0","id":"1","method":"aria2.addTorrent","params":["token:sec","` + torrentB64 + `"]}`
-	status, _, respBody := doEntryHTTP(t, f.client, http.MethodPost, baseURL+"/compat/aria2/jsonrpc", map[string]string{"Content-Type": "application/json"}, addBody)
+	status, _, respBody := doEntryHTTP(t, f.client, http.MethodPost, baseURL+"/jsonrpc", map[string]string{"Content-Type": "application/json"}, addBody)
 	if status != http.StatusOK {
 		t.Fatalf("aria2.addTorrent status=%d body=%s", status, respBody)
 	}
@@ -789,7 +789,7 @@ bt:
 			return false
 		}
 		stReq := `{"jsonrpc":"2.0","id":"2","method":"aria2.tellStatus","params":["token:sec","` + taskID + `"]}`
-		stCode, _, stBody := doEntryHTTP(t, f.client, http.MethodPost, baseURL+"/compat/aria2/jsonrpc", map[string]string{"Content-Type": "application/json"}, stReq)
+		stCode, _, stBody := doEntryHTTP(t, f.client, http.MethodPost, baseURL+"/jsonrpc", map[string]string{"Content-Type": "application/json"}, stReq)
 		if stCode != http.StatusOK {
 			return false
 		}
@@ -800,11 +800,11 @@ bt:
 	}
 
 	rmReq := `{"jsonrpc":"2.0","id":"3","method":"aria2.forceRemove","params":["token:sec","` + taskID + `"]}`
-	_, _, _ = doEntryHTTP(t, f.client, http.MethodPost, baseURL+"/compat/aria2/jsonrpc", map[string]string{"Content-Type": "application/json"}, rmReq)
+	_, _, _ = doEntryHTTP(t, f.client, http.MethodPost, baseURL+"/jsonrpc", map[string]string{"Content-Type": "application/json"}, rmReq)
 
 	patchProxy := `{"patch":{"proxy.all_proxy":"` + proxySrv.URL + `","bt.tracker_subscribe_urls":["` + directOrigin.URL + `/via-proxy.txt"]}}`
 	start := time.Now()
-	status, _, body = doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/api/v1/config", authHdr, patchProxy)
+	status, _, body = doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/kakera/api/v1/config", authHdr, patchProxy)
 	elapsed := time.Since(start)
 	if status != http.StatusOK {
 		t.Fatalf("PATCH proxy+tracker status=%d body=%s", status, body)
@@ -868,7 +868,7 @@ bt:
 	baseURL := "http://" + f.daemon.addr
 
 	patchBody := `{"patch":{"proxy.all_proxy":"` + proxySrv.URL + `","bt.anti_leech.enabled":true,"bt.anti_leech.rule_subscribe_urls":["` + directOrigin.URL + `/rules.txt"]}}`
-	status, _, body := doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/api/v1/config", authHdr, patchBody)
+	status, _, body := doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/kakera/api/v1/config", authHdr, patchBody)
 	if status != http.StatusOK {
 		t.Fatalf("PATCH proxy+anti_leech status=%d body=%s", status, body)
 	}
@@ -941,7 +941,7 @@ bt:
 		{"bt.tracker_refresh_interval", `{"patch":{"bt.tracker_refresh_interval":"2h"}}`},
 	} {
 		start := time.Now()
-		status, _, body := doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/api/v1/config", authHdr, tc.patch)
+		status, _, body := doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/kakera/api/v1/config", authHdr, tc.patch)
 		elapsed := time.Since(start)
 		if status != http.StatusOK {
 			t.Fatalf("PATCH %s status=%d body=%s", tc.name, status, body)
@@ -1057,7 +1057,7 @@ bt:
 	baseURL := "http://" + f.daemon.addr
 
 	start := time.Now()
-	status, _, body := doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/api/v1/config", authHdr, `{"patch":{"proxy.all_proxy":"`+proxySrv.URL+`"}}`)
+	status, _, body := doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/kakera/api/v1/config", authHdr, `{"patch":{"proxy.all_proxy":"`+proxySrv.URL+`"}}`)
 	elapsed := time.Since(start)
 	if status != http.StatusOK {
 		t.Fatalf("PATCH proxy-only status=%d body=%s", status, body)
@@ -1223,7 +1223,7 @@ bt:
 	baseURL := "http://" + f.daemon.addr
 
 	start := time.Now()
-	status, _, body := doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/api/v1/config", authHdr, `{"patch":{"proxy.all_proxy":"`+proxySrv.URL+`"}}`)
+	status, _, body := doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/kakera/api/v1/config", authHdr, `{"patch":{"proxy.all_proxy":"`+proxySrv.URL+`"}}`)
 	elapsed := time.Since(start)
 	if status != http.StatusOK {
 		t.Fatalf("PATCH proxy-only status=%d body=%s", status, body)
@@ -1312,7 +1312,7 @@ bt:
 	}
 	baseURL := "http://" + f.daemon.addr
 	patchBody := `{"patch":{"proxy.all_proxy":"` + proxySrv.URL + `","bt.user_agent":"` + bt.DefaultUserAgent + `"}}`
-	status, _, body := doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/api/v1/config", authHdr, patchBody)
+	status, _, body := doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/kakera/api/v1/config", authHdr, patchBody)
 	if status != http.StatusOK {
 		t.Fatalf("PATCH proxy+default_ua status=%d body=%s", status, body)
 	}
@@ -1537,7 +1537,7 @@ bt:
 	patchBody := `{"patch":{"proxy.all_proxy":"http://127.0.0.1:1","bt.tracker_subscribe_urls":["` +
 		directOrigin.URL + `/trackers.txt"],"bt.anti_leech.enabled":true,"bt.anti_leech.rule_subscribe_urls":["` +
 		directOrigin.URL + `/rules.txt"]}}`
-	status, _, body := doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/api/v1/config", authHdr, patchBody)
+	status, _, body := doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/kakera/api/v1/config", authHdr, patchBody)
 	if status != http.StatusServiceUnavailable {
 		t.Fatalf("PATCH status = %d, want 503 (body=%s)", status, body)
 	}
@@ -1628,7 +1628,7 @@ bt:
 	patchBody := `{"patch":{"proxy.all_proxy":"http://127.0.0.1:1","bt.tracker_subscribe_urls":["` +
 		directOrigin.URL + `/trackers.txt"],"bt.anti_leech.enabled":true,"bt.anti_leech.rule_subscribe_urls":["` +
 		directOrigin.URL + `/rules.txt"]}}`
-	status, _, body := doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/api/v1/config", authHdr, patchBody)
+	status, _, body := doEntryHTTP(t, f.client, http.MethodPatch, baseURL+"/kakera/api/v1/config", authHdr, patchBody)
 	if status != http.StatusServiceUnavailable {
 		t.Fatalf("PATCH status = %d, want 503 (body=%s)", status, body)
 	}

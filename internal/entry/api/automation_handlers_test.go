@@ -234,24 +234,24 @@ type automationRouteCase struct {
 
 func allAutomationRoutes() []automationRouteCase {
 	return []automationRouteCase{
-		{http.MethodGet, "/api/v1/watch/status", ""},
-		{http.MethodPost, "/api/v1/watch/scan", `{}`},
-		{http.MethodGet, "/api/v1/watch/history", ""},
-		{http.MethodGet, "/api/v1/rss/feeds", ""},
-		{http.MethodPost, "/api/v1/rss/feeds", `{"name":"PT","url":"https://pt.example/rss"}`},
-		{http.MethodGet, "/api/v1/rss/feeds/feed-1", ""},
-		{http.MethodPatch, "/api/v1/rss/feeds/feed-1", `{"enabled":false}`},
-		{http.MethodDelete, "/api/v1/rss/feeds/feed-1", ""},
-		{http.MethodPost, "/api/v1/rss/feeds/feed-1/refresh", ""},
-		{http.MethodPost, "/api/v1/rss/refresh", ""},
-		{http.MethodGet, "/api/v1/rss/rules", ""},
-		{http.MethodPost, "/api/v1/rss/rules", `{"name":"Anime"}`},
-		{http.MethodGet, "/api/v1/rss/rules/rule-1", ""},
-		{http.MethodPatch, "/api/v1/rss/rules/rule-1", `{"enabled":false}`},
-		{http.MethodDelete, "/api/v1/rss/rules/rule-1", ""},
-		{http.MethodPost, "/api/v1/rss/rules/test", `{"rule_id":"rule-1","feed_id":"feed-1"}`},
-		{http.MethodDelete, "/api/v1/rss/rules/rule-1/episodes", ""},
-		{http.MethodGet, "/api/v1/rss/items", ""},
+		{http.MethodGet, "/kakera/api/v1/watch/status", ""},
+		{http.MethodPost, "/kakera/api/v1/watch/scan", `{}`},
+		{http.MethodGet, "/kakera/api/v1/watch/history", ""},
+		{http.MethodGet, "/kakera/api/v1/rss/feeds", ""},
+		{http.MethodPost, "/kakera/api/v1/rss/feeds", `{"name":"PT","url":"https://pt.example/rss"}`},
+		{http.MethodGet, "/kakera/api/v1/rss/feeds/feed-1", ""},
+		{http.MethodPatch, "/kakera/api/v1/rss/feeds/feed-1", `{"enabled":false}`},
+		{http.MethodDelete, "/kakera/api/v1/rss/feeds/feed-1", ""},
+		{http.MethodPost, "/kakera/api/v1/rss/feeds/feed-1/refresh", ""},
+		{http.MethodPost, "/kakera/api/v1/rss/refresh", ""},
+		{http.MethodGet, "/kakera/api/v1/rss/rules", ""},
+		{http.MethodPost, "/kakera/api/v1/rss/rules", `{"name":"Anime"}`},
+		{http.MethodGet, "/kakera/api/v1/rss/rules/rule-1", ""},
+		{http.MethodPatch, "/kakera/api/v1/rss/rules/rule-1", `{"enabled":false}`},
+		{http.MethodDelete, "/kakera/api/v1/rss/rules/rule-1", ""},
+		{http.MethodPost, "/kakera/api/v1/rss/rules/test", `{"rule_id":"rule-1","feed_id":"feed-1"}`},
+		{http.MethodDelete, "/kakera/api/v1/rss/rules/rule-1/episodes", ""},
+		{http.MethodGet, "/kakera/api/v1/rss/items", ""},
 	}
 }
 
@@ -319,7 +319,7 @@ func TestHandler_WatchEndpoints(t *testing.T) {
 			LastError: "failed https://u:pw99@pt.example/x?passkey=PK99",
 		}},
 	}
-	rec := doAPIReq(t, h, http.MethodGet, "/api/v1/watch/status", "", nil)
+	rec := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/watch/status", "", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET watch/status = (%d, %q)", rec.Code, rec.Body.String())
 	}
@@ -332,7 +332,7 @@ func TestHandler_WatchEndpoints(t *testing.T) {
 	}
 
 	store.watchStatusResp = WatchStatusDTO{}
-	emptyStatus := doAPIReq(t, h, http.MethodGet, "/api/v1/watch/status", "", nil)
+	emptyStatus := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/watch/status", "", nil)
 	if emptyStatus.Code != http.StatusOK || !strings.Contains(emptyStatus.Body.String(), `"dirs":[]`) {
 		t.Fatalf("nil dirs watch/status = (%d, %q)", emptyStatus.Code, emptyStatus.Body.String())
 	}
@@ -342,7 +342,7 @@ func TestHandler_WatchEndpoints(t *testing.T) {
 		Errors:      []string{"bad url https://pt.example/dl?rsskey=RSSSECRET"},
 	}
 	for _, scanBody := range []string{"", "   ", "{}", `{"watch_id":"inbox"}`} {
-		r := doAPIReq(t, h, http.MethodPost, "/api/v1/watch/scan", scanBody, nil)
+		r := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/watch/scan", scanBody, nil)
 		if r.Code != http.StatusOK {
 			t.Fatalf("POST watch/scan (%q) = (%d, %q)", scanBody, r.Code, r.Body.String())
 		}
@@ -354,7 +354,7 @@ func TestHandler_WatchEndpoints(t *testing.T) {
 		t.Fatalf("lastScanID = %q, want inbox", store.lastScanID)
 	}
 
-	nilBodyReq := httptest.NewRequest(http.MethodPost, "/api/v1/watch/scan", nil)
+	nilBodyReq := httptest.NewRequest(http.MethodPost, "/kakera/api/v1/watch/scan", nil)
 	nilBodyRec := httptest.NewRecorder()
 	h.ServeHTTP(nilBodyRec, nilBodyReq)
 	if nilBodyRec.Code != http.StatusOK || store.lastScanID != "" {
@@ -372,14 +372,14 @@ func TestHandler_WatchEndpoints(t *testing.T) {
 	}
 	prevCalls := store.calls
 	for _, bad := range badScans {
-		assertAPIErrorResp(t, doAPIReq(t, h, http.MethodPost, "/api/v1/watch/scan", bad, nil), http.StatusBadRequest, CodeBadRequest)
+		assertAPIErrorResp(t, doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/watch/scan", bad, nil), http.StatusBadRequest, CodeBadRequest)
 	}
 	if store.calls != prevCalls {
 		t.Fatalf("invalid watch/scan bodies called store %d times", store.calls-prevCalls)
 	}
 
 	store.scanErr = fmt.Errorf("%w: unknown watch dir", ErrNotFound)
-	assertAPIErrorResp(t, doAPIReq(t, h, http.MethodPost, "/api/v1/watch/scan", `{"watch_id":"missing"}`, nil), http.StatusNotFound, CodeNotFound)
+	assertAPIErrorResp(t, doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/watch/scan", `{"watch_id":"missing"}`, nil), http.StatusNotFound, CodeNotFound)
 	store.scanErr = nil
 }
 
@@ -402,7 +402,7 @@ func TestHandler_WatchHistoryQueryAndValidation(t *testing.T) {
 	}
 	h := newAutomationTestHandler(t, Config{AutomationStore: store})
 
-	rec := doAPIReq(t, h, http.MethodGet, "/api/v1/watch/history", "", nil)
+	rec := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/watch/history", "", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET watch/history = (%d, %q)", rec.Code, rec.Body.String())
 	}
@@ -419,7 +419,7 @@ func TestHandler_WatchHistoryQueryAndValidation(t *testing.T) {
 	}
 
 	for _, status := range []string{"enqueued", "duplicate", "partial", "error", ""} {
-		target := "/api/v1/watch/history?watch_id=inbox&status=" + status + "&limit=25&offset=10"
+		target := "/kakera/api/v1/watch/history?watch_id=inbox&status=" + status + "&limit=25&offset=10"
 		r := doAPIReq(t, h, http.MethodGet, target, "", nil)
 		if r.Code != http.StatusOK {
 			t.Fatalf("GET %s = (%d, %q)", target, r.Code, r.Body.String())
@@ -430,26 +430,26 @@ func TestHandler_WatchHistoryQueryAndValidation(t *testing.T) {
 	}
 
 	store.watchHistResp = WatchHistoryPageDTO{}
-	emptyRec := doAPIReq(t, h, http.MethodGet, "/api/v1/watch/history?watch_id=&status=&limit=&offset=", "", nil)
+	emptyRec := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/watch/history?watch_id=&status=&limit=&offset=", "", nil)
 	if emptyRec.Code != http.StatusOK || !strings.Contains(emptyRec.Body.String(), `"items":[]`) {
 		t.Fatalf("empty watch history = (%d, %q)", emptyRec.Code, emptyRec.Body.String())
 	}
 
 	badQueries := []string{
-		"/api/v1/watch/history?limit=0",
-		"/api/v1/watch/history?limit=501",
-		"/api/v1/watch/history?limit=-1",
-		"/api/v1/watch/history?limit=abc",
-		"/api/v1/watch/history?limit=%2010",
-		"/api/v1/watch/history?offset=-1",
-		"/api/v1/watch/history?offset=abc",
-		"/api/v1/watch/history?status=bogus",
-		"/api/v1/watch/history?unknown=1",
-		"/api/v1/watch/history?limit=10&limit=20",
-		"/api/v1/watch/history?watch_id=%20bad",
-		"/api/v1/watch/history?watch_id=bad%0Aid",
-		"/api/v1/watch/history?watch_id=a%2Fb",
-		"/api/v1/watch/history?status=%zz",
+		"/kakera/api/v1/watch/history?limit=0",
+		"/kakera/api/v1/watch/history?limit=501",
+		"/kakera/api/v1/watch/history?limit=-1",
+		"/kakera/api/v1/watch/history?limit=abc",
+		"/kakera/api/v1/watch/history?limit=%2010",
+		"/kakera/api/v1/watch/history?offset=-1",
+		"/kakera/api/v1/watch/history?offset=abc",
+		"/kakera/api/v1/watch/history?status=bogus",
+		"/kakera/api/v1/watch/history?unknown=1",
+		"/kakera/api/v1/watch/history?limit=10&limit=20",
+		"/kakera/api/v1/watch/history?watch_id=%20bad",
+		"/kakera/api/v1/watch/history?watch_id=bad%0Aid",
+		"/kakera/api/v1/watch/history?watch_id=a%2Fb",
+		"/kakera/api/v1/watch/history?status=%zz",
 	}
 	prevCalls := store.calls
 	for _, target := range badQueries {
@@ -469,9 +469,9 @@ func TestHandler_RSSFeedEndpointsCRUDAndRedaction(t *testing.T) {
 		MaxBodyBytes:    1024,
 	})
 
-	listEmpty := doAPIReq(t, h, http.MethodGet, "/api/v1/rss/feeds", "", nil)
+	listEmpty := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/rss/feeds", "", nil)
 	if listEmpty.Code != http.StatusOK || listEmpty.Body.String() != `{"items":[]}` {
-		t.Fatalf("empty GET /api/v1/rss/feeds = (%d, %q)", listEmpty.Code, listEmpty.Body.String())
+		t.Fatalf("empty GET /kakera/api/v1/rss/feeds = (%d, %q)", listEmpty.Code, listEmpty.Body.String())
 	}
 
 	rawFeed := RSSFeedDTO{
@@ -492,14 +492,14 @@ func TestHandler_RSSFeedEndpointsCRUDAndRedaction(t *testing.T) {
 		UpdatedAt: "2026-12-25T10:00:00Z",
 	}
 	store.feedsResp = []RSSFeedDTO{rawFeed}
-	listPop := doAPIReq(t, h, http.MethodGet, "/api/v1/rss/feeds", "", nil)
+	listPop := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/rss/feeds", "", nil)
 	if listPop.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/rss/feeds = (%d, %q)", listPop.Code, listPop.Body.String())
+		t.Fatalf("GET /kakera/api/v1/rss/feeds = (%d, %q)", listPop.Code, listPop.Body.String())
 	}
 	listStr := listPop.Body.String()
 	for _, secretVal := range []string{"urlpass", "PK111", "RK222", "DK333", "secret-bearer-val", "secret-cookie-val", "secret-api-key-val", "REFPK", "ERRRK", "ERRCK"} {
 		if strings.Contains(listStr, secretVal) {
-			t.Fatalf("GET /api/v1/rss/feeds leaked %q in %s", secretVal, listStr)
+			t.Fatalf("GET /kakera/api/v1/rss/feeds leaked %q in %s", secretVal, listStr)
 		}
 	}
 	if !strings.Contains(listStr, `"has_cookie":true`) || !strings.Contains(listStr, `"default_tags":[]`) || !strings.Contains(listStr, `"X-Client":"Kakera"`) {
@@ -508,9 +508,9 @@ func TestHandler_RSSFeedEndpointsCRUDAndRedaction(t *testing.T) {
 
 	store.createFeedResp = RSSFeedDTO{ID: "feed-1", Name: "PT", URL: "https://pt.example/rss?rsskey=TOPSECRET", Enabled: true, HasCookie: true}
 	createBody := `{"name":"PT","url":"https://pt.example/rss?rsskey=TOPSECRET","poll_interval":"10m","cookie":"uid=1; pass=p","headers":{"X-Custom":"v"},"default_category":"anime","default_tags":["1080p"]}`
-	createdRec := doAPIReq(t, h, http.MethodPost, "/api/v1/rss/feeds", createBody, nil)
+	createdRec := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/rss/feeds", createBody, nil)
 	if createdRec.Code != http.StatusCreated || strings.Contains(createdRec.Body.String(), "TOPSECRET") || !strings.Contains(createdRec.Body.String(), `"headers":{}`) {
-		t.Fatalf("POST /api/v1/rss/feeds = (%d, %q)", createdRec.Code, createdRec.Body.String())
+		t.Fatalf("POST /kakera/api/v1/rss/feeds = (%d, %q)", createdRec.Code, createdRec.Body.String())
 	}
 	if store.lastCreateFeedReq.Enabled != nil || store.lastCreateFeedReq.PollInterval != "10m" {
 		t.Fatalf("unexpected create feed request: %+v", store.lastCreateFeedReq)
@@ -520,7 +520,7 @@ func TestHandler_RSSFeedEndpointsCRUDAndRedaction(t *testing.T) {
 	wantDL := time.Now().Add(time.Hour).Truncate(time.Second)
 	reqCtx, cancel := context.WithDeadline(context.Background(), wantDL)
 	defer cancel()
-	getReq := httptest.NewRequestWithContext(reqCtx, http.MethodGet, "/api/v1/rss/feeds/feed-1", nil)
+	getReq := httptest.NewRequestWithContext(reqCtx, http.MethodGet, "/kakera/api/v1/rss/feeds/feed-1", nil)
 	getRec := httptest.NewRecorder()
 	h.ServeHTTP(getRec, getReq)
 	if getRec.Code != http.StatusOK || store.lastGetFeedID != "feed-1" || !store.sawDeadline.Equal(wantDL) {
@@ -536,7 +536,7 @@ func TestHandler_RSSFeedPatchDeleteAndRefresh(t *testing.T) {
 	}
 	h := newAutomationTestHandler(t, Config{AutomationStore: store})
 
-	patchRec := doAPIReq(t, h, http.MethodPatch, "/api/v1/rss/feeds/feed-1", `{"name":"Renamed","enabled":false,"clear_cookie":true,"clear_headers":true}`, nil)
+	patchRec := doAPIReq(t, h, http.MethodPatch, "/kakera/api/v1/rss/feeds/feed-1", `{"name":"Renamed","enabled":false,"clear_cookie":true,"clear_headers":true}`, nil)
 	if patchRec.Code != http.StatusOK || store.lastPatchFeedID != "feed-1" ||
 		!store.lastPatchFeedReq.ClearCookie || !store.lastPatchFeedReq.ClearHeaders ||
 		store.lastPatchFeedReq.Cookie != nil || store.lastPatchFeedReq.Headers != nil {
@@ -544,24 +544,24 @@ func TestHandler_RSSFeedPatchDeleteAndRefresh(t *testing.T) {
 	}
 
 	// Partial PATCH omitting secrets or passing headers:null keeps secret pointers nil.
-	patchPreserve := doAPIReq(t, h, http.MethodPatch, "/api/v1/rss/feeds/feed-1", `{"poll_interval":"0s","default_category":"","headers":null}`, nil)
+	patchPreserve := doAPIReq(t, h, http.MethodPatch, "/kakera/api/v1/rss/feeds/feed-1", `{"poll_interval":"0s","default_category":"","headers":null}`, nil)
 	if patchPreserve.Code != http.StatusOK || store.lastPatchFeedReq.Cookie != nil || store.lastPatchFeedReq.Headers != nil {
 		t.Fatalf("PATCH preserve secrets = (%d, req=%+v)", patchPreserve.Code, store.lastPatchFeedReq)
 	}
 
 	// Explicit empty headers object passes a non-nil empty map pointer.
-	patchEmptyHdrs := doAPIReq(t, h, http.MethodPatch, "/api/v1/rss/feeds/feed-1", `{"headers":{}}`, nil)
+	patchEmptyHdrs := doAPIReq(t, h, http.MethodPatch, "/kakera/api/v1/rss/feeds/feed-1", `{"headers":{}}`, nil)
 	if patchEmptyHdrs.Code != http.StatusOK || store.lastPatchFeedReq.Headers == nil || len(*store.lastPatchFeedReq.Headers) != 0 {
 		t.Fatalf("PATCH empty headers = (%d, req=%+v)", patchEmptyHdrs.Code, store.lastPatchFeedReq)
 	}
 
-	delRec := doAPIReq(t, h, http.MethodDelete, "/api/v1/rss/feeds/feed-1", "", nil)
+	delRec := doAPIReq(t, h, http.MethodDelete, "/kakera/api/v1/rss/feeds/feed-1", "", nil)
 	if delRec.Code != http.StatusOK || delRec.Body.String() != `{"status":"ok"}` || store.lastDeleteFeedID != "feed-1" {
 		t.Fatalf("DELETE feed-1 = (%d, %q)", delRec.Code, delRec.Body.String())
 	}
 
 	store.refreshFeedResp = RSSRefreshSummaryDTO{FeedID: "feed-1", Error: "failed https://pt.example/r?passkey=REFRPK"}
-	refOne := doAPIReq(t, h, http.MethodPost, "/api/v1/rss/feeds/feed-1/refresh", "", nil)
+	refOne := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/rss/feeds/feed-1/refresh", "", nil)
 	if refOne.Code != http.StatusOK || !strings.Contains(refOne.Body.String(), `"task_ids":[]`) || strings.Contains(refOne.Body.String(), "REFRPK") {
 		t.Fatalf("POST refresh feed-1 = (%d, %q)", refOne.Code, refOne.Body.String())
 	}
@@ -570,12 +570,12 @@ func TestHandler_RSSFeedPatchDeleteAndRefresh(t *testing.T) {
 		FeedsTotal: 1,
 		Results:    []RSSRefreshSummaryDTO{{FeedID: "feed-1", Error: "timeout https://pt.example/r?dlkey=ALLDK"}},
 	}
-	refAll := doAPIReq(t, h, http.MethodPost, "/api/v1/rss/refresh", `{}`, nil)
+	refAll := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/rss/refresh", `{}`, nil)
 	if refAll.Code != http.StatusOK || !strings.Contains(refAll.Body.String(), `"task_ids":[]`) || strings.Contains(refAll.Body.String(), "ALLDK") {
 		t.Fatalf("POST refresh all = (%d, %q)", refAll.Code, refAll.Body.String())
 	}
 	store.refreshAllResp = RSSRefreshAllDTO{}
-	refAllEmpty := doAPIReq(t, h, http.MethodPost, "/api/v1/rss/refresh", "", nil)
+	refAllEmpty := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/rss/refresh", "", nil)
 	if refAllEmpty.Code != http.StatusOK || !strings.Contains(refAllEmpty.Body.String(), `"results":[]`) {
 		t.Fatalf("POST refresh all empty = (%d, %q)", refAllEmpty.Code, refAllEmpty.Body.String())
 	}
@@ -618,7 +618,7 @@ func TestHandler_RSSFeedValidationAndErrors(t *testing.T) {
 		{"bad_tag", `{"name":"PT","url":"https://pt.example/rss","default_tags":["bad tag\n"]}`, ""},
 	}
 	for _, tc := range badCreates {
-		rec := doAPIReq(t, h, http.MethodPost, "/api/v1/rss/feeds", tc.body, nil)
+		rec := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/rss/feeds", tc.body, nil)
 		assertAPIErrorResp(t, rec, http.StatusBadRequest, CodeBadRequest)
 		if tc.secret != "" && strings.Contains(rec.Body.String(), tc.secret) {
 			t.Errorf("create feed %s leaked secret %q in %s", tc.name, tc.secret, rec.Body.String())
@@ -639,19 +639,19 @@ func TestHandler_RSSFeedValidationAndErrors(t *testing.T) {
 		`{"poll_interval":"-1m"}`,
 	}
 	for _, body := range badPatches {
-		rec := doAPIReq(t, h, http.MethodPatch, "/api/v1/rss/feeds/feed-1", body, nil)
+		rec := doAPIReq(t, h, http.MethodPatch, "/kakera/api/v1/rss/feeds/feed-1", body, nil)
 		assertAPIErrorResp(t, rec, http.StatusBadRequest, CodeBadRequest)
 		if strings.Contains(rec.Body.String(), "PATCHCK") {
 			t.Errorf("patch feed leaked cookie in %s", rec.Body.String())
 		}
 	}
 
-	assertAPIErrorResp(t, doAPIReq(t, h, http.MethodPost, "/api/v1/rss/feeds/feed-1/refresh", `{"extra":1}`, nil), http.StatusBadRequest, CodeBadRequest)
-	assertAPIErrorResp(t, doAPIReq(t, h, http.MethodPost, "/api/v1/rss/refresh", `{"extra":1}`, nil), http.StatusBadRequest, CodeBadRequest)
-	assertAPIErrorResp(t, doAPIReq(t, h, http.MethodGet, "/api/v1/rss/feeds/%20bad", "", nil), http.StatusBadRequest, CodeBadRequest)
-	assertAPIErrorResp(t, doAPIReq(t, h, http.MethodGet, "/api/v1/rss/feeds/a%2Fb", "", nil), http.StatusBadRequest, CodeBadRequest)
-	assertAPIErrorResp(t, doAPIReq(t, h, http.MethodGet, "/api/v1/rss/feeds/%2e%2e", "", nil), http.StatusBadRequest, CodeBadRequest)
-	assertAPIErrorResp(t, doAPIReq(t, h, http.MethodDelete, "/api/v1/rss/feeds/bad%0Aid", "", nil), http.StatusBadRequest, CodeBadRequest)
+	assertAPIErrorResp(t, doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/rss/feeds/feed-1/refresh", `{"extra":1}`, nil), http.StatusBadRequest, CodeBadRequest)
+	assertAPIErrorResp(t, doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/rss/refresh", `{"extra":1}`, nil), http.StatusBadRequest, CodeBadRequest)
+	assertAPIErrorResp(t, doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/rss/feeds/%20bad", "", nil), http.StatusBadRequest, CodeBadRequest)
+	assertAPIErrorResp(t, doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/rss/feeds/a%2Fb", "", nil), http.StatusBadRequest, CodeBadRequest)
+	assertAPIErrorResp(t, doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/rss/feeds/%2e%2e", "", nil), http.StatusBadRequest, CodeBadRequest)
+	assertAPIErrorResp(t, doAPIReq(t, h, http.MethodDelete, "/kakera/api/v1/rss/feeds/bad%0Aid", "", nil), http.StatusBadRequest, CodeBadRequest)
 
 	if store.calls != 0 {
 		t.Fatalf("validation failures invoked store %d times, want 0", store.calls)
@@ -660,13 +660,13 @@ func TestHandler_RSSFeedValidationAndErrors(t *testing.T) {
 	// Oversized tag arrays (> task.MaxTagsPerTask) must be rejected on feed create & patch.
 	hDefault := newAutomationTestHandler(t, Config{AutomationStore: store})
 	tooManyTagsJSON := buildTagArrayJSON(task.MaxTagsPerTask + 1)
-	recTooManyFeedCreate := doAPIReq(t, hDefault, http.MethodPost, "/api/v1/rss/feeds",
+	recTooManyFeedCreate := doAPIReq(t, hDefault, http.MethodPost, "/kakera/api/v1/rss/feeds",
 		`{"name":"PT","url":"https://pt.example/rss","default_tags":`+tooManyTagsJSON+`}`, nil)
 	assertAPIErrorResp(t, recTooManyFeedCreate, http.StatusBadRequest, CodeBadRequest)
 	if !strings.Contains(recTooManyFeedCreate.Body.String(), "maximum of 64 tags") {
 		t.Fatalf("expected max tags error on feed create, got %s", recTooManyFeedCreate.Body.String())
 	}
-	recTooManyFeedPatch := doAPIReq(t, hDefault, http.MethodPatch, "/api/v1/rss/feeds/feed-1",
+	recTooManyFeedPatch := doAPIReq(t, hDefault, http.MethodPatch, "/kakera/api/v1/rss/feeds/feed-1",
 		`{"default_tags":`+tooManyTagsJSON+`}`, nil)
 	assertAPIErrorResp(t, recTooManyFeedPatch, http.StatusBadRequest, CodeBadRequest)
 	if !strings.Contains(recTooManyFeedPatch.Body.String(), "maximum of 64 tags") {
@@ -678,20 +678,20 @@ func TestHandler_RSSFeedValidationAndErrors(t *testing.T) {
 
 	// Conflict (409), NotFound (404), and secret redaction on store errors.
 	store.createFeedErr = fmt.Errorf("%w: duplicate feed https://pt.example/rss?rsskey=CONFLICTRK", ErrConflict)
-	confRec := doAPIReq(t, h, http.MethodPost, "/api/v1/rss/feeds", `{"name":"PT","url":"https://pt.example/rss"}`, nil)
+	confRec := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/rss/feeds", `{"name":"PT","url":"https://pt.example/rss"}`, nil)
 	assertAPIErrorResp(t, confRec, http.StatusConflict, CodeConflict)
 	if strings.Contains(confRec.Body.String(), "CONFLICTRK") {
 		t.Fatalf("409 response leaked rsskey: %s", confRec.Body.String())
 	}
 
 	store.getFeedErr = fmt.Errorf("%w: feed missing", ErrNotFound)
-	assertAPIErrorResp(t, doAPIReq(t, h, http.MethodGet, "/api/v1/rss/feeds/missing", "", nil), http.StatusNotFound, CodeNotFound)
+	assertAPIErrorResp(t, doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/rss/feeds/missing", "", nil), http.StatusNotFound, CodeNotFound)
 
 	store.deleteFeedErr = fmt.Errorf("%w: feed missing", engine.ErrNotFound)
-	assertAPIErrorResp(t, doAPIReq(t, h, http.MethodDelete, "/api/v1/rss/feeds/missing", "", nil), http.StatusNotFound, CodeNotFound)
+	assertAPIErrorResp(t, doAPIReq(t, h, http.MethodDelete, "/kakera/api/v1/rss/feeds/missing", "", nil), http.StatusNotFound, CodeNotFound)
 
 	store.refreshFeedErr = fmt.Errorf("%w: GET https://u:p123@pt.example/r?passkey=PKERR Cookie: uid=1; pass=CKERR", engine.ErrRemoteTransient)
-	remRec := doAPIReq(t, h, http.MethodPost, "/api/v1/rss/feeds/feed-1/refresh", "", nil)
+	remRec := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/rss/feeds/feed-1/refresh", "", nil)
 	assertAPIErrorResp(t, remRec, http.StatusServiceUnavailable, CodeRemoteTransient)
 	for _, leak := range []string{"p123", "PKERR", "CKERR"} {
 		if strings.Contains(remRec.Body.String(), leak) {
@@ -706,34 +706,34 @@ func TestHandler_RSSRuleEndpointsAndDryRunTest(t *testing.T) {
 	store := &fakeAutomationStore{}
 	h := newAutomationTestHandler(t, Config{AutomationStore: store})
 
-	listEmpty := doAPIReq(t, h, http.MethodGet, "/api/v1/rss/rules", "", nil)
+	listEmpty := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/rss/rules", "", nil)
 	if listEmpty.Code != http.StatusOK || listEmpty.Body.String() != `{"items":[]}` {
-		t.Fatalf("empty GET /api/v1/rss/rules = (%d, %q)", listEmpty.Code, listEmpty.Body.String())
+		t.Fatalf("empty GET /kakera/api/v1/rss/rules = (%d, %q)", listEmpty.Code, listEmpty.Body.String())
 	}
 
 	store.createRuleResp = RSSRuleDTO{ID: "rule-1", Name: "Anime 1080p", Enabled: true, Priority: 100, StopOnMatch: true}
-	createRec := doAPIReq(t, h, http.MethodPost, "/api/v1/rss/rules",
+	createRec := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/rss/rules",
 		`{"name":"Anime 1080p","include_regex":"1080p","exclude_regex":"CAM","min_size_bytes":100,"max_size_bytes":500,"smart_episode":true,"category":"anime","tags":["hd"]}`, nil)
 	if createRec.Code != http.StatusCreated {
-		t.Fatalf("POST /api/v1/rss/rules = (%d, %q)", createRec.Code, createRec.Body.String())
+		t.Fatalf("POST /kakera/api/v1/rss/rules = (%d, %q)", createRec.Code, createRec.Body.String())
 	}
 	if !strings.Contains(createRec.Body.String(), `"feed_ids":[]`) || !strings.Contains(createRec.Body.String(), `"match_fields":[]`) || !strings.Contains(createRec.Body.String(), `"tags":[]`) {
 		t.Fatalf("expected non-nil slices on RSSRuleDTO: %s", createRec.Body.String())
 	}
 
 	store.getRuleResp = store.createRuleResp
-	getRec := doAPIReq(t, h, http.MethodGet, "/api/v1/rss/rules/rule-1", "", nil)
+	getRec := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/rss/rules/rule-1", "", nil)
 	if getRec.Code != http.StatusOK || store.lastGetRuleID != "rule-1" {
-		t.Fatalf("GET /api/v1/rss/rules/rule-1 = (%d, id=%q)", getRec.Code, store.lastGetRuleID)
+		t.Fatalf("GET /kakera/api/v1/rss/rules/rule-1 = (%d, id=%q)", getRec.Code, store.lastGetRuleID)
 	}
 
 	store.patchRuleResp = RSSRuleDTO{ID: "rule-1", Name: "Anime 4K", Priority: 10}
-	patchRec := doAPIReq(t, h, http.MethodPatch, "/api/v1/rss/rules/rule-1", `{"name":"Anime 4K","priority":10,"include_regex":"2160p"}`, nil)
+	patchRec := doAPIReq(t, h, http.MethodPatch, "/kakera/api/v1/rss/rules/rule-1", `{"name":"Anime 4K","priority":10,"include_regex":"2160p"}`, nil)
 	if patchRec.Code != http.StatusOK || store.lastPatchRuleID != "rule-1" || store.lastPatchRuleReq.Priority == nil || *store.lastPatchRuleReq.Priority != 10 {
-		t.Fatalf("PATCH /api/v1/rss/rules/rule-1 = (%d, req=%+v)", patchRec.Code, store.lastPatchRuleReq)
+		t.Fatalf("PATCH /kakera/api/v1/rss/rules/rule-1 = (%d, req=%+v)", patchRec.Code, store.lastPatchRuleReq)
 	}
 
-	// Verify POST /api/v1/rss/rules/test has zero route ambiguity with /api/v1/rss/rules/{id}.
+	// Verify POST /kakera/api/v1/rss/rules/test has zero route ambiguity with /kakera/api/v1/rss/rules/{id}.
 	store.testRuleResp = TestRSSRuleResponse{
 		RuleID:       "rule-1",
 		FeedID:       "feed-1",
@@ -748,9 +748,9 @@ func TestHandler_RSSRuleEndpointsAndDryRunTest(t *testing.T) {
 			Reason:              "matched https://pt.example/x?rsskey=TESTRK",
 		}},
 	}
-	testByID := doAPIReq(t, h, http.MethodPost, "/api/v1/rss/rules/test", `{"rule_id":"rule-1","feed_id":"feed-1"}`, nil)
+	testByID := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/rss/rules/test", `{"rule_id":"rule-1","feed_id":"feed-1"}`, nil)
 	if testByID.Code != http.StatusOK {
-		t.Fatalf("POST /api/v1/rss/rules/test (by id) = (%d, %q)", testByID.Code, testByID.Body.String())
+		t.Fatalf("POST /kakera/api/v1/rss/rules/test (by id) = (%d, %q)", testByID.Code, testByID.Body.String())
 	}
 	testStr := testByID.Body.String()
 	if !strings.Contains(testStr, `"episode_keys":[]`) || !strings.Contains(testStr, `"tags":[]`) {
@@ -764,14 +764,14 @@ func TestHandler_RSSRuleEndpointsAndDryRunTest(t *testing.T) {
 
 	// Draft rule without name + sample_items must be accepted.
 	store.testRuleResp = TestRSSRuleResponse{}
-	testDraft := doAPIReq(t, h, http.MethodPost, "/api/v1/rss/rules/test",
+	testDraft := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/rss/rules/test",
 		`{"rule":{"include_regex":"S\\d+E\\d+","smart_episode":true},"sample_items":[{"title":"Show S01E01 1080p","size_bytes":1024}]}`, nil)
 	if testDraft.Code != http.StatusOK || !strings.Contains(testDraft.Body.String(), `"items":[]`) {
-		t.Fatalf("POST /api/v1/rss/rules/test (draft) = (%d, %q)", testDraft.Code, testDraft.Body.String())
+		t.Fatalf("POST /kakera/api/v1/rss/rules/test (draft) = (%d, %q)", testDraft.Code, testDraft.Body.String())
 	}
 
 	store.resetEpisodesResp = ResetRSSEpisodesResponse{Deleted: 4}
-	resetRec := doAPIReq(t, h, http.MethodDelete, "/api/v1/rss/rules/rule-1/episodes", "", nil)
+	resetRec := doAPIReq(t, h, http.MethodDelete, "/kakera/api/v1/rss/rules/rule-1/episodes", "", nil)
 	if resetRec.Code != http.StatusOK || store.lastResetEpisodeID != "rule-1" {
 		t.Fatalf("DELETE episodes = (%d, %q)", resetRec.Code, resetRec.Body.String())
 	}
@@ -781,7 +781,7 @@ func TestHandler_RSSRuleEndpointsAndDryRunTest(t *testing.T) {
 		t.Fatalf("reset response mismatch: %+v", resetResp)
 	}
 
-	delRec := doAPIReq(t, h, http.MethodDelete, "/api/v1/rss/rules/rule-1", "", nil)
+	delRec := doAPIReq(t, h, http.MethodDelete, "/kakera/api/v1/rss/rules/rule-1", "", nil)
 	if delRec.Code != http.StatusOK || delRec.Body.String() != `{"status":"ok"}` || store.lastDeleteRuleID != "rule-1" {
 		t.Fatalf("DELETE rule-1 = (%d, %q)", delRec.Code, delRec.Body.String())
 	}
@@ -813,7 +813,7 @@ func TestHandler_RSSRuleValidationAndConflicts(t *testing.T) {
 		`{"name":"R","unknown_field":1}`,
 	}
 	for _, body := range badCreates {
-		assertAPIErrorResp(t, doAPIReq(t, h, http.MethodPost, "/api/v1/rss/rules", body, nil), http.StatusBadRequest, CodeBadRequest)
+		assertAPIErrorResp(t, doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/rss/rules", body, nil), http.StatusBadRequest, CodeBadRequest)
 	}
 
 	badPatches := []string{
@@ -825,7 +825,7 @@ func TestHandler_RSSRuleValidationAndConflicts(t *testing.T) {
 		`{"extra":1}`,
 	}
 	for _, body := range badPatches {
-		assertAPIErrorResp(t, doAPIReq(t, h, http.MethodPatch, "/api/v1/rss/rules/rule-1", body, nil), http.StatusBadRequest, CodeBadRequest)
+		assertAPIErrorResp(t, doAPIReq(t, h, http.MethodPatch, "/kakera/api/v1/rss/rules/rule-1", body, nil), http.StatusBadRequest, CodeBadRequest)
 	}
 
 	badTests := []string{
@@ -841,7 +841,7 @@ func TestHandler_RSSRuleValidationAndConflicts(t *testing.T) {
 		`{"rule_id":"r1","sample_items":[` + strings.Repeat(`{"title":"x"},`, maxTestRSSRuleSampleItems) + `{"title":"x"}]}`,
 	}
 	for _, body := range badTests {
-		assertAPIErrorResp(t, doAPIReq(t, h, http.MethodPost, "/api/v1/rss/rules/test", body, nil), http.StatusBadRequest, CodeBadRequest)
+		assertAPIErrorResp(t, doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/rss/rules/test", body, nil), http.StatusBadRequest, CodeBadRequest)
 	}
 
 	if store.calls != 0 {
@@ -849,10 +849,10 @@ func TestHandler_RSSRuleValidationAndConflicts(t *testing.T) {
 	}
 
 	store.createRuleErr = fmt.Errorf("%w: duplicate rule name", ErrConflict)
-	assertAPIErrorResp(t, doAPIReq(t, h, http.MethodPost, "/api/v1/rss/rules", `{"name":"Dup"}`, nil), http.StatusConflict, CodeConflict)
+	assertAPIErrorResp(t, doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/rss/rules", `{"name":"Dup"}`, nil), http.StatusConflict, CodeConflict)
 
 	store.resetEpisodesErr = fmt.Errorf("%w: rule missing", ErrNotFound)
-	assertAPIErrorResp(t, doAPIReq(t, h, http.MethodDelete, "/api/v1/rss/rules/missing/episodes", "", nil), http.StatusNotFound, CodeNotFound)
+	assertAPIErrorResp(t, doAPIReq(t, h, http.MethodDelete, "/kakera/api/v1/rss/rules/missing/episodes", "", nil), http.StatusNotFound, CodeNotFound)
 }
 
 func TestHandler_RSSItemsQueryAndValidation(t *testing.T) {
@@ -877,9 +877,9 @@ func TestHandler_RSSItemsQueryAndValidation(t *testing.T) {
 	}
 	h := newAutomationTestHandler(t, Config{AutomationStore: store})
 
-	rec := doAPIReq(t, h, http.MethodGet, "/api/v1/rss/items", "", nil)
+	rec := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/rss/items", "", nil)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/rss/items = (%d, %q)", rec.Code, rec.Body.String())
+		t.Fatalf("GET /kakera/api/v1/rss/items = (%d, %q)", rec.Code, rec.Body.String())
 	}
 	if store.lastItemsQuery != (RSSItemsQuery{Limit: 50, Offset: 0}) {
 		t.Fatalf("default items query = %+v", store.lastItemsQuery)
@@ -889,12 +889,12 @@ func TestHandler_RSSItemsQueryAndValidation(t *testing.T) {
 	}
 	for _, leak := range []string{"GUIDPK", "GUIDRK", "KEYDK", "ITEMPK", "ITEMRK", "ITEMDK"} {
 		if strings.Contains(rec.Body.String(), leak) {
-			t.Fatalf("GET /api/v1/rss/items leaked %q in %s", leak, rec.Body.String())
+			t.Fatalf("GET /kakera/api/v1/rss/items leaked %q in %s", leak, rec.Body.String())
 		}
 	}
 
 	for _, status := range []string{"seeded", "enqueued", "duplicate", "episode_dup", "filtered", "error", ""} {
-		target := "/api/v1/rss/items?feed_id=feed-1&rule_id=rule-1&status=" + status + "&q=1080p&limit=100&offset=5"
+		target := "/kakera/api/v1/rss/items?feed_id=feed-1&rule_id=rule-1&status=" + status + "&q=1080p&limit=100&offset=5"
 		r := doAPIReq(t, h, http.MethodGet, target, "", nil)
 		if r.Code != http.StatusOK {
 			t.Fatalf("GET %s = (%d, %q)", target, r.Code, r.Body.String())
@@ -905,24 +905,24 @@ func TestHandler_RSSItemsQueryAndValidation(t *testing.T) {
 	}
 
 	store.itemsResp = RSSItemsPageDTO{}
-	emptyRec := doAPIReq(t, h, http.MethodGet, "/api/v1/rss/items", "", nil)
+	emptyRec := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/rss/items", "", nil)
 	if emptyRec.Code != http.StatusOK || !strings.Contains(emptyRec.Body.String(), `"items":[]`) {
-		t.Fatalf("empty GET /api/v1/rss/items = (%d, %q)", emptyRec.Code, emptyRec.Body.String())
+		t.Fatalf("empty GET /kakera/api/v1/rss/items = (%d, %q)", emptyRec.Code, emptyRec.Body.String())
 	}
 
 	badQueries := []string{
-		"/api/v1/rss/items?limit=0",
-		"/api/v1/rss/items?limit=501",
-		"/api/v1/rss/items?offset=-1",
-		"/api/v1/rss/items?status=partial",
-		"/api/v1/rss/items?status=unknown",
-		"/api/v1/rss/items?foo=bar",
-		"/api/v1/rss/items?feed_id=a&feed_id=b",
-		"/api/v1/rss/items?feed_id=bad%0Aid",
-		"/api/v1/rss/items?rule_id=..%2Fx",
-		"/api/v1/rss/items?q=hello%00world",
-		"/api/v1/rss/items?q=" + strings.Repeat("a", maxAutomationQueryBytes+1),
-		"/api/v1/rss/items?q=%zz",
+		"/kakera/api/v1/rss/items?limit=0",
+		"/kakera/api/v1/rss/items?limit=501",
+		"/kakera/api/v1/rss/items?offset=-1",
+		"/kakera/api/v1/rss/items?status=partial",
+		"/kakera/api/v1/rss/items?status=unknown",
+		"/kakera/api/v1/rss/items?foo=bar",
+		"/kakera/api/v1/rss/items?feed_id=a&feed_id=b",
+		"/kakera/api/v1/rss/items?feed_id=bad%0Aid",
+		"/kakera/api/v1/rss/items?rule_id=..%2Fx",
+		"/kakera/api/v1/rss/items?q=hello%00world",
+		"/kakera/api/v1/rss/items?q=" + strings.Repeat("a", maxAutomationQueryBytes+1),
+		"/kakera/api/v1/rss/items?q=%zz",
 	}
 	prevCalls := store.calls
 	for _, target := range badQueries {

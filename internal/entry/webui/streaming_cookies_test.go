@@ -32,9 +32,9 @@ func TestStreamingAndCookies_BundleAndHTTPServing(t *testing.T) {
 	jsBody := recJS.Body.String()
 	for _, token := range []string{
 		"kakeraCookies",
-		"/api/v1/http/cookies",
-		"/api/v1/http/cookies/import",
-		"/api/v1/http/cookies?domain=",
+		"/kakera/api/v1/http/cookies",
+		"/kakera/api/v1/http/cookies/import",
+		"/kakera/api/v1/http/cookies?domain=",
 		"not_configured",
 		"kakera.confirm",
 	} {
@@ -88,7 +88,7 @@ func TestStreamingAndCookies_StaticContracts(t *testing.T) {
 				`data-add-tab`,
 				`add-metalink-dropzone`,
 				`add-metalink-select-file`,
-				`/api/v1/tasks/metalink`,
+				`/kakera/api/v1/tasks/metalink`,
 				`metalink_base64`,
 				`DASH (.mpd)`,
 			},
@@ -116,9 +116,9 @@ func TestStreamingAndCookies_StaticContracts(t *testing.T) {
 			rel: filepath.Join("js", "cookies.js"),
 			tokens: []string{
 				"kakeraCookies",
-				"/api/v1/http/cookies",
-				"/api/v1/http/cookies/import",
-				"/api/v1/http/cookies?domain=",
+				"/kakera/api/v1/http/cookies",
+				"/kakera/api/v1/http/cookies/import",
+				"/kakera/api/v1/http/cookies?domain=",
 				"cfg-network",
 				"data-cookies-ephemeral-notice",
 				"data-cookies-import-form",

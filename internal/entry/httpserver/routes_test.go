@@ -81,23 +81,23 @@ func TestGatewayRouter_PathHygiene(t *testing.T) {
 		path    string
 		rawPath string
 	}{
-		{name: "no_leading_slash", path: "api/v1/tasks"},
+		{name: "no_leading_slash", path: "kakera/api/v1/tasks"},
 		{name: "empty_path", path: ""},
-		{name: "dotdot_segment", path: "/api/v1/../healthz"},
+		{name: "dotdot_segment", path: "/kakera/api/v1/../healthz"},
 		{name: "dotdot_trailing", path: "/compat/aria2/.."},
 		{name: "backslash_path", path: `/compat\aria2/jsonrpc`},
-		{name: "ctrl_nul_path", path: "/api/v1/\x00"},
-		{name: "ctrl_del_path", path: "/api/v1/\x7f"},
-		{name: "raw_no_leading_slash", path: "/api/v1/tasks", rawPath: "api/v1/tasks"},
-		{name: "raw_encoded_dotdot", path: "/compat/aria2/x", rawPath: "/compat/%2e%2e/api"},
-		{name: "raw_mixed_dotdot_1", path: "/compat/aria2/x", rawPath: "/compat/%2E./api"},
-		{name: "raw_mixed_dotdot_2", path: "/compat/aria2/x", rawPath: "/compat/.%2e/api"},
-		{name: "raw_encoded_nul", path: "/api/v1/x", rawPath: "/api/v1/%00"},
-		{name: "raw_encoded_del", path: "/api/v1/x", rawPath: "/api/v1/%7f"},
-		{name: "raw_encoded_backslash_lower", path: "/api/v1/x", rawPath: "/api/v1/%5cx"},
-		{name: "raw_encoded_backslash_upper", path: "/api/v1/x", rawPath: "/api/v1/%5Cx"},
-		{name: "raw_truncated_pct", path: "/api/v1/x", rawPath: "/api/v1/%2"},
-		{name: "raw_invalid_hex", path: "/api/v1/x", rawPath: "/api/v1/%ZZ"},
+		{name: "ctrl_nul_path", path: "/kakera/api/v1/\x00"},
+		{name: "ctrl_del_path", path: "/kakera/api/v1/\x7f"},
+		{name: "raw_no_leading_slash", path: "/kakera/api/v1/tasks", rawPath: "kakera/api/v1/tasks"},
+		{name: "raw_encoded_dotdot", path: "/compat/aria2/x", rawPath: "/compat/%2e%2e/kakera"},
+		{name: "raw_mixed_dotdot_1", path: "/compat/aria2/x", rawPath: "/compat/%2E./kakera"},
+		{name: "raw_mixed_dotdot_2", path: "/compat/aria2/x", rawPath: "/compat/.%2e/kakera"},
+		{name: "raw_encoded_nul", path: "/kakera/api/v1/x", rawPath: "/kakera/api/v1/%00"},
+		{name: "raw_encoded_del", path: "/kakera/api/v1/x", rawPath: "/kakera/api/v1/%7f"},
+		{name: "raw_encoded_backslash_lower", path: "/kakera/api/v1/x", rawPath: "/kakera/api/v1/%5cx"},
+		{name: "raw_encoded_backslash_upper", path: "/kakera/api/v1/x", rawPath: "/kakera/api/v1/%5Cx"},
+		{name: "raw_truncated_pct", path: "/kakera/api/v1/x", rawPath: "/kakera/api/v1/%2"},
+		{name: "raw_invalid_hex", path: "/kakera/api/v1/x", rawPath: "/kakera/api/v1/%ZZ"},
 	}
 	for _, tc := range badPaths {
 		t.Run(tc.name, func(t *testing.T) {
@@ -119,7 +119,7 @@ func TestGatewayRouter_PathHygiene(t *testing.T) {
 		{"/a..b/file.txt", "", "ui:/a..b/file.txt"},
 		{"/.../ok", "", "ui:/.../ok"},
 		{"/./index.html", "", "ui:/./index.html"},
-		{"/api/v1/tasks/my file", "/api/v1/tasks/my%20file", "api:/api/v1/tasks/my file"},
+		{"/kakera/api/v1/tasks/my file", "/kakera/api/v1/tasks/my%20file", "api:/kakera/api/v1/tasks/my file"},
 	} {
 		req := &http.Request{
 			Method: http.MethodGet,
@@ -172,8 +172,8 @@ func TestGatewayRouter_SystemRoutesIsolation(t *testing.T) {
 		assertJSONErrorCode(t, w, http.StatusNotFound, codeNotFound)
 	}
 
-	// /api/v1* delegates to NativeAPI; all other /api* ALWAYS JSON 404 (never WebUI).
-	for _, p := range []string{"/api/v1", "/api/v1/tasks", "/api/v1/events"} {
+	// /kakera/api/v1* delegates to NativeAPI; all other /kakera* ALWAYS JSON 404 (never WebUI).
+	for _, p := range []string{"/kakera/api/v1", "/kakera/api/v1/tasks", "/kakera/api/v1/events"} {
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, p, nil))
 		if w.Code != http.StatusOK || w.Body.String() != "api:"+p {
@@ -181,17 +181,24 @@ func TestGatewayRouter_SystemRoutesIsolation(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct{ path, raw string }{
-		{"/api", ""},
-		{"/api/", ""},
-		{"/api/v2/tasks", ""},
-		{"/api/v10/tasks", ""},
-		{"/API/v1/tasks", ""},
-		{"/Api/v2", ""},
-		{"/api/v1/tasks", "/%61pi/v1/tasks"},
+		{"/kakera", ""},
+		{"/kakera/", ""},
+		{"/kakera/api", ""},
+		{"/kakera/api/v2/tasks", ""},
+		{"/kakera/api/v10/tasks", ""},
+		{"/KAKERA/api/v1/tasks", ""},
+		{"/Kakera/api/v2", ""},
+		{"/kakera/api/v1/tasks", "/%6bakera/api/v1/tasks"},
 	} {
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, &http.Request{Method: http.MethodGet, URL: &url.URL{Path: tc.path, RawPath: tc.raw}, Header: make(http.Header)})
 		assertJSONErrorCode(t, w, http.StatusNotFound, codeNotFound)
+	}
+	// /api/* is no longer reserved by system routes (released for compat layers like qBittorrent /api/v2/*).
+	wReleasedAPI := httptest.NewRecorder()
+	router.ServeHTTP(wReleasedAPI, httptest.NewRequest(http.MethodGet, "/api/v2/app/version", nil))
+	if wReleasedAPI.Code != http.StatusOK || wReleasedAPI.Body.String() != "ui:/api/v2/app/version" {
+		t.Fatalf("unmounted GET /api/v2/app/version = (%d,%q), want WebUI fallback", wReleasedAPI.Code, wReleasedAPI.Body.String())
 	}
 
 	// /metrics and /debug/pprof/* fail closed by default (never WebUI).
@@ -224,9 +231,9 @@ func TestGatewayRouter_SystemRoutesIsolation(t *testing.T) {
 		assertJSONErrorCode(t, w, http.StatusNotFound, codeNotFound)
 	}
 
-	// Clearing NativeAPI (including typed-nil / invalid handler) returns JSON 404 for /api/v1, /metrics, /debug/pprof.
+	// Clearing NativeAPI (including typed-nil / invalid handler) returns JSON 404 for /kakera/api/v1, /metrics, /debug/pprof.
 	router.setNativeAPI(http.HandlerFunc(nil))
-	for _, p := range []string{"/api/v1/tasks", "/metrics", "/debug/pprof"} {
+	for _, p := range []string{"/kakera/api/v1/tasks", "/metrics", "/debug/pprof"} {
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, p, nil))
 		assertJSONErrorCode(t, w, http.StatusNotFound, codeNotFound)
@@ -234,7 +241,7 @@ func TestGatewayRouter_SystemRoutesIsolation(t *testing.T) {
 	router.setNativeAPI((*http.ServeMux)(nil))
 	router.setNativeAPI(&stubValidHandler{valid: false, tag: "bad"})
 	w := httptest.NewRecorder()
-	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/tasks", nil))
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/kakera/api/v1/tasks", nil))
 	assertJSONErrorCode(t, w, http.StatusNotFound, codeNotFound)
 
 	// Clearing WebUI yields standard 404 on /.
@@ -319,10 +326,11 @@ func TestGatewayRouter_CompatMountsAndSwap(t *testing.T) {
 		t.Fatalf("restore mounts: %v", err)
 	}
 	invalidMountSets := [][]CompatMount{
-		{{Name: "empty", Prefix: "", Handler: aria}},
+		{{Name: "empty_without_intrinsic", Prefix: "", Handler: aria}},
+		{{Name: "empty_bad_intrinsic", Prefix: "", IntrinsicRoute: "/", Handler: aria}},
 		{{Name: "root", Prefix: "/", Handler: aria}},
 		{{Name: "trailing", Prefix: "/compat/aria2/", Handler: aria}},
-		{{Name: "reserved_api", Prefix: "/api/compat", Handler: aria}},
+		{{Name: "reserved_kakera", Prefix: "/kakera/compat", Handler: aria}},
 		{{Name: "reserved_healthz", Prefix: "/healthz", Handler: aria}},
 		{{Name: "nil_handler", Prefix: "/compat/a", Handler: nil}},
 		{{Name: "typed_nil_fn", Prefix: "/compat/a", Handler: http.HandlerFunc(nil)}},
@@ -330,6 +338,18 @@ func TestGatewayRouter_CompatMountsAndSwap(t *testing.T) {
 		{
 			{Name: "a", Prefix: "/compat/a", Handler: aria},
 			{Name: "b", Prefix: "/compat/A/sub", Handler: tr},
+		},
+		{
+			{Name: "aria2", Prefix: "", IntrinsicRoute: "/jsonrpc", Handler: aria},
+			{Name: "qb", Prefix: "/jsonrpc", IntrinsicRoute: "/api/v2", Handler: qb},
+		},
+		{
+			{Name: "aria2", Prefix: "/api", IntrinsicRoute: "/jsonrpc", Handler: aria},
+			{Name: "qb", Prefix: "", IntrinsicRoute: "/api/v2", Handler: qb},
+		},
+		{
+			{Name: "aria2", Prefix: "/transmission", IntrinsicRoute: "/jsonrpc", Handler: aria},
+			{Name: "tr", Prefix: "", IntrinsicRoute: "/transmission/rpc", Handler: tr},
 		},
 	}
 	for _, bad := range invalidMountSets {
@@ -366,6 +386,40 @@ func TestGatewayRouter_CompatMountsAndSwap(t *testing.T) {
 	if wCleared.Body.String() != "ui:/compat/aria2/rpc" {
 		t.Fatalf("after clear expected WebUI fallback, got %q", wCleared.Body.String())
 	}
+
+	// Unprefixed root mounts coexist cleanly with Native API and WebUI without stripping paths.
+	if err := router.updateCompatMounts([]CompatMount{
+		{Name: "aria2", Prefix: "", IntrinsicRoute: "/jsonrpc", Handler: aria},
+		{Name: "qbittorrent", Prefix: "", IntrinsicRoute: "/api/v2", Handler: qb},
+		{Name: "transmission", Prefix: "", IntrinsicRoute: "/transmission/rpc", Handler: tr},
+	}); err != nil {
+		t.Fatalf("updateCompatMounts(all unprefixed): %v", err)
+	}
+	for _, tc := range []struct {
+		path string
+		want string
+	}{
+		{"/jsonrpc", "aria2:/jsonrpc"},
+		{"/api/v2/torrents/info", "qb:/api/v2/torrents/info"},
+		{"/transmission/rpc", "tr:/transmission/rpc"},
+		{"/transmission/rpc/", "tr:/transmission/rpc/"},
+		{"/jsonrpc2", "ui:/jsonrpc2"},
+		{"/", "ui:/"},
+	} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if w.Code != http.StatusOK || w.Body.String() != tc.want {
+			t.Fatalf("unprefixed GET %s = (%d,%q), want (200,%q)", tc.path, w.Code, w.Body.String(), tc.want)
+		}
+	}
+	// Anti-bypass encoded rawPath on unprefixed mount returns JSON 404.
+	wUnprefixedBypass := httptest.NewRecorder()
+	router.ServeHTTP(wUnprefixedBypass, &http.Request{
+		Method: http.MethodPost,
+		URL:    &url.URL{Path: "/jsonrpc", RawPath: "/%6asonrpc"},
+		Header: make(http.Header),
+	})
+	assertJSONErrorCode(t, wUnprefixedBypass, http.StatusNotFound, codeNotFound)
 }
 
 func TestGatewayRouter_CORSAndOptionsPassthrough(t *testing.T) {
@@ -413,7 +467,7 @@ func TestGatewayRouter_CORSAndOptionsPassthrough(t *testing.T) {
 	}
 
 	wAPI := httptest.NewRecorder()
-	router.ServeHTTP(wAPI, httptest.NewRequest(http.MethodOptions, "/api/v1/tasks", nil))
+	router.ServeHTTP(wAPI, httptest.NewRequest(http.MethodOptions, "/kakera/api/v1/tasks", nil))
 	if !apiOptionsReached.Load() || wAPI.Code != http.StatusNoContent ||
 		wAPI.Header().Get("Access-Control-Allow-Methods") != "GET, POST, PUT, PATCH, DELETE, OPTIONS" {
 		t.Fatalf("API OPTIONS passthrough failed: reached=%v code=%d hdr=%v", apiOptionsReached.Load(), wAPI.Code, wAPI.Header())
@@ -426,7 +480,7 @@ func TestGatewayRouter_CORSAndOptionsPassthrough(t *testing.T) {
 		t.Fatalf("disable CORS update: %v", err)
 	}
 	wNoCORS := httptest.NewRecorder()
-	router.ServeHTTP(wNoCORS, httptest.NewRequest(http.MethodGet, "/api/v1/tasks", nil))
+	router.ServeHTTP(wNoCORS, httptest.NewRequest(http.MethodGet, "/kakera/api/v1/tasks", nil))
 	if wNoCORS.Header().Get("Access-Control-Allow-Origin") != "" {
 		t.Fatalf("disabled CORS still set ACAO=%q", wNoCORS.Header().Get("Access-Control-Allow-Origin"))
 	}
@@ -478,33 +532,46 @@ func TestGatewayRouter_RealTCP_WebSocketHijacker(t *testing.T) {
 
 	// Real TCP WebSocket Hijacker check via stdlib net.Dial (zero coder/websocket import).
 	rawAddr := strings.TrimPrefix(srv.URL, "http://")
+	assertRawWSUpgradeEcho(t, rawAddr, "/compat/aria2/jsonrpc", "ping-ws\n")
+
+	// Verify unprefixed root compat mount ("") also preserves http.Hijacker and skips CORS on WS upgrade.
+	if err := router.updateCompatMounts([]CompatMount{
+		{Name: "aria2", Prefix: "", IntrinsicRoute: "/jsonrpc", Handler: wsHandler},
+	}); err != nil {
+		t.Fatalf("updateCompatMounts(unprefixed ws): %v", err)
+	}
+	assertRawWSUpgradeEcho(t, rawAddr, "/jsonrpc", "ping-root-ws\n")
+}
+
+func assertRawWSUpgradeEcho(t *testing.T, rawAddr, reqPath, payload string) {
+	t.Helper()
 	conn, err := (&net.Dialer{Timeout: 3 * time.Second}).DialContext(context.Background(), "tcp", rawAddr)
 	if err != nil {
-		t.Fatalf("dial tcp: %v", err)
+		t.Fatalf("dial tcp (%s): %v", reqPath, err)
 	}
 	defer func() { _ = conn.Close() }()
 	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
-	reqRaw := "GET /compat/aria2/jsonrpc HTTP/1.1\r\nHost: " + rawAddr + "\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"
+	reqRaw := "GET " + reqPath + " HTTP/1.1\r\nHost: " + rawAddr + "\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"
 	if _, err := io.WriteString(conn, reqRaw); err != nil {
-		t.Fatalf("write upgrade req: %v", err)
+		t.Fatalf("write upgrade req (%s): %v", reqPath, err)
 	}
 	br := bufio.NewReader(conn)
 	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodGet})
 	if err != nil {
-		t.Fatalf("read upgrade resp: %v", err)
+		t.Fatalf("read upgrade resp (%s): %v", reqPath, err)
 	}
 	if resp.StatusCode != http.StatusSwitchingProtocols {
-		t.Fatalf("WS upgrade status = %d, want 101", resp.StatusCode)
+		t.Fatalf("WS upgrade (%s) status = %d, want 101", reqPath, resp.StatusCode)
 	}
 	if resp.Header.Get("Access-Control-Allow-Origin") != "" {
-		t.Fatalf("WS upgrade polluted with CORS header: %v", resp.Header)
+		t.Fatalf("WS upgrade (%s) polluted with CORS header: %v", reqPath, resp.Header)
 	}
-	if _, err := io.WriteString(conn, "ping-ws\n"); err != nil {
-		t.Fatalf("write hijacked payload: %v", err)
+	if _, err := io.WriteString(conn, payload); err != nil {
+		t.Fatalf("write hijacked payload (%s): %v", reqPath, err)
 	}
 	echoed, err := br.ReadString('\n')
-	if err != nil || echoed != "echo:ping-ws\n" {
-		t.Fatalf("hijacked echo = (%q, %v), want (\"echo:ping-ws\\n\", nil)", echoed, err)
+	if err != nil || echoed != "echo:"+payload {
+		t.Fatalf("hijacked echo (%s) = (%q, %v), want (%q, nil)", reqPath, echoed, err, "echo:"+payload)
 	}
 }
 
@@ -540,9 +607,9 @@ func TestGatewayRouter_RealTCP_FlusherSSE(t *testing.T) {
 
 	client := srv.Client()
 	client.Timeout = 3 * time.Second
-	sseResp, err := client.Get(srv.URL + "/api/v1/events")
+	sseResp, err := client.Get(srv.URL + "/kakera/api/v1/events")
 	if err != nil {
-		t.Fatalf("GET /api/v1/events: %v", err)
+		t.Fatalf("GET /kakera/api/v1/events: %v", err)
 	}
 	defer func() { _ = sseResp.Body.Close() }()
 	if sseResp.StatusCode != http.StatusOK {
@@ -580,7 +647,7 @@ func TestGatewayRouter_ConcurrentRequestsAndUpdates(t *testing.T) {
 	}
 	for range 4 {
 		if err := n.Go(func(context.Context) error {
-			paths := []string{"/healthz", "/api/v1/tasks", "/api/v2/x", "/compat/a/rpc", "/compat/b/rpc", "/"}
+			paths := []string{"/healthz", "/kakera/api/v1/tasks", "/kakera/api/v2/x", "/compat/a/rpc", "/compat/b/rpc", "/"}
 			for i := range 80 {
 				w := httptest.NewRecorder()
 				router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, paths[i%len(paths)], nil))

@@ -185,12 +185,12 @@ func serveMockTagCmdAPI(w http.ResponseWriter, r *http.Request, mu *sync.Mutex, 
 	body, _ := io.ReadAll(r.Body)
 	w.Header().Set("Content-Type", "application/json")
 	switch {
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tags":
+	case r.Method == http.MethodGet && r.URL.Path == "/kakera/api/v1/tags":
 		_, _ = w.Write([]byte(`{"items":[{"name":"4k","task_count":2,"created_at":"2026-12-14T12:00:00Z"}]}`))
-	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/tags":
+	case r.Method == http.MethodPost && r.URL.Path == "/kakera/api/v1/tags":
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"items":[{"name":"4k","task_count":2,"created_at":"2026-12-14T12:00:00Z"},{"name":"hdr","task_count":0,"created_at":"2026-12-14T12:00:00Z"}]}`))
-	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/v1/tags/"):
+	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/kakera/api/v1/tags/"):
 		_, _ = w.Write([]byte(`{"status":"ok","affected_tasks":2}`))
 	case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/tags"):
 		var m map[string][]string

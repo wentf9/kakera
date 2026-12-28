@@ -482,22 +482,22 @@ func TestBuildNativeAPIHandler_BTAntiLeechEndToEnd(t *testing.T) {
 	}
 	defer func() { _ = h.Shutdown(ctx) }()
 
-	rec := doBTAPIReq(h, http.MethodGet, "/api/v1/bt/bans", "")
+	rec := doBTAPIReq(h, http.MethodGet, "/kakera/api/v1/bt/bans", "")
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"bt_enabled":false`) ||
 		!strings.Contains(rec.Body.String(), `"mode":""`) || !strings.Contains(rec.Body.String(), `"rule_subscriptions":[]`) ||
 		strings.Contains(rec.Body.String(), "invalid") {
 		t.Fatalf("bt disabled GET = (%d, %q)", rec.Code, rec.Body.String())
 	}
-	if r := doBTAPIReq(h, http.MethodPost, "/api/v1/bt/bans", `{"prefix":"203.0.113.10"}`); r.Code != http.StatusConflict {
+	if r := doBTAPIReq(h, http.MethodPost, "/kakera/api/v1/bt/bans", `{"prefix":"203.0.113.10"}`); r.Code != http.StatusConflict {
 		t.Fatalf("bt disabled POST = (%d, %q), want 409", r.Code, r.Body.String())
 	}
-	if r := doBTAPIReq(h, http.MethodPost, "/api/v1/bt/rules/refresh", ""); r.Code != http.StatusConflict {
+	if r := doBTAPIReq(h, http.MethodPost, "/kakera/api/v1/bt/rules/refresh", ""); r.Code != http.StatusConflict {
 		t.Fatalf("bt disabled POST /rules/refresh = (%d, %q), want 409", r.Code, r.Body.String())
 	}
-	if r := doBTAPIReq(h, http.MethodDelete, "/api/v1/bt/bans?prefix=not-an-ip", ""); r.Code != http.StatusBadRequest {
+	if r := doBTAPIReq(h, http.MethodDelete, "/kakera/api/v1/bt/bans?prefix=not-an-ip", ""); r.Code != http.StatusBadRequest {
 		t.Fatalf("bt disabled invalid DELETE = (%d, %q), want 400", r.Code, r.Body.String())
 	}
-	if r := doBTAPIReq(h, http.MethodDelete, "/api/v1/bt/bans?prefix=203.0.113.10", ""); r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"removed":false`) {
+	if r := doBTAPIReq(h, http.MethodDelete, "/kakera/api/v1/bt/bans?prefix=203.0.113.10", ""); r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"removed":false`) {
 		t.Fatalf("bt disabled DELETE = (%d, %q), want 200 false", r.Code, r.Body.String())
 	}
 
@@ -505,7 +505,7 @@ func TestBuildNativeAPIHandler_BTAntiLeechEndToEnd(t *testing.T) {
 	if _, err := btWrap.Apply(ctx, appCfg); err != nil {
 		t.Fatalf("Apply(bt=true): %v", err)
 	}
-	rec = doBTAPIReq(h, http.MethodGet, "/api/v1/bt/bans", "")
+	rec = doBTAPIReq(h, http.MethodGet, "/kakera/api/v1/bt/bans", "")
 	var snap api.BTAntiLeechBansResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil {
 		t.Fatalf("unmarshal GET: %v (%s)", err, rec.Body.String())
@@ -513,10 +513,10 @@ func TestBuildNativeAPIHandler_BTAntiLeechEndToEnd(t *testing.T) {
 	if !snap.BTEnabled || snap.AntiLeechEnabled || snap.Mode != "log_only" || snap.StaticBlockedCount != 0 || len(snap.Bans) != 0 {
 		t.Fatalf("bt-only GET = %+v", snap)
 	}
-	if r := doBTAPIReq(h, http.MethodPost, "/api/v1/bt/bans", `{"prefix":"203.0.113.10"}`); r.Code != http.StatusConflict {
+	if r := doBTAPIReq(h, http.MethodPost, "/kakera/api/v1/bt/bans", `{"prefix":"203.0.113.10"}`); r.Code != http.StatusConflict {
 		t.Fatalf("anti-leech disabled POST = (%d, %q), want 409", r.Code, r.Body.String())
 	}
-	if r := doBTAPIReq(h, http.MethodPost, "/api/v1/bt/rules/refresh", ""); r.Code != http.StatusConflict {
+	if r := doBTAPIReq(h, http.MethodPost, "/kakera/api/v1/bt/rules/refresh", ""); r.Code != http.StatusConflict {
 		t.Fatalf("anti-leech disabled POST /rules/refresh = (%d, %q), want 409", r.Code, r.Body.String())
 	}
 
@@ -542,13 +542,13 @@ func assertEnabledBTBansHTTPFlow(t *testing.T, ctx context.Context, h *api.Handl
 		{"reason_ctrl", `{"prefix":"203.0.113.10","reason":"bad\nreason"}`},
 		{"reason_too_long", `{"prefix":"203.0.113.10","reason":"` + strings.Repeat("r", 129) + `"}`},
 	} {
-		r := doBTAPIReq(h, http.MethodPost, "/api/v1/bt/bans", tc.body)
+		r := doBTAPIReq(h, http.MethodPost, "/kakera/api/v1/bt/bans", tc.body)
 		if r.Code != http.StatusBadRequest {
 			t.Errorf("POST %s = (%d, %q), want 400", tc.name, r.Code, r.Body.String())
 		}
 	}
 
-	banRec := doBTAPIReq(h, http.MethodPost, "/api/v1/bt/bans", `{"prefix":"2001:db8::42","ttl":"30m","reason":"manual-test"}`)
+	banRec := doBTAPIReq(h, http.MethodPost, "/kakera/api/v1/bt/bans", `{"prefix":"2001:db8::42","ttl":"30m","reason":"manual-test"}`)
 	if banRec.Code != http.StatusOK {
 		t.Fatalf("POST IPv6 manual ban = (%d, %q), want 200", banRec.Code, banRec.Body.String())
 	}
@@ -572,13 +572,13 @@ func assertEnabledBTBansHTTPFlow(t *testing.T, ctx context.Context, h *api.Handl
 		}
 	}
 
-	if r := doBTAPIReq(h, http.MethodDelete, "/api/v1/bt/bans?prefix=2001%3Adb8%3A%3A%2F64", ""); r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"removed":true`) {
+	if r := doBTAPIReq(h, http.MethodDelete, "/kakera/api/v1/bt/bans?prefix=2001%3Adb8%3A%3A%2F64", ""); r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"removed":true`) {
 		t.Fatalf("DELETE IPv6 /64 = (%d, %q), want removed:true", r.Code, r.Body.String())
 	}
-	if r := doBTAPIReq(h, http.MethodPost, "/api/v1/bt/bans", `{"prefix":"203.0.113.10"}`); r.Code != http.StatusOK {
+	if r := doBTAPIReq(h, http.MethodPost, "/kakera/api/v1/bt/bans", `{"prefix":"203.0.113.10"}`); r.Code != http.StatusOK {
 		t.Fatalf("POST IPv4 = (%d, %q), want 200", r.Code, r.Body.String())
 	}
-	if r := doBTAPIReq(h, http.MethodDelete, "/api/v1/bt/bans?all=true", ""); r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"cleared":1`) {
+	if r := doBTAPIReq(h, http.MethodDelete, "/kakera/api/v1/bt/bans?all=true", ""); r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"cleared":1`) {
 		t.Fatalf("DELETE ?all=true = (%d, %q), want cleared:1", r.Code, r.Body.String())
 	}
 
@@ -600,11 +600,11 @@ func assertEnabledBTBansHTTPFlow(t *testing.T, ctx context.Context, h *api.Handl
 		target string
 		body   string
 	}{
-		{http.MethodGet, "/api/v1/bt/bans", ""},
-		{http.MethodPost, "/api/v1/bt/bans", `{"prefix":"203.0.113.10"}`},
-		{http.MethodPost, "/api/v1/bt/rules/refresh", ""},
-		{http.MethodDelete, "/api/v1/bt/bans?prefix=203.0.113.10", ""},
-		{http.MethodDelete, "/api/v1/bt/bans?all=true", ""},
+		{http.MethodGet, "/kakera/api/v1/bt/bans", ""},
+		{http.MethodPost, "/kakera/api/v1/bt/bans", `{"prefix":"203.0.113.10"}`},
+		{http.MethodPost, "/kakera/api/v1/bt/rules/refresh", ""},
+		{http.MethodDelete, "/kakera/api/v1/bt/bans?prefix=203.0.113.10", ""},
+		{http.MethodDelete, "/kakera/api/v1/bt/bans?all=true", ""},
 	} {
 		r := doBTAPIReq(h, tc.method, tc.target, tc.body)
 		if r.Code != http.StatusServiceUnavailable || !strings.Contains(r.Body.String(), `"code":"`+api.CodeEngineClosed+`"`) {

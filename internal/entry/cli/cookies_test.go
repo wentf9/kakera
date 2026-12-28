@@ -113,16 +113,16 @@ func TestCookies_StatusImportClearHTTPAndNoPlaintextLeak(t *testing.T) {
 	var gotClearDomain string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/http/cookies":
+		case r.Method == http.MethodGet && r.URL.Path == "/kakera/api/v1/http/cookies":
 			_ = jsonv2.MarshalWrite(w, sampleSummary)
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/http/cookies/import":
+		case r.Method == http.MethodPost && r.URL.Path == "/kakera/api/v1/http/cookies/import":
 			raw, _ := io.ReadAll(r.Body)
 			if err := jsonv2.Unmarshal(raw, &gotImport); err != nil {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
 			_ = jsonv2.MarshalWrite(w, ImportHTTPCookiesResponse{Imported: 2, Summary: sampleSummary})
-		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/http/cookies":
+		case r.Method == http.MethodDelete && r.URL.Path == "/kakera/api/v1/http/cookies":
 			gotClearDomain = r.URL.Query().Get("domain")
 			_ = jsonv2.MarshalWrite(w, ClearHTTPCookiesResponse{Cleared: 2, Summary: CookieStoreSummaryDTO{FileCount: 1, TotalCount: 1}})
 		default:
@@ -211,7 +211,7 @@ func TestAdd_LoadCookiesMergeAndFailClosed(t *testing.T) {
 
 	var lastReq AddTaskRequest
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/tasks" {
+		if r.Method != http.MethodPost || r.URL.Path != "/kakera/api/v1/tasks" {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}

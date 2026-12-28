@@ -399,7 +399,7 @@ async function runConfigPanelTests() {
       register: (name, mod) => registered.set(name, mod),
       apiFetch: async (url, init) => {
         calls.push({ url, method: init.method, body: init.body });
-        assert.equal(url, "/api/v1/config", "must call /api/v1/config");
+        assert.equal(url, "/kakera/api/v1/config", "must call /kakera/api/v1/config");
         if (init.method === "GET") return defaultSnapshot();
         if (init.method === "PATCH") {
           const snap = defaultSnapshot();
@@ -578,7 +578,7 @@ async function runConfigPanelTests() {
   }
   let patchBody = null;
   sandbox.kakera.apiFetch = async (url, init) => {
-    assert.equal(url, "/api/v1/config");
+    assert.equal(url, "/kakera/api/v1/config");
     if (init.method === "GET") return defaultSnapshot();
     if (init.method === "PATCH") {
       patchBody = init.body;
@@ -784,8 +784,8 @@ async function runSettingsBTBansTests() {
   };
 
   fetchImpl = async (url, init) => {
-    if (url === "/api/v1/bt/bans" && (!init.method || init.method === "GET")) return sampleBans;
-    if (url === "/api/v1/config") return defaultSnapshot();
+    if (url === "/kakera/api/v1/bt/bans" && (!init.method || init.method === "GET")) return sampleBans;
+    if (url === "/kakera/api/v1/config") return defaultSnapshot();
     return {};
   };
 
@@ -842,7 +842,7 @@ async function runSettingsBTBansTests() {
     assert.equal(viewRoot.querySelectorAll("[data-bt-ban-row]").length, wantCount, "filter mismatch for " + q);
   }
 
-  // 6. Manual ban validation & POST /api/v1/bt/bans.
+  // 6. Manual ban validation & POST /kakera/api/v1/bt/bans.
   const setForm = (prefix, ttl, reason) => {
     const p = viewRoot.querySelector("[data-bt-ban-prefix]");
     const t = viewRoot.querySelector("[data-bt-ban-ttl]");
@@ -892,8 +892,8 @@ async function runSettingsBTBansTests() {
   fetchCalls.length = 0;
   setForm("2001:db8::/64", "", "");
   await submitForm();
-  const postCall = fetchCalls.find((c) => c.method === "POST" && c.url === "/api/v1/bt/bans");
-  assert.ok(postCall, "expected POST /api/v1/bt/bans");
+  const postCall = fetchCalls.find((c) => c.method === "POST" && c.url === "/kakera/api/v1/bt/bans");
+  assert.ok(postCall, "expected POST /kakera/api/v1/bt/bans");
   assert.equal(JSON.stringify(Object.keys(postCall.body)), JSON.stringify(["prefix"]));
   assert.equal(postCall.body.prefix, "2001:db8::/64");
 
@@ -906,7 +906,7 @@ async function runSettingsBTBansTests() {
   setForm("203.0.113.5", "", "");
   await submitForm();
   assert.ok(formErr().includes("anti-leech disabled"));
-  assert.ok(fetchCalls.some((c) => c.method === "GET" && c.url === "/api/v1/bt/bans"));
+  assert.ok(fetchCalls.some((c) => c.method === "GET" && c.url === "/kakera/api/v1/bt/bans"));
   assert.equal(viewRoot.querySelector("[data-bt-ban-prefix]").disabled, true);
 
   // Unban IPv6 /64 URL encoding + mutatingAction + concurrent refresh guard.
@@ -930,7 +930,7 @@ async function runSettingsBTBansTests() {
   delDef.resolve({ removed: false });
   await flush();
   const delCall = fetchCalls.find((c) => c.method === "DELETE");
-  assert.equal(delCall.url, "/api/v1/bt/bans?prefix=2001%3Adb8%3A%3A%2F64");
+  assert.equal(delCall.url, "/kakera/api/v1/bt/bans?prefix=2001%3Adb8%3A%3A%2F64");
   assert.equal(viewRoot.querySelector("[data-bt-ban-submit]").disabled, false);
   assert.ok(toasts.some((t) => t.k === "btBans.toastAlreadyRemoved"));
 
@@ -949,7 +949,7 @@ async function runSettingsBTBansTests() {
   };
   viewRoot.querySelector("[data-bt-ban-clear]").click();
   await flush();
-  assert.ok(fetchCalls.some((c) => c.method === "DELETE" && c.url === "/api/v1/bt/bans?all=true"));
+  assert.ok(fetchCalls.some((c) => c.method === "DELETE" && c.url === "/kakera/api/v1/bt/bans?all=true"));
 
   // Degradation: 401, 501, 503, 404.
   for (const [err, wantStatus] of [
@@ -964,7 +964,7 @@ async function runSettingsBTBansTests() {
     assert.equal(viewRoot.querySelector("[data-bt-bans-status]").getAttribute("data-bt-bans-status"), wantStatus);
   }
 
-  // 7. External Rule Subscriptions refresh button: POST /api/v1/bt/rules/refresh flows.
+  // 7. External Rule Subscriptions refresh button: POST /kakera/api/v1/bt/rules/refresh flows.
   const refDef = makeDeferred();
   const refreshedSnapshot = Object.assign({}, sampleBans, {
     subscribed_cidr_count: 20,
@@ -978,7 +978,7 @@ async function runSettingsBTBansTests() {
   fetchCalls.length = 0;
   toasts.length = 0;
   fetchImpl = async (url, init) => {
-    if (url === "/api/v1/bt/rules/refresh" && init.method === "POST") return refDef.promise;
+    if (url === "/kakera/api/v1/bt/rules/refresh" && init.method === "POST") return refDef.promise;
     return refreshedSnapshot;
   };
   viewRoot.querySelector("[data-bt-rules-refresh]").click();
@@ -995,8 +995,8 @@ async function runSettingsBTBansTests() {
     rule_subscriptions: [sampleBans.rule_subscriptions[0]],
   });
   await flush();
-  assert.ok(fetchCalls.some((c) => c.method === "POST" && c.url === "/api/v1/bt/rules/refresh"));
-  assert.ok(fetchCalls.some((c) => c.method === "GET" && c.url === "/api/v1/bt/bans"));
+  assert.ok(fetchCalls.some((c) => c.method === "POST" && c.url === "/kakera/api/v1/bt/rules/refresh"));
+  assert.ok(fetchCalls.some((c) => c.method === "GET" && c.url === "/kakera/api/v1/bt/bans"));
   assert.ok(toasts.some((t) => t.k === "btBans.toastRulesRefreshed" && t.kind === "ok" && t.p.cidrs === 20 && t.p.patterns === 9));
 }
 

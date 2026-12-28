@@ -274,9 +274,9 @@ func TestBTBansAPIClientFailClosedAndValidation(t *testing.T) {
 	nullSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/bt/bans":
+		case r.Method == http.MethodGet && r.URL.Path == "/kakera/api/v1/bt/bans":
 			_, _ = w.Write([]byte(`{"bt_enabled":false,"anti_leech_enabled":false,"mode":"","bans":null,"rule_subscriptions":null}`))
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/bt/rules/refresh":
+		case r.Method == http.MethodPost && r.URL.Path == "/kakera/api/v1/bt/rules/refresh":
 			_, _ = w.Write([]byte(`{"rule_subscriptions":null}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -360,9 +360,9 @@ func (m *mockBTBansAPI) dispatch(
 	refreshResp cli.RefreshBTRulesResponse,
 ) {
 	switch {
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/bt/bans":
+	case r.Method == http.MethodGet && r.URL.Path == "/kakera/api/v1/bt/bans":
 		writeMockJSON(w, http.StatusOK, bansResp)
-	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/bt/bans":
+	case r.Method == http.MethodPost && r.URL.Path == "/kakera/api/v1/bt/bans":
 		var req cli.ManualBTBanRequest
 		if err := jsonv2.UnmarshalRead(r.Body, &req); err != nil {
 			writeMockJSON(w, http.StatusBadRequest, map[string]string{"code": "bad_request", "message": err.Error()})
@@ -372,7 +372,7 @@ func (m *mockBTBansAPI) dispatch(
 		m.lastBanReq = req
 		m.mu.Unlock()
 		writeMockJSON(w, http.StatusOK, addResp)
-	case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/bt/bans":
+	case r.Method == http.MethodDelete && r.URL.Path == "/kakera/api/v1/bt/bans":
 		if r.URL.RawQuery == "all=true" {
 			writeMockJSON(w, http.StatusOK, clearResp)
 			return
@@ -382,7 +382,7 @@ func (m *mockBTBansAPI) dispatch(
 			return
 		}
 		writeMockJSON(w, http.StatusBadRequest, map[string]string{"code": "bad_request", "message": "missing query"})
-	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/bt/rules/refresh":
+	case r.Method == http.MethodPost && r.URL.Path == "/kakera/api/v1/bt/rules/refresh":
 		writeMockJSON(w, http.StatusOK, refreshResp)
 	default:
 		writeMockJSON(w, http.StatusNotFound, map[string]string{"code": "not_found", "message": "not found"})
@@ -604,7 +604,7 @@ func assertBTBansRemoveAndClearFlow(t *testing.T, ctx context.Context, mock *moc
 	gotMethod, gotPath, gotQuery := mock.lastMethod, mock.lastPath, mock.lastRawQuery
 	mock.unbanResp = cli.UnbanBTResponse{Removed: false}
 	mock.mu.Unlock()
-	if gotMethod != http.MethodDelete || gotPath != "/api/v1/bt/bans" || gotQuery != "prefix=2001%3Adb8%3A%3A%2F64" {
+	if gotMethod != http.MethodDelete || gotPath != "/kakera/api/v1/bt/bans" || gotQuery != "prefix=2001%3Adb8%3A%3A%2F64" {
 		t.Fatalf("rm request = %s %s?%s", gotMethod, gotPath, gotQuery)
 	}
 
@@ -643,7 +643,7 @@ func assertBTBansRemoveAndClearFlow(t *testing.T, ctx context.Context, mock *moc
 	gotMethod, gotPath, gotQuery = mock.lastMethod, mock.lastPath, mock.lastRawQuery
 	mock.clearResp = cli.ClearBTBansResponse{Cleared: 0}
 	mock.mu.Unlock()
-	if gotMethod != http.MethodDelete || gotPath != "/api/v1/bt/bans" || gotQuery != "all=true" {
+	if gotMethod != http.MethodDelete || gotPath != "/kakera/api/v1/bt/bans" || gotQuery != "all=true" {
 		t.Fatalf("clear request = %s %s?%s", gotMethod, gotPath, gotQuery)
 	}
 	out.Reset()

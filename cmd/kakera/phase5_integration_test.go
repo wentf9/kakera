@@ -154,12 +154,14 @@ compat:
 		{"identical_prefix", map[string]any{"compat.qbittorrent.path_prefix": "/compat/aria2"}},
 		{"nested_prefix", map[string]any{"compat.transmission.enabled": true, "compat.transmission.path_prefix": "/compat/aria2/sub"}},
 		{"parent_prefix", map[string]any{"compat.transmission.enabled": true, "compat.transmission.path_prefix": "/compat"}},
-		{"reserved_api", map[string]any{"compat.aria2.path_prefix": "/api"}},
-		{"reserved_api_v1", map[string]any{"compat.aria2.path_prefix": "/api/v1"}},
+		{"collide_unprefixed_transmission", map[string]any{"compat.aria2.path_prefix": "/transmission"}},
+		{"collide_unprefixed_aria2", map[string]any{"compat.aria2.path_prefix": "", "compat.qbittorrent.path_prefix": "/jsonrpc"}},
+		{"collide_unprefixed_qb", map[string]any{"compat.qbittorrent.path_prefix": "", "compat.aria2.path_prefix": "/api"}},
+		{"reserved_kakera", map[string]any{"compat.aria2.path_prefix": "/kakera"}},
+		{"reserved_kakera_api_v1", map[string]any{"compat.aria2.path_prefix": "/kakera/api/v1"}},
 		{"reserved_metrics", map[string]any{"compat.aria2.path_prefix": "/metrics"}},
 		{"reserved_debug", map[string]any{"compat.aria2.path_prefix": "/debug"}},
 		{"reserved_root", map[string]any{"compat.aria2.path_prefix": "/"}},
-		{"empty_prefix", map[string]any{"compat.aria2.path_prefix": ""}},
 	}
 	for _, tc := range invalidPatches {
 		if _, err := r.ApplyPatch(context.Background(), makeSparse(t, tc.patch), false, true); !errors.Is(err, config.ErrInvalidConfig) {
@@ -235,8 +237,8 @@ compat:
 
 	// Verify all auth credentials are still enforced after failed rebinds.
 	base := "http://" + r.httpServer.Addr()
-	if st, _, _ := doEntryHTTP(t, f.client, http.MethodGet, base+"/api/v1/stats", nil, ""); st != http.StatusUnauthorized {
-		t.Fatalf("unauthed /api/v1/stats after failed rebind = %d, want 401", st)
+	if st, _, _ := doEntryHTTP(t, f.client, http.MethodGet, base+"/kakera/api/v1/stats", nil, ""); st != http.StatusUnauthorized {
+		t.Fatalf("unauthed /kakera/api/v1/stats after failed rebind = %d, want 401", st)
 	}
 	if st, _, _ := doEntryHTTP(t, f.client, http.MethodPost, base+"/compat/aria2/jsonrpc",
 		map[string]string{"Content-Type": "application/json"}, `{"jsonrpc":"2.0","id":"1","method":"aria2.getVersion"}`); st != http.StatusBadRequest {
@@ -316,10 +318,10 @@ bt:
 		t.Fatal("expected EnablePprof=true in temporary runtime layer")
 	}
 
-	// Unauthenticated POST /api/v1/config/reload {"force": true} must return 403 Forbidden
+	// Unauthenticated POST /kakera/api/v1/config/reload {"force": true} must return 403 Forbidden
 	// and preserve the runtime override.
 	base := "http://" + r.httpServer.Addr()
-	status, _, body := doEntryHTTP(t, f.client, http.MethodPost, base+"/api/v1/config/reload",
+	status, _, body := doEntryHTTP(t, f.client, http.MethodPost, base+"/kakera/api/v1/config/reload",
 		map[string]string{"Content-Type": "application/json"}, `{"force":true}`)
 	if status != http.StatusForbidden {
 		t.Fatalf("unauthed force reload = (%d, %s), want 403", status, body)
@@ -368,9 +370,9 @@ schedule:
 
 	getEffectiveDownloadLimit := func() int64 {
 		t.Helper()
-		status, body := doV1HTTP(t, f.client, http.MethodGet, base+"/api/v1/stats", "", "")
+		status, body := doV1HTTP(t, f.client, http.MethodGet, base+"/kakera/api/v1/stats", "", "")
 		if status != http.StatusOK {
-			t.Fatalf("GET /api/v1/stats = (%d, %s)", status, body)
+			t.Fatalf("GET /kakera/api/v1/stats = (%d, %s)", status, body)
 		}
 		var stats api.StatsResponse
 		if err := jsonv2.Unmarshal([]byte(body), &stats); err != nil {
@@ -440,7 +442,7 @@ schedule:
 func TestPhase5_ImportSession_Mode1DaemonAndFlagConflict(t *testing.T) {
 	verifyNoGoroutineLeaks(t)
 
-	// Start a live daemon serving /api/v1/* with Bearer secret.
+	// Start a live daemon serving /kakera/api/v1/* with Bearer secret.
 	f := startEntryDaemon(t, `
 server:
   listen_addr: 127.0.0.1
@@ -497,7 +499,7 @@ bt:
 		}
 	}
 
-	// 2. First Mode 1 run imports both entries via POST /api/v1/tasks with Bearer auth.
+	// 2. First Mode 1 run imports both entries via POST /kakera/api/v1/tasks with Bearer auth.
 	var out1, err1 bytes.Buffer
 	code := runProcessWithContext(context.Background(), []string{
 		"import-session", "--api-url", apiURL, "--token", "import-secret", "--json", sessionPath,
@@ -513,7 +515,7 @@ bt:
 		t.Fatalf("sum1 = %+v, want daemon/2 imported/0 skipped", sum1)
 	}
 
-	// Verify created tasks via GET /api/v1/tasks + GET /api/v1/tasks/{id}/options have preserved TaskOptions & paused state.
+	// Verify created tasks via GET /kakera/api/v1/tasks + GET /kakera/api/v1/tasks/{id}/options have preserved TaskOptions & paused state.
 	assertMode1ImportedTasks(t, f.client, apiURL, "import-secret")
 
 	// 3. Second Mode 1 run counts HTTP 409 duplicate_task as skipped duplicates.
@@ -535,9 +537,9 @@ bt:
 
 func assertMode1ImportedTasks(t *testing.T, client *http.Client, apiURL, token string) {
 	t.Helper()
-	st, listBody := doV1HTTP(t, client, http.MethodGet, apiURL+"/api/v1/tasks", token, "")
+	st, listBody := doV1HTTP(t, client, http.MethodGet, apiURL+"/kakera/api/v1/tasks", token, "")
 	if st != http.StatusOK {
-		t.Fatalf("GET /api/v1/tasks = (%d, %s)", st, listBody)
+		t.Fatalf("GET /kakera/api/v1/tasks = (%d, %s)", st, listBody)
 	}
 	var listResp api.TaskListResponse
 	if err := jsonv2.Unmarshal([]byte(listBody), &listResp); err != nil {
@@ -563,9 +565,9 @@ func assertMode1ImportedTasks(t *testing.T, client *http.Client, apiURL, token s
 
 func assertMode1CustomTaskOptions(t *testing.T, client *http.Client, apiURL, token, taskID string) {
 	t.Helper()
-	optSt, optBody := doV1HTTP(t, client, http.MethodGet, apiURL+"/api/v1/tasks/"+taskID+"/options", token, "")
+	optSt, optBody := doV1HTTP(t, client, http.MethodGet, apiURL+"/kakera/api/v1/tasks/"+taskID+"/options", token, "")
 	if optSt != http.StatusOK {
-		t.Fatalf("GET /api/v1/tasks/%s/options = (%d, %s)", taskID, optSt, optBody)
+		t.Fatalf("GET /kakera/api/v1/tasks/%s/options = (%d, %s)", taskID, optSt, optBody)
 	}
 	var optsResp api.TaskOptionsResponse
 	if err := jsonv2.Unmarshal([]byte(optBody), &optsResp); err != nil {
@@ -738,8 +740,8 @@ func waitServeReadyAddr(t *testing.T, readyCh <-chan string, doneCh <-chan int, 
 func assertUnifiedGatewayRoutesAndToggles(t *testing.T, client *http.Client, base string) {
 	t.Helper()
 
-	// 1. /api/v2/* and /api/unknown MUST return JSON 404 (never WebUI HTML).
-	for _, path := range []string{"/api/v2/tasks", "/api/v2/healthz", "/api/unknown"} {
+	// 1. /kakera/api/v2/* and /kakera/unknown MUST return JSON 404 (never WebUI HTML).
+	for _, path := range []string{"/kakera/api/v2/tasks", "/kakera/api/v2/healthz", "/kakera/unknown"} {
 		st, hdr, body := doEntryHTTP(t, client, http.MethodGet, base+path, nil, "")
 		if st != http.StatusNotFound {
 			t.Errorf("GET %s = %d, want 404", path, st)
@@ -749,9 +751,21 @@ func assertUnifiedGatewayRoutesAndToggles(t *testing.T, client *http.Client, bas
 		}
 	}
 
-	// 2. /metrics & /debug/pprof/ return 404 while disabled, then 200 (authed) / 401 (unauthed pprof)
-	// after hot-toggle, then 404 when disabled again (synced on both httpserver and api.Handler).
+	// 2. Legacy bare /api/v1/* MUST NOT hit the Native API (falls through to WebUI).
 	authHdr := map[string]string{"Authorization": "Bearer gw-secret"}
+	jsonAuthHdr := map[string]string{"Authorization": "Bearer gw-secret", "Content-Type": "application/json"}
+	if st, hdr, body := doEntryHTTP(t, client, http.MethodPost, base+"/api/v1/tasks", jsonAuthHdr, `{}`); st != http.StatusMethodNotAllowed {
+		t.Errorf("legacy POST /api/v1/tasks = (%d, ct=%q, body=%q), want 405 (WebUI fallback)", st, hdr.Get("Content-Type"), body)
+	}
+	if st, hdr, body := doEntryHTTP(t, client, http.MethodGet, base+"/api/v1/health", authHdr, ""); st != http.StatusOK ||
+		strings.HasPrefix(hdr.Get("Content-Type"), "application/json") ||
+		!strings.HasPrefix(hdr.Get("Content-Type"), "text/html") ||
+		strings.Contains(body, `"status":"ok"`) {
+		t.Errorf("legacy GET /api/v1/health = (%d, ct=%q, body=%q), want 200 text/html WebUI fallback (not Native API JSON)", st, hdr.Get("Content-Type"), body)
+	}
+
+	// 3. /metrics & /debug/pprof/ return 404 while disabled, then 200 (authed) / 401 (unauthed pprof)
+	// after hot-toggle, then 404 when disabled again (synced on both httpserver and api.Handler).
 	if st, _, _ := doEntryHTTP(t, client, http.MethodGet, base+"/metrics", authHdr, ""); st != http.StatusNotFound {
 		t.Fatalf("disabled /metrics = %d, want 404", st)
 	}
@@ -759,8 +773,7 @@ func assertUnifiedGatewayRoutesAndToggles(t *testing.T, client *http.Client, bas
 		t.Fatalf("disabled /debug/pprof/ = %d, want 404", st)
 	}
 
-	patchHeaders := map[string]string{"Authorization": "Bearer gw-secret", "Content-Type": "application/json"}
-	if st, _, body := doEntryHTTP(t, client, http.MethodPatch, base+"/api/v1/config", patchHeaders,
+	if st, _, body := doEntryHTTP(t, client, http.MethodPatch, base+"/kakera/api/v1/config", jsonAuthHdr,
 		`{"patch":{"api.enable_metrics":true,"api.enable_pprof":true}}`); st != http.StatusOK {
 		t.Fatalf("enable metrics/pprof PATCH = (%d, %s), want 200", st, body)
 	}
@@ -774,7 +787,7 @@ func assertUnifiedGatewayRoutesAndToggles(t *testing.T, client *http.Client, bas
 		t.Fatalf("authed enabled /debug/pprof/ = %d, want 200", st)
 	}
 
-	if st, _, body := doEntryHTTP(t, client, http.MethodPatch, base+"/api/v1/config", patchHeaders,
+	if st, _, body := doEntryHTTP(t, client, http.MethodPatch, base+"/kakera/api/v1/config", jsonAuthHdr,
 		`{"patch":{"api.enable_metrics":false,"api.enable_pprof":false}}`); st != http.StatusOK {
 		t.Fatalf("disable metrics/pprof PATCH = (%d, %s), want 200", st, body)
 	}
@@ -803,12 +816,12 @@ func assertUnifiedGatewayCompatMountsAndShutdown(t *testing.T, client *http.Clie
 		map[string]string{"Cookie": "SID=" + sid.Value}, ""); st != http.StatusOK || ver == "" {
 		t.Fatalf("qB app/version = (%d, %q)", st, ver)
 	}
-	stTR1, trSID, _ := trHandshakeAndCall(t, client, base+"/compat/transmission/rpc", "admin", "t-password", "", "session-get", map[string]any{})
+	stTR1, trSID, _ := trHandshakeAndCall(t, client, base+"/compat/transmission/transmission/rpc", "admin", "t-password", "", "session-get", map[string]any{})
 	if stTR1 != http.StatusConflict || trSID == "" {
 		t.Fatalf("TR handshake = (%d, %q), want (409, non-empty)", stTR1, trSID)
 	}
 	stTR2, _, trResp := trHandshakeAndCall(
-		t, client, base+"/compat/transmission/rpc", "admin", "t-password", trSID, "session-get", map[string]any{},
+		t, client, base+"/compat/transmission/transmission/rpc", "admin", "t-password", trSID, "session-get", map[string]any{},
 	)
 	if stTR2 != http.StatusOK || trResp["result"] != "success" {
 		t.Fatalf("TR session-get = (%d, %v)", stTR2, trResp)
@@ -828,7 +841,7 @@ func assertUnifiedGatewayCompatMountsAndShutdown(t *testing.T, client *http.Clie
 
 	// 3. Hot-enable compat.aria2.allow_shutdown -> aria2.shutdown cleanly shuts down the daemon.
 	patchHeaders := map[string]string{"Authorization": "Bearer gw-secret", "Content-Type": "application/json"}
-	if st, _, body := doEntryHTTP(t, client, http.MethodPatch, base+"/api/v1/config", patchHeaders,
+	if st, _, body := doEntryHTTP(t, client, http.MethodPatch, base+"/kakera/api/v1/config", patchHeaders,
 		`{"patch":{"compat.aria2.allow_shutdown":true}}`); st != http.StatusOK {
 		t.Fatalf("enable allow_shutdown PATCH = (%d, %s)", st, body)
 	}
@@ -906,11 +919,11 @@ func exerciseSSEAndWSGracefulDrain(
 ) {
 	t.Helper()
 
-	// 1. Open active SSE stream (/api/v1/events).
+	// 1. Open active SSE stream (/kakera/api/v1/events).
 	sseTr := &http.Transport{DisableKeepAlives: true}
 	defer sseTr.CloseIdleConnections()
 	sseClient := &http.Client{Transport: sseTr}
-	sseReq, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://"+addr+"/api/v1/events", nil)
+	sseReq, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://"+addr+"/kakera/api/v1/events", nil)
 	if err != nil {
 		t.Fatalf("new SSE req: %v", err)
 	}

@@ -318,7 +318,7 @@ func TestAPI_TaskDTOAddAndFilterTaxonomy(t *testing.T) {
 	}
 	defer func() { _ = h.Shutdown(context.Background()) }()
 
-	recVer := doAPIJSONReq(t, h, http.MethodGet, "/api/v1/version", "")
+	recVer := doAPIJSONReq(t, h, http.MethodGet, "/kakera/api/v1/version", "")
 	var ver VersionResponse
 	if err := jsonv2.Unmarshal(recVer.Body.Bytes(), &ver); err != nil || !slices.Contains(ver.Features, "tags") {
 		t.Fatalf("version features = (%+v, %v), want tags", ver, err)
@@ -331,7 +331,7 @@ func TestAPI_TaskDTOAddAndFilterTaxonomy(t *testing.T) {
 
 func assertAddTasksWithTaxonomy(t *testing.T, h http.Handler) (id1, id2, id3 string) {
 	t.Helper()
-	rec1 := doAPIJSONReq(t, h, http.MethodPost, "/api/v1/tasks",
+	rec1 := doAPIJSONReq(t, h, http.MethodPost, "/kakera/api/v1/tasks",
 		`{"uris":["https://cdn.example/a.mkv"],"category":"movies/4k","tags":["pt","4k","pt"]}`)
 	if rec1.Code != http.StatusCreated {
 		t.Fatalf("AddTask(taxonomy) = %d %s", rec1.Code, rec1.Body.String())
@@ -344,7 +344,7 @@ func assertAddTasksWithTaxonomy(t *testing.T, h http.Handler) (id1, id2, id3 str
 		t.Fatalf("dto1 = %+v", dto1)
 	}
 
-	rec2 := doAPIJSONReq(t, h, http.MethodPost, "/api/v1/tasks", `{"uris":["https://cdn.example/b.iso"]}`)
+	rec2 := doAPIJSONReq(t, h, http.MethodPost, "/kakera/api/v1/tasks", `{"uris":["https://cdn.example/b.iso"]}`)
 	if rec2.Code != http.StatusCreated {
 		t.Fatalf("AddTask(plain) = %d %s", rec2.Code, rec2.Body.String())
 	}
@@ -361,7 +361,7 @@ func assertAddTasksWithTaxonomy(t *testing.T, h http.Handler) (id1, id2, id3 str
 	id2 = raw2["id"].(string)
 
 	b64 := base64.StdEncoding.EncodeToString([]byte("dummy-torrent"))
-	rec3 := doAPIJSONReq(t, h, http.MethodPost, "/api/v1/tasks/torrent",
+	rec3 := doAPIJSONReq(t, h, http.MethodPost, "/kakera/api/v1/tasks/torrent",
 		fmt.Sprintf(`{"torrent_base64":%q,"category":"anime","tags":["hdr","4k"]}`, b64))
 	if rec3.Code != http.StatusCreated {
 		t.Fatalf("AddTorrent(taxonomy) = %d %s", rec3.Code, rec3.Body.String())
@@ -380,12 +380,12 @@ func assertAddTasksWithTaxonomy(t *testing.T, h http.Handler) (id1, id2, id3 str
 		`{"uris":["https://cdn.example/x"],"category":"../escape"}`,
 		`{"uris":["https://cdn.example/x"],"tags":["bad,tag"]}`,
 	} {
-		rec := doAPIJSONReq(t, h, http.MethodPost, "/api/v1/tasks", body)
+		rec := doAPIJSONReq(t, h, http.MethodPost, "/kakera/api/v1/tasks", body)
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("AddTask(%s) = %d %s, want 400", body, rec.Code, rec.Body.String())
 		}
 	}
-	emptyCatTor := doAPIJSONReq(t, h, http.MethodPost, "/api/v1/tasks/torrent",
+	emptyCatTor := doAPIJSONReq(t, h, http.MethodPost, "/kakera/api/v1/tasks/torrent",
 		fmt.Sprintf(`{"torrent_base64":%q,"category":""}`, b64))
 	assertAPIError(t, emptyCatTor, http.StatusBadRequest, CodeInvalidOption)
 
@@ -398,13 +398,13 @@ func assertTaskListTaxonomyFilters(t *testing.T, h http.Handler, id1, id2, id3 s
 		query  string
 		wantID []string
 	}{
-		{"/api/v1/tasks?category=movies/4k", []string{id1}},
-		{"/api/v1/tasks?category=", []string{id2}},
-		{"/api/v1/tasks?uncategorized=true", []string{id2}},
-		{"/api/v1/tasks?tag=4k", []string{id1, id3}},
-		{"/api/v1/tasks?tag=4k&tag=pt", []string{id1}},
-		{"/api/v1/tasks?tag=4k,hdr", []string{id3}},
-		{"/api/v1/tasks?untagged=true", []string{id2}},
+		{"/kakera/api/v1/tasks?category=movies/4k", []string{id1}},
+		{"/kakera/api/v1/tasks?category=", []string{id2}},
+		{"/kakera/api/v1/tasks?uncategorized=true", []string{id2}},
+		{"/kakera/api/v1/tasks?tag=4k", []string{id1, id3}},
+		{"/kakera/api/v1/tasks?tag=4k&tag=pt", []string{id1}},
+		{"/kakera/api/v1/tasks?tag=4k,hdr", []string{id3}},
+		{"/kakera/api/v1/tasks?untagged=true", []string{id2}},
 	}
 	for _, tc := range cases {
 		rec := doAPIJSONReq(t, h, http.MethodGet, tc.query, "")
@@ -428,14 +428,14 @@ func assertTaskListTaxonomyFilters(t *testing.T, h http.Handler, id1, id2, id3 s
 func assertTaskListTaxonomyFilterErrors(t *testing.T, h http.Handler) {
 	t.Helper()
 	badQueries := []string{
-		"/api/v1/tasks?category=movies&uncategorized=true",
-		"/api/v1/tasks?category=a&category=b",
-		"/api/v1/tasks?category=../bad",
-		"/api/v1/tasks?tag=4k&untagged=true",
-		"/api/v1/tasks?tag=",
-		"/api/v1/tasks?tag=4k,",
-		"/api/v1/tasks?uncategorized=notbool",
-		"/api/v1/tasks?untagged=notbool",
+		"/kakera/api/v1/tasks?category=movies&uncategorized=true",
+		"/kakera/api/v1/tasks?category=a&category=b",
+		"/kakera/api/v1/tasks?category=../bad",
+		"/kakera/api/v1/tasks?tag=4k&untagged=true",
+		"/kakera/api/v1/tasks?tag=",
+		"/kakera/api/v1/tasks?tag=4k,",
+		"/kakera/api/v1/tasks?uncategorized=notbool",
+		"/kakera/api/v1/tasks?untagged=notbool",
 	}
 	for _, q := range badQueries {
 		rec := doAPIJSONReq(t, h, http.MethodGet, q, "")
@@ -455,48 +455,48 @@ func TestAPI_GlobalTagsCRUD(t *testing.T) {
 	}
 	defer func() { _ = h.Shutdown(context.Background()) }()
 
-	recEmpty := doAPIJSONReq(t, h, http.MethodGet, "/api/v1/tags", "")
+	recEmpty := doAPIJSONReq(t, h, http.MethodGet, "/kakera/api/v1/tags", "")
 	if recEmpty.Code != http.StatusOK || recEmpty.Body.String() != `{"items":[]}` {
-		t.Fatalf("empty GET /api/v1/tags = %d %s", recEmpty.Code, recEmpty.Body.String())
+		t.Fatalf("empty GET /kakera/api/v1/tags = %d %s", recEmpty.Code, recEmpty.Body.String())
 	}
 
-	if rec := doAPIJSONReq(t, h, http.MethodPost, "/api/v1/tags", `{"name":"4k"}`); rec.Code != http.StatusCreated {
-		t.Fatalf("POST /api/v1/tags(name) = %d %s", rec.Code, rec.Body.String())
+	if rec := doAPIJSONReq(t, h, http.MethodPost, "/kakera/api/v1/tags", `{"name":"4k"}`); rec.Code != http.StatusCreated {
+		t.Fatalf("POST /kakera/api/v1/tags(name) = %d %s", rec.Code, rec.Body.String())
 	}
-	if rec := doAPIJSONReq(t, h, http.MethodPost, "/api/v1/tags", `{"tags":["pt","4k","lang/en"]}`); rec.Code != http.StatusCreated {
-		t.Fatalf("POST /api/v1/tags(batch) = %d %s", rec.Code, rec.Body.String())
+	if rec := doAPIJSONReq(t, h, http.MethodPost, "/kakera/api/v1/tags", `{"tags":["pt","4k","lang/en"]}`); rec.Code != http.StatusCreated {
+		t.Fatalf("POST /kakera/api/v1/tags(batch) = %d %s", rec.Code, rec.Body.String())
 	}
 
-	recTask := doAPIJSONReq(t, h, http.MethodPost, "/api/v1/tasks", `{"uris":["https://cdn.example/f"],"tags":["4k","lang/en"]}`)
+	recTask := doAPIJSONReq(t, h, http.MethodPost, "/kakera/api/v1/tasks", `{"uris":["https://cdn.example/f"],"tags":["4k","lang/en"]}`)
 	if recTask.Code != http.StatusCreated {
 		t.Fatal(recTask.Body.String())
 	}
 
-	recList := doAPIJSONReq(t, h, http.MethodGet, "/api/v1/tags", "")
+	recList := doAPIJSONReq(t, h, http.MethodGet, "/kakera/api/v1/tags", "")
 	var listed TagListResponse
 	if err := jsonv2.Unmarshal(recList.Body.Bytes(), &listed); err != nil || len(listed.Items) != 3 {
-		t.Fatalf("GET /api/v1/tags = (%+v, %v)", listed, err)
+		t.Fatalf("GET /kakera/api/v1/tags = (%+v, %v)", listed, err)
 	}
 	if listed.Items[0].Name != "4k" || listed.Items[0].TaskCount != 1 {
 		t.Fatalf("listed[0] = %+v, want 4k count=1", listed.Items[0])
 	}
 
-	recDel := doAPIJSONReq(t, h, http.MethodDelete, "/api/v1/tags/4k", "")
+	recDel := doAPIJSONReq(t, h, http.MethodDelete, "/kakera/api/v1/tags/4k", "")
 	var delResp DeleteTaxonomyResponse
 	if recDel.Code != http.StatusOK || jsonv2.Unmarshal(recDel.Body.Bytes(), &delResp) != nil || delResp.AffectedTasks != 1 {
-		t.Fatalf("DELETE /api/v1/tags/4k = %d %s", recDel.Code, recDel.Body.String())
+		t.Fatalf("DELETE /kakera/api/v1/tags/4k = %d %s", recDel.Code, recDel.Body.String())
 	}
-	recDelSlash := doAPIJSONReq(t, h, http.MethodDelete, "/api/v1/tags/lang%2Fen", "")
+	recDelSlash := doAPIJSONReq(t, h, http.MethodDelete, "/kakera/api/v1/tags/lang%2Fen", "")
 	if recDelSlash.Code != http.StatusOK {
-		t.Fatalf("DELETE /api/v1/tags/lang%%2Fen = %d %s", recDelSlash.Code, recDelSlash.Body.String())
+		t.Fatalf("DELETE /kakera/api/v1/tags/lang%%2Fen = %d %s", recDelSlash.Code, recDelSlash.Body.String())
 	}
-	if rec := doAPIJSONReq(t, h, http.MethodDelete, "/api/v1/tags/4k", ""); rec.Code != http.StatusNotFound {
+	if rec := doAPIJSONReq(t, h, http.MethodDelete, "/kakera/api/v1/tags/4k", ""); rec.Code != http.StatusNotFound {
 		t.Fatalf("DELETE missing tag = %d, want 404", rec.Code)
 	}
 
 	for _, body := range []string{`{}`, `{"name":" "}`, `{"tags":["a,b"]}`, `{"name":"ok","extra":true}`} {
-		if rec := doAPIJSONReq(t, h, http.MethodPost, "/api/v1/tags", body); rec.Code != http.StatusBadRequest {
-			t.Fatalf("POST /api/v1/tags(%s) = %d, want 400", body, rec.Code)
+		if rec := doAPIJSONReq(t, h, http.MethodPost, "/kakera/api/v1/tags", body); rec.Code != http.StatusBadRequest {
+			t.Fatalf("POST /kakera/api/v1/tags(%s) = %d, want 400", body, rec.Code)
 		}
 	}
 }
@@ -511,7 +511,7 @@ func TestAPI_TaskCategoryAndTagsEndpointsAndAuth(t *testing.T) {
 	}
 	defer func() { _ = h.Shutdown(context.Background()) }()
 
-	recAdd := doAPIJSONReq(t, h, http.MethodPost, "/api/v1/tasks", `{"uris":["https://cdn.example/m.mkv"]}`)
+	recAdd := doAPIJSONReq(t, h, http.MethodPost, "/kakera/api/v1/tasks", `{"uris":["https://cdn.example/m.mkv"]}`)
 	var added TaskDTO
 	if err := jsonv2.Unmarshal(recAdd.Body.Bytes(), &added); err != nil {
 		t.Fatal(err)
@@ -525,13 +525,13 @@ func TestAPI_TaskCategoryAndTagsEndpointsAndAuth(t *testing.T) {
 
 func assertTaskCategoryMutationHTTP(t *testing.T, h http.Handler, id string) {
 	t.Helper()
-	recSet := doAPIJSONReq(t, h, http.MethodPut, "/api/v1/tasks/"+id+"/category", `{"category":"movies/4k"}`)
+	recSet := doAPIJSONReq(t, h, http.MethodPut, "/kakera/api/v1/tasks/"+id+"/category", `{"category":"movies/4k"}`)
 	var dto TaskDTO
 	if recSet.Code != http.StatusOK || jsonv2.Unmarshal(recSet.Body.Bytes(), &dto) != nil || dto.Category != "movies/4k" {
 		t.Fatalf("PUT category = %d %s", recSet.Code, recSet.Body.String())
 	}
 	// Explicit null clears category.
-	recClr := doAPIJSONReq(t, h, http.MethodPut, "/api/v1/tasks/"+id+"/category", `{"category":null}`)
+	recClr := doAPIJSONReq(t, h, http.MethodPut, "/kakera/api/v1/tasks/"+id+"/category", `{"category":null}`)
 	var cleared TaskDTO
 	if recClr.Code != http.StatusOK || jsonv2.Unmarshal(recClr.Body.Bytes(), &cleared) != nil || cleared.Category != "" {
 		t.Fatalf("PUT category(null) = %d %s", recClr.Code, recClr.Body.String())
@@ -547,10 +547,10 @@ func assertTaskCategoryMutationHTTP(t *testing.T, h http.Handler, id string) {
 		{`{"category":"../bad"}`, CodeInvalidOption},
 		{`{"category":"movies","extra":1}`, CodeBadRequest},
 	} {
-		rec := doAPIJSONReq(t, h, http.MethodPut, "/api/v1/tasks/"+id+"/category", tc.body)
+		rec := doAPIJSONReq(t, h, http.MethodPut, "/kakera/api/v1/tasks/"+id+"/category", tc.body)
 		assertAPIError(t, rec, http.StatusBadRequest, tc.wantCode)
 	}
-	recBadID := doAPIJSONReq(t, h, http.MethodPut, "/api/v1/tasks/not-a-task-id/category", `{"category":"movies"}`)
+	recBadID := doAPIJSONReq(t, h, http.MethodPut, "/kakera/api/v1/tasks/not-a-task-id/category", `{"category":"movies"}`)
 	assertAPIError(t, recBadID, http.StatusBadRequest, CodeInvalidTaskID)
 }
 
@@ -565,12 +565,12 @@ func assertTaskTagsMutationHTTP(t *testing.T, h http.Handler, id string) {
 		}
 	}
 
-	assertTagsResp(http.MethodPut, "/api/v1/tasks/"+id+"/tags", `{"tags":["pt","4k"]}`, []string{"4k", "pt"})
-	assertTagsResp(http.MethodPost, "/api/v1/tasks/"+id+"/tags", `{"tags":["hdr","lang/en"]}`, []string{"4k", "hdr", "lang/en", "pt"})
-	assertTagsResp(http.MethodDelete, "/api/v1/tasks/"+id+"/tags", `{"tags":["pt"]}`, []string{"4k", "hdr", "lang/en"})
-	assertTagsResp(http.MethodDelete, "/api/v1/tasks/"+id+"/tags/lang%2Fen", "", []string{"4k", "hdr"})
-	assertTagsResp(http.MethodDelete, "/api/v1/tasks/"+id+"/tags/hdr", "", []string{"4k"})
-	assertTagsResp(http.MethodPut, "/api/v1/tasks/"+id+"/tags", `{"tags":[]}`, []string{})
+	assertTagsResp(http.MethodPut, "/kakera/api/v1/tasks/"+id+"/tags", `{"tags":["pt","4k"]}`, []string{"4k", "pt"})
+	assertTagsResp(http.MethodPost, "/kakera/api/v1/tasks/"+id+"/tags", `{"tags":["hdr","lang/en"]}`, []string{"4k", "hdr", "lang/en", "pt"})
+	assertTagsResp(http.MethodDelete, "/kakera/api/v1/tasks/"+id+"/tags", `{"tags":["pt"]}`, []string{"4k", "hdr", "lang/en"})
+	assertTagsResp(http.MethodDelete, "/kakera/api/v1/tasks/"+id+"/tags/lang%2Fen", "", []string{"4k", "hdr"})
+	assertTagsResp(http.MethodDelete, "/kakera/api/v1/tasks/"+id+"/tags/hdr", "", []string{"4k"})
+	assertTagsResp(http.MethodPut, "/kakera/api/v1/tasks/"+id+"/tags", `{"tags":[]}`, []string{})
 
 	for _, tc := range []struct {
 		method string
@@ -583,7 +583,7 @@ func assertTaskTagsMutationHTTP(t *testing.T, h http.Handler, id string) {
 		{http.MethodPut, `{"tags":["bad,tag"]}`},
 		{http.MethodPut, `{"tags":[],"extra":true}`},
 	} {
-		if rec := doAPIJSONReq(t, h, tc.method, "/api/v1/tasks/"+id+"/tags", tc.body); rec.Code != http.StatusBadRequest {
+		if rec := doAPIJSONReq(t, h, tc.method, "/kakera/api/v1/tasks/"+id+"/tags", tc.body); rec.Code != http.StatusBadRequest {
 			t.Fatalf("%s tags(%s) = %d, want 400", tc.method, tc.body, rec.Code)
 		}
 	}
@@ -601,10 +601,10 @@ func assertTaxonomyEndpointsRequireAuth(t *testing.T, fb *fakeAPIBackend, id str
 		method string
 		path   string
 	}{
-		{http.MethodGet, "/api/v1/categories"},
-		{http.MethodGet, "/api/v1/tags"},
-		{http.MethodPut, "/api/v1/tasks/" + id + "/category"},
-		{http.MethodPut, "/api/v1/tasks/" + id + "/tags"},
+		{http.MethodGet, "/kakera/api/v1/categories"},
+		{http.MethodGet, "/kakera/api/v1/tags"},
+		{http.MethodPut, "/kakera/api/v1/tasks/" + id + "/category"},
+		{http.MethodPut, "/kakera/api/v1/tasks/" + id + "/tags"},
 	} {
 		rec := doAPIJSONReq(t, hAuth, tc.method, tc.path, `{}`)
 		if rec.Code != http.StatusUnauthorized {
@@ -623,14 +623,14 @@ func TestAPI_CategoriesCRUDTriStateAndRedaction(t *testing.T) {
 	}
 	defer func() { _ = h.Shutdown(context.Background()) }()
 
-	recVer := doAPIJSONReq(t, h, http.MethodGet, "/api/v1/version", "")
+	recVer := doAPIJSONReq(t, h, http.MethodGet, "/kakera/api/v1/version", "")
 	var ver VersionResponse
 	if err := jsonv2.Unmarshal(recVer.Body.Bytes(), &ver); err != nil ||
 		!slices.Contains(ver.Features, "categories") || !slices.Contains(ver.Features, "tags") {
 		t.Fatalf("version features = (%+v, %v)", ver, err)
 	}
-	if rec := doAPIJSONReq(t, h, http.MethodGet, "/api/v1/categories", ""); rec.Code != http.StatusOK || rec.Body.String() != `{"items":[]}` {
-		t.Fatalf("empty GET /api/v1/categories = %d %s", rec.Code, rec.Body.String())
+	if rec := doAPIJSONReq(t, h, http.MethodGet, "/kakera/api/v1/categories", ""); rec.Code != http.StatusOK || rec.Body.String() != `{"items":[]}` {
+		t.Fatalf("empty GET /kakera/api/v1/categories = %d %s", rec.Code, rec.Body.String())
 	}
 
 	assertCategoryCreateGetAndRedaction(t, h)
@@ -655,9 +655,9 @@ func assertCategoryCreateGetAndRedaction(t *testing.T, h http.Handler) {
 			"referer": "https://site.example/dl?token=SecretRefTok77"
 		}
 	}`
-	rec := doAPIJSONReq(t, h, http.MethodPost, "/api/v1/categories", createBody)
+	rec := doAPIJSONReq(t, h, http.MethodPost, "/kakera/api/v1/categories", createBody)
 	if rec.Code != http.StatusCreated {
-		t.Fatalf("POST /api/v1/categories = %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("POST /kakera/api/v1/categories = %d %s", rec.Code, rec.Body.String())
 	}
 	bodyStr := rec.Body.String()
 	for _, secretStr := range []string{"SuperSecretCatTok99", "SuperSecretProxyPw88", "SecretRefTok77"} {
@@ -685,7 +685,7 @@ func assertCategoryCreateGetAndRedaction(t *testing.T, h http.Handler) {
 	}
 
 	// Explicit null in POST options keeps None default.
-	recNull := doAPIJSONReq(t, h, http.MethodPost, "/api/v1/categories", `{"name":"null-default","options":{"dir":null}}`)
+	recNull := doAPIJSONReq(t, h, http.MethodPost, "/kakera/api/v1/categories", `{"name":"null-default","options":{"dir":null}}`)
 	if recNull.Code != http.StatusCreated {
 		t.Fatalf("POST with explicit null option = %d %s", recNull.Code, recNull.Body.String())
 	}
@@ -694,15 +694,15 @@ func assertCategoryCreateGetAndRedaction(t *testing.T, h http.Handler) {
 	if nullDTO.Options.Dir.IsSome() {
 		t.Fatalf("explicit null in POST category options should remain None, got %+v", nullDTO.Options.Dir)
 	}
-	_ = doAPIJSONReq(t, h, http.MethodDelete, "/api/v1/categories/null-default", "")
+	_ = doAPIJSONReq(t, h, http.MethodDelete, "/kakera/api/v1/categories/null-default", "")
 
-	recDup := doAPIJSONReq(t, h, http.MethodPost, "/api/v1/categories", `{"name":"movies/4k"}`)
+	recDup := doAPIJSONReq(t, h, http.MethodPost, "/kakera/api/v1/categories", `{"name":"movies/4k"}`)
 	var apiErr APIError
 	if recDup.Code != http.StatusConflict || jsonv2.Unmarshal(recDup.Body.Bytes(), &apiErr) != nil || apiErr.Code != CodeCategoryExists {
 		t.Fatalf("duplicate POST = %d %s, want 409 category_exists", recDup.Code, recDup.Body.String())
 	}
 
-	for _, path := range []string{"/api/v1/categories/movies/4k", "/api/v1/categories/movies%2F4k"} {
+	for _, path := range []string{"/kakera/api/v1/categories/movies/4k", "/kakera/api/v1/categories/movies%2F4k"} {
 		recGet := doAPIJSONReq(t, h, http.MethodGet, path, "")
 		if recGet.Code != http.StatusOK {
 			t.Fatalf("GET %s = %d %s", path, recGet.Code, recGet.Body.String())
@@ -722,7 +722,7 @@ func assertCategoryPutPatchAndDelete(t *testing.T, h http.Handler) {
 			"user_agent": "cat-ua"
 		}
 	}`
-	recPatch := doAPIJSONReq(t, h, http.MethodPatch, "/api/v1/categories/movies/4k", patchBody)
+	recPatch := doAPIJSONReq(t, h, http.MethodPatch, "/kakera/api/v1/categories/movies/4k", patchBody)
 	if recPatch.Code != http.StatusOK {
 		t.Fatalf("PATCH category = %d %s", recPatch.Code, recPatch.Body.String())
 	}
@@ -739,7 +739,7 @@ func assertCategoryPutPatchAndDelete(t *testing.T, h http.Handler) {
 		t.Fatalf("PATCH result mismatch: %+v", patched)
 	}
 
-	recPut := doAPIJSONReq(t, h, http.MethodPut, "/api/v1/categories/movies%2F4k", `{"options":{"dir":"cinema"}}`)
+	recPut := doAPIJSONReq(t, h, http.MethodPut, "/kakera/api/v1/categories/movies%2F4k", `{"options":{"dir":"cinema"}}`)
 	var putDTO CategoryDTO
 	if recPut.Code != http.StatusOK || jsonv2.Unmarshal(recPut.Body.Bytes(), &putDTO) != nil {
 		t.Fatalf("PUT category = %d %s", recPut.Code, recPut.Body.String())
@@ -750,33 +750,33 @@ func assertCategoryPutPatchAndDelete(t *testing.T, h http.Handler) {
 
 	// PUT missing options or options:null fails closed with 400.
 	for _, badPut := range []string{`{}`, `{"options":null}`} {
-		assertAPIError(t, doAPIJSONReq(t, h, http.MethodPut, "/api/v1/categories/movies/4k", badPut), http.StatusBadRequest, CodeBadRequest)
+		assertAPIError(t, doAPIJSONReq(t, h, http.MethodPut, "/kakera/api/v1/categories/movies/4k", badPut), http.StatusBadRequest, CodeBadRequest)
 	}
 
-	recTask := doAPIJSONReq(t, h, http.MethodPost, "/api/v1/tasks", `{"uris":["https://cdn.example/c.bin"],"category":"movies/4k"}`)
+	recTask := doAPIJSONReq(t, h, http.MethodPost, "/kakera/api/v1/tasks", `{"uris":["https://cdn.example/c.bin"],"category":"movies/4k"}`)
 	if recTask.Code != http.StatusCreated {
 		t.Fatal(recTask.Body.String())
 	}
-	recList := doAPIJSONReq(t, h, http.MethodGet, "/api/v1/categories", "")
+	recList := doAPIJSONReq(t, h, http.MethodGet, "/kakera/api/v1/categories", "")
 	var listResp CategoryListResponse
 	if recList.Code != http.StatusOK || jsonv2.Unmarshal(recList.Body.Bytes(), &listResp) != nil ||
 		len(listResp.Items) != 1 || listResp.Items[0].TaskCount != 1 {
-		t.Fatalf("GET /api/v1/categories = %d %s", recList.Code, recList.Body.String())
+		t.Fatalf("GET /kakera/api/v1/categories = %d %s", recList.Code, recList.Body.String())
 	}
 
-	recDel := doAPIJSONReq(t, h, http.MethodDelete, "/api/v1/categories/movies/4k", "")
+	recDel := doAPIJSONReq(t, h, http.MethodDelete, "/kakera/api/v1/categories/movies/4k", "")
 	var delResp DeleteTaxonomyResponse
 	if recDel.Code != http.StatusOK || jsonv2.Unmarshal(recDel.Body.Bytes(), &delResp) != nil || delResp.AffectedTasks != 1 {
 		t.Fatalf("DELETE category = %d %s", recDel.Code, recDel.Body.String())
 	}
-	if recMiss := doAPIJSONReq(t, h, http.MethodDelete, "/api/v1/categories/movies/4k", ""); recMiss.Code != http.StatusNotFound {
+	if recMiss := doAPIJSONReq(t, h, http.MethodDelete, "/kakera/api/v1/categories/movies/4k", ""); recMiss.Code != http.StatusNotFound {
 		t.Fatalf("DELETE missing category = %d, want 404", recMiss.Code)
 	}
 }
 
 func assertCategoryValidationErrors(t *testing.T, h http.Handler) {
 	t.Helper()
-	if rec := doAPIJSONReq(t, h, http.MethodPost, "/api/v1/categories", `{"name":"anime"}`); rec.Code != http.StatusCreated {
+	if rec := doAPIJSONReq(t, h, http.MethodPost, "/kakera/api/v1/categories", `{"name":"anime"}`); rec.Code != http.StatusCreated {
 		t.Fatal(rec.Body.String())
 	}
 	badPosts := []string{
@@ -788,7 +788,7 @@ func assertCategoryValidationErrors(t *testing.T, h http.Handler) {
 		`{"name":"bad-redacted","options":{"proxy_override":"http://[REDACTED]@proxy.local:8080"}}`,
 	}
 	for _, body := range badPosts {
-		if rec := doAPIJSONReq(t, h, http.MethodPost, "/api/v1/categories", body); rec.Code != http.StatusBadRequest {
+		if rec := doAPIJSONReq(t, h, http.MethodPost, "/kakera/api/v1/categories", body); rec.Code != http.StatusBadRequest {
 			t.Fatalf("POST %s = %d %s, want 400", body, rec.Code, rec.Body.String())
 		}
 	}
@@ -802,11 +802,11 @@ func assertCategoryValidationErrors(t *testing.T, h http.Handler) {
 		`{"options":{"proxy_override":"http://[REDACTED]@proxy.local:8080"}}`,
 	}
 	for _, body := range badPatches {
-		if rec := doAPIJSONReq(t, h, http.MethodPatch, "/api/v1/categories/anime", body); rec.Code != http.StatusBadRequest {
+		if rec := doAPIJSONReq(t, h, http.MethodPatch, "/kakera/api/v1/categories/anime", body); rec.Code != http.StatusBadRequest {
 			t.Fatalf("PATCH %s = %d %s, want 400", body, rec.Code, rec.Body.String())
 		}
 	}
-	if rec := doAPIJSONReq(t, h, http.MethodPut, "/api/v1/categories/anime", `{"options":{"proxy_override":"http://[REDACTED]@proxy.local:8080"}}`); rec.Code != http.StatusBadRequest {
+	if rec := doAPIJSONReq(t, h, http.MethodPut, "/kakera/api/v1/categories/anime", `{"options":{"proxy_override":"http://[REDACTED]@proxy.local:8080"}}`); rec.Code != http.StatusBadRequest {
 		t.Fatalf("PUT redacted proxy_override = %d %s, want 400", rec.Code, rec.Body.String())
 	}
 }

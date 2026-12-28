@@ -21,9 +21,9 @@
   - **流媒体**：HLS（`.m3u8`、AES-128-CBC 解密、`#EXT-X-MEDIA` 多音轨/WebVTT 字幕、直播/Event 滑动窗口并发录制与优雅结束保存 `finish`）与静态 VOD MPEG-DASH（`.mpd`，对 DRM 与动态流 fail-closed 拒收）。
   - **扩展协议**：S3（SigV4）、WebDAV/WebDAVS、FTP/FTPS、SFTP v3，统一支持多连接分片窃取、单任务多文件递归下载与非连续断点续传。
 - **多接入层与 HomeLab / `*arr` 生态**：
-  - **原生 REST & SSE API v1**（`/api/v1/*`，`/api/*` 永久专属）：严格拒绝未知键、仅 `Authorization: Bearer` 鉴权、RFC 7396 `null` 清除覆盖、`GET /api/v1/config` 下发统一 155 字段 `schema` 元数据、Prometheus `/metrics`、按需 `/debug/pprof/*` 与统一分层配置热重载（`SIGHUP` / API / WebUI）。
-  - **内嵌 WebUI**（`go:embed`，纯 `/api/v1/*` + SSE、155 字段 Schema 驱动统一配置面板、支持英/简中/繁中/日 4 种语言）、**Bubble Tea v2 TUI**（`kakera tui`）与完整 **CLI**（支持类 `aria2c <url>` 前台直下模式 `kakera get` 及双模式 `import-session`）。
-  - **可选边缘兼容插件**（默认均关闭，强制非空不交前缀、独立凭据与非回环 Fail-Closed 鉴权）：**Aria2 JSON-RPC 2.0**（`/compat/aria2/jsonrpc`，HTTP + WebSocket + `system.multicall`，默认 `allow_shutdown: false`，通过未修改官方 AriaNg 1.3.15 Chrome CDP E2E 测试）、**qBittorrent WebUI API v2**（`/compat/qbittorrent/api/v2/*`）与 **Transmission RPC**（`/compat/transmission/rpc`），直接对接 Sonarr / Radarr / Prowlarr / Lidarr。
+  - **原生 REST & SSE API v1**（`/kakera/api/v1/*`，`/kakera/*` 永久专属，向兼容层彻底让出 `/api/*` 等根路径）：严格拒绝未知键、仅 `Authorization: Bearer` 鉴权、RFC 7396 `null` 清除覆盖、`GET /kakera/api/v1/config` 下发统一 155 字段 `schema` 元数据、Prometheus `/metrics`、按需 `/debug/pprof/*` 与统一分层配置热重载（`SIGHUP` / API / WebUI）。
+  - **内嵌 WebUI**（`go:embed`，纯 `/kakera/api/v1/*` + SSE、155 字段 Schema 驱动统一配置面板、支持英/简中/繁中/日 4 种语言）、**Bubble Tea v2 TUI**（`kakera tui`）与完整 **CLI**（支持类 `aria2c <url>` 前台直下模式 `kakera get` 及双模式 `import-session`）。
+  - **可选边缘兼容插件**（默认均关闭，默认无前缀直出标准路径、同时支持配置非重复自定义 `path_prefix`，配独立凭据与非回环 Fail-Closed 鉴权）：**Aria2 JSON-RPC 2.0**（`/jsonrpc`，HTTP + WebSocket + `system.multicall`，默认 `allow_shutdown: false`，通过未修改官方 AriaNg 1.3.15 Chrome CDP E2E 测试并开箱兼容 Aria2 Explorer 浏览器插件）、**qBittorrent WebUI API v2**（`/api/v2/*`）与 **Transmission RPC**（`/transmission/rpc`），直接对接 Sonarr / Radarr / Prowlarr / Lidarr。
   - **NAS / PT 自动化**：任务分类与标签、Watch Directory 目录自动入队，以及 RSS / Atom / RDF / Torznab 订阅与 Smart Episode 智能剧集去重。
 - **六层形式化与工程验证体系（L0–L5）**：8 份纯标准库 Lean 4 规约（`specs/lean/`）、7 份协议阶 TLA+ 规约（`docs/tla/`，`defects=0`、`open boundary_gaps=0`）、9 项定制 `tools/kakeravet` 静态分析器、`-race`/`synctest`/`goleak`/TCK/Fuzz、万级种子 DST 确定性仿真及进程/浏览器 E2E。
 
@@ -68,12 +68,12 @@ KAKERA_SECRET="change-me" ./bin/kakera serve --config ./kakera.yaml
 
 | 路径 | 用途 |
 | :--- | :--- |
-| `/` | 内嵌 WebUI（纯 `/api/v1/*` + SSE，亦可通过 `webui.dir` 挂载外部前端） |
-| `/api/v1/*` | 原生 REST API v1 与 `/api/v1/events` SSE 实时事件流（仅 `Authorization: Bearer`；`/api/*` 永久专属） |
+| `/` | 内嵌 WebUI（纯 `/kakera/api/v1/*` + SSE，亦可通过 `webui.dir` 挂载外部前端） |
+| `/kakera/api/v1/*` | 原生 REST API v1 与 `/kakera/api/v1/events` SSE 实时事件流（仅 `Authorization: Bearer`；`/kakera/*` 永久专属） |
 | `/healthz` | 存活健康检查（`200 OK`） |
 | `/metrics` | Prometheus 指标导出（配置 `server.secret` 时需 `Authorization: Bearer`） |
-| `/compat/aria2/jsonrpc` | 可选 Aria2 JSON-RPC 2.0 兼容插件（HTTP POST 与 WebSocket；默认关闭，经 `compat.aria2.*` 启用） |
-| `/compat/qbittorrent/api/v2/*`、`/compat/transmission/rpc` | 可选 qBittorrent / Transmission 兼容插件（默认关闭，经 `compat.{qbittorrent,transmission}.*` 启用；强制非空不交前缀与独立凭据） |
+| `/jsonrpc` | 可选 Aria2 JSON-RPC 2.0 兼容插件（HTTP POST 与 WebSocket；默认关闭，经 `compat.aria2.*` 启用，可选自定义 `path_prefix`） |
+| `/api/v2/*`、`/transmission/rpc` | 可选 qBittorrent / Transmission 兼容插件（默认关闭，经 `compat.{qbittorrent,transmission}.*` 启用；默认无前缀，亦支持非重复自定义 `path_prefix` 与独立凭据） |
 
 ### 常用 CLI 与直下命令
 

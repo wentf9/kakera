@@ -10,11 +10,13 @@ import (
 	"github.com/wentf9/kakera/internal/routeprefix"
 )
 
-// CompatMount binds a compatibility plugin handler to a canonical route prefix.
+// CompatMount binds a compatibility plugin handler to a gateway route.
+// Non-empty Prefix strips Prefix before forwarding; empty Prefix "" matches IntrinsicRoute intact.
 type CompatMount struct {
-	Name    string
-	Prefix  string
-	Handler http.Handler
+	Name           string
+	Prefix         string
+	IntrinsicRoute string
+	Handler        http.Handler
 }
 
 // RuntimeUpdate atomically updates hot-reloadable gateway settings.
@@ -31,8 +33,9 @@ type runtimeConfig struct {
 }
 
 type compatRouteEntry struct {
-	prefix  string
-	handler http.Handler
+	matchPrefix string
+	stripPrefix bool
+	handler     http.Handler
 }
 
 type compatRouteTable struct {
@@ -157,13 +160,39 @@ func buildCompatRouteTable(mounts []CompatMount) (*compatRouteTable, error) {
 		if h == nil {
 			return nil, fmt.Errorf("%w: compat mount %q has nil or invalid handler", ErrInvalidConfig, redact.Text(m.Name))
 		}
-		prefixes = append(prefixes, m.Prefix)
-		entries = append(entries, compatRouteEntry{prefix: m.Prefix, handler: h})
+		matchPrefix, stripPrefix, err := resolveCompatMountPrefix(m)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrInvalidConfig, err)
+		}
+		prefixes = append(prefixes, matchPrefix)
+		entries = append(entries, compatRouteEntry{
+			matchPrefix: matchPrefix,
+			stripPrefix: stripPrefix,
+			handler:     h,
+		})
 	}
 	if err := routeprefix.PrefixesDisjoint(prefixes...); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidConfig, err)
 	}
 	return &compatRouteTable{entries: entries}, nil
+}
+
+func resolveCompatMountPrefix(m CompatMount) (string, bool, error) {
+	if m.Prefix == "" {
+		if err := routeprefix.ValidateNonEmptyCompatPrefix(m.IntrinsicRoute); err != nil {
+			return "", false, err
+		}
+		return m.IntrinsicRoute, false, nil
+	}
+	if err := routeprefix.ValidateNonEmptyCompatPrefix(m.Prefix); err != nil {
+		return "", false, err
+	}
+	if m.IntrinsicRoute != "" {
+		if err := routeprefix.ValidateNonEmptyCompatPrefix(m.IntrinsicRoute); err != nil {
+			return "", false, err
+		}
+	}
+	return m.Prefix, true, nil
 }
 
 func (g *gatewayRouter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -207,8 +236,8 @@ func (g *gatewayRouter) serveSystemRoute(w http.ResponseWriter, r *http.Request,
 		}
 		writeJSONError(w, http.StatusNotFound, codeNotFound, "endpoint not found")
 		return true
-	case isCaseInsensitiveSubtree(reqPath, "/api"):
-		if matchExactSegmentPrefix(reqPath, rawPath, "/api/v1") && g.delegateNativeAPI(w, r, rt.corsAllowOrigin) {
+	case isCaseInsensitiveSubtree(reqPath, routeprefix.NativeAPIRootPrefix):
+		if matchExactSegmentPrefix(reqPath, rawPath, routeprefix.NativeAPIV1Prefix) && g.delegateNativeAPI(w, r, rt.corsAllowOrigin) {
 			return true
 		}
 		applyDelegatedCORS(w, r, rt.corsAllowOrigin)
@@ -237,14 +266,25 @@ func (g *gatewayRouter) serveCompatRoute(w http.ResponseWriter, r *http.Request,
 		return false
 	}
 	for _, entry := range tbl.entries {
-		rest, ok := routeprefix.MatchSegmentPrefix(reqPath, entry.prefix)
+		rest, ok := routeprefix.MatchSegmentPrefix(reqPath, entry.matchPrefix)
 		if !ok {
 			continue
+		}
+		if !entry.stripPrefix {
+			if rawPath != "" {
+				if _, rawOK := routeprefix.MatchSegmentPrefix(rawPath, entry.matchPrefix); !rawOK {
+					writeJSONError(w, http.StatusNotFound, codeNotFound, "endpoint not found")
+					return true
+				}
+			}
+			applyDelegatedCORS(w, r, corsOrigin)
+			entry.handler.ServeHTTP(w, r)
+			return true
 		}
 		rawRest := ""
 		if rawPath != "" {
 			var rawOK bool
-			rawRest, rawOK = routeprefix.MatchSegmentPrefix(rawPath, entry.prefix)
+			rawRest, rawOK = routeprefix.MatchSegmentPrefix(rawPath, entry.matchPrefix)
 			if !rawOK {
 				writeJSONError(w, http.StatusNotFound, codeNotFound, "endpoint not found")
 				return true

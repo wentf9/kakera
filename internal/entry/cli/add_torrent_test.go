@@ -254,7 +254,7 @@ func TestAddTorrent_ExecutionAndPayloadVerification(t *testing.T) {
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hitCount.Add(1)
-		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/tasks/torrent" {
+		if r.Method != http.MethodPost || r.URL.Path != "/kakera/api/v1/tasks/torrent" {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
@@ -485,7 +485,7 @@ func TestRunAddTorrentCommandWithTaxonomy(t *testing.T) {
 	blob := buildValidTestTorrent(t, "release.mkv")
 	var got AddTorrentRequest
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/tasks/torrent" {
+		if r.Method != http.MethodPost || r.URL.Path != "/kakera/api/v1/tasks/torrent" {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
@@ -515,6 +515,6 @@ func TestRunAddTorrentCommandWithTaxonomy(t *testing.T) {
 		t.Fatalf("RunClientCommandWithOptions: %v", err)
 	}
 	if got.Category != "movies/4k" || !slices.Equal(got.Tags, []string{"4k", "hdr"}) {
-		t.Fatalf("POST /api/v1/tasks/torrent taxonomy = (cat=%q tags=%v), want (movies/4k, [4k hdr])", got.Category, got.Tags)
+		t.Fatalf("POST /kakera/api/v1/tasks/torrent taxonomy = (cat=%q tags=%v), want (movies/4k, [4k hdr])", got.Category, got.Tags)
 	}
 }

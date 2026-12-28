@@ -482,17 +482,17 @@ func postE2ERPCStatus(t *testing.T, client *http.Client, addr string, reqBody ma
 	if err != nil {
 		t.Fatalf("marshal rpc request: %v", err)
 	}
-	resp, err := client.Post("http://"+addr+"/compat/aria2/jsonrpc", "application/json", bytes.NewReader(payload))
+	resp, err := client.Post("http://"+addr+"/jsonrpc", "application/json", bytes.NewReader(payload))
 	if err != nil {
-		t.Fatalf("POST /compat/aria2/jsonrpc: %v", err)
+		t.Fatalf("POST /jsonrpc: %v", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
-		t.Fatalf("read /compat/aria2/jsonrpc response: %v", err)
+		t.Fatalf("read /jsonrpc response: %v", err)
 	}
 	if resp.StatusCode != wantStatus {
-		t.Fatalf("POST /compat/aria2/jsonrpc status = %d, want %d, body=%s", resp.StatusCode, wantStatus, string(raw))
+		t.Fatalf("POST /jsonrpc status = %d, want %d, body=%s", resp.StatusCode, wantStatus, string(raw))
 	}
 	var env e2eRPCEnvelope
 	if err := jsonv2.Unmarshal(raw, &env); err != nil {
@@ -606,7 +606,7 @@ func TestE2E_FullDownloadAndAuthHTTPAndWS(t *testing.T) {
 		t.Fatalf("returned task ID %q must be 16 lowercase hex chars", taskID)
 	}
 
-	ws := dialTestWS(t, daemon.addr, "/compat/aria2/jsonrpc")
+	ws := dialTestWS(t, daemon.addr, "/jsonrpc")
 	status := waitCompleteViaWSMulticall(t, ws, aria2Secret, taskID, downloadURL, payloadSize)
 	_ = ws.Close()
 	verifyCompletedStatusFields(t, status, taskID, payloadSize)
@@ -797,9 +797,9 @@ func TestE2E_SIGTERMGracefulShutdownAndRestart(t *testing.T) {
 	d1.StopGracefully(t, 10*time.Second)
 
 	d2 := startE2EDaemon(t, dlDir, stateDir, "")
-	st, body := doV1HTTP(t, client, http.MethodGet, "http://"+d2.addr+"/api/v1/tasks?state=completed", "", "")
+	st, body := doV1HTTP(t, client, http.MethodGet, "http://"+d2.addr+"/kakera/api/v1/tasks?state=completed", "", "")
 	if st != http.StatusOK {
-		t.Fatalf("GET /api/v1/tasks?state=completed = %d %s, want 200", st, body)
+		t.Fatalf("GET /kakera/api/v1/tasks?state=completed = %d %s, want 200", st, body)
 	}
 	var listResp api.TaskListResponse
 	if err := jsonv2.Unmarshal([]byte(body), &listResp); err != nil {
@@ -879,9 +879,9 @@ func waitDurableMidDownload(t *testing.T, client *http.Client, addr, taskID, par
 	var firstProgressAt time.Time
 	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
-		st, body := doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/api/v1/tasks/"+taskID, "", "")
+		st, body := doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/kakera/api/v1/tasks/"+taskID, "", "")
 		if st != http.StatusOK {
-			t.Fatalf("GET /api/v1/tasks/%s = %d %s", taskID, st, body)
+			t.Fatalf("GET /kakera/api/v1/tasks/%s = %d %s", taskID, st, body)
 		}
 		var dto api.TaskDTO
 		if err := jsonv2.Unmarshal([]byte(body), &dto); err != nil {
@@ -1079,9 +1079,9 @@ func mustAddE2EV1Task(t *testing.T, client *http.Client, addr, token string, req
 	if err != nil {
 		t.Fatalf("marshal add task request: %v", err)
 	}
-	st, body := doV1HTTP(t, client, http.MethodPost, "http://"+addr+"/api/v1/tasks", token, string(payload))
+	st, body := doV1HTTP(t, client, http.MethodPost, "http://"+addr+"/kakera/api/v1/tasks", token, string(payload))
 	if st != http.StatusCreated {
-		t.Fatalf("POST /api/v1/tasks = %d %s, want 201", st, body)
+		t.Fatalf("POST /kakera/api/v1/tasks = %d %s, want 201", st, body)
 	}
 	var dto api.TaskDTO
 	if err := jsonv2.Unmarshal([]byte(body), &dto); err != nil || len(dto.ID) != 16 {
@@ -1099,9 +1099,9 @@ func waitE2EV1TaskState(
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		st, body := doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/api/v1/tasks/"+taskID, token, "")
+		st, body := doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/kakera/api/v1/tasks/"+taskID, token, "")
 		if st != http.StatusOK {
-			t.Fatalf("GET /api/v1/tasks/%s = %d %s", taskID, st, body)
+			t.Fatalf("GET /kakera/api/v1/tasks/%s = %d %s", taskID, st, body)
 		}
 		var dto api.TaskDTO
 		if err := jsonv2.Unmarshal([]byte(body), &dto); err != nil {

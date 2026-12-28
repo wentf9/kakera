@@ -128,14 +128,14 @@ func (m *mockTaxonomyServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/stats":
+	case r.Method == http.MethodGet && r.URL.Path == "/kakera/api/v1/stats":
 		m.mu.Lock()
 		st := m.stats
 		m.mu.Unlock()
 		writeTUIJSON(w, http.StatusOK, st)
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tasks":
+	case r.Method == http.MethodGet && r.URL.Path == "/kakera/api/v1/tasks":
 		m.handleListTasks(w, r)
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/categories":
+	case r.Method == http.MethodGet && r.URL.Path == "/kakera/api/v1/categories":
 		m.mu.Lock()
 		errCode := m.catsErrCode
 		cats := slices.Clone(m.categories)
@@ -145,7 +145,7 @@ func (m *mockTaxonomyServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeTUIJSON(w, http.StatusOK, cli.CategoryListDTO{Items: cats})
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tags":
+	case r.Method == http.MethodGet && r.URL.Path == "/kakera/api/v1/tags":
 		m.mu.Lock()
 		errCode := m.tagsErrCode
 		tags := slices.Clone(m.tags)
@@ -155,11 +155,11 @@ func (m *mockTaxonomyServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeTUIJSON(w, http.StatusOK, cli.TagListDTO{Items: tags})
-	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/tasks/") && strings.HasSuffix(r.URL.Path, "/peers"):
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/kakera/api/v1/tasks/") && strings.HasSuffix(r.URL.Path, "/peers"):
 		id := extractPathID(r.URL.Path, "/peers")
 		writeTUIJSON(w, http.StatusOK, cli.TaskPeersDTO{TaskID: id, Peers: []cli.TaskPeerDTO{}})
-	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/tasks/"):
-		id := strings.TrimPrefix(r.URL.Path, "/api/v1/tasks/")
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/kakera/api/v1/tasks/"):
+		id := strings.TrimPrefix(r.URL.Path, "/kakera/api/v1/tasks/")
 		m.mu.Lock()
 		var found *cli.TaskDTO
 		for i := range m.tasks {
@@ -176,10 +176,10 @@ func (m *mockTaxonomyServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeTUIJSON(w, http.StatusOK, found)
-	case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/tasks/") && strings.HasSuffix(r.URL.Path, "/category"):
+	case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/kakera/api/v1/tasks/") && strings.HasSuffix(r.URL.Path, "/category"):
 		m.handleSetCategory(w, r)
 	case (r.Method == http.MethodPut || r.Method == http.MethodPost || r.Method == http.MethodDelete) &&
-		strings.HasPrefix(r.URL.Path, "/api/v1/tasks/") && strings.HasSuffix(r.URL.Path, "/tags"):
+		strings.HasPrefix(r.URL.Path, "/kakera/api/v1/tasks/") && strings.HasSuffix(r.URL.Path, "/tags"):
 		m.handleMutateTags(w, r)
 	default:
 		w.WriteHeader(http.StatusNotFound)

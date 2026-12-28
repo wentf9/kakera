@@ -86,7 +86,8 @@ func TestServer_ConfigValidation(t *testing.T) {
 		{TLSCertPEM: certPEM},
 		{TLSKeyPEM: keyPEM},
 		{TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12}, TLSCertPEM: certPEM, TLSKeyPEM: keyPEM},
-		{CompatMounts: []CompatMount{{Name: "bad", Prefix: "/api/x", Handler: &stubValidHandler{valid: true}}}},
+		{CompatMounts: []CompatMount{{Name: "bad", Prefix: "/kakera/x", Handler: &stubValidHandler{valid: true}}}},
+		{CompatMounts: []CompatMount{{Name: "empty_no_intrinsic", Prefix: "", Handler: &stubValidHandler{valid: true}}}},
 		{CompatMounts: []CompatMount{{Name: "nil", Prefix: "/compat/x", Handler: nil}}},
 	}
 	for i, cfg := range badConfigs {
@@ -131,13 +132,13 @@ func TestServer_LifecycleHTTP(t *testing.T) {
 	if code != http.StatusOK || body != `{"status":"ok"}` || hdr.Get("Vary") != "Origin" {
 		t.Fatalf("GET /healthz = (%d,%q,%v)", code, body, hdr)
 	}
-	code, body, _ = doHTTPGet(t, base+"/api/v1/tasks", nil)
-	if code != http.StatusOK || body != "api:/api/v1/tasks" {
-		t.Fatalf("GET /api/v1/tasks = (%d,%q)", code, body)
+	code, body, _ = doHTTPGet(t, base+"/kakera/api/v1/tasks", nil)
+	if code != http.StatusOK || body != "api:/kakera/api/v1/tasks" {
+		t.Fatalf("GET /kakera/api/v1/tasks = (%d,%q)", code, body)
 	}
-	code, body, _ = doHTTPGet(t, base+"/api/v2/tasks", nil)
+	code, body, _ = doHTTPGet(t, base+"/kakera/api/v2/tasks", nil)
 	if code != http.StatusNotFound || !strings.Contains(body, `"code":"not_found"`) {
-		t.Fatalf("GET /api/v2/tasks = (%d,%q)", code, body)
+		t.Fatalf("GET /kakera/api/v2/tasks = (%d,%q)", code, body)
 	}
 	code, body, _ = doHTTPGet(t, base+"/compat/aria2/jsonrpc", nil)
 	if code != http.StatusOK || body != "aria2:/jsonrpc" {
@@ -158,7 +159,7 @@ func TestServer_LifecycleHTTP(t *testing.T) {
 	}
 	srv.SetNativeAPI(nil)
 	srv.SetWebUI(nil)
-	code, _, _ = doHTTPGet(t, base+"/api/v1/tasks", nil)
+	code, _, _ = doHTTPGet(t, base+"/kakera/api/v1/tasks", nil)
 	if code != http.StatusNotFound {
 		t.Fatalf("cleared NativeAPI status = %d, want 404", code)
 	}
@@ -254,7 +255,7 @@ func TestServer_CloseUnblocksInFlightShutdown(t *testing.T) {
 	defer tr.CloseIdleConnections()
 	if err := n.Go(func(context.Context) error {
 		client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
-		resp, reqErr := client.Get("http://" + srv.Addr() + "/api/v1/slow")
+		resp, reqErr := client.Get("http://" + srv.Addr() + "/kakera/api/v1/slow")
 		if reqErr == nil {
 			_ = resp.Body.Close()
 		}
@@ -407,7 +408,7 @@ func TestServer_ConcurrentRequestsHotReloadAndShutdown(t *testing.T) {
 			tr := &http.Transport{DisableKeepAlives: true}
 			defer tr.CloseIdleConnections()
 			client := &http.Client{Transport: tr, Timeout: 2 * time.Second}
-			paths := []string{"/healthz", "/api/v1/tasks", "/compat/a/x", "/compat/b/x", "/"}
+			paths := []string{"/healthz", "/kakera/api/v1/tasks", "/compat/a/x", "/compat/b/x", "/"}
 			for i := range 25 {
 				resp, rErr := client.Get(base + paths[i%len(paths)])
 				if rErr == nil {

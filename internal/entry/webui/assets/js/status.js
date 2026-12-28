@@ -209,7 +209,7 @@
   function formatTransportLabel(mode) {
     switch (mode) {
       case "sse":
-        return t("diag.transportSse", null, "SSE (/api/v1/events)");
+        return t("diag.transportSse", null, "SSE (/kakera/api/v1/events)");
       case "poll":
         return t("diag.transportPoll", null, "HTTP Polling");
       case "paused":
@@ -877,7 +877,7 @@
     kv.appendChild(makeKvRow(t("diag.activeTransport", null, "Active Transport"), formatTransportLabel(st.transportMode)));
     kv.appendChild(
       makeKvRow(
-        t("diag.sseStream", null, "SSE Stream (/api/v1/events)"),
+        t("diag.sseStream", null, "SSE Stream (/kakera/api/v1/events)"),
         caps.sse
           ? formatLinkStateLabel(st.sseState)
           : st.sseState === "unauthorized"
@@ -948,7 +948,7 @@
     const head = makeEl("div", "diag-card-head");
     head.appendChild(makeEl("h3", "diag-card-title", t("diag.stateBreakdownTitle", null, "10-State Engine Breakdown")));
     const modeBadge = makeEl("span", "badge badge-active");
-    modeBadge.textContent = t("diag.stateSourceV1", null, "API v1 /api/v1/stats");
+    modeBadge.textContent = t("diag.stateSourceV1", null, "API v1 /kakera/api/v1/stats");
     head.appendChild(modeBadge);
     refs.stateCard.appendChild(head);
 

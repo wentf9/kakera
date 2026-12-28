@@ -556,8 +556,8 @@ const sandbox = {
     register() {},
     apiFetch: async (url, init) => {
       apiCalls.push({ url, method: init.method });
-      if (url === "/api/v1/config" && init.method === "GET") return payload.snapshot;
-      if (url === "/api/v1/config/reload" && init.method === "POST") return { applied: [], unchanged: true };
+      if (url === "/kakera/api/v1/config" && init.method === "GET") return payload.snapshot;
+      if (url === "/kakera/api/v1/config/reload" && init.method === "POST") return { applied: [], unchanged: true };
       return {};
     },
   },
@@ -604,16 +604,16 @@ async function main() {
   }
   assert.equal(renderedKeys.size, 155, "all 155 schema fields must render across the 15 sections");
 
-  // Verify POST /api/v1/config/reload follows up with GET /api/v1/config.
+  // Verify POST /kakera/api/v1/config/reload follows up with GET /kakera/api/v1/config.
   apiCalls.length = 0;
   const dom0 = panel.renderSection("cfg-server");
   const reloadBtn = dom0.querySelectorAll("data-cfg-action").find((el) => el.getAttribute("data-cfg-action") === "reload");
   assert.ok(reloadBtn, "reload button must render");
   reloadBtn.click();
   for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0));
-  assert.equal(apiCalls[0].url, "/api/v1/config/reload");
+  assert.equal(apiCalls[0].url, "/kakera/api/v1/config/reload");
   assert.equal(apiCalls[0].method, "POST");
-  assert.equal(apiCalls[1].url, "/api/v1/config");
+  assert.equal(apiCalls[1].url, "/kakera/api/v1/config");
   assert.equal(apiCalls[1].method, "GET");
 }
 

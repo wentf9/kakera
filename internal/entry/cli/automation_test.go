@@ -501,24 +501,24 @@ func TestAPIClient_All18AutomationEndpointsAndEscaping(t *testing.T) {
 		}
 	}
 
-	assertHasAutoReq(t, reqs, http.MethodGet, "/api/v1/watch/status", "")
-	assertHasAutoReq(t, reqs, http.MethodPost, "/api/v1/watch/scan", "")
-	assertHasAutoReq(t, reqs, http.MethodGet, "/api/v1/watch/history", "limit=20&offset=5&status=enqueued&watch_id=nas-1")
-	assertHasAutoReq(t, reqs, http.MethodGet, "/api/v1/rss/feeds", "")
-	assertHasAutoReq(t, reqs, http.MethodPost, "/api/v1/rss/feeds", "")
-	assertHasAutoReq(t, reqs, http.MethodGet, "/api/v1/rss/feeds/feed%201", "")
-	assertHasAutoReq(t, reqs, http.MethodPatch, "/api/v1/rss/feeds/feed%201", "")
-	assertHasAutoReq(t, reqs, http.MethodDelete, "/api/v1/rss/feeds/feed%201", "")
-	assertHasAutoReq(t, reqs, http.MethodPost, "/api/v1/rss/feeds/feed%201/refresh", "")
-	assertHasAutoReq(t, reqs, http.MethodPost, "/api/v1/rss/refresh", "")
-	assertHasAutoReq(t, reqs, http.MethodGet, "/api/v1/rss/rules", "")
-	assertHasAutoReq(t, reqs, http.MethodPost, "/api/v1/rss/rules", "")
-	assertHasAutoReq(t, reqs, http.MethodGet, "/api/v1/rss/rules/rule%231", "")
-	assertHasAutoReq(t, reqs, http.MethodPatch, "/api/v1/rss/rules/rule%231", "")
-	assertHasAutoReq(t, reqs, http.MethodDelete, "/api/v1/rss/rules/rule%231", "")
-	assertHasAutoReq(t, reqs, http.MethodPost, "/api/v1/rss/rules/test", "")
-	assertHasAutoReq(t, reqs, http.MethodDelete, "/api/v1/rss/rules/rule%231/episodes", "")
-	assertHasAutoReq(t, reqs, http.MethodGet, "/api/v1/rss/items", "feed_id=feed-1&limit=10&offset=2&q=show&rule_id=rule-1&status=enqueued")
+	assertHasAutoReq(t, reqs, http.MethodGet, "/kakera/api/v1/watch/status", "")
+	assertHasAutoReq(t, reqs, http.MethodPost, "/kakera/api/v1/watch/scan", "")
+	assertHasAutoReq(t, reqs, http.MethodGet, "/kakera/api/v1/watch/history", "limit=20&offset=5&status=enqueued&watch_id=nas-1")
+	assertHasAutoReq(t, reqs, http.MethodGet, "/kakera/api/v1/rss/feeds", "")
+	assertHasAutoReq(t, reqs, http.MethodPost, "/kakera/api/v1/rss/feeds", "")
+	assertHasAutoReq(t, reqs, http.MethodGet, "/kakera/api/v1/rss/feeds/feed%201", "")
+	assertHasAutoReq(t, reqs, http.MethodPatch, "/kakera/api/v1/rss/feeds/feed%201", "")
+	assertHasAutoReq(t, reqs, http.MethodDelete, "/kakera/api/v1/rss/feeds/feed%201", "")
+	assertHasAutoReq(t, reqs, http.MethodPost, "/kakera/api/v1/rss/feeds/feed%201/refresh", "")
+	assertHasAutoReq(t, reqs, http.MethodPost, "/kakera/api/v1/rss/refresh", "")
+	assertHasAutoReq(t, reqs, http.MethodGet, "/kakera/api/v1/rss/rules", "")
+	assertHasAutoReq(t, reqs, http.MethodPost, "/kakera/api/v1/rss/rules", "")
+	assertHasAutoReq(t, reqs, http.MethodGet, "/kakera/api/v1/rss/rules/rule%231", "")
+	assertHasAutoReq(t, reqs, http.MethodPatch, "/kakera/api/v1/rss/rules/rule%231", "")
+	assertHasAutoReq(t, reqs, http.MethodDelete, "/kakera/api/v1/rss/rules/rule%231", "")
+	assertHasAutoReq(t, reqs, http.MethodPost, "/kakera/api/v1/rss/rules/test", "")
+	assertHasAutoReq(t, reqs, http.MethodDelete, "/kakera/api/v1/rss/rules/rule%231/episodes", "")
+	assertHasAutoReq(t, reqs, http.MethodGet, "/kakera/api/v1/rss/items", "feed_id=feed-1&limit=10&offset=2&q=show&rule_id=rule-1&status=enqueued")
 }
 
 func assertWatchClientCalls(t *testing.T, ctx context.Context, client *cli.APIClient) {
@@ -768,7 +768,7 @@ func assertAutomationRendererEdgeCases(t *testing.T) {
 func serveMockAutomationAPI(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	switch {
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/watch/status":
+	case r.Method == http.MethodGet && r.URL.Path == "/kakera/api/v1/watch/status":
 		_ = jsonv2.MarshalWrite(w, cli.WatchStatusDTO{
 			Enabled: true, WatchEnabled: true, PollInterval: "10s", SettleDelay: "2s",
 			MaxFileSizeBytes: 10 << 20, ActiveDirs: 1, ScansTotal: 4, EnqueuedTotal: 2,
@@ -777,13 +777,13 @@ func serveMockAutomationAPI(w http.ResponseWriter, r *http.Request) {
 				LastError: "err https://u:WATCHPASS@host/x",
 			}},
 		})
-	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/watch/scan":
+	case r.Method == http.MethodPost && r.URL.Path == "/kakera/api/v1/watch/scan":
 		_ = jsonv2.MarshalWrite(w, cli.WatchScanResultDTO{
 			WatchID: "nas-1", DirsScanned: 1, FilesSeen: 2, FilesEnqueued: 1, TasksEnqueued: 1,
 			TaskIDs: []string{"0123456789abcdef"},
 			Errors:  []string{"warn https://host/t?passkey=SCANPASS"},
 		})
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/watch/history":
+	case r.Method == http.MethodGet && r.URL.Path == "/kakera/api/v1/watch/history":
 		_ = jsonv2.MarshalWrite(w, cli.WatchHistoryPageDTO{
 			Total: 1, Limit: 50, Offset: 0,
 			Items: []cli.WatchHistoryItemDTO{{
@@ -791,28 +791,28 @@ func serveMockAutomationAPI(w http.ResponseWriter, r *http.Request) {
 				Status: "enqueued", EnqueuedCount: 1, Category: "anime", ProcessedAt: "2026-12-25T10:00:00Z",
 			}},
 		})
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/rss/feeds":
+	case r.Method == http.MethodGet && r.URL.Path == "/kakera/api/v1/rss/feeds":
 		_ = jsonv2.MarshalWrite(w, cli.RSSFeedListResponse{Items: []cli.RSSFeedDTO{sampleMockFeedDTO()}})
-	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/rss/feeds":
+	case r.Method == http.MethodPost && r.URL.Path == "/kakera/api/v1/rss/feeds":
 		w.WriteHeader(http.StatusCreated)
 		_ = jsonv2.MarshalWrite(w, sampleMockFeedDTO())
-	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/rss/refresh":
+	case r.Method == http.MethodPost && r.URL.Path == "/kakera/api/v1/rss/refresh":
 		_ = jsonv2.MarshalWrite(w, cli.RSSRefreshAllDTO{
 			FeedsTotal: 1, FeedsOK: 1, ItemsEnqueued: 1,
 			Results: []cli.RSSRefreshSummaryDTO{{FeedID: "feed-1", FeedName: "AnimePT", ItemsFetched: 5, ItemsEnqueued: 1}},
 		})
-	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/rss/feeds/") && strings.HasSuffix(r.URL.Path, "/refresh"):
+	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/kakera/api/v1/rss/feeds/") && strings.HasSuffix(r.URL.Path, "/refresh"):
 		_ = jsonv2.MarshalWrite(w, cli.RSSRefreshSummaryDTO{FeedID: "feed-1", FeedName: "AnimePT", ItemsFetched: 5, ItemsEnqueued: 1})
-	case strings.HasPrefix(r.URL.Path, "/api/v1/rss/feeds/") && r.Method == http.MethodDelete:
+	case strings.HasPrefix(r.URL.Path, "/kakera/api/v1/rss/feeds/") && r.Method == http.MethodDelete:
 		_ = jsonv2.MarshalWrite(w, cli.StatusResponse{Status: "ok"})
-	case strings.HasPrefix(r.URL.Path, "/api/v1/rss/feeds/"):
+	case strings.HasPrefix(r.URL.Path, "/kakera/api/v1/rss/feeds/"):
 		_ = jsonv2.MarshalWrite(w, sampleMockFeedDTO())
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/rss/rules":
+	case r.Method == http.MethodGet && r.URL.Path == "/kakera/api/v1/rss/rules":
 		_ = jsonv2.MarshalWrite(w, cli.RSSRuleListResponse{Items: []cli.RSSRuleDTO{sampleMockRuleDTO()}})
-	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/rss/rules":
+	case r.Method == http.MethodPost && r.URL.Path == "/kakera/api/v1/rss/rules":
 		w.WriteHeader(http.StatusCreated)
 		_ = jsonv2.MarshalWrite(w, sampleMockRuleDTO())
-	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/rss/rules/test":
+	case r.Method == http.MethodPost && r.URL.Path == "/kakera/api/v1/rss/rules/test":
 		_ = jsonv2.MarshalWrite(w, cli.TestRSSRuleResponse{
 			RuleID: "rule-1", FeedID: "feed-1", TotalItems: 1, MatchedItems: 1,
 			Items: []cli.TestRSSRuleItemDTO{{
@@ -820,13 +820,13 @@ func serveMockAutomationAPI(w http.ResponseWriter, r *http.Request) {
 				Matched: true, EpisodeKeys: []string{"S01E02"}, DedupStatus: "new", Category: "anime",
 			}},
 		})
-	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/v1/rss/rules/") && strings.HasSuffix(r.URL.Path, "/episodes"):
+	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/kakera/api/v1/rss/rules/") && strings.HasSuffix(r.URL.Path, "/episodes"):
 		_ = jsonv2.MarshalWrite(w, cli.ResetRSSEpisodesResponse{RuleID: "rule-1", Deleted: 3})
-	case strings.HasPrefix(r.URL.Path, "/api/v1/rss/rules/") && r.Method == http.MethodDelete:
+	case strings.HasPrefix(r.URL.Path, "/kakera/api/v1/rss/rules/") && r.Method == http.MethodDelete:
 		_ = jsonv2.MarshalWrite(w, cli.StatusResponse{Status: "ok"})
-	case strings.HasPrefix(r.URL.Path, "/api/v1/rss/rules/"):
+	case strings.HasPrefix(r.URL.Path, "/kakera/api/v1/rss/rules/"):
 		_ = jsonv2.MarshalWrite(w, sampleMockRuleDTO())
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/rss/items":
+	case r.Method == http.MethodGet && r.URL.Path == "/kakera/api/v1/rss/items":
 		_ = jsonv2.MarshalWrite(w, cli.RSSItemsPageDTO{
 			Total: 1, Limit: 50, Offset: 0,
 			Items: []cli.RSSSeenItemDTO{{

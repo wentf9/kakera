@@ -94,7 +94,11 @@ func validateCompatConfig(c *CompatConfig) error {
 	if err := validateCompatProtocolConfig("compat.transmission", &c.Transmission); err != nil {
 		return err
 	}
-	if err := routeprefix.PrefixesDisjoint(c.Aria2.PathPrefix, c.QBittorrent.PathPrefix, c.Transmission.PathPrefix); err != nil {
+	if err := routeprefix.CompatRoutesDisjoint(
+		routeprefix.CompatRoute{Prefix: c.Aria2.PathPrefix, IntrinsicRoute: routeprefix.Aria2IntrinsicRoute},
+		routeprefix.CompatRoute{Prefix: c.QBittorrent.PathPrefix, IntrinsicRoute: routeprefix.QBittorrentIntrinsicRoute},
+		routeprefix.CompatRoute{Prefix: c.Transmission.PathPrefix, IntrinsicRoute: routeprefix.TransmissionIntrinsicRoute},
+	); err != nil {
 		return fmt.Errorf("%w: compat: %w", ErrInvalidConfig, err)
 	}
 	return nil

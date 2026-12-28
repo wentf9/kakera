@@ -116,14 +116,14 @@ bt:
 			f.daemon.aria2Enabled, f.daemon.qbEnabled, f.daemon.trEnabled)
 	}
 	base := "http://" + f.daemon.addr
-	if st, _, _ := doEntryHTTP(t, f.client, http.MethodPost, base+"/compat/aria2/jsonrpc", nil, `{}`); st != http.StatusNotFound {
-		t.Fatalf("disabled aria2 /compat/aria2/jsonrpc = %d, want 404", st)
+	if st, _, _ := doEntryHTTP(t, f.client, http.MethodPost, base+"/jsonrpc", nil, `{}`); st != http.StatusNotFound {
+		t.Fatalf("disabled aria2 /jsonrpc = %d, want 404", st)
 	}
-	if st, _, _ := doEntryHTTP(t, f.client, http.MethodGet, base+"/compat/qbittorrent/api/v2/app/version", nil, ""); st != http.StatusNotFound {
-		t.Fatalf("disabled qB /compat/qbittorrent/api/v2/app/version = %d, want 404", st)
+	if st, _, _ := doEntryHTTP(t, f.client, http.MethodGet, base+"/api/v2/app/version", nil, ""); st != http.StatusNotFound {
+		t.Fatalf("disabled qB /api/v2/app/version = %d, want 404", st)
 	}
-	if st, _, _ := doEntryHTTP(t, f.client, http.MethodPost, base+"/compat/transmission/rpc", nil, `{}`); st != http.StatusNotFound {
-		t.Fatalf("disabled TR /compat/transmission/rpc = %d, want 404", st)
+	if st, _, _ := doEntryHTTP(t, f.client, http.MethodPost, base+"/transmission/rpc", nil, `{}`); st != http.StatusNotFound {
+		t.Fatalf("disabled TR /transmission/rpc = %d, want 404", st)
 	}
 }
 
@@ -159,8 +159,8 @@ compat:
 	}
 	base := "http://" + f.daemon.addr
 	assertStartupAria2Endpoints(t, f, base)
-	assertStartupQBEndpoints(t, f, base+"/compat/qbittorrent")
-	assertStartupTREndpoints(t, f, base+"/compat/transmission")
+	assertStartupQBEndpoints(t, f, base)
+	assertStartupTREndpoints(t, f, base)
 }
 
 func assertStartupAria2Endpoints(t *testing.T, f *entryDaemonFixture, base string) {
@@ -185,8 +185,8 @@ func assertStartupQBEndpoints(t *testing.T, f *entryDaemonFixture, base string) 
 		t.Fatalf("qB must reject server.secret (no fallback) = (%d, %v, %q), want (200, nil, Fails.)", st, sid, body)
 	}
 	st, sid, body := qbLogin(t, f.client, base, "admin", "qb-password-42")
-	if st != http.StatusOK || sid == nil || sid.Value == "" || body != "Ok." || sid.Path != "/compat/qbittorrent/" {
-		t.Fatalf("good qB login = (%d, %+v, %q), want (200, SID Path=/compat/qbittorrent/, Ok.)", st, sid, body)
+	if st != http.StatusOK || sid == nil || sid.Value == "" || body != "Ok." || sid.Path != "/api/v2/" {
+		t.Fatalf("good qB login = (%d, %+v, %q), want (200, SID Path=/api/v2/, Ok.)", st, sid, body)
 	}
 	if st, _, ver := doEntryHTTP(t, f.client, http.MethodGet, base+"/api/v2/app/version", map[string]string{"Cookie": "SID=" + sid.Value}, ""); st != http.StatusOK || ver == "" {
 		t.Fatalf("authed qB /api/v2/app/version = (%d, %q), want 200", st, ver)
@@ -195,7 +195,7 @@ func assertStartupQBEndpoints(t *testing.T, f *entryDaemonFixture, base string) 
 
 func assertStartupTREndpoints(t *testing.T, f *entryDaemonFixture, base string) {
 	t.Helper()
-	trURL := base + "/rpc"
+	trURL := base + "/transmission/rpc"
 	if st, _, _ := trHandshakeAndCall(t, f.client, trURL, "", "", "", "session-get", nil); st != http.StatusUnauthorized {
 		t.Fatalf("unauth TR = %d, want 401", st)
 	}
@@ -276,11 +276,11 @@ func assertCompatHotEnableAndPrefixSwitch(t *testing.T, f *entryDaemonFixture, r
 	if st != http.StatusOK || qbSID == nil || body != "Ok." || qbSID.Path != "/qb/" {
 		t.Fatalf("prefixed qB login = (%d, %+v, %q), want (200, Path=/qb/, Ok.)", st, qbSID, body)
 	}
-	st, trSID, _ := trHandshakeAndCall(t, f.client, base+"/tr/rpc", "truser", "trpass1", "", "session-get", nil)
+	st, trSID, _ := trHandshakeAndCall(t, f.client, base+"/tr/transmission/rpc", "truser", "trpass1", "", "session-get", nil)
 	if st != http.StatusConflict || len(trSID) != 48 {
 		t.Fatalf("prefixed TR handshake = (%d, len=%d), want (409, 48)", st, len(trSID))
 	}
-	if st, _, resp := trHandshakeAndCall(t, f.client, base+"/tr/rpc", "truser", "trpass1", trSID, "session-get", nil); st != http.StatusOK || resp["result"] != "success" {
+	if st, _, resp := trHandshakeAndCall(t, f.client, base+"/tr/transmission/rpc", "truser", "trpass1", trSID, "session-get", nil); st != http.StatusOK || resp["result"] != "success" {
 		t.Fatalf("prefixed TR session-get = (%d, %v)", st, resp)
 	}
 
@@ -304,10 +304,10 @@ func assertCompatHotEnableAndPrefixSwitch(t *testing.T, f *entryDaemonFixture, r
 	if st, newPrefixSID, _ := qbLogin(t, f.client, base+"/qb2", "qbuser", "qbpass1"); st != http.StatusOK || newPrefixSID == nil || newPrefixSID.Path != "/qb2/" {
 		t.Fatalf("new qB prefix login cookie = (%d, %+v), want Path=/qb2/", st, newPrefixSID)
 	}
-	if st, _, _ := trHandshakeAndCall(t, f.client, base+"/tr/rpc", "truser", "trpass1", trSID, "session-get", nil); st != http.StatusNotFound {
+	if st, _, _ := trHandshakeAndCall(t, f.client, base+"/tr/transmission/rpc", "truser", "trpass1", trSID, "session-get", nil); st != http.StatusNotFound {
 		t.Fatalf("old TR prefix = %d, want 404", st)
 	}
-	if st, _, resp := trHandshakeAndCall(t, f.client, base+"/tr2/rpc", "truser", "trpass1", trSID, "session-get", nil); st != http.StatusOK || resp["result"] != "success" {
+	if st, _, resp := trHandshakeAndCall(t, f.client, base+"/tr2/transmission/rpc", "truser", "trpass1", trSID, "session-get", nil); st != http.StatusOK || resp["result"] != "success" {
 		t.Fatalf("new TR prefix with existing session = (%d, %v), want 200 success", st, resp)
 	}
 	return qbSID, trSID
@@ -333,10 +333,10 @@ func assertCompatPasswordRotation(t *testing.T, f *entryDaemonFixture, r *config
 	if st != http.StatusOK || qbSID2 == nil {
 		t.Fatalf("qB re-login with qbpass2 = (%d, %v)", st, qbSID2)
 	}
-	if st, _, _ := trHandshakeAndCall(t, f.client, base+"/tr2/rpc", "truser", "trpass1", trSID, "session-get", nil); st != http.StatusUnauthorized {
+	if st, _, _ := trHandshakeAndCall(t, f.client, base+"/tr2/transmission/rpc", "truser", "trpass1", trSID, "session-get", nil); st != http.StatusUnauthorized {
 		t.Fatalf("TR old password after rotation = %d, want 401", st)
 	}
-	st, trSID2, _ := trHandshakeAndCall(t, f.client, base+"/tr2/rpc", "truser", "trpass2", trSID, "session-get", nil)
+	st, trSID2, _ := trHandshakeAndCall(t, f.client, base+"/tr2/transmission/rpc", "truser", "trpass2", trSID, "session-get", nil)
 	if st != http.StatusConflict || trSID2 == "" || trSID2 == trSID {
 		t.Fatalf("TR stale session after password rotation = (%d, %q vs old %q), want 409 rotated", st, trSID2, trSID)
 	}
@@ -353,9 +353,31 @@ func assertCompatIndependentOfServerSecret(t *testing.T, f *entryDaemonFixture, 
 	if st, _, _ := doEntryHTTP(t, f.client, http.MethodGet, base+"/qb2/api/v2/app/version", map[string]string{"Cookie": "SID=" + qbSID2.Value}, ""); st != http.StatusOK {
 		t.Fatalf("qB SID after server.secret rotation = %d, want 200", st)
 	}
-	if st, _, resp := trHandshakeAndCall(t, f.client, base+"/tr2/rpc", "truser", "trpass2", trSID2, "session-get", nil); st != http.StatusOK || resp["result"] != "success" {
+	if st, _, resp := trHandshakeAndCall(t, f.client, base+"/tr2/transmission/rpc", "truser", "trpass2", trSID2, "session-get", nil); st != http.StatusOK || resp["result"] != "success" {
 		t.Fatalf("TR session after server.secret rotation = (%d, %v), want 200 success", st, resp)
 	}
+
+	// Hot-switch all 3 adapters from custom prefixes back to unprefixed "" (root standard paths) and verify zero conflict.
+	applyCompatPatch(t, r, map[string]any{
+		"compat.aria2.path_prefix":        "",
+		"compat.qbittorrent.path_prefix":  "",
+		"compat.transmission.path_prefix": "",
+	})
+	if code, out := callEntryJSONRPCAt(t, f.client, base+"/jsonrpc", "aria2.getVersion", "token:a2pass2"); code != http.StatusOK || out["error"] != nil {
+		t.Fatalf("unprefixed aria2 after reset = (%d, %v), want 200", code, out)
+	}
+	if st, rootSID, _ := qbLogin(t, f.client, base, "qbuser", "qbpass2"); st != http.StatusOK || rootSID == nil || rootSID.Path != "/api/v2/" {
+		t.Fatalf("unprefixed qB login after reset = (%d, %+v), want Path=/api/v2/", st, rootSID)
+	}
+	if st, _, resp := trHandshakeAndCall(t, f.client, base+"/transmission/rpc", "truser", "trpass2", trSID2, "session-get", nil); st != http.StatusOK || resp["result"] != "success" {
+		t.Fatalf("unprefixed TR after reset = (%d, %v), want 200 success", st, resp)
+	}
+	// Restore custom prefixes before hot-disable assertions.
+	applyCompatPatch(t, r, map[string]any{
+		"compat.aria2.path_prefix":        "/a2",
+		"compat.qbittorrent.path_prefix":  "/qb2",
+		"compat.transmission.path_prefix": "/tr2",
+	})
 }
 
 func assertCompatHotDisableAndDrain(t *testing.T, f *entryDaemonFixture, r *configReloader, base, trSID string) {
@@ -371,7 +393,7 @@ func assertCompatHotDisableAndDrain(t *testing.T, f *entryDaemonFixture, r *conf
 	if st, _, _ := doEntryHTTP(t, f.client, http.MethodGet, base+"/qb2/api/v2/app/version", nil, ""); st != http.StatusNotFound {
 		t.Fatalf("disabled qB path = %d, want 404", st)
 	}
-	if st, _, _ := trHandshakeAndCall(t, f.client, base+"/tr2/rpc", "truser", "trpass2", trSID, "session-get", nil); st != http.StatusNotFound {
+	if st, _, _ := trHandshakeAndCall(t, f.client, base+"/tr2/transmission/rpc", "truser", "trpass2", trSID, "session-get", nil); st != http.StatusNotFound {
 		t.Fatalf("disabled TR path = %d, want 404", st)
 	}
 	waitUntil(t, 2*time.Second, "retired compat handlers drained", func() bool {

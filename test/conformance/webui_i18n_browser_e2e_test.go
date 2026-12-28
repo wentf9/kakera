@@ -89,17 +89,17 @@ func TestBuiltInWebUI_I18nBrowserE2E(t *testing.T) {
 	tr := &http.Transport{}
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, ts.URL+"/compat/aria2/jsonrpc", strings.NewReader(`{}`))
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, ts.URL+"/jsonrpc", strings.NewReader(`{}`))
 	if err != nil {
-		t.Fatalf("new POST /compat/aria2/jsonrpc: %v", err)
+		t.Fatalf("new POST /jsonrpc: %v", err)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		t.Fatalf("POST /compat/aria2/jsonrpc: %v", err)
+		t.Fatalf("POST /jsonrpc: %v", err)
 	}
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusMethodNotAllowed {
-		t.Fatalf("POST /compat/aria2/jsonrpc status = %d, want 405 (Aria2 compat unmounted)", resp.StatusCode)
+		t.Fatalf("POST /jsonrpc status = %d, want 405 (Aria2 compat unmounted)", resp.StatusCode)
 	}
 
 	browser := startAriaNgBrowser(t, chromeBin)

@@ -173,7 +173,7 @@ func (s *Server) UpdateRuntime(upd RuntimeUpdate) error {
 	return s.router.updateRuntime(upd)
 }
 
-// SetNativeAPI installs or clears the /api/v1, /metrics, and /debug/pprof delegate.
+// SetNativeAPI installs or clears the /kakera/api/v1, /metrics, and /debug/pprof delegate.
 func (s *Server) SetNativeAPI(h http.Handler) {
 	if !s.IsValid() {
 		return

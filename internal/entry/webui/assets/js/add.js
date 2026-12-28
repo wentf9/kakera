@@ -453,13 +453,13 @@
         }
         if (formState.mirrorsMode || lines.length === 1) {
           const payload = Object.assign({ uris: lines }, basePayload);
-          await kakera.apiFetch("/api/v1/tasks", { method: "POST", body: payload, enforceBodyLimit: true });
+          await kakera.apiFetch("/kakera/api/v1/tasks", { method: "POST", body: payload, enforceBodyLimit: true });
           addedCount = 1;
         } else {
           for (let i = 0; i < lines.length; i++) {
             const payload = Object.assign({ uris: [lines[i]] }, basePayload);
             try {
-              await kakera.apiFetch("/api/v1/tasks", { method: "POST", body: payload, enforceBodyLimit: true });
+              await kakera.apiFetch("/kakera/api/v1/tasks", { method: "POST", body: payload, enforceBodyLimit: true });
               addedCount += 1;
             } catch (err) {
               const remaining = lines.length - addedCount;
@@ -492,7 +492,7 @@
         if (webSeeds.length > 0) {
           payload.uris = webSeeds;
         }
-        await kakera.apiFetch("/api/v1/tasks/torrent", { method: "POST", body: payload, enforceBodyLimit: true });
+        await kakera.apiFetch("/kakera/api/v1/tasks/torrent", { method: "POST", body: payload, enforceBodyLimit: true });
         addedCount = 1;
       } else {
         if (!formState.metalinkBase64) {
@@ -502,7 +502,7 @@
           return;
         }
         const payload = Object.assign({ metalink_base64: formState.metalinkBase64 }, basePayload);
-        const resp = await kakera.apiFetch("/api/v1/tasks/metalink", { method: "POST", body: payload, enforceBodyLimit: true });
+        const resp = await kakera.apiFetch("/kakera/api/v1/tasks/metalink", { method: "POST", body: payload, enforceBodyLimit: true });
         addedCount = resp && Array.isArray(resp.items) ? resp.items.length : 1;
       }
 

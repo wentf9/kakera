@@ -68,7 +68,7 @@ func TestFinish_ParseArgsAndHTTP(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("finish text: %v", err)
 	}
-	if calledPath != "/api/v1/tasks/"+id+"/finish" {
+	if calledPath != "/kakera/api/v1/tasks/"+id+"/finish" {
 		t.Fatalf("calledPath = %q", calledPath)
 	}
 	if !strings.Contains(out.String(), "Finishing") || !strings.Contains(out.String(), id) {

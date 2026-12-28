@@ -83,7 +83,7 @@ func TestAriaNgBrowserE2E_AuthFailureAndCommandAPISameOrigin(t *testing.T) {
 	}
 
 	b64URLSecret := base64.RawURLEncoding.EncodeToString([]byte(testRPCSecret))
-	cmdURL := fmt.Sprintf("%s/#!/settings/rpc/set?protocol=http&host=%s&port=%s&interface=compat/aria2/jsonrpc&secret=%s", ts.URL, host, port, b64URLSecret)
+	cmdURL := fmt.Sprintf("%s/#!/settings/rpc/set?protocol=http&host=%s&port=%s&interface=jsonrpc&secret=%s", ts.URL, host, port, b64URLSecret)
 	browser.navigate(cmdURL)
 	waitAriaNgConnected(browser)
 

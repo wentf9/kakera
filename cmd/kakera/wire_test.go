@@ -253,14 +253,14 @@ func verifyServeLiveEndpoints(t *testing.T, addr, secretToken string) {
 
 func postWireRPC(t *testing.T, client *http.Client, addr, payload string) string {
 	t.Helper()
-	resp, err := client.Post("http://"+addr+"/compat/aria2/jsonrpc", "application/json", strings.NewReader(payload))
+	resp, err := client.Post("http://"+addr+"/jsonrpc", "application/json", strings.NewReader(payload))
 	if err != nil {
-		t.Fatalf("POST /compat/aria2/jsonrpc: %v", err)
+		t.Fatalf("POST /jsonrpc: %v", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
-		t.Fatalf("read /compat/aria2/jsonrpc body: %v", err)
+		t.Fatalf("read /jsonrpc body: %v", err)
 	}
 	return string(data)
 }
@@ -514,17 +514,17 @@ func TestRunProcess_RPCTLSHttpsAndWSS(t *testing.T) {
 		httpsClient := &http.Client{Transport: tr, Timeout: 5 * time.Second}
 
 		reqBody := `{"jsonrpc":"2.0","id":"https-1","method":"aria2.getVersion","params":["token:` + aria2Secret + `"]}`
-		resp, err := httpsClient.Post("https://"+addr+"/compat/aria2/jsonrpc", "application/json", strings.NewReader(reqBody))
+		resp, err := httpsClient.Post("https://"+addr+"/jsonrpc", "application/json", strings.NewReader(reqBody))
 		if err != nil {
-			t.Fatalf("HTTPS POST /compat/aria2/jsonrpc: %v", err)
+			t.Fatalf("HTTPS POST /jsonrpc: %v", err)
 		}
 		body, _ := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "1.37.0-Kakera") {
-			t.Fatalf("HTTPS POST /compat/aria2/jsonrpc = %d %s", resp.StatusCode, string(body))
+			t.Fatalf("HTTPS POST /jsonrpc = %d %s", resp.StatusCode, string(body))
 		}
 
-		ws := dialTestWSTLS(t, addr, "/compat/aria2/jsonrpc", "https://ariang.local", tlsCfg)
+		ws := dialTestWSTLS(t, addr, "/jsonrpc", "https://ariang.local", tlsCfg)
 		wsReq := `{"jsonrpc":"2.0","id":"wss-1","method":"aria2.getVersion","params":["token:` + aria2Secret + `"]}`
 		if err := ws.SendText([]byte(wsReq)); err != nil {
 			_ = ws.Close()
@@ -542,7 +542,7 @@ func TestRunProcess_RPCTLSHttpsAndWSS(t *testing.T) {
 		plainTr := &http.Transport{}
 		defer plainTr.CloseIdleConnections()
 		plainClient := &http.Client{Transport: plainTr, Timeout: 3 * time.Second}
-		plainResp, plainErr := plainClient.Post("http://"+addr+"/compat/aria2/jsonrpc", "application/json", strings.NewReader(reqBody))
+		plainResp, plainErr := plainClient.Post("http://"+addr+"/jsonrpc", "application/json", strings.NewReader(reqBody))
 		if plainErr == nil {
 			_ = plainResp.Body.Close()
 			if plainResp.StatusCode == http.StatusOK {
@@ -614,10 +614,10 @@ func TestRunProcess_CORSDisabledAndCrossOriginWSRejected(t *testing.T) {
 		defer tr.CloseIdleConnections()
 		client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
 
-		postResp, err := client.Post("http://"+addr+"/compat/aria2/jsonrpc", "application/json",
+		postResp, err := client.Post("http://"+addr+"/jsonrpc", "application/json",
 			strings.NewReader(`{"jsonrpc":"2.0","id":"1","method":"aria2.getVersion","params":[]}`))
 		if err != nil {
-			t.Fatalf("POST /compat/aria2/jsonrpc: %v", err)
+			t.Fatalf("POST /jsonrpc: %v", err)
 		}
 		_, _ = io.ReadAll(postResp.Body)
 		_ = postResp.Body.Close()
@@ -625,13 +625,13 @@ func TestRunProcess_CORSDisabledAndCrossOriginWSRejected(t *testing.T) {
 			t.Fatalf("POST Access-Control-Allow-Origin = %q, want empty when CORS disabled", got)
 		}
 
-		optReq, err := http.NewRequestWithContext(context.Background(), http.MethodOptions, "http://"+addr+"/compat/aria2/jsonrpc", http.NoBody)
+		optReq, err := http.NewRequestWithContext(context.Background(), http.MethodOptions, "http://"+addr+"/jsonrpc", http.NoBody)
 		if err != nil {
 			t.Fatalf("NewRequest(OPTIONS): %v", err)
 		}
 		optResp, err := client.Do(optReq)
 		if err != nil {
-			t.Fatalf("OPTIONS /compat/aria2/jsonrpc: %v", err)
+			t.Fatalf("OPTIONS /jsonrpc: %v", err)
 		}
 		_ = optResp.Body.Close()
 		if optResp.StatusCode != http.StatusNoContent {
@@ -643,14 +643,14 @@ func TestRunProcess_CORSDisabledAndCrossOriginWSRejected(t *testing.T) {
 			}
 		}
 
-		if conn, status, wsErr := tryDialTestWS(addr, "/compat/aria2/jsonrpc", "https://evil.example", nil); wsErr == nil {
+		if conn, status, wsErr := tryDialTestWS(addr, "/jsonrpc", "https://evil.example", nil); wsErr == nil {
 			_ = conn.Close()
 			t.Fatal("cross-origin WebSocket upgrade unexpectedly succeeded when CORS is disabled")
 		} else if status != http.StatusForbidden {
 			t.Fatalf("cross-origin WebSocket status = %d, want 403 (err=%v)", status, wsErr)
 		}
 
-		sameConn, status, wsErr := tryDialTestWS(addr, "/compat/aria2/jsonrpc", "http://"+addr, nil)
+		sameConn, status, wsErr := tryDialTestWS(addr, "/jsonrpc", "http://"+addr, nil)
 		if wsErr != nil {
 			t.Fatalf("same-origin WebSocket upgrade failed (status=%d): %v", status, wsErr)
 		}

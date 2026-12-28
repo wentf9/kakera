@@ -587,7 +587,7 @@ func startKakeraOnPortWithEnv(bin, dlDir, stateDir string, extraEnv []string, ex
 	env := make([]string, 0, len(extraEnv)+1)
 	env = append(env, "KAKERA_COMPAT_ARIA2_ENABLED=true")
 	env = append(env, extraEnv...)
-	return startRPCDaemon("kakera", bin, addr, "/compat/aria2/jsonrpc", env, args)
+	return startRPCDaemon("kakera", bin, addr, "/jsonrpc", env, args)
 }
 
 func startAria2cOnPort(bin, dlDir string, extraArgs ...string) (*daemonProc, error) {

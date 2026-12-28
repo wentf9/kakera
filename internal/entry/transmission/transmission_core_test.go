@@ -357,7 +357,7 @@ func TestHandler_BasicAuthBefore409AndCSRFHandshake(t *testing.T) {
 		t.Fatalf("mismatched sid = (%d, %q), want (409, %q)", rec.Code, rec.Header().Get(SessionIDHeader), sid)
 	}
 
-	// Retry on both /rpc and /rpc/ with valid session ID -> 200 OK.
+	// Retry on both /transmission/rpc and /transmission/rpc/ with valid session ID -> 200 OK.
 	for _, p := range []string{rpcPath, rpcPathSlash} {
 		rec = doRPC(h, http.MethodPost, p, `{"method":"not-a-method","tag":7}`, "arr", "rpc-secret", sid, "192.0.2.10:1234")
 		if rec.Code != http.StatusOK {
@@ -475,8 +475,8 @@ func TestHandler_CORSExposeHeaderPathsAndMethods(t *testing.T) {
 		t.Fatalf("409 CORS headers = (%d, %q)", rec.Code, rec.Header().Get("Access-Control-Expose-Headers"))
 	}
 
-	// Wrong paths (including legacy /transmission/rpc) return 404.
-	for _, badPath := range []string{"/", "/transmission", "/transmission/rpc", "/transmission/rpc/", "/rpc/extra"} {
+	// Wrong paths (including unprefixed /rpc) return 404.
+	for _, badPath := range []string{"/", "/transmission", "/rpc", "/rpc/", "/transmission/rpc/extra"} {
 		if r := doRPC(h, http.MethodPost, badPath, `{}`, "u", "p", "", ""); r.Code != http.StatusNotFound {
 			t.Fatalf("POST %s status = %d, want 404", badPath, r.Code)
 		}

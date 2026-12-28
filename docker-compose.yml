@@ -3,17 +3,17 @@
 # Quick start:
 #   KAKERA_SECRET="change-me" docker compose up -d --build
 #
-# WebUI / Native REST & SSE API v1 (/api/v1/*):
+# WebUI / Native REST & SSE API v1 (/kakera/api/v1/*):
 #   http://127.0.0.1:6800/
-#   Optional compat adapters (/compat/aria2/jsonrpc, /compat/qbittorrent/api/v2/*,
-#   /compat/transmission/rpc) are disabled by default.
+#   Optional compat adapters (default unprefixed: /jsonrpc, /api/v2/*,
+#   /transmission/rpc; or custom path_prefix) are disabled by default.
 #
 # Notes:
 # - Dockerfile runs as distroless non-root UID/GID 65532:65532 with no shell/curl.
 #   Named volumes inherit 65532:65532 ownership automatically; if you switch to host
 #   bind mounts, chown the host directories to 65532:65532 first.
 # - Because distroless has no shell or curl, probe http://<host>:6800/healthz (or
-#   /api/v1/health) from your reverse proxy, orchestrator, or monitoring system.
+#   /kakera/api/v1/health) from your reverse proxy, orchestrator, or monitoring system.
 
 services:
   kakera:

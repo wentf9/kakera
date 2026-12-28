@@ -71,7 +71,7 @@ func TestHandler_GetTaskPeers_ValidAndEmpty(t *testing.T) {
 	}
 	fb.mu.Unlock()
 
-	rec := doAPIReq(t, h, http.MethodGet, "/api/v1/tasks/"+btID+"/peers", "", nil)
+	rec := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/tasks/"+btID+"/peers", "", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /peers = (%d, %q), want 200", rec.Code, rec.Body.String())
 	}
@@ -119,7 +119,7 @@ func TestHandler_GetTaskPeers_ValidAndEmpty(t *testing.T) {
 		t.Fatalf("expected empty peer bitfield to be omitted, got %s", rec.Body.String())
 	}
 
-	emptyRec := doAPIReq(t, h, http.MethodGet, "/api/v1/tasks/"+httpTask.ID+"/peers", "", nil)
+	emptyRec := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/tasks/"+httpTask.ID+"/peers", "", nil)
 	if emptyRec.Code != http.StatusOK {
 		t.Fatalf("GET empty /peers = (%d, %q), want 200", emptyRec.Code, emptyRec.Body.String())
 	}
@@ -145,9 +145,9 @@ func TestHandler_GetTaskPeers_ErrorsAndDelegation(t *testing.T) {
 
 	btID := seedFakeBTTask(t, fb, task.StateActive)
 
-	assertAPIError(t, doAPIReq(t, h, http.MethodGet, "/api/v1/tasks/not-a-valid-id/peers", "", nil),
+	assertAPIError(t, doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/tasks/not-a-valid-id/peers", "", nil),
 		http.StatusBadRequest, CodeInvalidTaskID)
-	assertAPIError(t, doAPIReq(t, h, http.MethodGet, "/api/v1/tasks/0000000000009999/peers", "", nil),
+	assertAPIError(t, doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/tasks/0000000000009999/peers", "", nil),
 		http.StatusNotFound, CodeNotFound)
 
 	for _, tc := range []struct {
@@ -168,7 +168,7 @@ func TestHandler_GetTaskPeers_ErrorsAndDelegation(t *testing.T) {
 		fb.mu.Lock()
 		fb.peersErr = tc.err
 		fb.mu.Unlock()
-		rec := doAPIReq(t, h, http.MethodGet, "/api/v1/tasks/"+btID+"/peers", "", nil)
+		rec := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/tasks/"+btID+"/peers", "", nil)
 		fb.mu.Lock()
 		fb.peersErr = nil
 		fb.mu.Unlock()
@@ -201,7 +201,7 @@ func TestHandler_GetTaskPeers_Unauthorized(t *testing.T) {
 	defer func() { _ = h.Shutdown(context.Background()) }()
 
 	btID := seedFakeBTTask(t, fb, task.StateActive)
-	path := "/api/v1/tasks/" + btID + "/peers"
+	path := "/kakera/api/v1/tasks/" + btID + "/peers"
 
 	noAuth := doAPIReq(t, h, http.MethodGet, path, "", nil)
 	if noAuth.Code != http.StatusUnauthorized || noAuth.Header().Get("WWW-Authenticate") == "" {
@@ -268,7 +268,7 @@ func TestHandler_GetTaskServersTrackersAndReannounce(t *testing.T) {
 	}
 	fb.mu.Unlock()
 
-	srvRec := doAPIReq(t, h, http.MethodGet, "/api/v1/tasks/"+httpTask.ID+"/servers", "", nil)
+	srvRec := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/tasks/"+httpTask.ID+"/servers", "", nil)
 	if srvRec.Code != http.StatusOK {
 		t.Fatalf("GET /servers = (%d, %q)", srvRec.Code, srvRec.Body.String())
 	}
@@ -284,12 +284,12 @@ func TestHandler_GetTaskServersTrackersAndReannounce(t *testing.T) {
 		t.Fatalf("GET /servers response mismatch: %+v", srvResp)
 	}
 
-	emptySrvRec := doAPIReq(t, h, http.MethodGet, "/api/v1/tasks/"+btID+"/servers", "", nil)
+	emptySrvRec := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/tasks/"+btID+"/servers", "", nil)
 	if emptySrvRec.Code != http.StatusOK || !strings.Contains(emptySrvRec.Body.String(), `"servers":[]`) {
 		t.Fatalf("empty GET /servers = (%d, %q)", emptySrvRec.Code, emptySrvRec.Body.String())
 	}
 
-	trkRec := doAPIReq(t, h, http.MethodGet, "/api/v1/tasks/"+btID+"/trackers", "", nil)
+	trkRec := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/tasks/"+btID+"/trackers", "", nil)
 	if trkRec.Code != http.StatusOK {
 		t.Fatalf("GET /trackers = (%d, %q)", trkRec.Code, trkRec.Body.String())
 	}
@@ -316,23 +316,23 @@ func TestHandler_GetTaskServersTrackersAndReannounce(t *testing.T) {
 		t.Fatalf("negative NumPeers should clamp to 0, got %d", trkResp.Trackers[1].NumPeers)
 	}
 
-	emptyTrkRec := doAPIReq(t, h, http.MethodGet, "/api/v1/tasks/"+httpTask.ID+"/trackers", "", nil)
+	emptyTrkRec := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/tasks/"+httpTask.ID+"/trackers", "", nil)
 	if emptyTrkRec.Code != http.StatusOK || !strings.Contains(emptyTrkRec.Body.String(), `"trackers":[]`) {
 		t.Fatalf("empty GET /trackers = (%d, %q)", emptyTrkRec.Code, emptyTrkRec.Body.String())
 	}
 
 	// Reannounce endpoint.
-	reannRec := doAPIReq(t, h, http.MethodPost, "/api/v1/tasks/"+btID+"/reannounce", "", nil)
+	reannRec := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/tasks/"+btID+"/reannounce", "", nil)
 	if reannRec.Code != http.StatusOK || !fb.reannounced[btID] {
 		t.Fatalf("POST /reannounce = (%d, %q, reannounced=%v)", reannRec.Code, reannRec.Body.String(), fb.reannounced[btID])
 	}
-	assertAPIError(t, doAPIReq(t, h, http.MethodPost, "/api/v1/tasks/"+httpTask.ID+"/reannounce", "", nil),
+	assertAPIError(t, doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/tasks/"+httpTask.ID+"/reannounce", "", nil),
 		http.StatusConflict, CodeIllegalState)
-	assertAPIError(t, doAPIReq(t, h, http.MethodGet, "/api/v1/tasks/bad-id/servers", "", nil),
+	assertAPIError(t, doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/tasks/bad-id/servers", "", nil),
 		http.StatusBadRequest, CodeInvalidTaskID)
-	assertAPIError(t, doAPIReq(t, h, http.MethodGet, "/api/v1/tasks/0000000000009999/trackers", "", nil),
+	assertAPIError(t, doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/tasks/0000000000009999/trackers", "", nil),
 		http.StatusNotFound, CodeNotFound)
-	assertAPIError(t, doAPIReq(t, h, http.MethodPost, "/api/v1/tasks/0000000000009999/reannounce", "", nil),
+	assertAPIError(t, doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/tasks/0000000000009999/reannounce", "", nil),
 		http.StatusNotFound, CodeNotFound)
 }
 
@@ -353,7 +353,7 @@ func TestHandler_GetTaskDetail_LiveFileCompletedLengthMerge(t *testing.T) {
 	fb.tasks[btID].Metrics.FileCompletedLengths = []int64{85, 120}
 	fb.mu.Unlock()
 
-	dto := mustDecodeOKTask(t, doAPIReq(t, h, http.MethodGet, "/api/v1/tasks/"+btID, "", nil))
+	dto := mustDecodeOKTask(t, doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/tasks/"+btID, "", nil))
 	if len(dto.Files) != 2 || dto.Files[0].CompletedLength != 85 || dto.Files[1].CompletedLength != 150 {
 		t.Fatalf("expected max(persisted, live) completed lengths (85, 150), got %+v", dto.Files)
 	}
@@ -377,7 +377,7 @@ func TestHandler_GetTaskDetail_BTAndHLSBitfield(t *testing.T) {
 	fb.tasks[btID].Progress.NumPieces = 9
 	fb.mu.Unlock()
 
-	btRec := doAPIReq(t, h, http.MethodGet, "/api/v1/tasks/"+btID, "", nil)
+	btRec := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/tasks/"+btID, "", nil)
 	btDTO := mustDecodeOKTask(t, btRec)
 	if btDTO.Progress.Bitfield != "ff80" || btDTO.Progress.PieceLength != 262144 || btDTO.Progress.NumPieces != 9 || len(btDTO.Progress.Segments) != 0 {
 		t.Fatalf("BT detail DTO = %+v", btDTO)
@@ -391,12 +391,12 @@ func TestHandler_GetTaskDetail_BTAndHLSBitfield(t *testing.T) {
 	fb.tasks[btPendingID].Progress.NumPieces = -3
 	fb.mu.Unlock()
 
-	btPendRec := doAPIReq(t, h, http.MethodGet, "/api/v1/tasks/"+btPendingID, "", nil)
+	btPendRec := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/tasks/"+btPendingID, "", nil)
 	_ = mustDecodeOKTask(t, btPendRec)
 	assertBodyOmitsKeys(t, btPendRec.Body.String(), `"bitfield"`, `"piece_length"`, `"num_pieces"`, `"segments"`)
 
 	hlsID := seedFakeHLSTask(t, fb)
-	hlsRec := doAPIReq(t, h, http.MethodGet, "/api/v1/tasks/"+hlsID, "", nil)
+	hlsRec := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/tasks/"+hlsID, "", nil)
 	hlsDTO := mustDecodeOKTask(t, hlsRec)
 	if hlsDTO.Progress.Bitfield != "e0" || hlsDTO.Progress.NumPieces != 3 || hlsDTO.Progress.PieceLength != 0 || len(hlsDTO.Progress.Segments) != 0 {
 		t.Fatalf("HLS detail DTO = %+v", hlsDTO)
@@ -431,7 +431,7 @@ func TestHandler_GetTaskDetail_HTTPProjectionAndSegmentCap(t *testing.T) {
 	fb.tasks[httpTask.ID].Progress.Segments = segs
 	fb.mu.Unlock()
 
-	httpDTO := mustDecodeOKTask(t, doAPIReq(t, h, http.MethodGet, "/api/v1/tasks/"+httpTask.ID, "", nil))
+	httpDTO := mustDecodeOKTask(t, doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/tasks/"+httpTask.ID, "", nil))
 	if httpDTO.Progress.Bitfield != "a0" || httpDTO.Progress.PieceLength != mib || httpDTO.Progress.NumPieces != 4 {
 		t.Fatalf("HTTP projected geometry = (bf=%q pl=%d np=%d), want (a0, %d, 4)",
 			httpDTO.Progress.Bitfield, httpDTO.Progress.PieceLength, httpDTO.Progress.NumPieces, mib)
@@ -457,7 +457,7 @@ func TestHandler_GetTaskDetail_HTTPProjectionAndSegmentCap(t *testing.T) {
 	fb.tasks[manyTask.ID].Progress.Segments = manySet
 	fb.mu.Unlock()
 
-	manyDTO := mustDecodeOKTask(t, doAPIReq(t, h, http.MethodGet, "/api/v1/tasks/"+manyTask.ID, "", nil))
+	manyDTO := mustDecodeOKTask(t, doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/tasks/"+manyTask.ID, "", nil))
 	if len(manyDTO.Progress.Segments) != maxDetailSegments {
 		t.Fatalf("len(segments) = %d, want cap %d", len(manyDTO.Progress.Segments), maxDetailSegments)
 	}
@@ -490,7 +490,7 @@ func TestHandler_GetTaskDetail_UnknownLengthAndEmptySegments(t *testing.T) {
 	fb.tasks[unknownEmpty.ID].Progress.TotalLength = task.UnknownLength
 	fb.mu.Unlock()
 
-	unkEmptyRec := doAPIReq(t, h, http.MethodGet, "/api/v1/tasks/"+unknownEmpty.ID, "", nil)
+	unkEmptyRec := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/tasks/"+unknownEmpty.ID, "", nil)
 	_ = mustDecodeOKTask(t, unkEmptyRec)
 	assertBodyOmitsKeys(t, unkEmptyRec.Body.String(), `"bitfield"`, `"piece_length"`, `"num_pieces"`, `"segments"`)
 
@@ -501,7 +501,7 @@ func TestHandler_GetTaskDetail_UnknownLengthAndEmptySegments(t *testing.T) {
 	fb.tasks[unknownWithSeg.ID].Progress.Segments = unkSegSet
 	fb.mu.Unlock()
 
-	unkSegRec := doAPIReq(t, h, http.MethodGet, "/api/v1/tasks/"+unknownWithSeg.ID, "", nil)
+	unkSegRec := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/tasks/"+unknownWithSeg.ID, "", nil)
 	unkSegDTO := mustDecodeOKTask(t, unkSegRec)
 	assertBodyOmitsKeys(t, unkSegRec.Body.String(), `"bitfield"`, `"piece_length"`, `"num_pieces"`)
 	if !slices.Equal(unkSegDTO.Progress.Segments, []TaskSegmentDTO{{Start: 0, End: 8192}}) {
@@ -513,7 +513,7 @@ func TestHandler_GetTaskDetail_UnknownLengthAndEmptySegments(t *testing.T) {
 	fb.tasks[knownEmpty.ID].Progress.TotalLength = 2 * mib
 	fb.mu.Unlock()
 
-	knownEmptyRec := doAPIReq(t, h, http.MethodGet, "/api/v1/tasks/"+knownEmpty.ID, "", nil)
+	knownEmptyRec := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/tasks/"+knownEmpty.ID, "", nil)
 	knownEmptyDTO := mustDecodeOKTask(t, knownEmptyRec)
 	assertBodyOmitsKeys(t, knownEmptyRec.Body.String(), `"segments"`)
 	if knownEmptyDTO.Progress.Bitfield != "00" || knownEmptyDTO.Progress.PieceLength != mib || knownEmptyDTO.Progress.NumPieces != 2 {
@@ -538,7 +538,7 @@ func TestHandler_PatchTaskFiles_ReturnsDetailDTO(t *testing.T) {
 	fb.tasks[btID].Progress.NumPieces = 2
 	fb.mu.Unlock()
 
-	rec := doAPIReq(t, h, http.MethodPatch, "/api/v1/tasks/"+btID+"/files", `{"files":[{"index":0,"priority":2}]}`, nil)
+	rec := doAPIReq(t, h, http.MethodPatch, "/kakera/api/v1/tasks/"+btID+"/files", `{"files":[{"index":0,"priority":2}]}`, nil)
 	dto := mustDecodeOKTask(t, rec)
 	if dto.Files[0].Priority != 2 {
 		t.Fatalf("updated file priority = %d, want 2", dto.Files[0].Priority)
@@ -573,9 +573,9 @@ func TestHandler_ListTasks_OmitsDetailBitfieldAndSegments(t *testing.T) {
 	fb.tasks[httpTask.ID].Progress.Segments = segSet
 	fb.mu.Unlock()
 
-	listRec := doAPIReq(t, h, http.MethodGet, "/api/v1/tasks", "", nil)
+	listRec := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/tasks", "", nil)
 	if listRec.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/tasks = (%d, %q)", listRec.Code, listRec.Body.String())
+		t.Fatalf("GET /kakera/api/v1/tasks = (%d, %q)", listRec.Code, listRec.Body.String())
 	}
 	assertBodyOmitsKeys(t, listRec.Body.String(), `"bitfield"`, `"piece_length"`, `"num_pieces"`, `"segments"`)
 	var listResp TaskListResponse
@@ -595,19 +595,19 @@ func TestHandler_Version_ReportsV1DetailFeatures(t *testing.T) {
 	}
 	defer func() { _ = h.Shutdown(context.Background()) }()
 
-	rec := doAPIReq(t, h, http.MethodGet, "/api/v1/version", "", nil)
+	rec := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/version", "", nil)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/version = (%d, %q)", rec.Code, rec.Body.String())
+		t.Fatalf("GET /kakera/api/v1/version = (%d, %q)", rec.Code, rec.Body.String())
 	}
 	var ver VersionResponse
 	mustDecodeJSON(t, rec.Body.Bytes(), &ver)
 	for _, want := range []string{"rest-v1", "peers", "servers", "trackers", "bitfield"} {
 		if !slices.Contains(ver.Features, want) {
-			t.Fatalf("GET /api/v1/version features %v missing %q", ver.Features, want)
+			t.Fatalf("GET /kakera/api/v1/version features %v missing %q", ver.Features, want)
 		}
 	}
 	if slices.Contains(ver.Features, "proxy-rules") {
-		t.Fatalf("GET /api/v1/version unexpectedly contains removed feature proxy-rules: %v", ver.Features)
+		t.Fatalf("GET /kakera/api/v1/version unexpectedly contains removed feature proxy-rules: %v", ver.Features)
 	}
 }
 
@@ -654,7 +654,7 @@ func TestHandler_GetTask_ExtProtoRetainsBothBitfieldAndSegments(t *testing.T) {
 	fb.order = append(fb.order, id.String())
 	fb.mu.Unlock()
 
-	rec := doAPIReq(t, h, http.MethodGet, "/api/v1/tasks/"+id.String(), "", nil)
+	rec := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/tasks/"+id.String(), "", nil)
 	dto := mustDecodeOKTask(t, rec)
 	if dto.Progress.Bitfield != "a0" || dto.Progress.PieceLength != mib || dto.Progress.NumPieces != 4 {
 		t.Fatalf("S3 bitfield geometry = (%q, %d, %d), want (\"a0\", %d, 4)",
@@ -686,7 +686,7 @@ func TestHandler_GetTaskPeers_SanitizesInvalidUTF8(t *testing.T) {
 	}}
 	fb.mu.Unlock()
 
-	rec := doAPIReq(t, h, http.MethodGet, "/api/v1/tasks/"+btID+"/peers", "", nil)
+	rec := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/tasks/"+btID+"/peers", "", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /peers with invalid UTF-8 = (%d, %q), want 200", rec.Code, rec.Body.String())
 	}
@@ -719,7 +719,7 @@ func TestHandler_HotSwapTask_ReturnsDetailBitfieldAndSegments(t *testing.T) {
 	fb.tasks[httpTask.ID].Progress.Segments = segSet
 	fb.mu.Unlock()
 
-	rec := doAPIReq(t, h, http.MethodPost, "/api/v1/tasks/"+httpTask.ID+"/hotswap",
+	rec := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/tasks/"+httpTask.ID+"/hotswap",
 		`{"uris":["https://mirror.example.com/swap-detail.bin"]}`, nil)
 	dto := mustDecodeOKTask(t, rec)
 	if dto.Progress.Bitfield != "80" || dto.Progress.PieceLength != mib || dto.Progress.NumPieces != 2 {

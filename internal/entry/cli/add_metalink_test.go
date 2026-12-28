@@ -133,7 +133,7 @@ func TestAddMetalink_RunCommandHTTPAndPrevalidation(t *testing.T) {
 	var gotReq map[string]any
 	var gotAuth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/tasks/metalink" {
+		if r.Method != http.MethodPost || r.URL.Path != "/kakera/api/v1/tasks/metalink" {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
 			return

@@ -332,13 +332,13 @@ func mustNewPersistTestConfig() *config.Config {
 
 func mustGetBTBansResponse(t *testing.T, h http.Handler) api.BTAntiLeechBansResponse {
 	t.Helper()
-	rec := doBTAPIReq(h, http.MethodGet, "/api/v1/bt/bans", "")
+	rec := doBTAPIReq(h, http.MethodGet, "/kakera/api/v1/bt/bans", "")
 	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/bt/bans = (%d, %q), want 200", rec.Code, rec.Body.String())
+		t.Fatalf("GET /kakera/api/v1/bt/bans = (%d, %q), want 200", rec.Code, rec.Body.String())
 	}
 	var resp api.BTAntiLeechBansResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("unmarshal GET /api/v1/bt/bans: %v (%s)", err, rec.Body.String())
+		t.Fatalf("unmarshal GET /kakera/api/v1/bt/bans: %v (%s)", err, rec.Body.String())
 	}
 	return resp
 }
@@ -358,9 +358,9 @@ func TestBTAntiLeechEndToEnd_SQLiteRestartPersistence(t *testing.T) {
 		`{"prefix":"2001:db8::9","ttl":"10s","reason":"expire-during-downtime"}`,
 		`{"prefix":"198.51.100.7","ttl":"2h","reason":"unban-after-restart"}`,
 	} {
-		if r := doBTAPIReq(d1.h, http.MethodPost, "/api/v1/bt/bans", body); r.Code != http.StatusOK {
+		if r := doBTAPIReq(d1.h, http.MethodPost, "/kakera/api/v1/bt/bans", body); r.Code != http.StatusOK {
 			d1.close(t, ctx)
-			t.Fatalf("POST /api/v1/bt/bans (%s) = (%d, %q)", body, r.Code, r.Body.String())
+			t.Fatalf("POST /kakera/api/v1/bt/bans (%s) = (%d, %q)", body, r.Code, r.Body.String())
 		}
 	}
 	if snap := mustGetBTBansResponse(t, d1.h); len(snap.Bans) != 3 {
@@ -381,7 +381,7 @@ func TestBTAntiLeechEndToEnd_SQLiteRestartPersistence(t *testing.T) {
 		d2.close(t, ctx)
 		t.Fatalf("boot 2 /metrics mismatch:\n%s", metrics)
 	}
-	if r := doBTAPIReq(d2.h, http.MethodDelete, "/api/v1/bt/bans?prefix=198.51.100.7", ""); r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"removed":true`) {
+	if r := doBTAPIReq(d2.h, http.MethodDelete, "/kakera/api/v1/bt/bans?prefix=198.51.100.7", ""); r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"removed":true`) {
 		d2.close(t, ctx)
 		t.Fatalf("boot 2 DELETE single = (%d, %q)", r.Code, r.Body.String())
 	}
@@ -393,7 +393,7 @@ func TestBTAntiLeechEndToEnd_SQLiteRestartPersistence(t *testing.T) {
 		d3.close(t, ctx)
 		t.Fatalf("boot 3 restored bans = %+v, want [203.0.113.10/32]", snap3.Bans)
 	}
-	if r := doBTAPIReq(d3.h, http.MethodDelete, "/api/v1/bt/bans?all=true", ""); r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"cleared":1`) {
+	if r := doBTAPIReq(d3.h, http.MethodDelete, "/kakera/api/v1/bt/bans?all=true", ""); r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"cleared":1`) {
 		d3.close(t, ctx)
 		t.Fatalf("boot 3 DELETE ?all=true = (%d, %q)", r.Code, r.Body.String())
 	}
@@ -439,7 +439,7 @@ func TestBTAntiLeechEndToEnd_RuleSubscriptionHotReloadAndRefresh(t *testing.T) {
 	d := openTestBTDaemonInstance(t, sfs, dir, st, sys.NewRealClock(), appCfg, srv.Client())
 	defer d.close(t, ctx)
 
-	emptyRefresh := doBTAPIReq(d.h, http.MethodPost, "/api/v1/bt/rules/refresh", "")
+	emptyRefresh := doBTAPIReq(d.h, http.MethodPost, "/kakera/api/v1/bt/rules/refresh", "")
 	if emptyRefresh.Code != http.StatusOK || !strings.Contains(emptyRefresh.Body.String(), `"rule_subscriptions":[]`) {
 		t.Fatalf("empty refresh = (%d, %q), want 200 empty array", emptyRefresh.Code, emptyRefresh.Body.String())
 	}
@@ -520,16 +520,16 @@ func TestBTAntiLeechEndToEnd_RuleSubscriptionHotReloadAndRefresh(t *testing.T) {
 
 func mustRefreshBTRules(t *testing.T, h http.Handler) api.RefreshBTRulesResponse {
 	t.Helper()
-	rec := doBTAPIReq(h, http.MethodPost, "/api/v1/bt/rules/refresh", "")
+	rec := doBTAPIReq(h, http.MethodPost, "/kakera/api/v1/bt/rules/refresh", "")
 	if rec.Code != http.StatusOK {
-		t.Fatalf("POST /api/v1/bt/rules/refresh = (%d, %q), want 200", rec.Code, rec.Body.String())
+		t.Fatalf("POST /kakera/api/v1/bt/rules/refresh = (%d, %q), want 200", rec.Code, rec.Body.String())
 	}
 	if strings.Contains(rec.Body.String(), "SubSecret99") {
-		t.Fatalf("POST /api/v1/bt/rules/refresh leaked credentials in body: %s", rec.Body.String())
+		t.Fatalf("POST /kakera/api/v1/bt/rules/refresh leaked credentials in body: %s", rec.Body.String())
 	}
 	var resp api.RefreshBTRulesResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("unmarshal POST /api/v1/bt/rules/refresh: %v (%s)", err, rec.Body.String())
+		t.Fatalf("unmarshal POST /kakera/api/v1/bt/rules/refresh: %v (%s)", err, rec.Body.String())
 	}
 	return resp
 }

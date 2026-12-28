@@ -361,7 +361,7 @@
       "other": "Deleted tag \"{name}\" ({count} tasks affected)."
     },
     "tagDeleteFailed": "Failed to delete tag: {message}",
-    "apiDisabled": "Categories and tags management requires Native API v1 (/api/v1/categories, /api/v1/tags), which is currently disabled or unavailable on this daemon.",
+    "apiDisabled": "Categories and tags management requires Native API v1 (/kakera/api/v1/categories, /kakera/api/v1/tags), which is currently disabled or unavailable on this daemon.",
     "fieldProxyOverride": "Proxy Override",
     "fieldProxyOverridePlaceholder": "Blank = inherit, direct, or http://127.0.0.1:7890"
   },
@@ -765,7 +765,7 @@
       "expires": "Expires",
       "actions": "Actions"
     },
-    "apiDisabled": "BT anti-leech ban management requires Native API v1 (/api/v1/bt/bans), which is currently disabled or unavailable on this daemon."
+    "apiDisabled": "BT anti-leech ban management requires Native API v1 (/kakera/api/v1/bt/bans), which is currently disabled or unavailable on this daemon."
   },
   "automation": {
     "title": "Automation (Watch & RSS)",
@@ -1036,7 +1036,7 @@
     "errInvalidMaxPerPoll": "Max downloads per poll must be a non-negative integer (0 = unlimited).",
     "errTooManySamples": "Maximum of {max} sample items exceeded.",
     "errSamplesRequired": "Enter at least one sample item title (one per line).",
-    "apiDisabled": "Automation management requires Native API v1 (/api/v1/watch/*, /api/v1/rss/*), which is currently disabled or unavailable on this daemon."
+    "apiDisabled": "Automation management requires Native API v1 (/kakera/api/v1/watch/*, /kakera/api/v1/rss/*), which is currently disabled or unavailable on this daemon."
   },
   "diag": {
     "title": "Server Status & Diagnostics",
@@ -1056,7 +1056,7 @@
     "transportSse": "SSE (Native API v1)",
     "transportPoll": "HTTP Polling",
     "transportPaused": "Paused",
-    "sseStream": "SSE Stream (/api/v1/events)",
+    "sseStream": "SSE Stream (/kakera/api/v1/events)",
     "linkAuthed": "Connected (Authenticated)",
     "linkConnected": "Connected",
     "linkConnecting": "Connecting",
@@ -1138,11 +1138,11 @@
     "apiStatus": "Native API v1",
     "apiEnabled": "Enabled",
     "apiDisabled": "Disabled",
-    "protocols": "Supported Protocols (/api/v1/version)",
+    "protocols": "Supported Protocols (/kakera/api/v1/version)",
     "features": "API v1 Capabilities",
     "sseReconnects": "SSE Reconnects",
     "sseDropped": "SSE Dropped Events",
-    "stateSourceV1": "API v1 /api/v1/stats",
+    "stateSourceV1": "API v1 /kakera/api/v1/stats",
     "effectiveLimits": "Effective Speed Limits"
   },
   "confirm": {
@@ -1251,7 +1251,7 @@
     "section": {
       "api": {
         "title": "Native API v1",
-        "desc": "Control Native API v1 endpoints (/api/v1/*), Prometheus /metrics, and Go pprof profiling."
+        "desc": "Control Native API v1 endpoints (/kakera/api/v1/*), Prometheus /metrics, and Go pprof profiling."
       },
       "automation": {
         "title": "Automation (Watch & RSS)",
@@ -1322,7 +1322,7 @@
         },
         "enabled": {
           "label": "Enable Native API v1",
-          "desc": "Expose /api/v1/* endpoints and SSE events. Disabling makes runtime configuration unavailable until re-enabled via YAML or CLI."
+          "desc": "Expose /kakera/api/v1/* endpoints and SSE events. Disabling makes runtime configuration unavailable until re-enabled via YAML or CLI."
         }
       },
       "automation": {
@@ -1543,7 +1543,7 @@
           },
           "path_prefix": {
             "label": "aria2 URL Path Prefix",
-            "desc": "Mandatory non-empty URL path prefix for aria2 JSON-RPC (default /compat/aria2). Must be disjoint from other compatibility prefixes."
+            "desc": "Optional URL path prefix for aria2 JSON-RPC (default empty = /jsonrpc). Must be disjoint from other compatibility routes."
           },
           "secret": {
             "label": "aria2 RPC Secret",
@@ -1561,7 +1561,7 @@
           },
           "path_prefix": {
             "label": "qBittorrent URL Path Prefix",
-            "desc": "Mandatory non-empty URL path prefix (default /compat/qbittorrent) mounted before /api/v2/*. Must be disjoint from other compatibility prefixes."
+            "desc": "Optional URL path prefix mounted before /api/v2/* (default empty = /api/v2/*). Must be disjoint from other compatibility routes."
           },
           "username": {
             "label": "qBittorrent Username",
@@ -1571,7 +1571,7 @@
         "transmission": {
           "enabled": {
             "label": "Enable Transmission RPC",
-            "desc": "Expose Transmission RPC (<prefix>/rpc) on the main HTTP/TLS listener."
+            "desc": "Expose Transmission RPC (<prefix>/transmission/rpc) on the main HTTP/TLS listener."
           },
           "password": {
             "label": "Transmission Password",
@@ -1579,7 +1579,7 @@
           },
           "path_prefix": {
             "label": "Transmission URL Path Prefix",
-            "desc": "Mandatory non-empty URL path prefix (default /compat/transmission) mounted before /rpc. Must be disjoint from other compatibility prefixes."
+            "desc": "Optional URL path prefix mounted before /transmission/rpc (default empty = /transmission/rpc). Must be disjoint from other compatibility routes."
           },
           "username": {
             "label": "Transmission Username",
@@ -2299,9 +2299,8 @@
       "invalidChecksum": "Use 'TYPE=HEX' (md5, sha-1, sha-224, sha-256, sha-384, sha-512) with exact hex length.",
       "invalidHeader": "Each header line must be 'Name: value' with a valid HTTP header name.",
       "invalidJson": "Enter valid JSON.",
-      "compatPrefixRequired": "Path prefix is required (e.g. /compat/aria2, /compat/qbittorrent, /compat/transmission).",
-      "invalidPathPrefix": "Must start with '/' (no trailing '/', '..', reserved /api, /healthz, /metrics, or /debug).",
-      "compatPrefixCollision": "Compatibility adapter path prefixes must be pairwise disjoint.",
+      "invalidPathPrefix": "Leave empty for the default path, or start with '/' (no trailing '/', '..', reserved /kakera, /healthz, /metrics, or /debug).",
+      "compatPrefixCollision": "Compatibility adapter routes must be pairwise disjoint.",
       "compatAria2SecretNonLoopback": "compat.aria2.secret must be non-empty when listening on a non-loopback address.",
       "compatPasswordNonLoopback": "A compatibility password must be set when enabled on a non-loopback address.",
       "proxyInvalidKind": "Rule {row}: select a valid match kind.",

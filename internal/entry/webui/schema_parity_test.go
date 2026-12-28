@@ -47,7 +47,7 @@ func assertConfigPanelSchemaDriven(t *testing.T, jsDir string) {
 	}
 	src := string(raw)
 	if !strings.Contains(src, "schema.fields") || !strings.Contains(src, "schema.sections") {
-		t.Fatal("config-panel.js must drive sections and fields from GET /api/v1/config schema.{sections,fields}")
+		t.Fatal("config-panel.js must drive sections and fields from GET /kakera/api/v1/config schema.{sections,fields}")
 	}
 	keyRE := regexp.MustCompile(`"([a-z]+\.[a-z0-9_]+(?:\.[a-z0-9_]+)?)"`)
 	seen := make(map[string]bool)

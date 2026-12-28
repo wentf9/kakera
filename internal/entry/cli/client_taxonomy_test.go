@@ -84,28 +84,28 @@ func TestAPIClient_TaxonomyMethodsAndListFilters(t *testing.T) {
 func serveMockTaxonomyAPI(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	switch {
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/categories":
+	case r.Method == http.MethodGet && r.URL.Path == "/kakera/api/v1/categories":
 		_, _ = w.Write([]byte(`{"items":[{"name":"movies/4k","options":{"dir":"movies/4k","proxy_override":"http://[REDACTED]@proxy.local:8080"},"task_count":1}]}`))
-	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/categories":
+	case r.Method == http.MethodPost && r.URL.Path == "/kakera/api/v1/categories":
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"name":"movies/sci fi","options":{"dir":"movies/sci fi","proxy_override":"http://[REDACTED]@proxy.local:8080"},"task_count":0}`))
-	case strings.HasPrefix(r.URL.Path, "/api/v1/categories/") && r.Method == http.MethodDelete:
+	case strings.HasPrefix(r.URL.Path, "/kakera/api/v1/categories/") && r.Method == http.MethodDelete:
 		_, _ = w.Write([]byte(`{"status":"ok","affected_tasks":2}`))
-	case strings.HasPrefix(r.URL.Path, "/api/v1/categories/"):
+	case strings.HasPrefix(r.URL.Path, "/kakera/api/v1/categories/"):
 		_, _ = w.Write([]byte(`{"name":"movies/4k","options":{"dir":"movies/4k","proxy_override":"http://[REDACTED]@proxy.local:8080"},"task_count":1}`))
-	case r.URL.Path == "/api/v1/tags":
+	case r.URL.Path == "/kakera/api/v1/tags":
 		if r.Method == http.MethodPost {
 			w.WriteHeader(http.StatusCreated)
 		}
 		_, _ = w.Write([]byte(`{"items":[{"name":"4k","task_count":1}]}`))
-	case strings.HasPrefix(r.URL.Path, "/api/v1/tags/") && r.Method == http.MethodDelete:
+	case strings.HasPrefix(r.URL.Path, "/kakera/api/v1/tags/") && r.Method == http.MethodDelete:
 		_, _ = w.Write([]byte(`{"status":"ok","affected_tasks":3}`))
-	case r.URL.Path == "/api/v1/tasks":
+	case r.URL.Path == "/kakera/api/v1/tasks":
 		_, _ = w.Write([]byte(`{"total":1,"items":[{"id":"0123456789abcdef","protocol":"http","state":"active",` +
 			`"name":"film.mkv","category":"movies/4k","tags":["4k","hdr"],"uris":["https://cdn.example/film.mkv"],` +
 			`"progress":{"total_length":1024,"completed_length":512,"uploaded_length":0},` +
 			`"metrics":{"download_speed":0,"upload_speed":0,"connections":0,"num_seeders":0},"files":[]}]}`))
-	case strings.HasPrefix(r.URL.Path, "/api/v1/tasks/"):
+	case strings.HasPrefix(r.URL.Path, "/kakera/api/v1/tasks/"):
 		_, _ = w.Write([]byte(`{"id":"0123456789abcdef","protocol":"http","state":"paused","name":"film.mkv",` +
 			`"category":"movies/4k","tags":["4k"],"uris":[],` +
 			`"progress":{"total_length":0,"completed_length":0,"uploaded_length":0},` +
@@ -209,45 +209,45 @@ func assertRecordedPaths(t *testing.T, reqs []recordedTaxonomyReq) {
 			return r.Method == method && r.RawPath == rawPath
 		})
 	}
-	if !hasPath(http.MethodGet, "/api/v1/categories/movies/sci%20fi") {
-		t.Fatalf("expected segment-escaped category path /api/v1/categories/movies/sci%%20fi in %+v", reqs)
+	if !hasPath(http.MethodGet, "/kakera/api/v1/categories/movies/sci%20fi") {
+		t.Fatalf("expected segment-escaped category path /kakera/api/v1/categories/movies/sci%%20fi in %+v", reqs)
 	}
-	if !hasPath(http.MethodDelete, "/api/v1/tags/lang%2Fen") {
-		t.Fatalf("expected escaped tag path /api/v1/tags/lang%%2Fen in %+v", reqs)
+	if !hasPath(http.MethodDelete, "/kakera/api/v1/tags/lang%2Fen") {
+		t.Fatalf("expected escaped tag path /kakera/api/v1/tags/lang%%2Fen in %+v", reqs)
 	}
 	hasEmptyPutOptions := slices.ContainsFunc(reqs, func(r recordedTaxonomyReq) bool {
-		return r.Method == http.MethodPut && r.Path == "/api/v1/categories/movies/4k" && r.Body == `{"options":{}}`
+		return r.Method == http.MethodPut && r.Path == "/kakera/api/v1/categories/movies/4k" && r.Body == `{"options":{}}`
 	})
 	if !hasEmptyPutOptions {
 		t.Fatalf("expected UpdateCategory(empty) to send {\"options\":{}}, got %+v", reqs)
 	}
 	hasPatchNullClear := slices.ContainsFunc(reqs, func(r recordedTaxonomyReq) bool {
-		return r.Method == http.MethodPatch && r.Path == "/api/v1/categories/movies/4k" && r.Body == `{"options":{"dir":null}}`
+		return r.Method == http.MethodPatch && r.Path == "/kakera/api/v1/categories/movies/4k" && r.Body == `{"options":{"dir":null}}`
 	})
 	if !hasPatchNullClear {
 		t.Fatalf("expected PatchCategory clear to send {\"options\":{\"dir\":null}}, got %+v", reqs)
 	}
 	hasClearTags := slices.ContainsFunc(reqs, func(r recordedTaxonomyReq) bool {
-		return r.Method == http.MethodPut && r.Path == "/api/v1/tasks/0123456789abcdef/tags" && r.Body == `{"tags":[]}`
+		return r.Method == http.MethodPut && r.Path == "/kakera/api/v1/tasks/0123456789abcdef/tags" && r.Body == `{"tags":[]}`
 	})
 	if !hasClearTags {
 		t.Fatalf("expected SetTaskTags(nil) to send {\"tags\":[]}, got %+v", reqs)
 	}
 	hasClearCat := slices.ContainsFunc(reqs, func(r recordedTaxonomyReq) bool {
-		return r.Method == http.MethodPut && r.Path == "/api/v1/tasks/0123456789abcdef/category" && r.Body == `{"category":null}`
+		return r.Method == http.MethodPut && r.Path == "/kakera/api/v1/tasks/0123456789abcdef/category" && r.Body == `{"category":null}`
 	})
 	if !hasClearCat {
 		t.Fatalf("expected SetTaskCategory(None) to send {\"category\":null}, got %+v", reqs)
 	}
 	hasCatTagQuery := slices.ContainsFunc(reqs, func(r recordedTaxonomyReq) bool {
-		return r.Path == "/api/v1/tasks" && strings.Contains(r.Query, "category=movies%2F4k") &&
+		return r.Path == "/kakera/api/v1/tasks" && strings.Contains(r.Query, "category=movies%2F4k") &&
 			strings.Contains(r.Query, "tag=4k") && strings.Contains(r.Query, "tag=hdr")
 	})
 	if !hasCatTagQuery {
 		t.Fatalf("expected ListTasks category+tag query in %+v", reqs)
 	}
 	hasUncatUntagged := slices.ContainsFunc(reqs, func(r recordedTaxonomyReq) bool {
-		return r.Path == "/api/v1/tasks" && strings.Contains(r.Query, "uncategorized=true") && strings.Contains(r.Query, "untagged=true")
+		return r.Path == "/kakera/api/v1/tasks" && strings.Contains(r.Query, "uncategorized=true") && strings.Contains(r.Query, "untagged=true")
 	})
 	if !hasUncatUntagged {
 		t.Fatalf("expected ListTasks uncategorized+untagged query in %+v", reqs)
@@ -400,7 +400,7 @@ func assertRunAddAndLSAndRenderTaxonomy(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/tasks":
+		case r.Method == http.MethodPost && r.URL.Path == "/kakera/api/v1/tasks":
 			raw, _ := io.ReadAll(r.Body)
 			var req cli.AddTaskRequest
 			_ = jsonv2.Unmarshal(raw, &req)
@@ -409,7 +409,7 @@ func assertRunAddAndLSAndRenderTaxonomy(t *testing.T) {
 			mu.Unlock()
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"id":"0123456789abcdef","protocol":"http","state":"pending","name":"film.mkv","category":"movies/4k","tags":["4k","hdr"],"uris":["https://cdn.example/film.mkv"],"progress":{"total_length":0,"completed_length":0,"uploaded_length":0},"metrics":{"download_speed":0,"upload_speed":0,"connections":0,"num_seeders":0},"files":[]}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tasks":
+		case r.Method == http.MethodGet && r.URL.Path == "/kakera/api/v1/tasks":
 			mu.Lock()
 			lsQuery = r.URL.RawQuery
 			mu.Unlock()

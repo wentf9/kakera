@@ -761,20 +761,20 @@ func TestHandler_RESTEndpointsLifecycleHotSwapAndQueueOps(t *testing.T) {
 
 func assertHealthVersionStatsAndRemovedRoutes(t *testing.T, h *Handler) {
 	t.Helper()
-	rec := doAPIReq(t, h, http.MethodGet, "/api/v1/health", "", nil)
+	rec := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/health", "", nil)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok"`) || rec.Header().Get("Access-Control-Allow-Origin") != "*" {
-		t.Fatalf("GET /api/v1/health = (%d, %q)", rec.Code, rec.Body.String())
+		t.Fatalf("GET /kakera/api/v1/health = (%d, %q)", rec.Code, rec.Body.String())
 	}
 	if rec.Header().Get("Vary") != "" {
 		t.Fatalf("wildcard CORS must not emit Vary: Origin, got %q", rec.Header().Get("Vary"))
 	}
-	optRec := doAPIReq(t, h, http.MethodOptions, "/api/v1/tasks", "", nil)
+	optRec := doAPIReq(t, h, http.MethodOptions, "/kakera/api/v1/tasks", "", nil)
 	if optRec.Code != http.StatusNoContent ||
 		!strings.Contains(optRec.Header().Get("Access-Control-Allow-Headers"), "Authorization") ||
 		strings.Contains(optRec.Header().Get("Access-Control-Allow-Headers"), "X-Kakera-Token") {
 		t.Fatalf("OPTIONS preflight = (%d, %v)", optRec.Code, optRec.Header())
 	}
-	verRec := doAPIReq(t, h, http.MethodGet, "/api/v1/version", "", nil)
+	verRec := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/version", "", nil)
 	var ver VersionResponse
 	mustDecodeJSON(t, verRec.Body.Bytes(), &ver)
 	if ver.Version != "1.0.0-test" ||
@@ -788,28 +788,30 @@ func assertHealthVersionStatsAndRemovedRoutes(t *testing.T, h *Handler) {
 		!slices.Contains(ver.Features, "trackers") ||
 		slices.Contains(ver.Features, "pprof") ||
 		slices.Contains(ver.Features, "proxy-rules") {
-		t.Fatalf("GET /api/v1/version = %+v", ver)
+		t.Fatalf("GET /kakera/api/v1/version = %+v", ver)
 	}
-	statsRec := doAPIReq(t, h, http.MethodGet, "/api/v1/stats", "", nil)
+	statsRec := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/stats", "", nil)
 	var stats StatsResponse
 	mustDecodeJSON(t, statsRec.Body.Bytes(), &stats)
 	if stats.DownloadSpeed != 1024000 || stats.EffectiveDownloadLimit != 2048000 || stats.EffectiveUploadLimit != 1024000 ||
 		stats.ActiveConnections != 16 || stats.Counts.Active != 2 || stats.NumStoppedTotal != 5 {
-		t.Fatalf("GET /api/v1/stats = %+v", stats)
+		t.Fatalf("GET /kakera/api/v1/stats = %+v", stats)
 	}
 
-	// Verify legacy /api/v2/* and removed /options, /proxy/rules, /shutdown routes all return 404.
+	// Verify legacy bare /api/v1/*, /api/v2/* and removed /options, /proxy/rules, /shutdown routes all return 404.
 	for _, tc := range []struct {
 		method string
 		path   string
 	}{
+		{http.MethodGet, "/api/v1/health"},
+		{http.MethodGet, "/api/v1/tasks"},
 		{http.MethodGet, "/api/v2/health"},
 		{http.MethodGet, "/api/v2/tasks"},
-		{http.MethodGet, "/api/v1/options"},
-		{http.MethodPatch, "/api/v1/options"},
-		{http.MethodGet, "/api/v1/proxy/rules"},
-		{http.MethodPut, "/api/v1/proxy/rules"},
-		{http.MethodPost, "/api/v1/shutdown"},
+		{http.MethodGet, "/kakera/api/v1/options"},
+		{http.MethodPatch, "/kakera/api/v1/options"},
+		{http.MethodGet, "/kakera/api/v1/proxy/rules"},
+		{http.MethodPut, "/kakera/api/v1/proxy/rules"},
+		{http.MethodPost, "/kakera/api/v1/shutdown"},
 	} {
 		if r := doAPIReq(t, h, tc.method, tc.path, "", nil); r.Code != http.StatusNotFound {
 			t.Fatalf("removed route %s %s = %d, want 404", tc.method, tc.path, r.Code)
@@ -831,9 +833,9 @@ func assertTaskCreationAndSearch(t *testing.T, h *Handler) TaskDTO {
 			"bt_sequential": true
 		}
 	}`
-	addRec := doAPIReq(t, h, http.MethodPost, "/api/v1/tasks", addBody, nil)
+	addRec := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/tasks", addBody, nil)
 	if addRec.Code != http.StatusCreated {
-		t.Fatalf("POST /api/v1/tasks = (%d, %q)", addRec.Code, addRec.Body.String())
+		t.Fatalf("POST /kakera/api/v1/tasks = (%d, %q)", addRec.Code, addRec.Body.String())
 	}
 	var created TaskDTO
 	mustDecodeJSON(t, addRec.Body.Bytes(), &created)
@@ -842,9 +844,9 @@ func assertTaskCreationAndSearch(t *testing.T, h *Handler) TaskDTO {
 	}
 
 	// Verify paused:true creates task directly in paused state.
-	pausedRec := doAPIReq(t, h, http.MethodPost, "/api/v1/tasks", `{"uris":["https://cdn.example.com/p.bin"],"paused":true}`, nil)
+	pausedRec := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/tasks", `{"uris":["https://cdn.example.com/p.bin"],"paused":true}`, nil)
 	if pausedRec.Code != http.StatusCreated {
-		t.Fatalf("POST /api/v1/tasks (paused) = (%d, %q)", pausedRec.Code, pausedRec.Body.String())
+		t.Fatalf("POST /kakera/api/v1/tasks (paused) = (%d, %q)", pausedRec.Code, pausedRec.Body.String())
 	}
 	var pausedTask TaskDTO
 	mustDecodeJSON(t, pausedRec.Body.Bytes(), &pausedTask)
@@ -853,10 +855,10 @@ func assertTaskCreationAndSearch(t *testing.T, h *Handler) TaskDTO {
 	}
 
 	torB64 := base64.StdEncoding.EncodeToString([]byte("d8:announce19:http://t.local/test4:infod4:name4:testee"))
-	torRec := doAPIReq(t, h, http.MethodPost, "/api/v1/tasks/torrent",
+	torRec := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/tasks/torrent",
 		fmt.Sprintf(`{"torrent_base64":%q,"options":{"bt_sequential":true}}`, torB64), nil)
 	if torRec.Code != http.StatusCreated {
-		t.Fatalf("POST /api/v1/tasks/torrent = (%d, %q)", torRec.Code, torRec.Body.String())
+		t.Fatalf("POST /kakera/api/v1/tasks/torrent = (%d, %q)", torRec.Code, torRec.Body.String())
 	}
 	var torTask TaskDTO
 	mustDecodeJSON(t, torRec.Body.Bytes(), &torTask)
@@ -864,31 +866,31 @@ func assertTaskCreationAndSearch(t *testing.T, h *Handler) TaskDTO {
 		t.Fatalf("created torrent TaskDTO = %+v", torTask)
 	}
 
-	listRec := doAPIReq(t, h, http.MethodGet, "/api/v1/tasks?q=archive&state=pending&protocol=http&offset=0&limit=10", "", nil)
+	listRec := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/tasks?q=archive&state=pending&protocol=http&offset=0&limit=10", "", nil)
 	var listResp TaskListResponse
 	mustDecodeJSON(t, listRec.Body.Bytes(), &listResp)
 	if listResp.Total != 1 || len(listResp.Items) != 1 || listResp.Items[0].ID != created.ID {
-		t.Fatalf("GET /api/v1/tasks = %+v", listResp)
+		t.Fatalf("GET /kakera/api/v1/tasks = %+v", listResp)
 	}
-	getRec := doAPIReq(t, h, http.MethodGet, "/api/v1/tasks/"+created.ID, "", nil)
+	getRec := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/tasks/"+created.ID, "", nil)
 	if getRec.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/tasks/{id} = %d", getRec.Code)
+		t.Fatalf("GET /kakera/api/v1/tasks/{id} = %d", getRec.Code)
 	}
 	return created
 }
 
 func assertTaskMutationHotSwapAndQueueOps(t *testing.T, h *Handler, fb *fakeAPIBackend, id string) {
 	t.Helper()
-	patchRec := doAPIReq(t, h, http.MethodPatch, "/api/v1/tasks/"+id+"/options", `{"split":24,"bt_sequential":false}`, nil)
+	patchRec := doAPIReq(t, h, http.MethodPatch, "/kakera/api/v1/tasks/"+id+"/options", `{"split":24,"bt_sequential":false}`, nil)
 	if patchRec.Code != http.StatusOK || !strings.Contains(patchRec.Body.String(), `"bt_sequential":false`) {
 		t.Fatalf("PATCH task options = (%d, %q)", patchRec.Code, patchRec.Body.String())
 	}
 
 	// Hotswap uses "header" (not "headers").
-	badHS := doAPIReq(t, h, http.MethodPost, "/api/v1/tasks/"+id+"/hotswap", `{"uris":["https://mirror2.example.com/a"],"headers":["X: 1"]}`, nil)
+	badHS := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/tasks/"+id+"/hotswap", `{"uris":["https://mirror2.example.com/a"],"headers":["X: 1"]}`, nil)
 	assertAPIError(t, badHS, http.StatusBadRequest, CodeBadRequest)
 
-	hsRec := doAPIReq(t, h, http.MethodPost, "/api/v1/tasks/"+id+"/hotswap",
+	hsRec := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/tasks/"+id+"/hotswap",
 		`{"uris":["https://mirror2.example.com/archive.iso"],"header":["Authorization: Bearer FreshToken"]}`, nil)
 	if hsRec.Code != http.StatusOK {
 		t.Fatalf("POST hotswap = (%d, %q)", hsRec.Code, hsRec.Body.String())
@@ -912,7 +914,7 @@ func assertTaskMutationHotSwapAndQueueOps(t *testing.T, h *Handler, fb *fakeAPIB
 		{`{"pos":2,"origin":"current"}`, 2, engine.QueueCurrent},
 		{`{"pos":1,"origin":"end"}`, 1, engine.QueueEnd},
 	} {
-		mvRec := doAPIReq(t, h, http.MethodPost, "/api/v1/tasks/"+id+"/position", tc.body, nil)
+		mvRec := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/tasks/"+id+"/position", tc.body, nil)
 		if mvRec.Code != http.StatusOK {
 			t.Fatalf("POST position (%s) = (%d, %q)", tc.body, mvRec.Code, mvRec.Body.String())
 		}
@@ -922,32 +924,32 @@ func assertTaskMutationHotSwapAndQueueOps(t *testing.T, h *Handler, fb *fakeAPIB
 			t.Fatalf("position response = %+v origin=%v", mvResp, fb.lastMoveOrigin)
 		}
 	}
-	assertAPIError(t, doAPIReq(t, h, http.MethodPost, "/api/v1/tasks/"+id+"/position", `{"origin":"start"}`, nil), http.StatusBadRequest, CodeBadRequest)
-	assertAPIError(t, doAPIReq(t, h, http.MethodPost, "/api/v1/tasks/"+id+"/position", `{"pos":0,"origin":"bogus"}`, nil), http.StatusBadRequest, CodeInvalidOption)
+	assertAPIError(t, doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/tasks/"+id+"/position", `{"origin":"start"}`, nil), http.StatusBadRequest, CodeBadRequest)
+	assertAPIError(t, doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/tasks/"+id+"/position", `{"pos":0,"origin":"bogus"}`, nil), http.StatusBadRequest, CodeInvalidOption)
 
 	// Pause, PauseAll, Resume, ResumeAll, PurgeStopped.
-	if r := doAPIReq(t, h, http.MethodPost, "/api/v1/tasks/"+id+"/pause?force=true", "", nil); r.Code != http.StatusOK || !fb.forcePaused[id] {
+	if r := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/tasks/"+id+"/pause?force=true", "", nil); r.Code != http.StatusOK || !fb.forcePaused[id] {
 		t.Fatalf("POST pause?force=true = (%d, force=%v)", r.Code, fb.forcePaused[id])
 	}
-	if r := doAPIReq(t, h, http.MethodPost, "/api/v1/tasks/pause-all?force=true", "", nil); r.Code != http.StatusOK || fb.pausedAllCount != 1 || !fb.pausedAllForce {
+	if r := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/tasks/pause-all?force=true", "", nil); r.Code != http.StatusOK || fb.pausedAllCount != 1 || !fb.pausedAllForce {
 		t.Fatalf("POST pause-all?force=true = (%d, count=%d, force=%v)", r.Code, fb.pausedAllCount, fb.pausedAllForce)
 	}
-	if r := doAPIReq(t, h, http.MethodPost, "/api/v1/tasks/"+id+"/resume", "", nil); r.Code != http.StatusOK {
+	if r := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/tasks/"+id+"/resume", "", nil); r.Code != http.StatusOK {
 		t.Fatalf("POST resume = %d", r.Code)
 	}
-	if r := doAPIReq(t, h, http.MethodPost, "/api/v1/tasks/resume-all", "", nil); r.Code != http.StatusOK || fb.resumedAllCnt != 1 {
+	if r := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/tasks/resume-all", "", nil); r.Code != http.StatusOK || fb.resumedAllCnt != 1 {
 		t.Fatalf("POST resume-all = (%d, count=%d)", r.Code, fb.resumedAllCnt)
 	}
-	if r := doAPIReq(t, h, http.MethodDelete, "/api/v1/tasks/"+id+"?force=true&purge=true", "", nil); r.Code != http.StatusOK || !fb.forceRemoved[id] || !fb.purged[id] {
+	if r := doAPIReq(t, h, http.MethodDelete, "/kakera/api/v1/tasks/"+id+"?force=true&purge=true", "", nil); r.Code != http.StatusOK || !fb.forceRemoved[id] || !fb.purged[id] {
 		t.Fatalf("DELETE ?force=true&purge=true = (%d, force=%v, purged=%v)", r.Code, fb.forceRemoved[id], fb.purged[id])
 	}
 
-	// Mark remaining stopped tasks and purge via POST /api/v1/tasks/purge-stopped.
+	// Mark remaining stopped tasks and purge via POST /kakera/api/v1/tasks/purge-stopped.
 	stoppedTask := createTestHTTP(t, h, "done.iso")
 	fb.mu.Lock()
 	fb.tasks[stoppedTask.ID].State = task.StateCompleted
 	fb.mu.Unlock()
-	purgeRec := doAPIReq(t, h, http.MethodPost, "/api/v1/tasks/purge-stopped", "", nil)
+	purgeRec := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/tasks/purge-stopped", "", nil)
 	if purgeRec.Code != http.StatusOK {
 		t.Fatalf("POST purge-stopped = (%d, %q)", purgeRec.Code, purgeRec.Body.String())
 	}
@@ -961,9 +963,9 @@ func assertTaskMutationHotSwapAndQueueOps(t *testing.T, h *Handler, fb *fakeAPIB
 func createTestHTTP(t *testing.T, h *Handler, name string) TaskDTO {
 	t.Helper()
 	addBody := fmt.Sprintf(`{"uris":["https://cdn.example.com/%s"],"options":{"dir":"/downloads","out":%q}}`, name, name)
-	addRec := doAPIReq(t, h, http.MethodPost, "/api/v1/tasks", addBody, nil)
+	addRec := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/tasks", addBody, nil)
 	if addRec.Code != http.StatusCreated {
-		t.Fatalf("POST /api/v1/tasks = (%d, %q)", addRec.Code, addRec.Body.String())
+		t.Fatalf("POST /kakera/api/v1/tasks = (%d, %q)", addRec.Code, addRec.Body.String())
 	}
 	var created TaskDTO
 	mustDecodeJSON(t, addRec.Body.Bytes(), &created)
@@ -984,25 +986,25 @@ func TestHandler_DeleteTaskOptions(t *testing.T) {
 	t3 := createTestHTTP(t, h, "three.iso")
 	t4 := createTestHTTP(t, h, "four.iso")
 
-	if r := doAPIReq(t, h, http.MethodDelete, "/api/v1/tasks/"+t1.ID+"?delete_files=maybe", "", nil); r.Code != http.StatusBadRequest {
+	if r := doAPIReq(t, h, http.MethodDelete, "/kakera/api/v1/tasks/"+t1.ID+"?delete_files=maybe", "", nil); r.Code != http.StatusBadRequest {
 		t.Fatalf("invalid delete_files = (%d, %q), want 400", r.Code, r.Body.String())
 	}
-	if r := doAPIReq(t, h, http.MethodDelete, "/api/v1/tasks/"+t1.ID+"?only_if_stopped=maybe", "", nil); r.Code != http.StatusBadRequest {
+	if r := doAPIReq(t, h, http.MethodDelete, "/kakera/api/v1/tasks/"+t1.ID+"?only_if_stopped=maybe", "", nil); r.Code != http.StatusBadRequest {
 		t.Fatalf("invalid only_if_stopped = (%d, %q), want 400", r.Code, r.Body.String())
 	}
 
 	// only_if_stopped=true on non-terminal task returns 409 Conflict.
-	assertAPIError(t, doAPIReq(t, h, http.MethodDelete, "/api/v1/tasks/"+t4.ID+"?only_if_stopped=true&purge=true", "", nil),
+	assertAPIError(t, doAPIReq(t, h, http.MethodDelete, "/kakera/api/v1/tasks/"+t4.ID+"?only_if_stopped=true&purge=true", "", nil),
 		http.StatusConflict, CodeIllegalState)
 	fb.mu.Lock()
 	fb.tasks[t4.ID].State = task.StateCompleted
 	fb.mu.Unlock()
-	rOnlyStopped := doAPIReq(t, h, http.MethodDelete, "/api/v1/tasks/"+t4.ID+"?only_if_stopped=true&purge=true", "", nil)
+	rOnlyStopped := doAPIReq(t, h, http.MethodDelete, "/kakera/api/v1/tasks/"+t4.ID+"?only_if_stopped=true&purge=true", "", nil)
 	if rOnlyStopped.Code != http.StatusOK || !fb.lastRemoveOp[t4.ID].OnlyIfStopped || !fb.purged[t4.ID] {
 		t.Fatalf("only_if_stopped=true on stopped task = (%d, opts=%+v)", rOnlyStopped.Code, fb.lastRemoveOp[t4.ID])
 	}
 
-	rFalse := doAPIReq(t, h, http.MethodDelete, "/api/v1/tasks/"+t1.ID+"?delete_files=false", "", nil)
+	rFalse := doAPIReq(t, h, http.MethodDelete, "/kakera/api/v1/tasks/"+t1.ID+"?delete_files=false", "", nil)
 	if rFalse.Code != http.StatusOK {
 		t.Fatalf("delete_files=false = (%d, %q)", rFalse.Code, rFalse.Body.String())
 	}
@@ -1017,7 +1019,7 @@ func TestHandler_DeleteTaskOptions(t *testing.T) {
 		DeletedFiles: []string{"/downloads/a.iso"},
 		Warnings:     []string{"/downloads/b.iso: permission denied https://u:pw123@example.com/x?token=tok99"},
 	}
-	rForce := doAPIReq(t, h, http.MethodDelete, "/api/v1/tasks/"+t2.ID+"?force=true&delete_files=true", "", nil)
+	rForce := doAPIReq(t, h, http.MethodDelete, "/kakera/api/v1/tasks/"+t2.ID+"?force=true&delete_files=true", "", nil)
 	if rForce.Code != http.StatusOK {
 		t.Fatalf("force+delete_files = (%d, %q)", rForce.Code, rForce.Body.String())
 	}
@@ -1033,7 +1035,7 @@ func TestHandler_DeleteTaskOptions(t *testing.T) {
 		t.Fatalf("t2 opts = %+v, want force=true delete_files=true purge=false", got)
 	}
 
-	rPurge := doAPIReq(t, h, http.MethodDelete, "/api/v1/tasks/"+t3.ID+"?purge=true&delete_files=true", "", nil)
+	rPurge := doAPIReq(t, h, http.MethodDelete, "/kakera/api/v1/tasks/"+t3.ID+"?purge=true&delete_files=true", "", nil)
 	if rPurge.Code != http.StatusOK || !fb.purged[t3.ID] || !fb.deletedFiles[t3.ID] {
 		t.Fatalf("purge+delete_files = (%d, purged=%v, deleted=%v)", rPurge.Code, fb.purged[t3.ID], fb.deletedFiles[t3.ID])
 	}
@@ -1089,10 +1091,20 @@ func TestHandler_FailClosedAuthPprofAndMetrics(t *testing.T) {
 
 func assertAuthBoundaries(t *testing.T, h *Handler) {
 	t.Helper()
-	if r := doAPIReq(t, h, http.MethodGet, "/api/v1/health", "", nil); r.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/health without auth = %d, want 200", r.Code)
+	if r := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/health", "", nil); r.Code != http.StatusOK {
+		t.Fatalf("GET /kakera/api/v1/health without auth = %d, want 200", r.Code)
 	}
-	for _, path := range []string{"/api/v1/version", "/api/v1/stats", "/api/v1/tasks", "/api/v1/events", "/metrics", "/debug/pprof/"} {
+	authPaths := []string{
+		"/api/v1/health",
+		"/api/v1/tasks",
+		"/kakera/api/v1/version",
+		"/kakera/api/v1/stats",
+		"/kakera/api/v1/tasks",
+		"/kakera/api/v1/events",
+		"/metrics",
+		"/debug/pprof/",
+	}
+	for _, path := range authPaths {
 		if r := doAPIReq(t, h, http.MethodGet, path, "", nil); r.Code != http.StatusUnauthorized {
 			t.Fatalf("unauthed GET %s = %d, want 401", path, r.Code)
 		}
@@ -1104,12 +1116,12 @@ func assertAuthBoundaries(t *testing.T, h *Handler) {
 		}
 	}
 	bearerHdr := map[string]string{"Authorization": "Bearer top-secret-api-token"}
-	if r := doAPIReq(t, h, http.MethodGet, "/api/v1/version", "", bearerHdr); r.Code != http.StatusOK {
-		t.Fatalf("Bearer GET /api/v1/version = %d, want 200", r.Code)
+	if r := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/version", "", bearerHdr); r.Code != http.StatusOK {
+		t.Fatalf("Bearer GET /kakera/api/v1/version = %d, want 200", r.Code)
 	}
-	for _, p := range []string{"/debug/pprof/", "/debug/pprof/cmdline", "/debug/pprof/symbol"} {
+	for _, p := range []string{"/api/v1/health", "/api/v1/tasks", "/debug/pprof/", "/debug/pprof/cmdline", "/debug/pprof/symbol"} {
 		if r := doAPIReq(t, h, http.MethodGet, p, "", bearerHdr); r.Code != http.StatusNotFound {
-			t.Fatalf("pprof disabled GET %s = %d, want 404", p, r.Code)
+			t.Fatalf("unavailable route GET %s = %d, want 404", p, r.Code)
 		}
 	}
 }
@@ -1167,14 +1179,14 @@ func assertShutdownClearsSecretAndFailClosed(t *testing.T, h *Handler) {
 	if err := h.verifySecretCandidate("top-secret-api-token"); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("verifySecretCandidate after Shutdown = %v, want ErrUnauthorized", err)
 	}
-	if r := doAPIReq(t, h, http.MethodGet, "/api/v1/health", "", nil); r.Code != http.StatusServiceUnavailable {
+	if r := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/health", "", nil); r.Code != http.StatusServiceUnavailable {
 		t.Fatalf("closed Handler returned %d, want 503", r.Code)
 	}
 	var zero Handler
 	if zero.IsValid() {
 		t.Fatal("zero Handler must report IsValid() == false")
 	}
-	if r := doAPIReq(t, &zero, http.MethodGet, "/api/v1/health", "", nil); r.Code != http.StatusServiceUnavailable {
+	if r := doAPIReq(t, &zero, http.MethodGet, "/kakera/api/v1/health", "", nil); r.Code != http.StatusServiceUnavailable {
 		t.Fatalf("zero Handler returned %d, want 503", r.Code)
 	}
 }
@@ -1218,13 +1230,13 @@ func TestHandler_SSEStreamingKeepaliveDropAndShutdownDrain(t *testing.T) {
 
 	reqCtx, cancelReq := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancelReq()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, ts.URL+"/api/v1/events", nil)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, ts.URL+"/kakera/api/v1/events", nil)
 	if err != nil {
 		t.Fatalf("NewRequest: %v", err)
 	}
 	resp, err := ts.Client().Do(req)
 	if err != nil {
-		t.Fatalf("GET /api/v1/events: %v", err)
+		t.Fatalf("GET /kakera/api/v1/events: %v", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -1445,7 +1457,7 @@ func TestHandler_SSEStalledWriterFailsWithinWriteTimeoutAndReleasesSubscription(
 	sw := newStalledSSEResponseWriter(2)
 	defer close(sw.unblockCh)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/events", nil)
+	req := httptest.NewRequest(http.MethodGet, "/kakera/api/v1/events", nil)
 	serveDone := make(chan struct{})
 	runErr := conc.RunWait(context.Background(), func(ctx context.Context, n *conc.Nursery) error {
 		if err := n.Go(func(context.Context) error {
@@ -1638,8 +1650,8 @@ func TestHandler_UpdateRuntimeCORSAndSecretRotation(t *testing.T) {
 	defer func() { _ = h.Shutdown(context.Background()) }()
 
 	assertCORSState(t, h, "")
-	if r := doAPIReq(t, h, http.MethodGet, "/api/v1/version", "", nil); r.Code != http.StatusOK {
-		t.Fatalf("initial unauthed GET /api/v1/version = %d, want 200", r.Code)
+	if r := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/version", "", nil); r.Code != http.StatusOK {
+		t.Fatalf("initial unauthed GET /kakera/api/v1/version = %d, want 200", r.Code)
 	}
 
 	if err := h.UpdateRuntime(RuntimeUpdate{
@@ -1650,13 +1662,13 @@ func TestHandler_UpdateRuntimeCORSAndSecretRotation(t *testing.T) {
 		t.Fatalf("UpdateRuntime(secret-1): %v", err)
 	}
 	assertCORSState(t, h, "https://ui.example.com")
-	if r := doAPIReq(t, h, http.MethodGet, "/api/v1/version", "", nil); r.Code != http.StatusUnauthorized {
+	if r := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/version", "", nil); r.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthed with secret-1 = %d, want 401", r.Code)
 	}
-	if r := doAPIReq(t, h, http.MethodGet, "/api/v1/version", "", map[string]string{"Authorization": "Bearer secret-1"}); r.Code != http.StatusOK {
+	if r := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/version", "", map[string]string{"Authorization": "Bearer secret-1"}); r.Code != http.StatusOK {
 		t.Fatalf("Bearer secret-1 = %d, want 200", r.Code)
 	}
-	if r := doAPIReq(t, h, http.MethodGet, "/api/v1/version", "", map[string]string{"X-Kakera-Token": "secret-1"}); r.Code != http.StatusUnauthorized {
+	if r := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/version", "", map[string]string{"X-Kakera-Token": "secret-1"}); r.Code != http.StatusUnauthorized {
 		t.Fatalf("legacy X-Kakera-Token secret-1 = %d, want 401", r.Code)
 	}
 
@@ -1668,10 +1680,10 @@ func TestHandler_UpdateRuntimeCORSAndSecretRotation(t *testing.T) {
 		t.Fatalf("UpdateRuntime(secret-2): %v", err)
 	}
 	assertCORSState(t, h, "*")
-	if r := doAPIReq(t, h, http.MethodGet, "/api/v1/version", "", map[string]string{"Authorization": "Bearer secret-1"}); r.Code != http.StatusUnauthorized {
+	if r := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/version", "", map[string]string{"Authorization": "Bearer secret-1"}); r.Code != http.StatusUnauthorized {
 		t.Fatalf("stale secret-1 after rotation = %d, want 401", r.Code)
 	}
-	if r := doAPIReq(t, h, http.MethodGet, "/api/v1/version", "", map[string]string{"Authorization": "Bearer secret-2"}); r.Code != http.StatusOK {
+	if r := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/version", "", map[string]string{"Authorization": "Bearer secret-2"}); r.Code != http.StatusOK {
 		t.Fatalf("Bearer secret-2 after rotation = %d, want 200", r.Code)
 	}
 
@@ -1683,14 +1695,14 @@ func TestHandler_UpdateRuntimeCORSAndSecretRotation(t *testing.T) {
 		t.Fatalf("UpdateRuntime(clear): %v", err)
 	}
 	assertCORSState(t, h, "")
-	if r := doAPIReq(t, h, http.MethodGet, "/api/v1/version", "", nil); r.Code != http.StatusOK {
+	if r := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/version", "", nil); r.Code != http.StatusOK {
 		t.Fatalf("unauthed after clearing secret = %d, want 200", r.Code)
 	}
 }
 
 func assertCORSState(t *testing.T, h *Handler, wantOrigin string) {
 	t.Helper()
-	getRec := doAPIReq(t, h, http.MethodGet, "/api/v1/health", "", nil)
+	getRec := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/health", "", nil)
 	if got := getRec.Header().Get("Access-Control-Allow-Origin"); got != wantOrigin {
 		t.Fatalf("GET Access-Control-Allow-Origin = %q, want %q", got, wantOrigin)
 	}
@@ -1698,7 +1710,7 @@ func assertCORSState(t *testing.T, h *Handler, wantOrigin string) {
 	if gotVary := getRec.Header().Get("Vary") == "Origin"; gotVary != wantVary {
 		t.Fatalf("GET Vary = %q, want Origin=%v for origin %q", getRec.Header().Get("Vary"), wantVary, wantOrigin)
 	}
-	optRec := doAPIReq(t, h, http.MethodOptions, "/api/v1/tasks", "", nil)
+	optRec := doAPIReq(t, h, http.MethodOptions, "/kakera/api/v1/tasks", "", nil)
 	if optRec.Code != http.StatusNoContent {
 		t.Fatalf("OPTIONS status = %d, want 204", optRec.Code)
 	}
@@ -1749,7 +1761,7 @@ func TestHandler_UpdateRuntimeValidationAndFailClosed(t *testing.T) {
 		if r := doAPIReq(t, h, http.MethodGet, "/debug/pprof/", "", map[string]string{"Authorization": "Bearer " + wantSecret}); r.Code != http.StatusNotFound {
 			t.Fatalf("%s: GET /debug/pprof/ = %d, want 404", label, r.Code)
 		}
-		if r := doAPIReq(t, h, http.MethodGet, "/api/v1/version", "", map[string]string{"Authorization": "Bearer new-secret"}); r.Code != http.StatusUnauthorized && wantSecret != "new-secret" {
+		if r := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/version", "", map[string]string{"Authorization": "Bearer new-secret"}); r.Code != http.StatusUnauthorized && wantSecret != "new-secret" {
 			t.Fatalf("%s: rejected secret became active", label)
 		}
 	}
@@ -1816,7 +1828,7 @@ func TestHandler_UpdateRuntimeValidationAndFailClosed(t *testing.T) {
 	if !h.enableMetrics.Load() || h.enablePprof.Load() {
 		t.Fatalf("post-Shutdown toggles mutated: metrics=%v pprof=%v", h.enableMetrics.Load(), h.enablePprof.Load())
 	}
-	if _, err := h.authenticateRequest(httptest.NewRequest(http.MethodGet, "/api/v1/version", nil)); !errors.Is(err, ErrUnauthorized) {
+	if _, err := h.authenticateRequest(httptest.NewRequest(http.MethodGet, "/kakera/api/v1/version", nil)); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("post-Shutdown authenticateRequest = %v, want ErrUnauthorized", err)
 	}
 }
@@ -1837,9 +1849,9 @@ func TestHandler_VersionDynamicFeaturesAndProtocols(t *testing.T) {
 
 	checkVersion := func(wantProtocols []string, wantMetrics, wantPprof bool, wantEmptyJSON bool) {
 		t.Helper()
-		rec := doAPIReq(t, h, http.MethodGet, "/api/v1/version", "", nil)
+		rec := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/version", "", nil)
 		if rec.Code != http.StatusOK {
-			t.Fatalf("GET /api/v1/version = %d, want 200", rec.Code)
+			t.Fatalf("GET /kakera/api/v1/version = %d, want 200", rec.Code)
 		}
 		if wantEmptyJSON && !strings.Contains(rec.Body.String(), `"protocols":[]`) {
 			t.Fatalf("expected empty protocols JSON array [], got %s", rec.Body.String())
@@ -1950,7 +1962,7 @@ func runConcurrentAPIUpdates(h *Handler, fb *fakeAPIBackend, iterations int) err
 
 func runConcurrentAPIReads(h *Handler, worker, iterations int) error {
 	for i := range iterations {
-		req := httptest.NewRequest(http.MethodOptions, "/api/v1/tasks", nil)
+		req := httptest.NewRequest(http.MethodOptions, "/kakera/api/v1/tasks", nil)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		hasOrigin := rec.Header().Get("Access-Control-Allow-Origin") != ""
@@ -1971,7 +1983,7 @@ func runConcurrentAPIReads(h *Handler, worker, iterations int) error {
 			{http.MethodHead, "/metrics"},
 			{http.MethodPost, "/metrics"},
 			{http.MethodGet, "/debug/pprof/symbol"},
-			{http.MethodGet, "/api/v1/version"},
+			{http.MethodGet, "/kakera/api/v1/version"},
 		} {
 			r := httptest.NewRequest(tc.method, tc.path, nil)
 			r.Header.Set("Authorization", hdr)

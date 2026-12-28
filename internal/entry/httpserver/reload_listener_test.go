@@ -224,7 +224,7 @@ func TestReloadListener_RebindGracefulDrainOld(t *testing.T) {
 		tr := &http.Transport{DisableKeepAlives: true}
 		defer tr.CloseIdleConnections()
 		client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
-		resp, rErr := client.Get("http://" + oldAddr + "/api/v1/slow")
+		resp, rErr := client.Get("http://" + oldAddr + "/kakera/api/v1/slow")
 		if rErr != nil {
 			slowDone <- "err:" + rErr.Error()
 			return nil

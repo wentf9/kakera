@@ -298,7 +298,7 @@ func verifyProcCookiesAndSIGHUP(
 		if !errors.Is(err, errSIGHUPUnsupported) {
 			t.Fatalf("sendReloadSIGHUP: %v", err)
 		}
-		mustV1Status(t, client, http.MethodPost, "http://"+daemon.addr+"/api/v1/config/reload", serverSecret, "", http.StatusOK)
+		mustV1Status(t, client, http.MethodPost, "http://"+daemon.addr+"/kakera/api/v1/config/reload", serverSecret, "", http.StatusOK)
 	} else {
 		pollUntilE2E(t, 10*time.Second, "daemon SIGHUP config reload log", func() (bool, error) {
 			return strings.Count(daemon.Stderr(), `"msg":"config reloaded"`) > reloadCountBefore, nil
@@ -384,7 +384,7 @@ func mustAddProcTask(t *testing.T, binPath string, cliEnv []string, args ...stri
 func waitProcTaskBytesAtLeast(t *testing.T, client *http.Client, addr, token, taskID string, minBytes int64) {
 	t.Helper()
 	pollUntilE2E(t, 15*time.Second, fmt.Sprintf("task %s completed_length >= %d", taskID, minBytes), func() (bool, error) {
-		body := mustV1Status(t, client, http.MethodGet, "http://"+addr+"/api/v1/tasks/"+taskID, token, "", http.StatusOK)
+		body := mustV1Status(t, client, http.MethodGet, "http://"+addr+"/kakera/api/v1/tasks/"+taskID, token, "", http.StatusOK)
 		dto := mustUnmarshalJSON[api.TaskDTO](t, body)
 		if dto.State == "error" || dto.State == "removed" {
 			return false, fmt.Errorf("task %s entered terminal state %q: %s", taskID, dto.State, dto.ErrorMessage)

@@ -344,8 +344,8 @@
     const run = (async () => {
       try {
         const [catsRes, tagsRes] = await Promise.allSettled([
-          wantCats ? kakera.apiFetch("/api/v1/categories") : Promise.resolve(null),
-          wantTags ? kakera.apiFetch("/api/v1/tags") : Promise.resolve(null),
+          wantCats ? kakera.apiFetch("/kakera/api/v1/categories") : Promise.resolve(null),
+          wantTags ? kakera.apiFetch("/kakera/api/v1/tags") : Promise.resolve(null),
         ]);
         if (seq !== store.refreshSeq) {
           return { categories: store.categories.slice(), tags: store.tags.slice() };
@@ -386,7 +386,7 @@
   }
 
   async function listCategories() {
-    const resp = await kakera.apiFetch("/api/v1/categories");
+    const resp = await kakera.apiFetch("/kakera/api/v1/categories");
     const items = resp && Array.isArray(resp.items) ? resp.items : [];
     setCategoriesCache(items);
     store.loaded = true;
@@ -395,11 +395,11 @@
   }
 
   async function getCategoryRemote(name) {
-    return kakera.apiFetch("/api/v1/categories/" + encodeCategoryPath(name));
+    return kakera.apiFetch("/kakera/api/v1/categories/" + encodeCategoryPath(name));
   }
 
   async function createCategory(payload) {
-    const created = await kakera.apiFetch("/api/v1/categories", {
+    const created = await kakera.apiFetch("/kakera/api/v1/categories", {
       method: "POST",
       body: payload,
     });
@@ -408,7 +408,7 @@
   }
 
   async function updateCategory(name, payload) {
-    const updated = await kakera.apiFetch("/api/v1/categories/" + encodeCategoryPath(name), {
+    const updated = await kakera.apiFetch("/kakera/api/v1/categories/" + encodeCategoryPath(name), {
       method: "PUT",
       body: payload,
     });
@@ -417,7 +417,7 @@
   }
 
   async function patchCategory(name, payload) {
-    const updated = await kakera.apiFetch("/api/v1/categories/" + encodeCategoryPath(name), {
+    const updated = await kakera.apiFetch("/kakera/api/v1/categories/" + encodeCategoryPath(name), {
       method: "PATCH",
       body: payload,
     });
@@ -426,7 +426,7 @@
   }
 
   async function deleteCategory(name) {
-    const res = await kakera.apiFetch("/api/v1/categories/" + encodeCategoryPath(name), {
+    const res = await kakera.apiFetch("/kakera/api/v1/categories/" + encodeCategoryPath(name), {
       method: "DELETE",
     });
     await refresh({ force: true }).catch(() => {});
@@ -434,7 +434,7 @@
   }
 
   async function listTags() {
-    const resp = await kakera.apiFetch("/api/v1/tags");
+    const resp = await kakera.apiFetch("/kakera/api/v1/tags");
     const items = resp && Array.isArray(resp.items) ? resp.items : [];
     setTagsCache(items);
     store.loaded = true;
@@ -445,7 +445,7 @@
   async function createTags(names) {
     const arr = Array.isArray(names) ? names : [names];
     const body = arr.length === 1 ? { name: String(arr[0]) } : { tags: arr.map((s) => String(s)) };
-    const res = await kakera.apiFetch("/api/v1/tags", {
+    const res = await kakera.apiFetch("/kakera/api/v1/tags", {
       method: "POST",
       body,
     });
@@ -454,7 +454,7 @@
   }
 
   async function deleteTag(name) {
-    const res = await kakera.apiFetch("/api/v1/tags/" + encodeTagPath(name), {
+    const res = await kakera.apiFetch("/kakera/api/v1/tags/" + encodeTagPath(name), {
       method: "DELETE",
     });
     await refresh({ force: true }).catch(() => {});
@@ -466,7 +466,7 @@
       ? String(category)
       : null;
     const dto = await kakera.apiFetch(
-      "/api/v1/tasks/" + encodeURIComponent(String(id)) + "/category",
+      "/kakera/api/v1/tasks/" + encodeURIComponent(String(id)) + "/category",
       {
         method: "PUT",
         body: { category: clean },
@@ -481,7 +481,7 @@
 
   async function setTaskTags(id, tags, opts) {
     const dto = await kakera.apiFetch(
-      "/api/v1/tasks/" + encodeURIComponent(String(id)) + "/tags",
+      "/kakera/api/v1/tasks/" + encodeURIComponent(String(id)) + "/tags",
       {
         method: "PUT",
         body: { tags: Array.isArray(tags) ? tags.map((s) => String(s)) : [] },
@@ -496,7 +496,7 @@
 
   async function addTaskTags(id, tags, opts) {
     const dto = await kakera.apiFetch(
-      "/api/v1/tasks/" + encodeURIComponent(String(id)) + "/tags",
+      "/kakera/api/v1/tasks/" + encodeURIComponent(String(id)) + "/tags",
       {
         method: "POST",
         body: { tags: Array.isArray(tags) ? tags.map((s) => String(s)) : [] },
@@ -511,7 +511,7 @@
 
   async function removeTaskTags(id, tags, opts) {
     const dto = await kakera.apiFetch(
-      "/api/v1/tasks/" + encodeURIComponent(String(id)) + "/tags",
+      "/kakera/api/v1/tasks/" + encodeURIComponent(String(id)) + "/tags",
       {
         method: "DELETE",
         body: { tags: Array.isArray(tags) ? tags.map((s) => String(s)) : [] },
@@ -526,7 +526,7 @@
 
   async function removeTaskTag(id, tagName, opts) {
     const dto = await kakera.apiFetch(
-      "/api/v1/tasks/" + encodeURIComponent(String(id)) + "/tags/" + encodeTagPath(tagName),
+      "/kakera/api/v1/tasks/" + encodeURIComponent(String(id)) + "/tags/" + encodeTagPath(tagName),
       {
         method: "DELETE",
       }

@@ -252,7 +252,7 @@ func validateRuntimeParams(corsRaw, prefixRaw string) (string, string, error) {
 	if err != nil {
 		return "", "", fmt.Errorf("%w: %w", ErrInvalidConfig, err)
 	}
-	cookiePath, err := routeprefix.CookiePath(prefixRaw)
+	cookiePath, err := routeprefix.CompatCookiePath(prefixRaw, routeprefix.QBittorrentIntrinsicRoute)
 	if err != nil {
 		return "", "", fmt.Errorf("%w: %w", ErrInvalidConfig, err)
 	}

@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const API_BASE = "/api/v1";
+  const API_BASE = "/kakera/api/v1";
   const SECRET_KEY = "kakera_api_secret";
   const THEME_KEY = "kakera_theme";
   const FALLBACK_POLL_MS = 5000;
@@ -1056,7 +1056,7 @@
       statsRefreshTimer = null;
       if (!state.apiAvailable || state.authRequired || secretRotating || transportDetached) return;
       try {
-        const statsData = await apiClient.get("/api/v1/stats");
+        const statsData = await apiClient.get("/kakera/api/v1/stats");
         if (statsData && typeof statsData === "object") {
           state.globalStat = Object.assign({}, state.globalStat, statsData);
           state.lastUpdated = Date.now();
@@ -1083,7 +1083,7 @@
       for (let i = 0; i < ids.length; i++) {
         const targetId = ids[i];
         try {
-          const dto = await apiClient.get("/api/v1/tasks/" + encodeURIComponent(targetId));
+          const dto = await apiClient.get("/kakera/api/v1/tasks/" + encodeURIComponent(targetId));
           if (dto && dto.id) {
             upsertTask(dto);
           }
@@ -1241,7 +1241,7 @@
         if (sseClient) sseClient.disconnect();
         showAlert({
           key: i18nKey("error.apiDisabled"),
-          fallback: "Native API v1 is disabled on this server (404 on /api/v1/health).",
+          fallback: "Native API v1 is disabled on this server (404 on /kakera/api/v1/health).",
         });
         notifyModulesStateChange();
         return false;
@@ -1293,8 +1293,8 @@
           if (!ok) return false;
         }
         const results = await Promise.all([
-          apiClient.get("/api/v1/stats"),
-          apiClient.get("/api/v1/tasks?offset=0&limit=" + TASK_LIST_LIMIT),
+          apiClient.get("/kakera/api/v1/stats"),
+          apiClient.get("/kakera/api/v1/tasks?offset=0&limit=" + TASK_LIST_LIMIT),
         ]);
         const statsData = results[0];
         const tasksData = results[1];

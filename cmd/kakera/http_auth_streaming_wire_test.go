@@ -129,10 +129,10 @@ api:
 	fx := startEntryDaemon(t, yamlBody, nil, true)
 	baseURL := "http://" + fx.daemon.addr
 
-	// 1. 验证 /api/v1/version 包含新增全部能力标志（含 http-cookies）。
-	status, verRaw := doAuthAPIRequest(t, fx.client, http.MethodGet, baseURL+"/api/v1/version", rpcSecret, "")
+	// 1. 验证 /kakera/api/v1/version 包含新增全部能力标志（含 http-cookies）。
+	status, verRaw := doAuthAPIRequest(t, fx.client, http.MethodGet, baseURL+"/kakera/api/v1/version", rpcSecret, "")
 	if status != http.StatusOK {
-		t.Fatalf("GET /api/v1/version status=%d body=%s", status, verRaw)
+		t.Fatalf("GET /kakera/api/v1/version status=%d body=%s", status, verRaw)
 	}
 	var ver api.VersionResponse
 	if err := jsonv2.Unmarshal(verRaw, &ver); err != nil {
@@ -146,9 +146,9 @@ api:
 
 	// 2. 通过 API v2 导入内存层 Cookie，断言响应脱敏绝不含明文值。
 	importBody := `{"content":".example.com\tTRUE\t/\tFALSE\t0\trt_tok\truntime-secret-val\n","mode":"merge"}`
-	status, impRaw := doAuthAPIRequest(t, fx.client, http.MethodPost, baseURL+"/api/v1/http/cookies/import", rpcSecret, importBody)
+	status, impRaw := doAuthAPIRequest(t, fx.client, http.MethodPost, baseURL+"/kakera/api/v1/http/cookies/import", rpcSecret, importBody)
 	if status != http.StatusOK {
-		t.Fatalf("POST /api/v1/http/cookies/import status=%d body=%s", status, impRaw)
+		t.Fatalf("POST /kakera/api/v1/http/cookies/import status=%d body=%s", status, impRaw)
 	}
 	if strings.Contains(string(impRaw), "file-secret-v1") || strings.Contains(string(impRaw), "runtime-secret-val") {
 		t.Fatalf("import response leaked plaintext cookie value: %s", impRaw)
@@ -190,10 +190,10 @@ api:
 		[]string{"rt_tok=runtime-secret-val", "file_tok=file-secret-v2", "extra_tok=extra-secret-v2"},
 		nil)
 
-	// 5. DELETE /api/v1/http/cookies?domain=example.com 仅清空内存层，文件层不受影响。
-	status, delRaw := doAuthAPIRequest(t, fx.client, http.MethodDelete, baseURL+"/api/v1/http/cookies?domain=example.com", rpcSecret, "")
+	// 5. DELETE /kakera/api/v1/http/cookies?domain=example.com 仅清空内存层，文件层不受影响。
+	status, delRaw := doAuthAPIRequest(t, fx.client, http.MethodDelete, baseURL+"/kakera/api/v1/http/cookies?domain=example.com", rpcSecret, "")
 	if status != http.StatusOK {
-		t.Fatalf("DELETE /api/v1/http/cookies status=%d body=%s", status, delRaw)
+		t.Fatalf("DELETE /kakera/api/v1/http/cookies status=%d body=%s", status, delRaw)
 	}
 	var delResp api.ClearHTTPCookiesResponse
 	if err := jsonv2.Unmarshal(delRaw, &delResp); err != nil {
@@ -511,7 +511,7 @@ func TestCLIMatchCookies_SameOriginAndCrossOriginIntersection(t *testing.T) {
 	// 6. 端到端验证 runClientSubcommand `kakera add --load-cookies` 仅发送跨源交集 Cookie。
 	var gotReq cli.AddTaskRequest
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/tasks" {
+		if r.Method == http.MethodPost && r.URL.Path == "/kakera/api/v1/tasks" {
 			body, _ := io.ReadAll(r.Body)
 			_ = jsonv2.Unmarshal(body, &gotReq)
 			w.Header().Set("Content-Type", "application/json")

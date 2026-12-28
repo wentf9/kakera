@@ -83,8 +83,8 @@ func TestE2E_V1_WSPushWebUIAdvancedRPCAndShutdown(t *testing.T) {
 
 	verifyE2EWebUIAndCapabilities(t, client, daemon.addr, aria2Secret)
 
-	unauthWS := dialTestWS(t, daemon.addr, "/compat/aria2/jsonrpc")
-	authedWS := dialTestWS(t, daemon.addr, "/compat/aria2/jsonrpc")
+	unauthWS := dialTestWS(t, daemon.addr, "/jsonrpc")
+	authedWS := dialTestWS(t, daemon.addr, "/jsonrpc")
 	authenticateE2EWS(t, authedWS, aria2Secret)
 
 	unauthNotifCh := make(chan e2eWSNotification, 32)
@@ -436,9 +436,9 @@ func TestE2E_V1_ImportSessionCLIAndServe(t *testing.T) {
 		t.Fatalf("X-Import-Key header = %q, want v1-session", hdrVal)
 	}
 
-	st, pausedBody := doV1HTTP(t, client, http.MethodGet, "http://"+daemon.addr+"/api/v1/tasks?state=paused", serverSecret, "")
+	st, pausedBody := doV1HTTP(t, client, http.MethodGet, "http://"+daemon.addr+"/kakera/api/v1/tasks?state=paused", serverSecret, "")
 	if st != http.StatusOK {
-		t.Fatalf("GET /api/v1/tasks?state=paused = %d %s", st, pausedBody)
+		t.Fatalf("GET /kakera/api/v1/tasks?state=paused = %d %s", st, pausedBody)
 	}
 	var pausedList api.TaskListResponse
 	if err := jsonv2.Unmarshal([]byte(pausedBody), &pausedList); err != nil {
@@ -458,9 +458,9 @@ func waitE2EV1CompletedCount(t *testing.T, client *http.Client, addr, token stri
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		st, body := doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/api/v1/tasks?state=completed", token, "")
+		st, body := doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/kakera/api/v1/tasks?state=completed", token, "")
 		if st != http.StatusOK {
-			t.Fatalf("GET /api/v1/tasks?state=completed = %d %s", st, body)
+			t.Fatalf("GET /kakera/api/v1/tasks?state=completed = %d %s", st, body)
 		}
 		var list api.TaskListResponse
 		if err := jsonv2.Unmarshal([]byte(body), &list); err != nil {

@@ -5,7 +5,7 @@ import (
 	"encoding/json/jsontext"
 )
 
-// RuntimeConfigStore backs /api/v1/config*. Callers MUST defer non-nil postWrite (after flushing HTTP response) BEFORE checking err != nil so partial-commit errors never strand retired resources.
+// RuntimeConfigStore backs /kakera/api/v1/config*. Callers MUST defer non-nil postWrite (after flushing HTTP response) BEFORE checking err != nil so partial-commit errors never strand retired resources.
 type RuntimeConfigStore interface {
 	GetConfig(ctx context.Context) (RuntimeConfigSnapshotDTO, error)
 	PatchConfig(ctx context.Context, patch map[string]jsontext.Value, temporary, callerAuthenticated bool) (RuntimeConfigMutationDTO, func(), error)

@@ -39,16 +39,21 @@ func TestValidateCompatPathPrefix(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	valid := []string{
+		"",
 		"/compat/aria2",
 		"/compat/qbittorrent",
 		"/compat/transmission",
 		"/qb",
 		"/tr",
 		"/jsonrpc",
+		"/api",
+		"/api/v1",
+		"/api/v2",
+		"/transmission/rpc",
 		"/arr/qb-v2",
 		"/dl_1/v1.0/~user",
-		"/API2",
-		"/api2",
+		"/kakerav2",
+		"/kakera-compat",
 		"/healthz2",
 		"/metrics-custom",
 		"/debug-tools",
@@ -61,7 +66,6 @@ func TestValidateCompatPathPrefix(t *testing.T) {
 	}
 
 	invalid := []string{
-		"",
 		"/",
 		"qb",
 		"/qb/",
@@ -89,10 +93,10 @@ func TestValidateCompatPathPrefix(t *testing.T) {
 		"/metrics/prom",
 		"/debug",
 		"/debug/pprof",
-		"/api",
-		"/api/v1",
-		"/api/v1/tasks",
-		"/API/v1",
+		"/kakera",
+		"/kakera/api/v1",
+		"/kakera/api/v1/tasks",
+		"/KAKERA/api/v1",
 		"/" + strings.Repeat("a", 128),
 	}
 	for _, p := range invalid {
@@ -107,6 +111,11 @@ func TestCompatConfig_DisjointPrefixesAndFieldValidation(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	allowedTriples := [][3]string{
+		{"", "", ""},
+		{"", "/qb", "/tr"},
+		{"/a2", "", "/tr"},
+		{"/a2", "/qb", ""},
+		{"/api/v1", "", ""},
 		{"/compat/aria2", "/compat/qbittorrent", "/compat/transmission"},
 		{"/a", "/b", "/c"},
 		{"/compat/aria2", "/compat/aria2-extra", "/compat/tr"},
@@ -121,13 +130,23 @@ func TestCompatConfig_DisjointPrefixesAndFieldValidation(t *testing.T) {
 		}
 	}
 
-	// Colliding or sub-path prefixes must fail closed unconditionally (even when disabled).
+	// Colliding or sub-path prefixes (including collisions against unprefixed intrinsic routes)
+	// must fail closed unconditionally (even when disabled).
 	collidingTriples := [][3]string{
 		{"/arr", "/arr", "/tr"},
 		{"/arr", "/ARR/qb", "/tr"},
 		{"/compat/aria2", "/qb", "/QB"},
 		{"/compat/aria2", "/qb", "/qb/sub"},
 		{"/sub/aria2", "/compat/qb", "/sub"},
+		{"", "/jsonrpc", ""},
+		{"", "/JSONRPC/sub", ""},
+		{"/api", "", ""},
+		{"/api/v2", "", ""},
+		{"/api/v2/sub", "", ""},
+		{"/transmission", "", ""},
+		{"/transmission/rpc", "", ""},
+		{"", "", "/jsonrpc"},
+		{"", "", "/api/v2"},
 	}
 	for _, triple := range collidingTriples {
 		cfg := config.DefaultConfig()
@@ -270,27 +289,71 @@ compat:
 	}
 }
 
-func TestCompatConfig_EmptyPrefixFailClosedAndTier1Guards(t *testing.T) {
+func TestCompatConfig_EmptyPrefixAllowedAndRootSlashFailClosedAndTier1Guards(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	for _, tc := range []struct {
 		yaml   string
 		envKey string
 		cfgKey string
+		get    func(*config.Config) string
 	}{
-		{"compat:\n  aria2:\n    path_prefix: \"\"\n", config.EnvCompatAria2PathPrefix, "compat.aria2.path_prefix"},
-		{"compat:\n  qbittorrent:\n    path_prefix: \"\"\n", config.EnvCompatQBittorrentPathPrefix, "compat.qbittorrent.path_prefix"},
-		{"compat:\n  transmission:\n    path_prefix: \"\"\n", config.EnvCompatTransmissionPathPrefix, "compat.transmission.path_prefix"},
+		{
+			"compat:\n  aria2:\n    path_prefix: \"\"\n",
+			config.EnvCompatAria2PathPrefix,
+			"compat.aria2.path_prefix",
+			func(c *config.Config) string { return c.Compat.Aria2.PathPrefix },
+		},
+		{
+			"compat:\n  qbittorrent:\n    path_prefix: \"\"\n",
+			config.EnvCompatQBittorrentPathPrefix,
+			"compat.qbittorrent.path_prefix",
+			func(c *config.Config) string { return c.Compat.QBittorrent.PathPrefix },
+		},
+		{
+			"compat:\n  transmission:\n    path_prefix: \"\"\n",
+			config.EnvCompatTransmissionPathPrefix,
+			"compat.transmission.path_prefix",
+			func(c *config.Config) string { return c.Compat.Transmission.PathPrefix },
+		},
 	} {
-		if _, err := config.LoadFromReader(strings.NewReader(tc.yaml), nil); !errors.Is(err, config.ErrInvalidConfig) || !errors.Is(err, routeprefix.ErrInvalidPrefix) {
-			t.Errorf("YAML empty %s err = %v, want ErrInvalidConfig+ErrInvalidPrefix", tc.cfgKey, err)
+		cfg, err := config.LoadFromReader(strings.NewReader(tc.yaml), nil)
+		if err != nil || tc.get(cfg) != "" {
+			t.Errorf("YAML empty %s = (%q, %v), want (\"\", nil)", tc.cfgKey, tc.get(cfg), err)
 		}
-		if _, err := config.LoadFromEnv(fakeEnv{tc.envKey: ""}); !errors.Is(err, config.ErrInvalidConfig) || !errors.Is(err, routeprefix.ErrInvalidPrefix) {
-			t.Errorf("Env empty %s err = %v, want ErrInvalidConfig+ErrInvalidPrefix", tc.envKey, err)
+		yamlNonEmpty := strings.Replace(tc.yaml, `""`, `"/custom"`, 1)
+		cfgEnv, err := config.LoadFromReader(strings.NewReader(yamlNonEmpty), fakeEnv{tc.envKey: ""})
+		if err != nil || tc.get(cfgEnv) != "" {
+			t.Errorf("Env empty override %s = (%q, %v), want (\"\", nil)", tc.envKey, tc.get(cfgEnv), err)
 		}
 		patch := mustSparse(t, map[string]string{tc.cfgKey: `""`})
+		res, err := config.ResolveLayers(config.LayerStack{
+			YAML:    mustSparse(t, map[string]string{tc.cfgKey: `"/custom"`}),
+			Runtime: patch,
+		})
+		if err != nil || tc.get(res.Config) != "" {
+			t.Errorf("Patch empty %s = (%q, %v), want (\"\", nil)", tc.cfgKey, tc.get(res.Config), err)
+		}
+	}
+
+	for _, tc := range []struct {
+		yaml   string
+		envKey string
+		cfgKey string
+	}{
+		{"compat:\n  aria2:\n    path_prefix: \"/\"\n", config.EnvCompatAria2PathPrefix, "compat.aria2.path_prefix"},
+		{"compat:\n  qbittorrent:\n    path_prefix: \"/kakera\"\n", config.EnvCompatQBittorrentPathPrefix, "compat.qbittorrent.path_prefix"},
+		{"compat:\n  transmission:\n    path_prefix: \"/\"\n", config.EnvCompatTransmissionPathPrefix, "compat.transmission.path_prefix"},
+	} {
+		if _, err := config.LoadFromReader(strings.NewReader(tc.yaml), nil); !errors.Is(err, config.ErrInvalidConfig) || !errors.Is(err, routeprefix.ErrInvalidPrefix) {
+			t.Errorf("YAML invalid %s err = %v, want ErrInvalidConfig+ErrInvalidPrefix", tc.cfgKey, err)
+		}
+		if _, err := config.LoadFromEnv(fakeEnv{tc.envKey: "/"}); !errors.Is(err, config.ErrInvalidConfig) || !errors.Is(err, routeprefix.ErrInvalidPrefix) {
+			t.Errorf("Env invalid %s err = %v, want ErrInvalidConfig+ErrInvalidPrefix", tc.envKey, err)
+		}
+		patch := mustSparse(t, map[string]string{tc.cfgKey: `"/"`})
 		if _, err := config.ResolveLayers(config.LayerStack{Runtime: patch}); !errors.Is(err, config.ErrInvalidConfig) || !errors.Is(err, routeprefix.ErrInvalidPrefix) {
-			t.Errorf("Patch empty %s err = %v, want ErrInvalidConfig+ErrInvalidPrefix", tc.cfgKey, err)
+			t.Errorf("Patch invalid %s err = %v, want ErrInvalidConfig+ErrInvalidPrefix", tc.cfgKey, err)
 		}
 	}
 

@@ -40,16 +40,16 @@ func TestV2_NativeRESTAPIAndSSEAndMetrics(t *testing.T) {
 
 func verifyV2AuthAndPprofDisabled(t *testing.T, env *v2ConformanceEnv) {
 	t.Helper()
-	code, _, body := env.apiRequest(http.MethodGet, "/api/v1/health", nil, "")
+	code, _, body := env.apiRequest(http.MethodGet, "/kakera/api/v1/health", nil, "")
 	if code != http.StatusOK {
-		t.Fatalf("GET /api/v1/health without auth = %d (%s), want 200", code, string(body))
+		t.Fatalf("GET /kakera/api/v1/health without auth = %d (%s), want 200", code, string(body))
 	}
 	health := mustDecodeJSONInto[api.StatusResponse](t, body)
 	if health.Status != "ok" {
 		t.Fatalf("health status = %q, want ok", health.Status)
 	}
 
-	for _, path := range []string{"/api/v1/tasks", "/api/v1/events", "/metrics", "/api/v1/config"} {
+	for _, path := range []string{"/kakera/api/v1/tasks", "/kakera/api/v1/events", "/metrics", "/kakera/api/v1/config"} {
 		if c, _, b := env.apiRequest(http.MethodGet, path, nil, ""); c != http.StatusUnauthorized {
 			t.Fatalf("unauthed GET %s = %d (%s), want 401", path, c, string(b))
 		}
@@ -59,22 +59,22 @@ func verifyV2AuthAndPprofDisabled(t *testing.T, env *v2ConformanceEnv) {
 	}
 
 	// Bearer-only enforcement: legacy X-Kakera-Token header must be rejected with 401.
-	xTokReq, err := http.NewRequestWithContext(context.Background(), http.MethodGet, env.httpSrv.URL+"/api/v1/tasks", nil)
+	xTokReq, err := http.NewRequestWithContext(context.Background(), http.MethodGet, env.httpSrv.URL+"/kakera/api/v1/tasks", nil)
 	if err != nil {
 		t.Fatalf("NewRequest(X-Kakera-Token): %v", err)
 	}
 	xTokReq.Header.Set("X-Kakera-Token", env.secret)
 	xTokResp, err := env.httpClient.Do(xTokReq)
 	if err != nil {
-		t.Fatalf("GET /api/v1/tasks with X-Kakera-Token: %v", err)
+		t.Fatalf("GET /kakera/api/v1/tasks with X-Kakera-Token: %v", err)
 	}
 	_ = xTokResp.Body.Close()
 	if xTokResp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("X-Kakera-Token GET /api/v1/tasks = %d, want 401", xTokResp.StatusCode)
+		t.Fatalf("X-Kakera-Token GET /kakera/api/v1/tasks = %d, want 401", xTokResp.StatusCode)
 	}
 
 	// Removed legacy routes must return 404.
-	for _, removedPath := range []string{"/api/v2/health", "/api/v2/tasks", "/api/v1/options", "/api/v1/proxy/rules"} {
+	for _, removedPath := range []string{"/kakera/api/v2/health", "/kakera/api/v2/tasks", "/kakera/api/v1/options", "/kakera/api/v1/proxy/rules"} {
 		if c, _, b := env.apiRequest(http.MethodGet, removedPath, nil, env.secret); c != http.StatusNotFound {
 			t.Fatalf("removed route GET %s = %d (%s), want 404", removedPath, c, string(b))
 		}
@@ -94,12 +94,12 @@ func verifyV2SSEAndTaskFilter(t *testing.T, env *v2ConformanceEnv) string {
 
 	alphaPayload := makeDeterministicPayload(0xa1, 128<<10)
 	alphaURL := env.fileSrv.addStatic("/v2/alpha-target.bin", alphaPayload, "")
-	code, _, raw := env.apiJSON(http.MethodPost, "/api/v1/tasks", api.AddTaskRequest{
+	code, _, raw := env.apiJSON(http.MethodPost, "/kakera/api/v1/tasks", api.AddTaskRequest{
 		URIs:    []string{alphaURL},
 		Options: option.TaskOptions{Out: algebraic.Some("v2-alpha-target.bin")},
 	}, env.secret)
 	if code != http.StatusCreated {
-		t.Fatalf("POST /api/v1/tasks(alpha) = %d: %s", code, string(raw))
+		t.Fatalf("POST /kakera/api/v1/tasks(alpha) = %d: %s", code, string(raw))
 	}
 	alphaTask := mustDecodeJSONInto[api.TaskDTO](t, raw)
 	if alphaTask.ID == "" || alphaTask.Protocol != "http" {
@@ -118,19 +118,19 @@ func verifyV2SSEAndTaskFilter(t *testing.T, env *v2ConformanceEnv) string {
 
 	betaPayload := makeDeterministicPayload(0xa2, 64<<10)
 	betaURL := env.fileSrv.addStatic("/v2/beta-other.bin", betaPayload, "")
-	code, _, raw = env.apiJSON(http.MethodPost, "/api/v1/tasks", api.AddTaskRequest{
+	code, _, raw = env.apiJSON(http.MethodPost, "/kakera/api/v1/tasks", api.AddTaskRequest{
 		URIs:    []string{betaURL},
 		Options: option.TaskOptions{Out: algebraic.Some("v2-beta-other.bin")},
 	}, env.secret)
 	if code != http.StatusCreated {
-		t.Fatalf("POST /api/v1/tasks(beta) = %d: %s", code, string(raw))
+		t.Fatalf("POST /kakera/api/v1/tasks(beta) = %d: %s", code, string(raw))
 	}
 	betaTask := mustDecodeJSONInto[api.TaskDTO](t, raw)
 	env.waitV2TaskState(betaTask.ID, "completed", testPollTimeout)
 
 	pausedPayload := makeDeterministicPayload(0xa3, 256<<10)
 	pausedURL, pausedGate := env.fileSrv.addGated("/v2/alpha-paused.bin", pausedPayload, 32<<10)
-	code, _, raw = env.apiJSON(http.MethodPost, "/api/v1/tasks", api.AddTaskRequest{
+	code, _, raw = env.apiJSON(http.MethodPost, "/kakera/api/v1/tasks", api.AddTaskRequest{
 		URIs: []string{pausedURL},
 		Options: option.TaskOptions{
 			Out:                    algebraic.Some("v2-alpha-paused.bin"),
@@ -139,21 +139,21 @@ func verifyV2SSEAndTaskFilter(t *testing.T, env *v2ConformanceEnv) string {
 		},
 	}, env.secret)
 	if code != http.StatusCreated {
-		t.Fatalf("POST /api/v1/tasks(paused) = %d: %s", code, string(raw))
+		t.Fatalf("POST /kakera/api/v1/tasks(paused) = %d: %s", code, string(raw))
 	}
 	pausedTask := mustDecodeJSONInto[api.TaskDTO](t, raw)
 	pausedGate.waitPrefix(t, testPollTimeout)
-	if c, _, b := env.apiRequest(http.MethodPost, "/api/v1/tasks/"+pausedTask.ID+"/pause", nil, env.secret); c != http.StatusOK {
+	if c, _, b := env.apiRequest(http.MethodPost, "/kakera/api/v1/tasks/"+pausedTask.ID+"/pause", nil, env.secret); c != http.StatusOK {
 		t.Fatalf("POST pause = %d: %s", c, string(b))
 	}
 	env.waitV2TaskState(pausedTask.ID, "paused", testPollTimeout)
 
-	assertFilteredTaskList(t, env, "/api/v1/tasks?q=v2-alpha&protocol=http&state=completed", 1, alphaTask.ID)
-	assertFilteredTaskList(t, env, "/api/v1/tasks?q=v2-alpha&protocol=http&state=paused", 1, pausedTask.ID)
-	assertFilteredTaskList(t, env, "/api/v1/tasks?q=v2-alpha&protocol=bt&state=completed", 0, "")
+	assertFilteredTaskList(t, env, "/kakera/api/v1/tasks?q=v2-alpha&protocol=http&state=completed", 1, alphaTask.ID)
+	assertFilteredTaskList(t, env, "/kakera/api/v1/tasks?q=v2-alpha&protocol=http&state=paused", 1, pausedTask.ID)
+	assertFilteredTaskList(t, env, "/kakera/api/v1/tasks?q=v2-alpha&protocol=bt&state=completed", 0, "")
 
 	pausedGate.release()
-	if c, _, b := env.apiRequest(http.MethodDelete, "/api/v1/tasks/"+pausedTask.ID+"?force=true", nil, env.secret); c != http.StatusOK {
+	if c, _, b := env.apiRequest(http.MethodDelete, "/kakera/api/v1/tasks/"+pausedTask.ID+"?force=true", nil, env.secret); c != http.StatusOK {
 		t.Fatalf("DELETE paused task = %d: %s", c, string(b))
 	}
 	env.waitV2TaskState(pausedTask.ID, "removed", testPollTimeout)
@@ -169,33 +169,33 @@ func verifyV2DetailChunksPeersAndClient(t *testing.T, env *v2ConformanceEnv, com
 func verifyV2DetailChunksAndPeersHTTP(t *testing.T, env *v2ConformanceEnv, completedID string, wantLen int64) {
 	t.Helper()
 
-	verCode, _, verRaw := env.apiRequest(http.MethodGet, "/api/v1/version", nil, env.secret)
+	verCode, _, verRaw := env.apiRequest(http.MethodGet, "/kakera/api/v1/version", nil, env.secret)
 	if verCode != http.StatusOK {
-		t.Fatalf("GET /api/v1/version = %d: %s", verCode, string(verRaw))
+		t.Fatalf("GET /kakera/api/v1/version = %d: %s", verCode, string(verRaw))
 	}
 	ver := mustDecodeJSONInto[api.VersionResponse](t, verRaw)
 	for _, feat := range []string{"peers", "bitfield"} {
 		if !slices.Contains(ver.Features, feat) {
-			t.Fatalf("GET /api/v1/version features %v missing %q", ver.Features, feat)
+			t.Fatalf("GET /kakera/api/v1/version features %v missing %q", ver.Features, feat)
 		}
 	}
 
-	if c, _, b := env.apiRequest(http.MethodGet, "/api/v1/tasks/"+completedID+"/peers", nil, ""); c != http.StatusUnauthorized {
+	if c, _, b := env.apiRequest(http.MethodGet, "/kakera/api/v1/tasks/"+completedID+"/peers", nil, ""); c != http.StatusUnauthorized {
 		t.Fatalf("unauthed GET /peers = %d (%s), want 401", c, string(b))
 	}
-	if c, _, b := env.apiRequest(http.MethodGet, "/api/v1/tasks/not-a-id/peers", nil, env.secret); c != http.StatusBadRequest {
+	if c, _, b := env.apiRequest(http.MethodGet, "/kakera/api/v1/tasks/not-a-id/peers", nil, env.secret); c != http.StatusBadRequest {
 		t.Fatalf("invalid task id GET /peers = %d (%s), want 400", c, string(b))
 	}
-	if c, _, b := env.apiRequest(http.MethodGet, "/api/v1/tasks/ffffffffffffffff/peers", nil, env.secret); c != http.StatusBadRequest {
+	if c, _, b := env.apiRequest(http.MethodGet, "/kakera/api/v1/tasks/ffffffffffffffff/peers", nil, env.secret); c != http.StatusBadRequest {
 		t.Fatalf("high-bit task id GET /peers = %d (%s), want 400", c, string(b))
 	}
-	if c, _, b := env.apiRequest(http.MethodGet, "/api/v1/tasks/7fffffffffffffff/peers", nil, env.secret); c != http.StatusNotFound {
+	if c, _, b := env.apiRequest(http.MethodGet, "/kakera/api/v1/tasks/7fffffffffffffff/peers", nil, env.secret); c != http.StatusNotFound {
 		t.Fatalf("missing valid task id GET /peers = %d (%s), want 404", c, string(b))
 	}
 
-	detCode, _, detRaw := env.apiRequest(http.MethodGet, "/api/v1/tasks/"+completedID, nil, env.secret)
+	detCode, _, detRaw := env.apiRequest(http.MethodGet, "/kakera/api/v1/tasks/"+completedID, nil, env.secret)
 	if detCode != http.StatusOK {
-		t.Fatalf("GET /api/v1/tasks/%s = %d: %s", completedID, detCode, string(detRaw))
+		t.Fatalf("GET /kakera/api/v1/tasks/%s = %d: %s", completedID, detCode, string(detRaw))
 	}
 	det := mustDecodeJSONInto[api.TaskDTO](t, detRaw)
 	if det.Progress.Bitfield != "80" || det.Progress.PieceLength != 1<<20 || det.Progress.NumPieces != 1 {
@@ -205,17 +205,17 @@ func verifyV2DetailChunksAndPeersHTTP(t *testing.T, env *v2ConformanceEnv, compl
 		t.Fatalf("detail segments = %+v, want [{0 %d}]", det.Progress.Segments, wantLen)
 	}
 
-	listCode, _, listRaw := env.apiRequest(http.MethodGet, "/api/v1/tasks?state=completed,error,removed", nil, env.secret)
+	listCode, _, listRaw := env.apiRequest(http.MethodGet, "/kakera/api/v1/tasks?state=completed,error,removed", nil, env.secret)
 	if listCode != http.StatusOK {
-		t.Fatalf("GET /api/v1/tasks(stopped tab) = %d: %s", listCode, string(listRaw))
+		t.Fatalf("GET /kakera/api/v1/tasks(stopped tab) = %d: %s", listCode, string(listRaw))
 	}
 	for _, omitted := range []string{`"bitfield"`, `"piece_length"`, `"num_pieces"`, `"segments"`} {
 		if strings.Contains(string(listRaw), omitted) {
-			t.Fatalf("GET /api/v1/tasks list must omit %s: %s", omitted, string(listRaw))
+			t.Fatalf("GET /kakera/api/v1/tasks list must omit %s: %s", omitted, string(listRaw))
 		}
 	}
 
-	peersCode, _, peersRaw := env.apiRequest(http.MethodGet, "/api/v1/tasks/"+completedID+"/peers", nil, env.secret)
+	peersCode, _, peersRaw := env.apiRequest(http.MethodGet, "/kakera/api/v1/tasks/"+completedID+"/peers", nil, env.secret)
 	if peersCode != http.StatusOK || !strings.Contains(string(peersRaw), `"peers":[]`) {
 		t.Fatalf("GET /peers = (%d, %s), want 200 with empty JSON array", peersCode, string(peersRaw))
 	}
@@ -289,7 +289,7 @@ func verifyV2HotSwapURLAndHeaders(t *testing.T, env *v2ConformanceEnv) {
 	defer freshSrv.close()
 	freshURL := freshSrv.url(freshPath)
 
-	code, _, raw := env.apiJSON(http.MethodPost, "/api/v1/tasks", api.AddTaskRequest{
+	code, _, raw := env.apiJSON(http.MethodPost, "/kakera/api/v1/tasks", api.AddTaskRequest{
 		URIs: []string{stalledURL},
 		Options: option.TaskOptions{
 			Out:                    algebraic.Some("v2-hotswap.bin"),
@@ -298,18 +298,18 @@ func verifyV2HotSwapURLAndHeaders(t *testing.T, env *v2ConformanceEnv) {
 		},
 	}, env.secret)
 	if code != http.StatusCreated {
-		t.Fatalf("POST /api/v1/tasks(hotswap) = %d: %s", code, string(raw))
+		t.Fatalf("POST /kakera/api/v1/tasks(hotswap) = %d: %s", code, string(raw))
 	}
 	created := mustDecodeJSONInto[api.TaskDTO](t, raw)
 	stalledGate.waitPrefix(t, testPollTimeout)
 	env.waitV2TaskState(created.ID, "active", testPollTimeout)
 
-	hsCode, _, hsRaw := env.apiJSON(http.MethodPost, "/api/v1/tasks/"+created.ID+"/hotswap", api.HotSwapRequest{
+	hsCode, _, hsRaw := env.apiJSON(http.MethodPost, "/kakera/api/v1/tasks/"+created.ID+"/hotswap", api.HotSwapRequest{
 		URIs:   []string{freshURL},
 		Header: slicePtr([]string{headerName + ": " + headerValue}),
 	}, env.secret)
 	if hsCode != http.StatusOK {
-		t.Fatalf("POST /api/v1/tasks/%s/hotswap = %d: %s", created.ID, hsCode, string(hsRaw))
+		t.Fatalf("POST /kakera/api/v1/tasks/%s/hotswap = %d: %s", created.ID, hsCode, string(hsRaw))
 	}
 	swapped := mustDecodeJSONInto[api.TaskDTO](t, hsRaw)
 	if !slices.Equal(swapped.URIs, []string{freshURL}) {
@@ -383,12 +383,12 @@ func parsePrometheusMetricInt(t *testing.T, body, name string) int64 {
 
 func verifyV2ProxyRulesLiveUpdateAndRedaction(t *testing.T, env *v2ConformanceEnv) {
 	t.Helper()
-	code, _, initRaw := env.apiRequest(http.MethodGet, "/api/v1/config", nil, env.secret)
+	code, _, initRaw := env.apiRequest(http.MethodGet, "/kakera/api/v1/config", nil, env.secret)
 	if code != http.StatusOK {
-		t.Fatalf("GET /api/v1/config(initial) = %d: %s", code, string(initRaw))
+		t.Fatalf("GET /kakera/api/v1/config(initial) = %d: %s", code, string(initRaw))
 	}
 	if strings.Contains(string(initRaw), "InitSecretPass42") {
-		t.Fatalf("GET /api/v1/config leaked initial proxy password: %s", string(initRaw))
+		t.Fatalf("GET /kakera/api/v1/config leaked initial proxy password: %s", string(initRaw))
 	}
 	initSnap := mustDecodeJSONInto[api.RuntimeConfigSnapshotDTO](t, initRaw)
 	if len(initSnap.Values.Proxy.Rules) != 2 || !strings.Contains(initSnap.Values.Proxy.Rules[1].ProxyURL, "[REDACTED]") {
@@ -409,27 +409,27 @@ func verifyV2ProxyRulesLiveUpdateAndRedaction(t *testing.T, env *v2ConformanceEn
 	if err != nil {
 		t.Fatalf("marshal updatedRules: %v", err)
 	}
-	patchCode, _, patchRaw := env.apiJSON(http.MethodPatch, "/api/v1/config", api.PatchConfigRequest{
+	patchCode, _, patchRaw := env.apiJSON(http.MethodPatch, "/kakera/api/v1/config", api.PatchConfigRequest{
 		Patch: map[string]jsontext.Value{"proxy.rules": jsontext.Value(rulesJSON)},
 	}, env.secret)
 	if patchCode != http.StatusOK {
-		t.Fatalf("PATCH /api/v1/config(proxy.rules) = %d: %s", patchCode, string(patchRaw))
+		t.Fatalf("PATCH /kakera/api/v1/config(proxy.rules) = %d: %s", patchCode, string(patchRaw))
 	}
 	if strings.Contains(string(patchRaw), httpProxySecret) || strings.Contains(string(patchRaw), socksProxySecret) {
-		t.Fatalf("PATCH /api/v1/config leaked proxy secret: %s", string(patchRaw))
+		t.Fatalf("PATCH /kakera/api/v1/config leaked proxy secret: %s", string(patchRaw))
 	}
 
-	getCode, _, getRaw := env.apiRequest(http.MethodGet, "/api/v1/config", nil, env.secret)
+	getCode, _, getRaw := env.apiRequest(http.MethodGet, "/kakera/api/v1/config", nil, env.secret)
 	if getCode != http.StatusOK {
-		t.Fatalf("GET /api/v1/config(updated) = %d: %s", getCode, string(getRaw))
+		t.Fatalf("GET /kakera/api/v1/config(updated) = %d: %s", getCode, string(getRaw))
 	}
 	if strings.Contains(string(getRaw), httpProxySecret) || strings.Contains(string(getRaw), socksProxySecret) {
-		t.Fatalf("GET /api/v1/config leaked updated proxy secret: %s", string(getRaw))
+		t.Fatalf("GET /kakera/api/v1/config leaked updated proxy secret: %s", string(getRaw))
 	}
 	gotSnap := mustDecodeJSONInto[api.RuntimeConfigSnapshotDTO](t, getRaw)
 	gotRules := gotSnap.Values.Proxy.Rules
 	if len(gotRules) != 4 {
-		t.Fatalf("GET /api/v1/config proxy.rules len = %d, want 4 (%+v)", len(gotRules), gotRules)
+		t.Fatalf("GET /kakera/api/v1/config proxy.rules len = %d, want 4 (%+v)", len(gotRules), gotRules)
 	}
 	if gotRules[1].Pattern != "corp.internal" || !strings.Contains(gotRules[1].ProxyURL, "[REDACTED]") {
 		t.Fatalf("updated rule[1] unexpected: %+v", gotRules[1])
@@ -547,7 +547,7 @@ func TestV2_HLSAES128EndToEndThroughNativeAPI(t *testing.T) {
 	})
 	defer env.close()
 
-	code, _, raw := env.apiJSON(http.MethodPost, "/api/v1/tasks", api.AddTaskRequest{
+	code, _, raw := env.apiJSON(http.MethodPost, "/kakera/api/v1/tasks", api.AddTaskRequest{
 		URIs: []string{hlsSrv.hlsPlusURL()},
 		Options: option.TaskOptions{
 			Out:    algebraic.Some("v2-hls-aes128.ts"),
@@ -556,7 +556,7 @@ func TestV2_HLSAES128EndToEndThroughNativeAPI(t *testing.T) {
 		},
 	}, env.secret)
 	if code != http.StatusCreated {
-		t.Fatalf("POST /api/v1/tasks(hls+http) = %d: %s", code, string(raw))
+		t.Fatalf("POST /kakera/api/v1/tasks(hls+http) = %d: %s", code, string(raw))
 	}
 	created := mustDecodeJSONInto[api.TaskDTO](t, raw)
 	if created.ID == "" || created.Protocol != "hls" {
@@ -576,9 +576,9 @@ func TestV2_HLSAES128EndToEndThroughNativeAPI(t *testing.T) {
 	if _, h := env.readDownloadedFile("v2-hls-aes128.ts"); h != hlsSrv.expectedSHA256 {
 		t.Fatalf("v2-hls-aes128.ts SHA-256 = %s, want %s", h, hlsSrv.expectedSHA256)
 	}
-	assertFilteredTaskList(t, env, "/api/v1/tasks?protocol=hls&state=completed", 1, created.ID)
+	assertFilteredTaskList(t, env, "/kakera/api/v1/tasks?protocol=hls&state=completed", 1, created.ID)
 
-	autoCode, _, autoRaw := env.apiJSON(http.MethodPost, "/api/v1/tasks", api.AddTaskRequest{
+	autoCode, _, autoRaw := env.apiJSON(http.MethodPost, "/kakera/api/v1/tasks", api.AddTaskRequest{
 		URIs: []string{hlsSrv.srv.URL + "/hls/master.m3u8"},
 		Options: option.TaskOptions{
 			Out:    algebraic.Some("v2-hls-autoroute.ts"),
@@ -586,7 +586,7 @@ func TestV2_HLSAES128EndToEndThroughNativeAPI(t *testing.T) {
 		},
 	}, env.secret)
 	if autoCode != http.StatusCreated {
-		t.Fatalf("POST /api/v1/tasks(auto m3u8) = %d: %s", autoCode, string(autoRaw))
+		t.Fatalf("POST /kakera/api/v1/tasks(auto m3u8) = %d: %s", autoCode, string(autoRaw))
 	}
 	autoCreated := mustDecodeJSONInto[api.TaskDTO](t, autoRaw)
 	if autoCreated.Protocol != "hls" {
@@ -638,24 +638,24 @@ func TestV2_ExtProtoS3AndWebDAVEndToEndThroughNativeAPI(t *testing.T) {
 	})
 	defer env.close()
 
-	wdCode, _, wdRaw := env.apiJSON(http.MethodPost, "/api/v1/tasks", api.AddTaskRequest{
+	wdCode, _, wdRaw := env.apiJSON(http.MethodPost, "/kakera/api/v1/tasks", api.AddTaskRequest{
 		URIs:    []string{"webdav://" + webdavSrv.hostPort() + "/dav/report-v2.bin"},
 		Options: option.TaskOptions{Out: algebraic.Some("v2-webdav-report.bin")},
 	}, env.secret)
 	if wdCode != http.StatusCreated {
-		t.Fatalf("POST /api/v1/tasks(webdav) = %d: %s", wdCode, string(wdRaw))
+		t.Fatalf("POST /kakera/api/v1/tasks(webdav) = %d: %s", wdCode, string(wdRaw))
 	}
 	wdTask := mustDecodeJSONInto[api.TaskDTO](t, wdRaw)
 	if wdTask.ID == "" || wdTask.Protocol != "webdav" {
 		t.Fatalf("created WebDAV TaskDTO = %+v, want protocol=webdav", wdTask)
 	}
 
-	s3Code, _, s3Raw := env.apiJSON(http.MethodPost, "/api/v1/tasks", api.AddTaskRequest{
+	s3Code, _, s3Raw := env.apiJSON(http.MethodPost, "/kakera/api/v1/tasks", api.AddTaskRequest{
 		URIs:    []string{"s3://v2-bucket/releases/artifact.bin"},
 		Options: option.TaskOptions{Out: algebraic.Some("v2-s3-artifact.bin")},
 	}, env.secret)
 	if s3Code != http.StatusCreated {
-		t.Fatalf("POST /api/v1/tasks(s3) = %d: %s", s3Code, string(s3Raw))
+		t.Fatalf("POST /kakera/api/v1/tasks(s3) = %d: %s", s3Code, string(s3Raw))
 	}
 	s3Task := mustDecodeJSONInto[api.TaskDTO](t, s3Raw)
 	if s3Task.ID == "" || s3Task.Protocol != "s3" {
@@ -687,12 +687,12 @@ func TestV2_ExtProtoS3AndWebDAVEndToEndThroughNativeAPI(t *testing.T) {
 		t.Fatalf("v2-s3-artifact.bin SHA-256 = %s, want %s", h, sha256Hex(s3Payload))
 	}
 
-	assertFilteredTaskList(t, env, "/api/v1/tasks?protocol=webdav&state=completed", 1, wdTask.ID)
-	assertFilteredTaskList(t, env, "/api/v1/tasks?protocol=s3&state=completed", 1, s3Task.ID)
+	assertFilteredTaskList(t, env, "/kakera/api/v1/tasks?protocol=webdav&state=completed", 1, wdTask.ID)
+	assertFilteredTaskList(t, env, "/kakera/api/v1/tasks?protocol=s3&state=completed", 1, s3Task.ID)
 
-	s3DetCode, _, s3DetRaw := env.apiRequest(http.MethodGet, "/api/v1/tasks/"+s3Task.ID, nil, env.secret)
+	s3DetCode, _, s3DetRaw := env.apiRequest(http.MethodGet, "/kakera/api/v1/tasks/"+s3Task.ID, nil, env.secret)
 	if s3DetCode != http.StatusOK {
-		t.Fatalf("GET /api/v1/tasks/%s = %d: %s", s3Task.ID, s3DetCode, string(s3DetRaw))
+		t.Fatalf("GET /kakera/api/v1/tasks/%s = %d: %s", s3Task.ID, s3DetCode, string(s3DetRaw))
 	}
 	s3Det := mustDecodeJSONInto[api.TaskDTO](t, s3DetRaw)
 	if s3Det.Progress.Bitfield != "80" || s3Det.Progress.PieceLength != 1<<20 || s3Det.Progress.NumPieces != 1 {
@@ -716,9 +716,9 @@ func TestV2_CategoriesAndTagsLifecycle(t *testing.T) {
 
 func verifyV2TaxonomyVersionAndCategoryCreate(t *testing.T, env *v2ConformanceEnv) {
 	t.Helper()
-	code, _, raw := env.apiRequest(http.MethodGet, "/api/v1/version", nil, env.secret)
+	code, _, raw := env.apiRequest(http.MethodGet, "/kakera/api/v1/version", nil, env.secret)
 	if code != http.StatusOK {
-		t.Fatalf("GET /api/v1/version = %d: %s", code, string(raw))
+		t.Fatalf("GET /kakera/api/v1/version = %d: %s", code, string(raw))
 	}
 	ver := mustDecodeJSONInto[api.VersionResponse](t, raw)
 	if !slices.Contains(ver.Features, "categories") || !slices.Contains(ver.Features, "tags") {
@@ -737,13 +737,13 @@ func verifyV2TaxonomyVersionAndCategoryCreate(t *testing.T, env *v2ConformanceEn
 			"referer":            "https://ref.example/item?token=TopSecretRef77",
 		},
 	}
-	cCode, _, cRaw := env.apiJSON(http.MethodPost, "/api/v1/categories", createPayload, env.secret)
+	cCode, _, cRaw := env.apiJSON(http.MethodPost, "/kakera/api/v1/categories", createPayload, env.secret)
 	if cCode != http.StatusCreated {
-		t.Fatalf("POST /api/v1/categories = %d: %s", cCode, string(cRaw))
+		t.Fatalf("POST /kakera/api/v1/categories = %d: %s", cCode, string(cRaw))
 	}
 	for _, s := range []string{"TopSecretCatHeader99", "TopSecretCatProxy88", "TopSecretRef77"} {
 		if strings.Contains(string(cRaw), s) {
-			t.Fatalf("POST /api/v1/categories leaked credential %q in %s", s, string(cRaw))
+			t.Fatalf("POST /kakera/api/v1/categories leaked credential %q in %s", s, string(cRaw))
 		}
 	}
 	catDTO := mustDecodeJSONInto[api.CategoryDTO](t, cRaw)
@@ -755,9 +755,9 @@ func verifyV2TaxonomyVersionAndCategoryCreate(t *testing.T, env *v2ConformanceEn
 		t.Fatalf("created CategoryDTO = %+v", catDTO)
 	}
 
-	dupCode, _, dupRaw := env.apiJSON(http.MethodPost, "/api/v1/categories", map[string]any{"name": "movies/4k"}, env.secret)
+	dupCode, _, dupRaw := env.apiJSON(http.MethodPost, "/kakera/api/v1/categories", map[string]any{"name": "movies/4k"}, env.secret)
 	if dupCode != http.StatusConflict {
-		t.Fatalf("duplicate POST /api/v1/categories = %d: %s, want 409", dupCode, string(dupRaw))
+		t.Fatalf("duplicate POST /kakera/api/v1/categories = %d: %s, want 409", dupCode, string(dupRaw))
 	}
 	dupErr := mustDecodeJSONInto[api.APIError](t, dupRaw)
 	if dupErr.Code != api.CodeCategoryExists {
@@ -769,7 +769,7 @@ func verifyV2TaxonomyTaskDownloadAndOptions(t *testing.T, env *v2ConformanceEnv)
 	t.Helper()
 	moviePayload := makeDeterministicPayload(0xc1, 64<<10)
 	movieURL := env.fileSrv.addStatic("/v2/tax-movie.bin", moviePayload, "")
-	pCode, _, pRaw := env.apiJSON(http.MethodPatch, "/api/v1/categories/movies/4k", map[string]any{
+	pCode, _, pRaw := env.apiJSON(http.MethodPatch, "/kakera/api/v1/categories/movies/4k", map[string]any{
 		"options": map[string]any{"proxy_override": nil},
 	}, env.secret)
 	if pCode != http.StatusOK {
@@ -777,14 +777,14 @@ func verifyV2TaxonomyTaskDownloadAndOptions(t *testing.T, env *v2ConformanceEnv)
 	}
 
 	catName := "movies/4k"
-	addCode, _, addRaw := env.apiJSON(http.MethodPost, "/api/v1/tasks", api.AddTaskRequest{
+	addCode, _, addRaw := env.apiJSON(http.MethodPost, "/kakera/api/v1/tasks", api.AddTaskRequest{
 		URIs:     []string{movieURL},
 		Category: &catName,
 		Tags:     []string{"pt", "4k", "pt"},
 		Options:  option.TaskOptions{Out: algebraic.Some("tax-movie.bin")},
 	}, env.secret)
 	if addCode != http.StatusCreated {
-		t.Fatalf("POST /api/v1/tasks(movies/4k) = %d: %s", addCode, string(addRaw))
+		t.Fatalf("POST /kakera/api/v1/tasks(movies/4k) = %d: %s", addCode, string(addRaw))
 	}
 	movieTask := mustDecodeJSONInto[api.TaskDTO](t, addRaw)
 	if movieTask.Category != "movies/4k" || !slices.Equal(movieTask.Tags, []string{"4k", "pt"}) {
@@ -798,7 +798,7 @@ func verifyV2TaxonomyTaskDownloadAndOptions(t *testing.T, env *v2ConformanceEnv)
 		t.Fatalf("movies/4k/tax-movie.bin SHA-256 = %s, want %s", h, sha256Hex(moviePayload))
 	}
 
-	optCode, _, optRaw := env.apiRequest(http.MethodGet, "/api/v1/tasks/"+movieTask.ID+"/options", nil, env.secret)
+	optCode, _, optRaw := env.apiRequest(http.MethodGet, "/kakera/api/v1/tasks/"+movieTask.ID+"/options", nil, env.secret)
 	if optCode != http.StatusOK {
 		t.Fatalf("GET task options = %d: %s", optCode, string(optRaw))
 	}
@@ -809,12 +809,12 @@ func verifyV2TaxonomyTaskDownloadAndOptions(t *testing.T, env *v2ConformanceEnv)
 
 	plainPayload := makeDeterministicPayload(0xc2, 16<<10)
 	plainURL := env.fileSrv.addStatic("/v2/tax-plain.bin", plainPayload, "")
-	pAddCode, _, pAddRaw := env.apiJSON(http.MethodPost, "/api/v1/tasks", api.AddTaskRequest{
+	pAddCode, _, pAddRaw := env.apiJSON(http.MethodPost, "/kakera/api/v1/tasks", api.AddTaskRequest{
 		URIs:    []string{plainURL},
 		Options: option.TaskOptions{Out: algebraic.Some("tax-plain.bin")},
 	}, env.secret)
 	if pAddCode != http.StatusCreated {
-		t.Fatalf("POST /api/v1/tasks(plain) = %d: %s", pAddCode, string(pAddRaw))
+		t.Fatalf("POST /kakera/api/v1/tasks(plain) = %d: %s", pAddCode, string(pAddRaw))
 	}
 	plainTask := mustDecodeJSONInto[api.TaskDTO](t, pAddRaw)
 	env.waitV2TaskState(plainTask.ID, "completed", testPollTimeout)
@@ -823,14 +823,14 @@ func verifyV2TaxonomyTaskDownloadAndOptions(t *testing.T, env *v2ConformanceEnv)
 
 func verifyV2TaxonomyPatchTagsFilterAndCascades(t *testing.T, env *v2ConformanceEnv, movieID, plainID string) {
 	t.Helper()
-	pCode, _, pRaw := env.apiJSON(http.MethodPatch, "/api/v1/categories/movies%2F4k", map[string]any{
+	pCode, _, pRaw := env.apiJSON(http.MethodPatch, "/kakera/api/v1/categories/movies%2F4k", map[string]any{
 		"options": map[string]any{
 			"max_download_limit": "0",
 			"seed_ratio":         nil,
 		},
 	}, env.secret)
 	if pCode != http.StatusOK {
-		t.Fatalf("PATCH /api/v1/categories/movies%%2F4k = %d: %s", pCode, string(pRaw))
+		t.Fatalf("PATCH /kakera/api/v1/categories/movies%%2F4k = %d: %s", pCode, string(pRaw))
 	}
 	patched := mustDecodeJSONInto[api.CategoryDTO](t, pRaw)
 	if !patched.Options.MaxDownloadLimit.IsSome() ||
@@ -840,13 +840,13 @@ func verifyV2TaxonomyPatchTagsFilterAndCascades(t *testing.T, env *v2Conformance
 		t.Fatalf("patched CategoryDTO = %+v", patched)
 	}
 
-	if c, _, b := env.apiJSON(http.MethodPost, "/api/v1/tags", map[string]any{"tags": []string{"hdr", "4k"}}, env.secret); c != http.StatusCreated {
-		t.Fatalf("POST /api/v1/tags = %d: %s", c, string(b))
+	if c, _, b := env.apiJSON(http.MethodPost, "/kakera/api/v1/tags", map[string]any{"tags": []string{"hdr", "4k"}}, env.secret); c != http.StatusCreated {
+		t.Fatalf("POST /kakera/api/v1/tags = %d: %s", c, string(b))
 	}
-	if c, _, b := env.apiJSON(http.MethodPost, "/api/v1/tasks/"+movieID+"/tags", map[string]any{"tags": []string{"hdr"}}, env.secret); c != http.StatusOK {
+	if c, _, b := env.apiJSON(http.MethodPost, "/kakera/api/v1/tasks/"+movieID+"/tags", map[string]any{"tags": []string{"hdr"}}, env.secret); c != http.StatusOK {
 		t.Fatalf("POST task tags = %d: %s", c, string(b))
 	}
-	rmCode, _, rmRaw := env.apiRequest(http.MethodDelete, "/api/v1/tasks/"+movieID+"/tags/pt", nil, env.secret)
+	rmCode, _, rmRaw := env.apiRequest(http.MethodDelete, "/kakera/api/v1/tasks/"+movieID+"/tags/pt", nil, env.secret)
 	if rmCode != http.StatusOK {
 		t.Fatalf("DELETE task tag pt = %d: %s", rmCode, string(rmRaw))
 	}
@@ -855,26 +855,26 @@ func verifyV2TaxonomyPatchTagsFilterAndCascades(t *testing.T, env *v2Conformance
 		t.Fatalf("movieTask tags after add/remove = %v, want [4k hdr]", afterRm.Tags)
 	}
 
-	assertFilteredTaskList(t, env, "/api/v1/tasks?category=movies/4k", 1, movieID)
-	assertFilteredTaskList(t, env, "/api/v1/tasks?category=", 1, plainID)
-	assertFilteredTaskList(t, env, "/api/v1/tasks?uncategorized=true", 1, plainID)
-	assertFilteredTaskList(t, env, "/api/v1/tasks?tag=4k,hdr", 1, movieID)
-	assertFilteredTaskList(t, env, "/api/v1/tasks?untagged=true", 1, plainID)
-	assertFilteredTaskList(t, env, "/api/v1/tasks?q=MOVIES/4K", 1, movieID)
-	assertFilteredTaskList(t, env, "/api/v1/tasks?q=HDR", 1, movieID)
+	assertFilteredTaskList(t, env, "/kakera/api/v1/tasks?category=movies/4k", 1, movieID)
+	assertFilteredTaskList(t, env, "/kakera/api/v1/tasks?category=", 1, plainID)
+	assertFilteredTaskList(t, env, "/kakera/api/v1/tasks?uncategorized=true", 1, plainID)
+	assertFilteredTaskList(t, env, "/kakera/api/v1/tasks?tag=4k,hdr", 1, movieID)
+	assertFilteredTaskList(t, env, "/kakera/api/v1/tasks?untagged=true", 1, plainID)
+	assertFilteredTaskList(t, env, "/kakera/api/v1/tasks?q=MOVIES/4K", 1, movieID)
+	assertFilteredTaskList(t, env, "/kakera/api/v1/tasks?q=HDR", 1, movieID)
 
-	delTagCode, _, delTagRaw := env.apiRequest(http.MethodDelete, "/api/v1/tags/hdr", nil, env.secret)
+	delTagCode, _, delTagRaw := env.apiRequest(http.MethodDelete, "/kakera/api/v1/tags/hdr", nil, env.secret)
 	delTagResp := mustDecodeJSONInto[api.DeleteTaxonomyResponse](t, delTagRaw)
 	if delTagCode != http.StatusOK || delTagResp.AffectedTasks != 1 {
-		t.Fatalf("DELETE /api/v1/tags/hdr = %d %s", delTagCode, string(delTagRaw))
+		t.Fatalf("DELETE /kakera/api/v1/tags/hdr = %d %s", delTagCode, string(delTagRaw))
 	}
 
-	delCatCode, _, delCatRaw := env.apiRequest(http.MethodDelete, "/api/v1/categories/movies/4k", nil, env.secret)
+	delCatCode, _, delCatRaw := env.apiRequest(http.MethodDelete, "/kakera/api/v1/categories/movies/4k", nil, env.secret)
 	delCatResp := mustDecodeJSONInto[api.DeleteTaxonomyResponse](t, delCatRaw)
 	if delCatCode != http.StatusOK || delCatResp.AffectedTasks != 1 {
-		t.Fatalf("DELETE /api/v1/categories/movies/4k = %d %s", delCatCode, string(delCatRaw))
+		t.Fatalf("DELETE /kakera/api/v1/categories/movies/4k = %d %s", delCatCode, string(delCatRaw))
 	}
-	getCode, _, getRaw := env.apiRequest(http.MethodGet, "/api/v1/tasks/"+movieID, nil, env.secret)
+	getCode, _, getRaw := env.apiRequest(http.MethodGet, "/kakera/api/v1/tasks/"+movieID, nil, env.secret)
 	if getCode != http.StatusOK {
 		t.Fatalf("GET movieTask after cascades = %d: %s", getCode, string(getRaw))
 	}

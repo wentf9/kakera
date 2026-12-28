@@ -45,7 +45,7 @@ func TestAPIClientGetTaskDecodesDetailFields(t *testing.T) {
 			})
 			return
 		}
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/tasks/"+testTaskID {
+		if r.Method != http.MethodGet || r.URL.Path != "/kakera/api/v1/tasks/"+testTaskID {
 			writeMockJSON(w, http.StatusNotFound, map[string]string{"code": "not_found", "message": "not found"})
 			return
 		}
@@ -158,8 +158,8 @@ func TestAPIClientGetTaskPeersPopulated(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetTaskPeers: %v", err)
 	}
-	if gotMethod != http.MethodGet || gotPath != "/api/v1/tasks/"+testTaskID+"/peers" {
-		t.Fatalf("request = %s %s, want GET /api/v1/tasks/%s/peers", gotMethod, gotPath, testTaskID)
+	if gotMethod != http.MethodGet || gotPath != "/kakera/api/v1/tasks/"+testTaskID+"/peers" {
+		t.Fatalf("request = %s %s, want GET /kakera/api/v1/tasks/%s/peers", gotMethod, gotPath, testTaskID)
 	}
 	if gotAuth != "Bearer "+secretToken {
 		t.Fatalf("Authorization = %q, want Bearer token", gotAuth)
@@ -401,8 +401,8 @@ func TestAPIClientPatchTaskFilesPayloads(t *testing.T) {
 			if err != nil {
 				t.Fatalf("PatchTaskFiles: %v", err)
 			}
-			if gotMethod != http.MethodPatch || gotPath != "/api/v1/tasks/"+testTaskID+"/files" {
-				t.Fatalf("request = %s %s, want PATCH /api/v1/tasks/%s/files", gotMethod, gotPath, testTaskID)
+			if gotMethod != http.MethodPatch || gotPath != "/kakera/api/v1/tasks/"+testTaskID+"/files" {
+				t.Fatalf("request = %s %s, want PATCH /kakera/api/v1/tasks/%s/files", gotMethod, gotPath, testTaskID)
 			}
 			if gotAuth != "Bearer "+secretToken || gotContentType != "application/json" {
 				t.Fatalf("headers mismatch: auth=%q content-type=%q", gotAuth, gotContentType)

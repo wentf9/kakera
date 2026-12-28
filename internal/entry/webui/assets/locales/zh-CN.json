@@ -346,7 +346,7 @@
       "other": "已删除标签“{name}”（影响 {count} 个任务）。"
     },
     "tagDeleteFailed": "删除标签失败：{message}",
-    "apiDisabled": "分类与标签管理需要原生 API v1（/api/v1/categories、/api/v1/tags），当前守护进程已禁用或不可用。",
+    "apiDisabled": "分类与标签管理需要原生 API v1（/kakera/api/v1/categories、/kakera/api/v1/tags），当前守护进程已禁用或不可用。",
     "fieldProxyOverride": "代理覆盖",
     "fieldProxyOverridePlaceholder": "留空继承，或填 direct、http://127.0.0.1:7890"
   },
@@ -747,7 +747,7 @@
       "expires": "到期时间",
       "actions": "操作"
     },
-    "apiDisabled": "BT 反吸血封禁管理需要原生 API v1（/api/v1/bt/bans），当前守护进程已禁用或不可用。"
+    "apiDisabled": "BT 反吸血封禁管理需要原生 API v1（/kakera/api/v1/bt/bans），当前守护进程已禁用或不可用。"
   },
   "automation": {
     "title": "自动化入队（目录监视与 RSS）",
@@ -1018,7 +1018,7 @@
     "errInvalidMaxPerPoll": "单轮最大入队数必须为非负整数（0 表示不限）。",
     "errTooManySamples": "示例条目数量超过上限（最多 {max} 条）。",
     "errSamplesRequired": "请至少输入一条示例标题（每行一条）。",
-    "apiDisabled": "自动化管理需要原生 API v1（/api/v1/watch/*、/api/v1/rss/*），当前守护进程已禁用或不可用。"
+    "apiDisabled": "自动化管理需要原生 API v1（/kakera/api/v1/watch/*、/kakera/api/v1/rss/*），当前守护进程已禁用或不可用。"
   },
   "diag": {
     "title": "服务状态与诊断",
@@ -1038,7 +1038,7 @@
     "transportSse": "SSE（原生 API v1）",
     "transportPoll": "HTTP 轮询",
     "transportPaused": "已暂停",
-    "sseStream": "SSE 事件流（/api/v1/events）",
+    "sseStream": "SSE 事件流（/kakera/api/v1/events）",
     "linkAuthed": "已连接（已认证）",
     "linkConnected": "已连接",
     "linkConnecting": "连接中",
@@ -1118,11 +1118,11 @@
     "apiStatus": "原生 API v1",
     "apiEnabled": "已启用",
     "apiDisabled": "已禁用",
-    "protocols": "支持协议（/api/v1/version）",
+    "protocols": "支持协议（/kakera/api/v1/version）",
     "features": "API v1 能力特性",
     "sseReconnects": "SSE 重连次数",
     "sseDropped": "SSE 丢弃事件数",
-    "stateSourceV1": "API v1 /api/v1/stats",
+    "stateSourceV1": "API v1 /kakera/api/v1/stats",
     "effectiveLimits": "当前生效限速"
   },
   "confirm": {
@@ -1231,7 +1231,7 @@
     "section": {
       "api": {
         "title": "原生 API v1",
-        "desc": "控制原生 API v1 接口（/api/v1/*）、Prometheus /metrics 指标与 Go pprof 性能分析。"
+        "desc": "控制原生 API v1 接口（/kakera/api/v1/*）、Prometheus /metrics 指标与 Go pprof 性能分析。"
       },
       "automation": {
         "title": "自动化入队 (目录监视 / RSS)",
@@ -1302,7 +1302,7 @@
         },
         "enabled": {
           "label": "启用原生 API v1",
-          "desc": "暴露 /api/v1/* 接口与 SSE 事件流。关闭后将无法在线修改配置，需通过 YAML 或命令行重新启用。"
+          "desc": "暴露 /kakera/api/v1/* 接口与 SSE 事件流。关闭后将无法在线修改配置，需通过 YAML 或命令行重新启用。"
         }
       },
       "automation": {
@@ -1523,7 +1523,7 @@
           },
           "path_prefix": {
             "label": "aria2 路径前缀",
-            "desc": "aria2 JSON-RPC 的必填非空 URL 路径前缀（默认 /compat/aria2），且不可与其他兼容层前缀重叠。"
+            "desc": "aria2 JSON-RPC 的可选 URL 路径前缀（默认留空即 /jsonrpc），且不可与其他兼容层路由重叠。"
           },
           "secret": {
             "label": "aria2 RPC 密钥",
@@ -1541,7 +1541,7 @@
           },
           "path_prefix": {
             "label": "qBittorrent 路径前缀",
-            "desc": "必填的非空 URL 路径前缀（默认 /compat/qbittorrent），挂载于 /api/v2/* 之前，且不可与其他兼容层前缀重叠。"
+            "desc": "挂载于 /api/v2/* 之前的可选 URL 路径前缀（默认留空即 /api/v2/*），且不可与其他兼容层路由重叠。"
           },
           "username": {
             "label": "qBittorrent 用户名",
@@ -1551,7 +1551,7 @@
         "transmission": {
           "enabled": {
             "label": "启用 Transmission RPC",
-            "desc": "在主 HTTP/TLS 监听器上暴露 Transmission RPC（<prefix>/rpc）接口。"
+            "desc": "在主 HTTP/TLS 监听器上暴露 Transmission RPC（<prefix>/transmission/rpc）接口。"
           },
           "password": {
             "label": "Transmission 密码",
@@ -1559,7 +1559,7 @@
           },
           "path_prefix": {
             "label": "Transmission 路径前缀",
-            "desc": "必填的非空 URL 路径前缀（默认 /compat/transmission），挂载于 /rpc 之前，且不可与其他兼容层前缀重叠。"
+            "desc": "挂载于 /transmission/rpc 之前的可选 URL 路径前缀（默认留空即 /transmission/rpc），且不可与其他兼容层路由重叠。"
           },
           "username": {
             "label": "Transmission 用户名",
@@ -2274,9 +2274,8 @@
       "invalidChecksum": "请使用 '算法=十六进制' 格式（支持 md5、sha-1、sha-224、sha-256、sha-384、sha-512）且长度准确。",
       "invalidHeader": "每行请求头必须为合法的 'Name: value' 格式。",
       "invalidJson": "请输入有效的 JSON。",
-      "compatPrefixRequired": "路径前缀为必填项（例如 /compat/aria2、/compat/qbittorrent、/compat/transmission）。",
-      "invalidPathPrefix": "必须以 '/' 开头（不能以 '/' 结尾、不能含 '..'，不可使用保留前缀 /api、/healthz、/metrics、/debug）。",
-      "compatPrefixCollision": "各协议兼容层的 URL 路径前缀不能相互重叠。",
+      "invalidPathPrefix": "留空使用默认协议路径，或以 '/' 开头（不能以 '/' 结尾、不能含 '..'，不可使用保留前缀 /kakera、/healthz、/metrics、/debug）。",
+      "compatPrefixCollision": "各协议兼容层的有效路由路径不能相互重叠。",
       "compatAria2SecretNonLoopback": "在非回环地址监听时，启用 aria2 兼容层必须设置 compat.aria2.secret。",
       "compatPasswordNonLoopback": "在非回环地址监听时，启用该兼容层必须设置独立密码。",
       "proxyInvalidKind": "规则 {row}：请选择有效的匹配类型。",

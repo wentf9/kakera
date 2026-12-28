@@ -330,10 +330,10 @@ func (h *Handler) buildMux(callerAuthenticated bool) *http.ServeMux {
 }
 
 func (h *Handler) registerSystemRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/v1/health", h.handleHealth)
-	mux.HandleFunc("GET /api/v1/version", h.handleVersion)
-	mux.HandleFunc("GET /api/v1/stats", h.handleStats)
-	mux.HandleFunc("GET /api/v1/events", h.handleEvents)
+	mux.HandleFunc("GET /kakera/api/v1/health", h.handleHealth)
+	mux.HandleFunc("GET /kakera/api/v1/version", h.handleVersion)
+	mux.HandleFunc("GET /kakera/api/v1/stats", h.handleStats)
+	mux.HandleFunc("GET /kakera/api/v1/events", h.handleEvents)
 	mux.HandleFunc("GET /metrics", h.guardRoute(&h.enableMetrics, h.handleMetrics))
 	mux.HandleFunc("GET /debug/pprof/", h.guardRoute(&h.enablePprof, pprof.Index))
 	mux.HandleFunc("GET /debug/pprof", h.guardRoute(&h.enablePprof, pprof.Index))
@@ -345,86 +345,86 @@ func (h *Handler) registerSystemRoutes(mux *http.ServeMux) {
 }
 
 func (h *Handler) registerTaskRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/v1/tasks", h.handleListTasks)
-	mux.HandleFunc("POST /api/v1/tasks", h.handleAddTask)
-	mux.HandleFunc("POST /api/v1/tasks/torrent", h.handleAddTorrent)
-	mux.HandleFunc("POST /api/v1/tasks/metalink", h.handleAddMetalink)
-	mux.HandleFunc("POST /api/v1/tasks/pause-all", h.handlePauseAllTasks)
-	mux.HandleFunc("POST /api/v1/tasks/resume-all", h.handleResumeAllTasks)
-	mux.HandleFunc("POST /api/v1/tasks/purge-stopped", h.handlePurgeStoppedTasks)
-	mux.HandleFunc("GET /api/v1/tasks/{id}", h.handleGetTask)
-	mux.HandleFunc("DELETE /api/v1/tasks/{id}", h.handleDeleteTask)
-	mux.HandleFunc("POST /api/v1/tasks/{id}/pause", h.handlePauseTask)
-	mux.HandleFunc("POST /api/v1/tasks/{id}/resume", h.handleResumeTask)
-	mux.HandleFunc("POST /api/v1/tasks/{id}/recheck", h.handleRecheckTask)
-	mux.HandleFunc("POST /api/v1/tasks/{id}/finish", h.handleFinishTask)
-	mux.HandleFunc("POST /api/v1/tasks/{id}/position", h.handleMoveTaskPosition)
-	mux.HandleFunc("POST /api/v1/tasks/{id}/hotswap", h.handleHotSwapTask)
-	mux.HandleFunc("GET /api/v1/tasks/{id}/options", h.handleGetTaskOptions)
-	mux.HandleFunc("PATCH /api/v1/tasks/{id}/options", h.handlePatchTaskOptions)
-	mux.HandleFunc("PATCH /api/v1/tasks/{id}/files", h.handlePatchTaskFiles)
-	mux.HandleFunc("GET /api/v1/tasks/{id}/peers", h.handleGetTaskPeers)
-	mux.HandleFunc("GET /api/v1/tasks/{id}/servers", h.handleGetTaskServers)
-	mux.HandleFunc("GET /api/v1/tasks/{id}/trackers", h.handleGetTaskTrackers)
-	mux.HandleFunc("POST /api/v1/tasks/{id}/reannounce", h.handleReannounceTask)
-	mux.HandleFunc("PUT /api/v1/tasks/{id}/category", h.handleSetTaskCategory)
-	mux.HandleFunc("PUT /api/v1/tasks/{id}/tags", h.handleSetTaskTags)
-	mux.HandleFunc("POST /api/v1/tasks/{id}/tags", h.handleAddTaskTags)
-	mux.HandleFunc("DELETE /api/v1/tasks/{id}/tags", h.handleRemoveTaskTags)
-	mux.HandleFunc("DELETE /api/v1/tasks/{id}/tags/{name...}", h.handleRemoveTaskTag)
+	mux.HandleFunc("GET /kakera/api/v1/tasks", h.handleListTasks)
+	mux.HandleFunc("POST /kakera/api/v1/tasks", h.handleAddTask)
+	mux.HandleFunc("POST /kakera/api/v1/tasks/torrent", h.handleAddTorrent)
+	mux.HandleFunc("POST /kakera/api/v1/tasks/metalink", h.handleAddMetalink)
+	mux.HandleFunc("POST /kakera/api/v1/tasks/pause-all", h.handlePauseAllTasks)
+	mux.HandleFunc("POST /kakera/api/v1/tasks/resume-all", h.handleResumeAllTasks)
+	mux.HandleFunc("POST /kakera/api/v1/tasks/purge-stopped", h.handlePurgeStoppedTasks)
+	mux.HandleFunc("GET /kakera/api/v1/tasks/{id}", h.handleGetTask)
+	mux.HandleFunc("DELETE /kakera/api/v1/tasks/{id}", h.handleDeleteTask)
+	mux.HandleFunc("POST /kakera/api/v1/tasks/{id}/pause", h.handlePauseTask)
+	mux.HandleFunc("POST /kakera/api/v1/tasks/{id}/resume", h.handleResumeTask)
+	mux.HandleFunc("POST /kakera/api/v1/tasks/{id}/recheck", h.handleRecheckTask)
+	mux.HandleFunc("POST /kakera/api/v1/tasks/{id}/finish", h.handleFinishTask)
+	mux.HandleFunc("POST /kakera/api/v1/tasks/{id}/position", h.handleMoveTaskPosition)
+	mux.HandleFunc("POST /kakera/api/v1/tasks/{id}/hotswap", h.handleHotSwapTask)
+	mux.HandleFunc("GET /kakera/api/v1/tasks/{id}/options", h.handleGetTaskOptions)
+	mux.HandleFunc("PATCH /kakera/api/v1/tasks/{id}/options", h.handlePatchTaskOptions)
+	mux.HandleFunc("PATCH /kakera/api/v1/tasks/{id}/files", h.handlePatchTaskFiles)
+	mux.HandleFunc("GET /kakera/api/v1/tasks/{id}/peers", h.handleGetTaskPeers)
+	mux.HandleFunc("GET /kakera/api/v1/tasks/{id}/servers", h.handleGetTaskServers)
+	mux.HandleFunc("GET /kakera/api/v1/tasks/{id}/trackers", h.handleGetTaskTrackers)
+	mux.HandleFunc("POST /kakera/api/v1/tasks/{id}/reannounce", h.handleReannounceTask)
+	mux.HandleFunc("PUT /kakera/api/v1/tasks/{id}/category", h.handleSetTaskCategory)
+	mux.HandleFunc("PUT /kakera/api/v1/tasks/{id}/tags", h.handleSetTaskTags)
+	mux.HandleFunc("POST /kakera/api/v1/tasks/{id}/tags", h.handleAddTaskTags)
+	mux.HandleFunc("DELETE /kakera/api/v1/tasks/{id}/tags", h.handleRemoveTaskTags)
+	mux.HandleFunc("DELETE /kakera/api/v1/tasks/{id}/tags/{name...}", h.handleRemoveTaskTag)
 }
 
 func (h *Handler) registerTaxonomyRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/v1/categories", h.handleListCategories)
-	mux.HandleFunc("POST /api/v1/categories", h.handleCreateCategory)
-	mux.HandleFunc("GET /api/v1/categories/{name...}", h.handleGetCategory)
-	mux.HandleFunc("PUT /api/v1/categories/{name...}", h.handleUpdateCategory)
-	mux.HandleFunc("PATCH /api/v1/categories/{name...}", h.handlePatchCategory)
-	mux.HandleFunc("DELETE /api/v1/categories/{name...}", h.handleDeleteCategory)
-	mux.HandleFunc("GET /api/v1/tags", h.handleListTags)
-	mux.HandleFunc("POST /api/v1/tags", h.handleCreateTags)
-	mux.HandleFunc("DELETE /api/v1/tags/{name...}", h.handleDeleteTag)
+	mux.HandleFunc("GET /kakera/api/v1/categories", h.handleListCategories)
+	mux.HandleFunc("POST /kakera/api/v1/categories", h.handleCreateCategory)
+	mux.HandleFunc("GET /kakera/api/v1/categories/{name...}", h.handleGetCategory)
+	mux.HandleFunc("PUT /kakera/api/v1/categories/{name...}", h.handleUpdateCategory)
+	mux.HandleFunc("PATCH /kakera/api/v1/categories/{name...}", h.handlePatchCategory)
+	mux.HandleFunc("DELETE /kakera/api/v1/categories/{name...}", h.handleDeleteCategory)
+	mux.HandleFunc("GET /kakera/api/v1/tags", h.handleListTags)
+	mux.HandleFunc("POST /kakera/api/v1/tags", h.handleCreateTags)
+	mux.HandleFunc("DELETE /kakera/api/v1/tags/{name...}", h.handleDeleteTag)
 }
 
 func (h *Handler) registerConfigRoutes(mux *http.ServeMux, callerAuthenticated bool) {
-	mux.HandleFunc("GET /api/v1/config", h.handleGetConfig)
-	mux.HandleFunc("PATCH /api/v1/config", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /kakera/api/v1/config", h.handleGetConfig)
+	mux.HandleFunc("PATCH /kakera/api/v1/config", func(w http.ResponseWriter, r *http.Request) {
 		h.handlePatchConfig(w, r, callerAuthenticated)
 	})
-	mux.HandleFunc("POST /api/v1/config/reset", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /kakera/api/v1/config/reset", func(w http.ResponseWriter, r *http.Request) {
 		h.handleResetConfig(w, r, callerAuthenticated)
 	})
-	mux.HandleFunc("POST /api/v1/config/reload", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /kakera/api/v1/config/reload", func(w http.ResponseWriter, r *http.Request) {
 		h.handleReloadConfig(w, r, callerAuthenticated)
 	})
 }
 
 func (h *Handler) registerExtensionRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/v1/http/cookies", h.handleGetHTTPCookies)
-	mux.HandleFunc("POST /api/v1/http/cookies/import", h.handleImportHTTPCookies)
-	mux.HandleFunc("DELETE /api/v1/http/cookies", h.handleDeleteHTTPCookies)
-	mux.HandleFunc("GET /api/v1/bt/bans", h.handleGetBTBans)
-	mux.HandleFunc("POST /api/v1/bt/bans", h.handlePostBTBan)
-	mux.HandleFunc("DELETE /api/v1/bt/bans", h.handleDeleteBTBans)
-	mux.HandleFunc("POST /api/v1/bt/rules/refresh", h.handlePostBTRulesRefresh)
-	mux.HandleFunc("GET /api/v1/watch/status", h.handleGetWatchStatus)
-	mux.HandleFunc("POST /api/v1/watch/scan", h.handlePostWatchScan)
-	mux.HandleFunc("GET /api/v1/watch/history", h.handleListWatchHistory)
-	mux.HandleFunc("GET /api/v1/rss/feeds", h.handleListRSSFeeds)
-	mux.HandleFunc("POST /api/v1/rss/feeds", h.handleCreateRSSFeed)
-	mux.HandleFunc("GET /api/v1/rss/feeds/{id}", h.handleGetRSSFeed)
-	mux.HandleFunc("PATCH /api/v1/rss/feeds/{id}", h.handlePatchRSSFeed)
-	mux.HandleFunc("DELETE /api/v1/rss/feeds/{id}", h.handleDeleteRSSFeed)
-	mux.HandleFunc("POST /api/v1/rss/feeds/{id}/refresh", h.handleRefreshRSSFeed)
-	mux.HandleFunc("POST /api/v1/rss/refresh", h.handleRefreshAllRSSFeeds)
-	mux.HandleFunc("GET /api/v1/rss/rules", h.handleListRSSRules)
-	mux.HandleFunc("POST /api/v1/rss/rules", h.handleCreateRSSRule)
-	mux.HandleFunc("GET /api/v1/rss/rules/{id}", h.handleGetRSSRule)
-	mux.HandleFunc("PATCH /api/v1/rss/rules/{id}", h.handlePatchRSSRule)
-	mux.HandleFunc("DELETE /api/v1/rss/rules/{id}", h.handleDeleteRSSRule)
-	mux.HandleFunc("POST /api/v1/rss/rules/test", h.handleTestRSSRule)
-	mux.HandleFunc("DELETE /api/v1/rss/rules/{id}/episodes", h.handleResetRSSRuleEpisodes)
-	mux.HandleFunc("GET /api/v1/rss/items", h.handleListRSSItems)
+	mux.HandleFunc("GET /kakera/api/v1/http/cookies", h.handleGetHTTPCookies)
+	mux.HandleFunc("POST /kakera/api/v1/http/cookies/import", h.handleImportHTTPCookies)
+	mux.HandleFunc("DELETE /kakera/api/v1/http/cookies", h.handleDeleteHTTPCookies)
+	mux.HandleFunc("GET /kakera/api/v1/bt/bans", h.handleGetBTBans)
+	mux.HandleFunc("POST /kakera/api/v1/bt/bans", h.handlePostBTBan)
+	mux.HandleFunc("DELETE /kakera/api/v1/bt/bans", h.handleDeleteBTBans)
+	mux.HandleFunc("POST /kakera/api/v1/bt/rules/refresh", h.handlePostBTRulesRefresh)
+	mux.HandleFunc("GET /kakera/api/v1/watch/status", h.handleGetWatchStatus)
+	mux.HandleFunc("POST /kakera/api/v1/watch/scan", h.handlePostWatchScan)
+	mux.HandleFunc("GET /kakera/api/v1/watch/history", h.handleListWatchHistory)
+	mux.HandleFunc("GET /kakera/api/v1/rss/feeds", h.handleListRSSFeeds)
+	mux.HandleFunc("POST /kakera/api/v1/rss/feeds", h.handleCreateRSSFeed)
+	mux.HandleFunc("GET /kakera/api/v1/rss/feeds/{id}", h.handleGetRSSFeed)
+	mux.HandleFunc("PATCH /kakera/api/v1/rss/feeds/{id}", h.handlePatchRSSFeed)
+	mux.HandleFunc("DELETE /kakera/api/v1/rss/feeds/{id}", h.handleDeleteRSSFeed)
+	mux.HandleFunc("POST /kakera/api/v1/rss/feeds/{id}/refresh", h.handleRefreshRSSFeed)
+	mux.HandleFunc("POST /kakera/api/v1/rss/refresh", h.handleRefreshAllRSSFeeds)
+	mux.HandleFunc("GET /kakera/api/v1/rss/rules", h.handleListRSSRules)
+	mux.HandleFunc("POST /kakera/api/v1/rss/rules", h.handleCreateRSSRule)
+	mux.HandleFunc("GET /kakera/api/v1/rss/rules/{id}", h.handleGetRSSRule)
+	mux.HandleFunc("PATCH /kakera/api/v1/rss/rules/{id}", h.handlePatchRSSRule)
+	mux.HandleFunc("DELETE /kakera/api/v1/rss/rules/{id}", h.handleDeleteRSSRule)
+	mux.HandleFunc("POST /kakera/api/v1/rss/rules/test", h.handleTestRSSRule)
+	mux.HandleFunc("DELETE /kakera/api/v1/rss/rules/{id}/episodes", h.handleResetRSSRuleEpisodes)
+	mux.HandleFunc("GET /kakera/api/v1/rss/items", h.handleListRSSItems)
 }
 
 func (h *Handler) guardRoute(enabled *atomic.Bool, next http.HandlerFunc) http.HandlerFunc {
@@ -438,7 +438,7 @@ func (h *Handler) guardRoute(enabled *atomic.Bool, next http.HandlerFunc) http.H
 }
 
 func isPublicEndpoint(r *http.Request) bool {
-	return r.Method == http.MethodGet && r.URL.Path == "/api/v1/health"
+	return r.Method == http.MethodGet && r.URL.Path == "/kakera/api/v1/health"
 }
 
 func (h *Handler) authenticateRequest(r *http.Request) (bool, error) {

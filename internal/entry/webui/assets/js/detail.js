@@ -188,7 +188,7 @@
     }
 
     try {
-      const dto = await kakera.apiFetch("/api/v1/tasks/" + encId);
+      const dto = await kakera.apiFetch("/kakera/api/v1/tasks/" + encId);
       if (seq !== dState.loadSeq || !dState.open) return;
       dState.task = dto;
       dState.notFound = false;
@@ -208,7 +208,7 @@
 
       if (dState.activeTab === "options" || !dState.optionsEffective) {
         subFetches.push(
-          kakera.apiFetch("/api/v1/tasks/" + encId + "/options")
+          kakera.apiFetch("/kakera/api/v1/tasks/" + encId + "/options")
             .then((res) => {
               if (seq !== dState.loadSeq) return;
               dState.optionsEffective = res && res.effective ? res.effective : {};
@@ -219,7 +219,7 @@
       }
       if (!isBT && dState.activeTab === "servers") {
         subFetches.push(
-          kakera.apiFetch("/api/v1/tasks/" + encId + "/servers")
+          kakera.apiFetch("/kakera/api/v1/tasks/" + encId + "/servers")
             .then((res) => {
               if (seq !== dState.loadSeq) return;
               dState.servers = res && Array.isArray(res.servers) ? res.servers : [];
@@ -229,7 +229,7 @@
       }
       if (isBT && dState.activeTab === "peers") {
         subFetches.push(
-          kakera.apiFetch("/api/v1/tasks/" + encId + "/peers")
+          kakera.apiFetch("/kakera/api/v1/tasks/" + encId + "/peers")
             .then((res) => {
               if (seq !== dState.loadSeq) return;
               dState.peers = res && Array.isArray(res.peers) ? res.peers : [];
@@ -239,7 +239,7 @@
       }
       if (isBT && dState.activeTab === "trackers") {
         subFetches.push(
-          kakera.apiFetch("/api/v1/tasks/" + encId + "/trackers")
+          kakera.apiFetch("/kakera/api/v1/tasks/" + encId + "/trackers")
             .then((res) => {
               if (seq !== dState.loadSeq) return;
               dState.trackers = res && Array.isArray(res.trackers) ? res.trackers : [];
@@ -329,20 +329,20 @@
 
     try {
       if (action === "pause") {
-        await kakera.apiFetch("/api/v1/tasks/" + encId + "/pause", { method: "POST" });
+        await kakera.apiFetch("/kakera/api/v1/tasks/" + encId + "/pause", { method: "POST" });
         kakera.showToast("detail.actionSuccess", null, "success");
       } else if (action === "forcePause") {
-        await kakera.apiFetch("/api/v1/tasks/" + encId + "/pause?force=true", { method: "POST" });
+        await kakera.apiFetch("/kakera/api/v1/tasks/" + encId + "/pause?force=true", { method: "POST" });
         kakera.showToast("detail.actionSuccess", null, "success");
       } else if (action === "resume" || action === "retry") {
-        await kakera.apiFetch("/api/v1/tasks/" + encId + "/resume", { method: "POST" });
+        await kakera.apiFetch("/kakera/api/v1/tasks/" + encId + "/resume", { method: "POST" });
         kakera.showToast("detail.actionSuccess", null, "success");
       } else if (action === "recheck") {
-        await kakera.apiFetch("/api/v1/tasks/" + encId + "/recheck", { method: "POST" });
+        await kakera.apiFetch("/kakera/api/v1/tasks/" + encId + "/recheck", { method: "POST" });
         kakera.showToast("toast.recheckStarted", null, "info");
       } else if (action === "finish") {
         try {
-          await kakera.apiFetch("/api/v1/tasks/" + encId + "/finish", { method: "POST" });
+          await kakera.apiFetch("/kakera/api/v1/tasks/" + encId + "/finish", { method: "POST" });
           kakera.showToast("toast.finishRecordingStarted", null, "info");
         } catch (err) {
           if (err && (err.status === 409 || err.status === 400)) {
@@ -372,7 +372,7 @@
         const params = new URLSearchParams(cfg.qs);
         if (res.deleteFiles) params.set("delete_files", "true");
         const query = params.toString() ? "?" + params.toString() : "";
-        const delResp = await kakera.apiFetch("/api/v1/tasks/" + encId + query, { method: "DELETE" });
+        const delResp = await kakera.apiFetch("/kakera/api/v1/tasks/" + encId + query, { method: "DELETE" });
         if (delResp && Array.isArray(delResp.warnings) && delResp.warnings.length > 0) {
           kakera.showToast("toast.deleteFilesWarnings", { warnings: delResp.warnings.join("; ") }, "warn");
         } else {
@@ -795,7 +795,7 @@
             index: f.index,
             selected: Boolean(dState.filesDraftSelected.get(f.index)),
           }));
-          const updated = await kakera.apiFetch("/api/v1/tasks/" + encodeURIComponent(task.id) + "/files", {
+          const updated = await kakera.apiFetch("/kakera/api/v1/tasks/" + encodeURIComponent(task.id) + "/files", {
             method: "PATCH",
             body: { files: patchFiles },
           });
@@ -886,7 +886,7 @@
         pSel.addEventListener("change", async () => {
           const nextPrio = Number.parseInt(pSel.value, 10);
           try {
-            const updated = await kakera.apiFetch("/api/v1/tasks/" + encodeURIComponent(task.id) + "/files", {
+            const updated = await kakera.apiFetch("/kakera/api/v1/tasks/" + encodeURIComponent(task.id) + "/files", {
               method: "PATCH",
               body: { files: [{ index: f.index, priority: nextPrio }] },
             });
@@ -1043,7 +1043,7 @@
       dState.hotswapError = null;
       renderDrawer();
       try {
-        const updated = await kakera.apiFetch("/api/v1/tasks/" + encodeURIComponent(task.id) + "/hotswap", {
+        const updated = await kakera.apiFetch("/kakera/api/v1/tasks/" + encodeURIComponent(task.id) + "/hotswap", {
           method: "POST",
           body: payload,
         });
@@ -1215,7 +1215,7 @@
       dState.reannouncing = true;
       renderDrawer();
       try {
-        await kakera.apiFetch("/api/v1/tasks/" + encodeURIComponent(task.id) + "/reannounce", { method: "POST" });
+        await kakera.apiFetch("/kakera/api/v1/tasks/" + encodeURIComponent(task.id) + "/reannounce", { method: "POST" });
         kakera.showToast("toast.reannounceSuccess", null, "success", "Tracker reannounce requested.");
         dState.reannouncing = false;
         loadTaskDetail(true);
@@ -1711,7 +1711,7 @@
       dState.optionsSaving = true;
       renderDrawer();
       try {
-        const res = await kakera.apiFetch("/api/v1/tasks/" + encodeURIComponent(task.id) + "/options", {
+        const res = await kakera.apiFetch("/kakera/api/v1/tasks/" + encodeURIComponent(task.id) + "/options", {
           method: "PATCH",
           body: patch,
         });

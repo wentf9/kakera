@@ -218,10 +218,10 @@ func TestRuntimeConfig_NilStoreReturns501AndOmitsVersionFlags(t *testing.T) {
 		path   string
 		body   string
 	}{
-		{http.MethodGet, "/api/v1/config", ""},
-		{http.MethodPatch, "/api/v1/config", `{"patch":{"log":{"level":"debug"}}}`},
-		{http.MethodPost, "/api/v1/config/reset", `{"keys":["log.level"]}`},
-		{http.MethodPost, "/api/v1/config/reload", `{}`},
+		{http.MethodGet, "/kakera/api/v1/config", ""},
+		{http.MethodPatch, "/kakera/api/v1/config", `{"patch":{"log":{"level":"debug"}}}`},
+		{http.MethodPost, "/kakera/api/v1/config/reset", `{"keys":["log.level"]}`},
+		{http.MethodPost, "/kakera/api/v1/config/reload", `{}`},
 	}
 	for _, tc := range cases {
 		rec := httptest.NewRecorder()
@@ -236,9 +236,9 @@ func TestRuntimeConfig_NilStoreReturns501AndOmitsVersionFlags(t *testing.T) {
 	}
 
 	verRec := httptest.NewRecorder()
-	h.ServeHTTP(verRec, httptest.NewRequest(http.MethodGet, "/api/v1/version", nil))
+	h.ServeHTTP(verRec, httptest.NewRequest(http.MethodGet, "/kakera/api/v1/version", nil))
 	if verRec.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/version status = %d, want 200", verRec.Code)
+		t.Fatalf("GET /kakera/api/v1/version status = %d, want 200", verRec.Code)
 	}
 	var ver VersionResponse
 	if err := jsonv2.Unmarshal(verRec.Body.Bytes(), &ver); err != nil {
@@ -265,10 +265,10 @@ func TestRuntimeConfig_VersionFlagsAuthAndCallerAuthenticatedPropagation(t *test
 		path   string
 		body   string
 	}{
-		{http.MethodGet, "/api/v1/config", ""},
-		{http.MethodPatch, "/api/v1/config", `{"patch":{"log.level":"debug"}}`},
-		{http.MethodPost, "/api/v1/config/reset", `{"keys":["log.level"]}`},
-		{http.MethodPost, "/api/v1/config/reload", ""},
+		{http.MethodGet, "/kakera/api/v1/config", ""},
+		{http.MethodPatch, "/kakera/api/v1/config", `{"patch":{"log.level":"debug"}}`},
+		{http.MethodPost, "/kakera/api/v1/config/reset", `{"keys":["log.level"]}`},
+		{http.MethodPost, "/kakera/api/v1/config/reload", ""},
 	}
 	for _, rt := range routes {
 		rec := httptest.NewRecorder()
@@ -289,7 +289,7 @@ func TestRuntimeConfig_VersionFlagsAuthAndCallerAuthenticatedPropagation(t *test
 	}
 
 	bearer := map[string]string{"Authorization": "Bearer " + tok}
-	verRec := doAPIReq(t, h, http.MethodGet, "/api/v1/version", "", bearer)
+	verRec := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/version", "", bearer)
 	if verRec.Code != http.StatusOK {
 		t.Fatalf("version status = %d, want 200", verRec.Code)
 	}
@@ -303,7 +303,7 @@ func TestRuntimeConfig_VersionFlagsAuthAndCallerAuthenticatedPropagation(t *test
 		}
 	}
 
-	patchRec := doAPIReq(t, h, http.MethodPatch, "/api/v1/config", `{"patch":{"log.level":"debug"},"temporary":true}`, bearer)
+	patchRec := doAPIReq(t, h, http.MethodPatch, "/kakera/api/v1/config", `{"patch":{"log.level":"debug"},"temporary":true}`, bearer)
 	if patchRec.Code != http.StatusOK {
 		t.Fatalf("patch status = %d, want 200 (body=%s)", patchRec.Code, patchRec.Body.String())
 	}
@@ -312,13 +312,13 @@ func TestRuntimeConfig_VersionFlagsAuthAndCallerAuthenticatedPropagation(t *test
 	}
 
 	store.lastCallerAuthed = false
-	resetRec := doAPIReq(t, h, http.MethodPost, "/api/v1/config/reset", `{"keys":["log.level"]}`, bearer)
+	resetRec := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/config/reset", `{"keys":["log.level"]}`, bearer)
 	if resetRec.Code != http.StatusOK || !store.lastCallerAuthed {
 		t.Fatalf("reset with Bearer: status=%d authed=%v", resetRec.Code, store.lastCallerAuthed)
 	}
 
 	store.lastCallerAuthed = false
-	reloadRec := doAPIReq(t, h, http.MethodPost, "/api/v1/config/reload", `{"force":true}`, bearer)
+	reloadRec := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/config/reload", `{"force":true}`, bearer)
 	if reloadRec.Code != http.StatusOK || !store.lastCallerAuthed || !store.lastForce {
 		t.Fatalf("reload with Bearer: status=%d authed=%v force=%v", reloadRec.Code, store.lastCallerAuthed, store.lastForce)
 	}
@@ -332,9 +332,9 @@ func TestRuntimeConfig_VersionFlagsAuthAndCallerAuthenticatedPropagation(t *test
 		path   string
 		body   string
 	}{
-		{http.MethodPatch, "/api/v1/config", `{"patch":{"log.level":"info"}}`},
-		{http.MethodPost, "/api/v1/config/reset", `{"keys":["log.level"]}`},
-		{http.MethodPost, "/api/v1/config/reload", `{}`},
+		{http.MethodPatch, "/kakera/api/v1/config", `{"patch":{"log.level":"info"}}`},
+		{http.MethodPost, "/kakera/api/v1/config/reset", `{"keys":["log.level"]}`},
+		{http.MethodPost, "/kakera/api/v1/config/reload", `{}`},
 	} {
 		store.lastCallerAuthed = true
 		rec := doAPIReq(t, h, tc.method, tc.path, tc.body, nil)
@@ -356,14 +356,14 @@ func TestRuntimeConfig_HappyPaths(t *testing.T) {
 func assertRuntimeConfigGetAndPatch(t *testing.T, h *Handler, store *stubRuntimeConfigStore) {
 	t.Helper()
 	getRec := httptest.NewRecorder()
-	h.ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, "/api/v1/config", nil))
+	h.ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, "/kakera/api/v1/config", nil))
 	if getRec.Code != http.StatusOK {
 		t.Fatalf("GET status = %d, want 200", getRec.Code)
 	}
 	bodyStr := getRec.Body.String()
 	for _, removedKey := range []string{`"tier1_fields"`, `"read_only_fields"`, `"privileged_fields"`, `"has_rpc_secret"`} {
 		if strings.Contains(bodyStr, removedKey) {
-			t.Fatalf("GET /api/v1/config unexpectedly emitted removed field %s: %s", removedKey, bodyStr)
+			t.Fatalf("GET /kakera/api/v1/config unexpectedly emitted removed field %s: %s", removedKey, bodyStr)
 		}
 	}
 	var snap RuntimeConfigSnapshotDTO
@@ -375,7 +375,7 @@ func assertRuntimeConfigGetAndPatch(t *testing.T, h *Handler, store *stubRuntime
 	}
 
 	patchRec := httptest.NewRecorder()
-	h.ServeHTTP(patchRec, httptest.NewRequest(http.MethodPatch, "/api/v1/config", strings.NewReader(`{"patch":{"log":{"level":"debug"}}}`)))
+	h.ServeHTTP(patchRec, httptest.NewRequest(http.MethodPatch, "/kakera/api/v1/config", strings.NewReader(`{"patch":{"log":{"level":"debug"}}}`)))
 	if patchRec.Code != http.StatusOK {
 		t.Fatalf("PATCH status = %d, want 200 (body=%s)", patchRec.Code, patchRec.Body.String())
 	}
@@ -394,7 +394,7 @@ func assertRuntimeConfigGetAndPatch(t *testing.T, h *Handler, store *stubRuntime
 func assertRuntimeConfigResetAndReload(t *testing.T, h *Handler, store *stubRuntimeConfigStore) {
 	t.Helper()
 	resetRec := httptest.NewRecorder()
-	h.ServeHTTP(resetRec, httptest.NewRequest(http.MethodPost, "/api/v1/config/reset", strings.NewReader(`{"keys":["log.level","bt.*"]}`)))
+	h.ServeHTTP(resetRec, httptest.NewRequest(http.MethodPost, "/kakera/api/v1/config/reset", strings.NewReader(`{"keys":["log.level","bt.*"]}`)))
 	if resetRec.Code != http.StatusOK {
 		t.Fatalf("RESET status = %d, want 200 (body=%s)", resetRec.Code, resetRec.Body.String())
 	}
@@ -403,13 +403,13 @@ func assertRuntimeConfigResetAndReload(t *testing.T, h *Handler, store *stubRunt
 	}
 
 	resetEmptyScope := httptest.NewRecorder()
-	h.ServeHTTP(resetEmptyScope, httptest.NewRequest(http.MethodPost, "/api/v1/config/reset", strings.NewReader(`{"keys":["log.level"],"scope":""}`)))
+	h.ServeHTTP(resetEmptyScope, httptest.NewRequest(http.MethodPost, "/kakera/api/v1/config/reset", strings.NewReader(`{"keys":["log.level"],"scope":""}`)))
 	if resetEmptyScope.Code != http.StatusOK || store.lastScope != "all" {
 		t.Errorf("RESET empty scope: status=%d scope=%q", resetEmptyScope.Code, store.lastScope)
 	}
 
 	resetDB := httptest.NewRecorder()
-	h.ServeHTTP(resetDB, httptest.NewRequest(http.MethodPost, "/api/v1/config/reset", strings.NewReader(`{"keys":["log.level"],"scope":"db"}`)))
+	h.ServeHTTP(resetDB, httptest.NewRequest(http.MethodPost, "/kakera/api/v1/config/reset", strings.NewReader(`{"keys":["log.level"],"scope":"db"}`)))
 	if resetDB.Code != http.StatusOK || store.lastScope != "db" {
 		t.Errorf("RESET db scope: status=%d scope=%q", resetDB.Code, store.lastScope)
 	}
@@ -431,7 +431,7 @@ func assertRuntimeConfigResetAndReload(t *testing.T, h *Handler, store *stubRunt
 		if !tc.nilBody {
 			rdr = strings.NewReader(tc.body)
 		}
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/config/reload", rdr)
+		req := httptest.NewRequest(http.MethodPost, "/kakera/api/v1/config/reload", rdr)
 		if tc.nilBody {
 			req.Body = nil
 		}
@@ -463,44 +463,44 @@ func TestRuntimeConfig_StrictDecodeAndSecretSafeErrors(t *testing.T) {
 		body    string
 		wantSub string
 	}{
-		{"patch_nil_body", http.MethodPatch, "/api/v1/config", true, "", "invalid JSON request body"},
-		{"patch_empty", http.MethodPatch, "/api/v1/config", false, "", "invalid JSON request body"},
-		{"patch_ws", http.MethodPatch, "/api/v1/config", false, " \t\n ", "invalid JSON request body"},
-		{"patch_null", http.MethodPatch, "/api/v1/config", false, "null", "invalid JSON request body"},
-		{"patch_array", http.MethodPatch, "/api/v1/config", false, "[]", "invalid JSON request body"},
-		{"patch_scalar", http.MethodPatch, "/api/v1/config", false, `"hello"`, "invalid JSON request body"},
-		{"patch_missing_field", http.MethodPatch, "/api/v1/config", false, `{}`, "patch must be a non-empty"},
-		{"patch_null_field", http.MethodPatch, "/api/v1/config", false, `{"patch":null}`, "patch must be a non-empty"},
-		{"patch_empty_obj", http.MethodPatch, "/api/v1/config", false, `{"patch":{}}`, "patch must be a non-empty"},
-		{"patch_wrong_type", http.MethodPatch, "/api/v1/config", false, `{"patch":"` + canary + `"}`, "invalid JSON request body"},
-		{"patch_unknown_member", http.MethodPatch, "/api/v1/config", false, `{"patch":{"a":1},"` + canary + `":true}`, "invalid JSON request body"},
-		{"patch_dup_top", http.MethodPatch, "/api/v1/config", false, `{"patch":{"a":1},"patch":{"a":"` + canary + `"}}`, "invalid JSON request body"},
-		{"patch_dup_nested", http.MethodPatch, "/api/v1/config", false, `{"patch":{"log":{"level":"a","level":"` + canary + `"}}}`, "invalid JSON request body"},
-		{"patch_malformed_secret", http.MethodPatch, "/api/v1/config", false, `{"patch":{"secret":"` + canary + `"`, "invalid JSON request body"},
-		{"patch_trailing", http.MethodPatch, "/api/v1/config", false, `{"patch":{"a":1}} "` + canary + `"`, "invalid JSON request body"},
-		{"patch_too_large", http.MethodPatch, "/api/v1/config", false, `{"patch":{"k":"` + strings.Repeat("a", 160) + `"}}`, "maximum size"},
+		{"patch_nil_body", http.MethodPatch, "/kakera/api/v1/config", true, "", "invalid JSON request body"},
+		{"patch_empty", http.MethodPatch, "/kakera/api/v1/config", false, "", "invalid JSON request body"},
+		{"patch_ws", http.MethodPatch, "/kakera/api/v1/config", false, " \t\n ", "invalid JSON request body"},
+		{"patch_null", http.MethodPatch, "/kakera/api/v1/config", false, "null", "invalid JSON request body"},
+		{"patch_array", http.MethodPatch, "/kakera/api/v1/config", false, "[]", "invalid JSON request body"},
+		{"patch_scalar", http.MethodPatch, "/kakera/api/v1/config", false, `"hello"`, "invalid JSON request body"},
+		{"patch_missing_field", http.MethodPatch, "/kakera/api/v1/config", false, `{}`, "patch must be a non-empty"},
+		{"patch_null_field", http.MethodPatch, "/kakera/api/v1/config", false, `{"patch":null}`, "patch must be a non-empty"},
+		{"patch_empty_obj", http.MethodPatch, "/kakera/api/v1/config", false, `{"patch":{}}`, "patch must be a non-empty"},
+		{"patch_wrong_type", http.MethodPatch, "/kakera/api/v1/config", false, `{"patch":"` + canary + `"}`, "invalid JSON request body"},
+		{"patch_unknown_member", http.MethodPatch, "/kakera/api/v1/config", false, `{"patch":{"a":1},"` + canary + `":true}`, "invalid JSON request body"},
+		{"patch_dup_top", http.MethodPatch, "/kakera/api/v1/config", false, `{"patch":{"a":1},"patch":{"a":"` + canary + `"}}`, "invalid JSON request body"},
+		{"patch_dup_nested", http.MethodPatch, "/kakera/api/v1/config", false, `{"patch":{"log":{"level":"a","level":"` + canary + `"}}}`, "invalid JSON request body"},
+		{"patch_malformed_secret", http.MethodPatch, "/kakera/api/v1/config", false, `{"patch":{"secret":"` + canary + `"`, "invalid JSON request body"},
+		{"patch_trailing", http.MethodPatch, "/kakera/api/v1/config", false, `{"patch":{"a":1}} "` + canary + `"`, "invalid JSON request body"},
+		{"patch_too_large", http.MethodPatch, "/kakera/api/v1/config", false, `{"patch":{"k":"` + strings.Repeat("a", 160) + `"}}`, "maximum size"},
 
-		{"reset_nil_body", http.MethodPost, "/api/v1/config/reset", true, "", "invalid JSON request body"},
-		{"reset_empty", http.MethodPost, "/api/v1/config/reset", false, "", "invalid JSON request body"},
-		{"reset_ws", http.MethodPost, "/api/v1/config/reset", false, "   ", "invalid JSON request body"},
-		{"reset_null", http.MethodPost, "/api/v1/config/reset", false, "null", "invalid JSON request body"},
-		{"reset_array", http.MethodPost, "/api/v1/config/reset", false, `["log.level"]`, "invalid JSON request body"},
-		{"reset_missing_keys", http.MethodPost, "/api/v1/config/reset", false, `{}`, "keys must be a non-empty"},
-		{"reset_null_keys", http.MethodPost, "/api/v1/config/reset", false, `{"keys":null}`, "keys must be a non-empty"},
-		{"reset_empty_keys", http.MethodPost, "/api/v1/config/reset", false, `{"keys":[]}`, "keys must be a non-empty"},
-		{"reset_unknown", http.MethodPost, "/api/v1/config/reset", false, `{"keys":["a"],"` + canary + `":1}`, "invalid JSON request body"},
-		{"reset_dup", http.MethodPost, "/api/v1/config/reset", false, `{"keys":["a"],"keys":["` + canary + `"]}`, "invalid JSON request body"},
-		{"reset_malformed", http.MethodPost, "/api/v1/config/reset", false, `{"keys":["` + canary + `"`, "invalid JSON request body"},
-		{"reset_too_large", http.MethodPost, "/api/v1/config/reset", false, `{"keys":["` + strings.Repeat("a", 160) + `"]}`, "maximum size"},
+		{"reset_nil_body", http.MethodPost, "/kakera/api/v1/config/reset", true, "", "invalid JSON request body"},
+		{"reset_empty", http.MethodPost, "/kakera/api/v1/config/reset", false, "", "invalid JSON request body"},
+		{"reset_ws", http.MethodPost, "/kakera/api/v1/config/reset", false, "   ", "invalid JSON request body"},
+		{"reset_null", http.MethodPost, "/kakera/api/v1/config/reset", false, "null", "invalid JSON request body"},
+		{"reset_array", http.MethodPost, "/kakera/api/v1/config/reset", false, `["log.level"]`, "invalid JSON request body"},
+		{"reset_missing_keys", http.MethodPost, "/kakera/api/v1/config/reset", false, `{}`, "keys must be a non-empty"},
+		{"reset_null_keys", http.MethodPost, "/kakera/api/v1/config/reset", false, `{"keys":null}`, "keys must be a non-empty"},
+		{"reset_empty_keys", http.MethodPost, "/kakera/api/v1/config/reset", false, `{"keys":[]}`, "keys must be a non-empty"},
+		{"reset_unknown", http.MethodPost, "/kakera/api/v1/config/reset", false, `{"keys":["a"],"` + canary + `":1}`, "invalid JSON request body"},
+		{"reset_dup", http.MethodPost, "/kakera/api/v1/config/reset", false, `{"keys":["a"],"keys":["` + canary + `"]}`, "invalid JSON request body"},
+		{"reset_malformed", http.MethodPost, "/kakera/api/v1/config/reset", false, `{"keys":["` + canary + `"`, "invalid JSON request body"},
+		{"reset_too_large", http.MethodPost, "/kakera/api/v1/config/reset", false, `{"keys":["` + strings.Repeat("a", 160) + `"]}`, "maximum size"},
 
-		{"reload_null", http.MethodPost, "/api/v1/config/reload", false, "null", "invalid JSON request body"},
-		{"reload_array", http.MethodPost, "/api/v1/config/reload", false, "[]", "invalid JSON request body"},
-		{"reload_scalar", http.MethodPost, "/api/v1/config/reload", false, "123", "invalid JSON request body"},
-		{"reload_unknown", http.MethodPost, "/api/v1/config/reload", false, `{"` + canary + `":true}`, "invalid JSON request body"},
-		{"reload_dup", http.MethodPost, "/api/v1/config/reload", false, `{"force":true,"force":false}`, "invalid JSON request body"},
-		{"reload_wrong_type", http.MethodPost, "/api/v1/config/reload", false, `{"force":"` + canary + `"}`, "invalid JSON request body"},
-		{"reload_malformed", http.MethodPost, "/api/v1/config/reload", false, `{"force":` + canary, "invalid JSON request body"},
-		{"reload_too_large_ws", http.MethodPost, "/api/v1/config/reload", false, strings.Repeat(" ", 160), "maximum size"},
+		{"reload_null", http.MethodPost, "/kakera/api/v1/config/reload", false, "null", "invalid JSON request body"},
+		{"reload_array", http.MethodPost, "/kakera/api/v1/config/reload", false, "[]", "invalid JSON request body"},
+		{"reload_scalar", http.MethodPost, "/kakera/api/v1/config/reload", false, "123", "invalid JSON request body"},
+		{"reload_unknown", http.MethodPost, "/kakera/api/v1/config/reload", false, `{"` + canary + `":true}`, "invalid JSON request body"},
+		{"reload_dup", http.MethodPost, "/kakera/api/v1/config/reload", false, `{"force":true,"force":false}`, "invalid JSON request body"},
+		{"reload_wrong_type", http.MethodPost, "/kakera/api/v1/config/reload", false, `{"force":"` + canary + `"}`, "invalid JSON request body"},
+		{"reload_malformed", http.MethodPost, "/kakera/api/v1/config/reload", false, `{"force":` + canary, "invalid JSON request body"},
+		{"reload_too_large_ws", http.MethodPost, "/kakera/api/v1/config/reload", false, strings.Repeat(" ", 160), "maximum size"},
 	}
 
 	for _, tc := range badBodies {
@@ -555,7 +555,7 @@ func TestRuntimeConfig_ErrorMapping(t *testing.T) {
 			}
 			h := newConfigTestHandler(t, Config{RuntimeConfigStore: store})
 			rec := httptest.NewRecorder()
-			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/config", nil))
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/kakera/api/v1/config", nil))
 			if rec.Code != tc.wantStatus {
 				t.Errorf("status = %d, want %d (body=%s)", rec.Code, tc.wantStatus, rec.Body.String())
 			}
@@ -576,9 +576,9 @@ func TestRuntimeConfig_PostWriteOrderAndDisconnect(t *testing.T) {
 		body   string
 	}
 	endpoints := []endpoint{
-		{"patch", http.MethodPatch, "/api/v1/config", `{"patch":{"api.enabled":false}}`},
-		{"reset", http.MethodPost, "/api/v1/config/reset", `{"keys":["api.enabled"]}`},
-		{"reload", http.MethodPost, "/api/v1/config/reload", `{}`},
+		{"patch", http.MethodPatch, "/kakera/api/v1/config", `{"patch":{"api.enabled":false}}`},
+		{"reset", http.MethodPost, "/kakera/api/v1/config/reset", `{"keys":["api.enabled"]}`},
+		{"reload", http.MethodPost, "/kakera/api/v1/config/reload", `{}`},
 	}
 	scenarios := []struct {
 		name       string

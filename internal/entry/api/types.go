@@ -39,19 +39,19 @@ type CookieStoreSummaryDTO struct {
 	Domains      []CookieDomainSummaryDTO `json:"domains"`
 }
 
-// ImportHTTPCookiesRequest 描述 POST /api/v1/http/cookies/import 的请求体。
+// ImportHTTPCookiesRequest 描述 POST /kakera/api/v1/http/cookies/import 的请求体。
 type ImportHTTPCookiesRequest struct {
 	Content string `json:"content"`
 	Mode    string `json:"mode,omitempty"`
 }
 
-// ImportHTTPCookiesResponse 描述 POST /api/v1/http/cookies/import 的响应体。
+// ImportHTTPCookiesResponse 描述 POST /kakera/api/v1/http/cookies/import 的响应体。
 type ImportHTTPCookiesResponse struct {
 	Imported int                   `json:"imported"`
 	Summary  CookieStoreSummaryDTO `json:"summary"`
 }
 
-// ClearHTTPCookiesResponse 描述 DELETE /api/v1/http/cookies 的响应体。
+// ClearHTTPCookiesResponse 描述 DELETE /kakera/api/v1/http/cookies 的响应体。
 type ClearHTTPCookiesResponse struct {
 	Cleared int                   `json:"cleared"`
 	Summary CookieStoreSummaryDTO `json:"summary"`
@@ -354,7 +354,7 @@ type AddTorrentRequest struct {
 	Options       option.TaskOptions `json:"options,omitzero"`
 }
 
-// AddMetalinkRequest 描述 POST /api/v1/tasks/metalink 的请求体。
+// AddMetalinkRequest 描述 POST /kakera/api/v1/tasks/metalink 的请求体。
 type AddMetalinkRequest struct {
 	MetalinkBase64 string             `json:"metalink_base64"`
 	Category       *string            `json:"category,omitempty"`
@@ -364,7 +364,7 @@ type AddMetalinkRequest struct {
 	Options        option.TaskOptions `json:"options,omitzero"`
 }
 
-// AddMetalinkResponse 描述 POST /api/v1/tasks/metalink 的响应体。
+// AddMetalinkResponse 描述 POST /kakera/api/v1/tasks/metalink 的响应体。
 type AddMetalinkResponse struct {
 	Items []TaskDTO `json:"items"`
 }

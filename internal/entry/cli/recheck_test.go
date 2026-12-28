@@ -64,7 +64,7 @@ func TestRecheck_ClientAndCommandExecution(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunClientCommand text: %v", err)
 	}
-	if gotMethod != http.MethodPost || gotPath != "/api/v1/tasks/"+id+"/recheck" {
+	if gotMethod != http.MethodPost || gotPath != "/kakera/api/v1/tasks/"+id+"/recheck" {
 		t.Fatalf("request = %s %s", gotMethod, gotPath)
 	}
 	if !strings.Contains(out.String(), "Rechecking") || !strings.Contains(out.String(), id) {

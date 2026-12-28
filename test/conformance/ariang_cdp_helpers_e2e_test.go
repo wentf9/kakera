@@ -610,7 +610,7 @@ func (s *ariaNgBrowserSession) seedAriaNgOptionsOnNextLoad(opts ariaNgSeedOption
 	}
 	rpcInterface := opts.RPCInterface
 	if rpcInterface == "" {
-		rpcInterface = "compat/aria2/jsonrpc"
+		rpcInterface = "jsonrpc"
 	}
 	encodedSecret := ""
 	if opts.Secret != "" {

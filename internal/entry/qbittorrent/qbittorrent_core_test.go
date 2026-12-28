@@ -433,13 +433,12 @@ func TestPathPrefixValidation(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	badPrefixes := []string{
-		"",
 		"/",
 		"   ",
 		"/qb/",
 		"qb",
-		"/api",
-		"/api/qb",
+		"/kakera",
+		"/kakera/qb",
 		"/healthz",
 		"/metrics",
 		"/debug/qb",
@@ -466,10 +465,21 @@ func TestPathPrefixValidation(t *testing.T) {
 			t.Errorf("UpdateRuntime(PathPrefix=%q) err = %v, want ErrInvalidConfig", bad, err)
 		}
 	}
-	for _, good := range []string{"/qb", "/arr/qb", DefaultPathPrefix} {
+	for _, good := range []string{"", "/qb", "/arr/qb", "/compat/qbittorrent", DefaultPathPrefix} {
 		if err := h.UpdateRuntime(RuntimeUpdate{PathPrefix: good}); err != nil {
 			t.Errorf("UpdateRuntime(PathPrefix=%q) unexpected err: %v", good, err)
 		}
+	}
+
+	// Empty PathPrefix scopes the SID cookie strictly to /api/v2/.
+	unprefixed := newTestHandler(t, Config{
+		Credentials: compat.Credentials{Username: "admin", Password: secret.New("qb-secret")},
+		PathPrefix:  "",
+	})
+	rec := doLogin(unprefixed, "192.0.2.20:1234", "admin", "qb-secret")
+	sid := findCookie(rec, "SID")
+	if rec.Code != http.StatusOK || sid == nil || sid.Path != "/api/v2/" {
+		t.Fatalf("unprefixed login cookie = (%d, %+v), want Path=/api/v2/", rec.Code, sid)
 	}
 }
 

@@ -4,9 +4,9 @@
   const V = globalThis.kakeraConfigValidators;
   const W = globalThis.kakeraConfigWidgets;
 
-  const CONFIG_PATH = "/api/v1/config";
-  const RESET_PATH = "/api/v1/config/reset";
-  const RELOAD_PATH = "/api/v1/config/reload";
+  const CONFIG_PATH = "/kakera/api/v1/config";
+  const RESET_PATH = "/kakera/api/v1/config/reset";
+  const RELOAD_PATH = "/kakera/api/v1/config/reload";
   const ROTATION_TIMEOUT_MS = 30000;
 
   const SECTION_PREFIX = "cfg-";
@@ -1620,8 +1620,8 @@
       }
     }
 
-    // POST /api/v1/config/reload returns ReloadResultDTO directly (NO snapshot wrapper) —
-    // MUST follow with GET /api/v1/config!
+    // POST /kakera/api/v1/config/reload returns ReloadResultDTO directly (NO snapshot wrapper) —
+    // MUST follow with GET /kakera/api/v1/config!
     async function reloadFromConfigFile() {
       if (!kakera || typeof kakera.apiFetch !== "function" || state.mutating) return;
       const force = Boolean(state.forceReload);

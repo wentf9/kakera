@@ -47,6 +47,7 @@ import (
 	"github.com/wentf9/kakera/internal/host/httpauth"
 	"github.com/wentf9/kakera/internal/host/storage/sqlite"
 	"github.com/wentf9/kakera/internal/host/sys"
+	"github.com/wentf9/kakera/internal/routeprefix"
 )
 
 // staticLoopbackDNS 将测试用虚构域名（*.test / localhost）全部解析到本地回环地址 127.0.0.1，
@@ -400,9 +401,10 @@ func (e *authStreamingE2EEnv) startControlPlane(t *testing.T) {
 		Logger:    slog.New(slog.DiscardHandler),
 		NativeAPI: apiHandler,
 		CompatMounts: []httpserver.CompatMount{{
-			Name:    "aria2",
-			Prefix:  aria2rpc.DefaultPathPrefix,
-			Handler: rpcHandler,
+			Name:           "aria2",
+			Prefix:         aria2rpc.DefaultPathPrefix,
+			IntrinsicRoute: routeprefix.Aria2IntrinsicRoute,
+			Handler:        rpcHandler,
 		}},
 	})
 	if err != nil {
@@ -527,7 +529,7 @@ func (e *authStreamingE2EEnv) waitTaskState(taskID string, wantState string, tim
 	deadline := time.Now().Add(timeout)
 	var last api.TaskDTO
 	for time.Now().Before(deadline) {
-		code, raw := e.apiJSON(http.MethodGet, "/api/v1/tasks/"+taskID, nil)
+		code, raw := e.apiJSON(http.MethodGet, "/kakera/api/v1/tasks/"+taskID, nil)
 		if code == http.StatusOK {
 			last = mustDecodeJSONInto[api.TaskDTO](e.t, raw)
 			if last.State == wantState {
@@ -548,7 +550,7 @@ func (e *authStreamingE2EEnv) waitCompletedBytesAtLeast(taskID string, minBytes 
 	deadline := time.Now().Add(timeout)
 	var last api.TaskDTO
 	for time.Now().Before(deadline) {
-		code, raw := e.apiJSON(http.MethodGet, "/api/v1/tasks/"+taskID, nil)
+		code, raw := e.apiJSON(http.MethodGet, "/kakera/api/v1/tasks/"+taskID, nil)
 		if code == http.StatusOK {
 			last = mustDecodeJSONInto[api.TaskDTO](e.t, raw)
 			if last.State == task.StateError.String() {

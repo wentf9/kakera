@@ -1302,7 +1302,7 @@
           makeEl(
             "div",
             "settings-notice settings-notice--info",
-            t("taxonomySettings.apiDisabled", null, "Categories and tags management requires Native API v1 (/api/v1/categories, /api/v1/tags), which is currently disabled or unavailable on this daemon.")
+            t("taxonomySettings.apiDisabled", null, "Categories and tags management requires Native API v1 (/kakera/api/v1/categories, /kakera/api/v1/tags), which is currently disabled or unavailable on this daemon.")
           )
         );
         return sec;

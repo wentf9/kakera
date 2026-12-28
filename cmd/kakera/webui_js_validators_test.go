@@ -236,13 +236,12 @@ assert.equal(statusMod.parsePrometheusLine('kakera_bad{a="unterminated} 1'), nul
 assert.equal(statusMod.parsePrometheusLine('kakera_bad{a="1\\'), null);
 assert.equal(statusMod.parsePrometheusLine('kakera_bad{a="1"}1'), null);
 
-// 9. Phase 5 mandatory non-empty compat path prefixes (/jsonrpc allowed, "" rejected, 3-way disjoint, loopback).
-for (const okPrefix of ["/jsonrpc", "/qb", "/tr", "/arr/qb-v2", "/dl_1/v1.0/~user", "/api2", "/jsonrpc-proxy", "/" + "a".repeat(127)]) {
+// 9. Optional compat path prefixes ("" allowed, /api allowed, /kakera reserved, 3-way effective disjoint, loopback).
+for (const okPrefix of ["", "/jsonrpc", "/api", "/api/v2", "/transmission/rpc", "/qb", "/tr", "/arr/qb-v2", "/dl_1/v1.0/~user", "/kakerav2", "/jsonrpc-proxy", "/" + "a".repeat(127)]) {
   const res = V.validateCompatPathPrefix(okPrefix);
   assert.equal(res.ok, true, "validateCompatPathPrefix should accept: " + okPrefix);
 }
 for (const badPrefix of [
-  "",
   "/",
   "qb",
   "/qb/",
@@ -261,9 +260,9 @@ for (const badPrefix of [
   "/metrics",
   "/debug",
   "/debug/pprof",
-  "/api",
-  "/api/v1",
-  "/API/v1",
+  "/kakera",
+  "/kakera/api/v1",
+  "/KAKERA/api/v1",
   "/" + "a".repeat(128),
   "/qb\n",
   "/[REDACTED]",
@@ -271,7 +270,13 @@ for (const badPrefix of [
   const res = V.validateCompatPathPrefix(badPrefix);
   assert.equal(res.ok, false, "validateCompatPathPrefix must reject: " + badPrefix);
 }
+assert.equal(V.validateCompatPrefixesDisjoint({ aria2: "", qbittorrent: "", transmission: "" }).ok, true);
+assert.equal(V.validateCompatPrefixesDisjoint({ aria2: "", qbittorrent: "/qb", transmission: "" }).ok, true);
+assert.equal(V.validateCompatPrefixesDisjoint({ aria2: "/api/v1", qbittorrent: "", transmission: "" }).ok, true);
 assert.equal(V.validateCompatPrefixesDisjoint({ aria2: "/jsonrpc", qbittorrent: "/qb", transmission: "/tr" }).ok, true);
+assert.equal(V.validateCompatPrefixesDisjoint({ aria2: "", qbittorrent: "/jsonrpc", transmission: "" }).ok, false);
+assert.equal(V.validateCompatPrefixesDisjoint({ aria2: "/api", qbittorrent: "", transmission: "" }).ok, false);
+assert.equal(V.validateCompatPrefixesDisjoint({ aria2: "/transmission", qbittorrent: "", transmission: "" }).ok, false);
 assert.equal(V.validateCompatPrefixesDisjoint({ aria2: "/rpc", qbittorrent: "/rpc/qb", transmission: "/tr" }).ok, false);
 assert.equal(V.validateCompatPrefixesDisjoint({ aria2: "/jsonrpc", qbittorrent: "/arr", transmission: "/arr" }).ok, false);
 
@@ -430,7 +435,7 @@ assert.equal(parsedAuto.rssRulesActive, 6);
 assert.equal(parsedAuto.rssPolls.total, 17);
 assert.equal(parsedAuto.rssItems.total, 51);
 
-// 15. Automation validators & /api/v1/* controller lifecycle.
+// 15. Automation validators & /kakera/api/v1/* controller lifecycle.
 const autoMod = sandbox.kakeraAutomation;
 assert.ok(autoMod && typeof autoMod.create === "function", "kakeraAutomation must expose create()");
 assert.deepEqual(Array.from(autoMod.SUBTABS), ["watch", "feeds", "rules", "activity"]);
@@ -635,7 +640,7 @@ async function runAutomationLifecycleTests() {
     },
     apiFetch(url, init) {
       const method = (init && init.method) || "GET";
-      if (url === "/api/v1/watch/status") {
+      if (url === "/kakera/api/v1/watch/status") {
         return Promise.resolve({
           enabled: true,
           watch_enabled: true,
@@ -644,33 +649,33 @@ async function runAutomationLifecycleTests() {
           dirs: [{ id: "inbox", path: "/watch/inbox", enabled: true }],
         });
       }
-      if (url.startsWith("/api/v1/watch/history")) {
+      if (url.startsWith("/kakera/api/v1/watch/history")) {
         return Promise.resolve({ total: 0, limit: 25, offset: 0, items: [] });
       }
-      if (url === "/api/v1/watch/scan" && method === "POST") {
+      if (url === "/kakera/api/v1/watch/scan" && method === "POST") {
         scanCalls++;
         return Promise.resolve({ dirs_scanned: 1, files_seen: 1, tasks_enqueued: 1, files_error: 0 });
       }
-      if (url === "/api/v1/rss/feeds" && method === "GET") {
+      if (url === "/kakera/api/v1/rss/feeds" && method === "GET") {
         return Promise.resolve({ items: [{ id: "f1", name: "Feed 1", url: "https://pt.example/rss", enabled: true }] });
       }
-      if (url === "/api/v1/rss/feeds/f1/refresh" && method === "POST") {
+      if (url === "/kakera/api/v1/rss/feeds/f1/refresh" && method === "POST") {
         feedRefreshDeferred = makeDeferred();
         return feedRefreshDeferred.promise;
       }
-      if (url === "/api/v1/rss/feeds" && method === "POST") {
+      if (url === "/kakera/api/v1/rss/feeds" && method === "POST") {
         feedCreateDeferred = makeDeferred();
         return feedCreateDeferred.promise;
       }
-      if (url === "/api/v1/rss/rules" && method === "GET") {
+      if (url === "/kakera/api/v1/rss/rules" && method === "GET") {
         return Promise.resolve({ items: [{ id: "r1", name: "Rule 1", enabled: true, priority: 100 }] });
       }
-      if (url === "/api/v1/rss/rules" && method === "POST") {
+      if (url === "/kakera/api/v1/rss/rules" && method === "POST") {
         lastCreatedRuleBody = init && init.body;
         ruleCreateDeferred = makeDeferred();
         return ruleCreateDeferred.promise;
       }
-      if (url === "/api/v1/rss/rules/r1/episodes" && method === "DELETE") {
+      if (url === "/kakera/api/v1/rss/rules/r1/episodes" && method === "DELETE") {
         resetEpDeferred = makeDeferred();
         return resetEpDeferred.promise;
       }
@@ -842,8 +847,8 @@ async function main() {
     onUnauthorized: () => { unauthCount++; },
   });
 
-  await client.patch("/api/v1/tasks/0123456789abcdef/options", { dir: null, split: 4, undef: undefined });
-  assert.equal(fetchCalls[0].url, "/api/v1/tasks/0123456789abcdef/options");
+  await client.patch("/kakera/api/v1/tasks/0123456789abcdef/options", { dir: null, split: 4, undef: undefined });
+  assert.equal(fetchCalls[0].url, "/kakera/api/v1/tasks/0123456789abcdef/options");
   assert.equal(fetchCalls[0].init.headers.Authorization, "Bearer test-secret");
   assert.equal(fetchCalls[0].init.body, "{\"dir\":null,\"split\":4}");
 
@@ -884,7 +889,7 @@ async function main() {
   const events = [];
   const dropped = [];
   const sse = ctx.kakeraSseClient.create({
-    url: "/api/v1/events",
+    url: "/kakera/api/v1/events",
     getSecret: () => "tok",
     onEvent: (type, payload) => events.push({ type, payload }),
     onDropped: (p) => dropped.push(p),
@@ -909,7 +914,7 @@ async function main() {
   };
   vm.runInNewContext(fs.readFileSync(path.join(assetsDir, "js", "taxonomy.js"), "utf8"), ctx);
   await ctx.kakera.taxonomy.setTaskCategory("0000000000000001", "", { refresh: false });
-  assert.equal(calls[0].p, "/api/v1/tasks/0000000000000001/category");
+  assert.equal(calls[0].p, "/kakera/api/v1/tasks/0000000000000001/category");
   assert.equal(JSON.stringify(calls[0].init.body), "{\"category\":null}");
 
   const sum = ctx.kakera.taxonomy.formatCategorySummary({ name: "movies", options: { dir: "/data/movies", seed_time: "60m" } });
@@ -1179,9 +1184,9 @@ async function main() {
       refresh: () => Promise.resolve(),
     },
     apiFetch: async (url) => {
-      if (url === "/api/v1/categories" || url === "/api/v1/tags") return { items: [] };
+      if (url === "/kakera/api/v1/categories" || url === "/kakera/api/v1/tags") return { items: [] };
       if (url.endsWith("/options")) return { effective: { proxy_override: "direct", seed_time: "0s" }, overrides: {} };
-      if (url.startsWith("/api/v1/tasks/0000000000000001")) {
+      if (url.startsWith("/kakera/api/v1/tasks/0000000000000001")) {
         return {
           id: "0000000000000001",
           name: "sample.bin",
@@ -1517,22 +1522,22 @@ async function main() {
     fetch: async (url, init) => {
       const method = (init && init.method) || "GET";
       fetchLog.push({ method, url });
-      if (url === "/api/v1/health") {
+      if (url === "/kakera/api/v1/health") {
         return { status: 200, ok: true, text: async () => JSON.stringify({ status: "ok" }) };
       }
-      if (url === "/api/v1/version") {
+      if (url === "/kakera/api/v1/version") {
         return { status: 200, ok: true, text: async () => JSON.stringify({ version: "1.0.0", protocols: ["http"], features: ["sse", "runtime-config"] }) };
       }
-      if (url === "/api/v1/stats") {
+      if (url === "/kakera/api/v1/stats") {
         return { status: 200, ok: true, text: async () => JSON.stringify({ download_speed: 0, upload_speed: 0, effective_download_limit: 0, effective_upload_limit: 0 }) };
       }
-      if (url.startsWith("/api/v1/tasks")) {
+      if (url.startsWith("/kakera/api/v1/tasks")) {
         return { status: 200, ok: true, text: async () => JSON.stringify({ total: 0, items: [] }) };
       }
-      if (url === "/api/v1/config" && method === "GET") {
+      if (url === "/kakera/api/v1/config" && method === "GET") {
         return { status: 200, ok: true, text: async () => JSON.stringify(currentSnap) };
       }
-      if (url === "/api/v1/config" && method === "PATCH") {
+      if (url === "/kakera/api/v1/config" && method === "PATCH") {
         lastPatchBody = JSON.parse(init.body);
         const nextPort = lastPatchBody.patch["server.listen_port"] ?? currentSnap.values.server.listen_port;
         const nextSec = Object.prototype.hasOwnProperty.call(lastPatchBody.patch, "server.secret")
@@ -1626,8 +1631,8 @@ async function main() {
   saveBtn.dispatch("click");
   await new Promise((r) => setTimeout(r, 40));
 
-  // Verify ONLY the PATCH /api/v1/config request fired — ZERO reconnect fetches!
-  assert.deepEqual(fetchLog, [{ method: "PATCH", url: "/api/v1/config" }]);
+  // Verify ONLY the PATCH /kakera/api/v1/config request fired — ZERO reconnect fetches!
+  assert.deepEqual(fetchLog, [{ method: "PATCH", url: "/kakera/api/v1/config" }]);
   assert.equal(sseCalls.connect, 0, "must not connect SSE when skipReconnect is true");
   assert.equal(sseCalls.reconnectNow, 0, "must not reconnect SSE when skipReconnect is true");
   assert.equal(activeIntervals.size, 0, "must not start fallback poll timer when skipReconnect is true");
@@ -1666,9 +1671,9 @@ async function main() {
   assert.ok(applyPromise && typeof applyPromise.then === "function", "applySessionSecret must return a Promise");
   const ok = await applyPromise;
   assert.equal(ok, true);
-  assert.ok(fetchLog.some((r) => r.url === "/api/v1/health"));
-  assert.ok(fetchLog.some((r) => r.url === "/api/v1/version"));
-  assert.ok(fetchLog.some((r) => r.url === "/api/v1/stats"));
+  assert.ok(fetchLog.some((r) => r.url === "/kakera/api/v1/health"));
+  assert.ok(fetchLog.some((r) => r.url === "/kakera/api/v1/version"));
+  assert.ok(fetchLog.some((r) => r.url === "/kakera/api/v1/stats"));
   assert.ok(sseCalls.connect >= 1, "normal applySessionSecret must reconnect SSE");
 }
 
@@ -1994,16 +1999,16 @@ async function main() {
     fetch: async (url, init) => {
       const method = (init && init.method) || "GET";
       const auth = (init && init.headers && init.headers.Authorization) || "";
-      if (url === "/api/v1/health") {
+      if (url === "/kakera/api/v1/health") {
         return { status: 200, ok: true, text: async () => JSON.stringify({ status: "ok" }) };
       }
       if (auth !== "Bearer " + requiredSecret) {
         return { status: 401, ok: false, text: async () => JSON.stringify({ code: "unauthorized", message: "invalid secret" }) };
       }
-      if (url === "/api/v1/version") {
+      if (url === "/kakera/api/v1/version") {
         return { status: 200, ok: true, text: async () => JSON.stringify({ version: serverVersion, protocols: ["http", "bt"], features: ["sse"] }) };
       }
-      if (url === "/api/v1/stats") {
+      if (url === "/kakera/api/v1/stats") {
         return {
           status: 200,
           ok: true,
@@ -2019,19 +2024,19 @@ async function main() {
           }),
         };
       }
-      if (url.startsWith("/api/v1/tasks?")) {
+      if (url.startsWith("/kakera/api/v1/tasks?")) {
         return { status: 200, ok: true, text: async () => JSON.stringify({ total: serverTasks.length, items: serverTasks.map((x) => Object.assign({}, x)) }) };
       }
-      if (url === "/api/v1/tasks/" + pushedTask.id && method === "GET") {
+      if (url === "/kakera/api/v1/tasks/" + pushedTask.id && method === "GET") {
         return { status: 200, ok: true, text: async () => JSON.stringify(Object.assign({}, pushedTask)) };
       }
-      if (url === "/api/v1/tasks/ffffffff00000001" && method === "GET") {
+      if (url === "/kakera/api/v1/tasks/ffffffff00000001" && method === "GET") {
         return { status: 200, ok: true, text: async () => JSON.stringify(Object.assign({}, serverTasks[0])) };
       }
-      if (url === "/api/v1/tasks/ffffffff00000001/options" && method === "GET") {
+      if (url === "/kakera/api/v1/tasks/ffffffff00000001/options" && method === "GET") {
         return { status: 200, ok: true, text: async () => JSON.stringify({ effective: { split: 4, max_download_limit: "0" }, overrides: {} }) };
       }
-      if (url === "/api/v1/tasks/ffffffff00000001/options" && method === "PATCH") {
+      if (url === "/kakera/api/v1/tasks/ffffffff00000001/options" && method === "PATCH") {
         lastOptionsPatch = JSON.parse(init.body);
         return { status: 200, ok: true, text: async () => JSON.stringify({ effective: Object.assign({ split: 4 }, lastOptionsPatch), overrides: lastOptionsPatch }) };
       }
@@ -2228,7 +2233,7 @@ async function main() {
   assert.equal(dirtyHint.textContent, "");
   assert.ok(!collectText(detailMount).includes("Unsaved changes"), "header unsaved badge must clear when clean");
 
-  // Re-edit and submit PATCH /api/v1/tasks/{id}/options.
+  // Re-edit and submit PATCH /kakera/api/v1/tasks/{id}/options.
   dlLimitInp.value = "10M";
   dlLimitInp.dispatch("input");
   assert.equal(saveBtn.disabled, false);
@@ -2548,7 +2553,7 @@ async function main() {
         const raw = fs.readFileSync(diskPath, "utf8");
         return { status: 200, ok: true, json: async () => JSON.parse(raw), text: async () => raw };
       }
-      if (url === "/api/v1/health" || url === "/healthz") {
+      if (url === "/kakera/api/v1/health" || url === "/healthz") {
         return {
           status: 200,
           ok: true,
@@ -2557,13 +2562,13 @@ async function main() {
           text: async () => JSON.stringify({ status: "ok" }),
         };
       }
-      if (url === "/api/v1/version") {
+      if (url === "/kakera/api/v1/version") {
         return { status: 200, ok: true, text: async () => JSON.stringify({ version: "v0.1.0", protocols: ["http", "bt"], features: ["sse"] }) };
       }
-      if (url === "/api/v1/stats") {
+      if (url === "/kakera/api/v1/stats") {
         return { status: 200, ok: true, text: async () => JSON.stringify(statsPayload) };
       }
-      if (typeof url === "string" && url.startsWith("/api/v1/tasks")) {
+      if (typeof url === "string" && url.startsWith("/kakera/api/v1/tasks")) {
         return { status: 200, ok: true, text: async () => JSON.stringify({ total: 0, items: [] }) };
       }
       return { status: 404, ok: false, text: async () => JSON.stringify({ code: "not_found", message: "not found" }) };

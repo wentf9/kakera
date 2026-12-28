@@ -29,14 +29,14 @@ func FormatFinishUsage(progName string) string {
 	return b.String()
 }
 
-// FinishTask 调用 POST /api/v1/tasks/{id}/finish 触发直播录制任务优雅收尾并交付已录数据。
+// FinishTask 调用 POST /kakera/api/v1/tasks/{id}/finish 触发直播录制任务优雅收尾并交付已录数据。
 func (c *APIClient) FinishTask(ctx context.Context, id string) error {
 	cleanID, err := parseCLIValidTaskID(id)
 	if err != nil {
 		return err
 	}
 	var ack StatusResponse
-	return c.doJSON(ctx, http.MethodPost, "/api/v1/tasks/"+cleanID+"/finish", nil, nil, &ack)
+	return c.doJSON(ctx, http.MethodPost, "/kakera/api/v1/tasks/"+cleanID+"/finish", nil, nil, &ack)
 }
 
 func parseFinishArgs(args []string) (ParsedCommand, error) {

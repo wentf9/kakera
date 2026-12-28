@@ -955,7 +955,7 @@ api:
 		return resp
 	}
 
-	verResp := doReq(http.MethodGet, baseURL+"/api/v1/version", "")
+	verResp := doReq(http.MethodGet, baseURL+"/kakera/api/v1/version", "")
 	verBytes, _ := io.ReadAll(verResp.Body)
 	_ = verResp.Body.Close()
 	if verResp.StatusCode != http.StatusOK {
@@ -969,14 +969,14 @@ api:
 		t.Fatalf("missing version flags: %v", ver.Features)
 	}
 
-	disResp := doReq(http.MethodPatch, baseURL+"/api/v1/config", `{"patch":{"api":{"enabled":false}}}`)
+	disResp := doReq(http.MethodPatch, baseURL+"/kakera/api/v1/config", `{"patch":{"api":{"enabled":false}}}`)
 	disBytes, _ := io.ReadAll(disResp.Body)
 	_ = disResp.Body.Close()
 	if disResp.StatusCode != http.StatusOK {
 		t.Fatalf("disable api status = %d, want 200 (body=%s)", disResp.StatusCode, disBytes)
 	}
 
-	goneResp := doReq(http.MethodGet, baseURL+"/api/v1/config", "")
+	goneResp := doReq(http.MethodGet, baseURL+"/kakera/api/v1/config", "")
 	_ = goneResp.Body.Close()
 	if goneResp.StatusCode != http.StatusNotFound {
 		t.Fatalf("disabled GET status = %d, want 404", goneResp.StatusCode)
@@ -985,7 +985,7 @@ api:
 	if _, err := fx.daemon.reloader.ApplyPatch(context.Background(), makeSparse(t, map[string]any{"api.enabled": true}), false, true); err != nil {
 		t.Fatalf("re-enable api: %v", err)
 	}
-	backResp := doReq(http.MethodGet, baseURL+"/api/v1/config", "")
+	backResp := doReq(http.MethodGet, baseURL+"/kakera/api/v1/config", "")
 	backBytes, _ := io.ReadAll(backResp.Body)
 	_ = backResp.Body.Close()
 	if backResp.StatusCode != http.StatusOK {
@@ -998,7 +998,7 @@ api:
 	}
 	nextPort := ln.Addr().(*net.TCPAddr).Port
 	_ = ln.Close()
-	rebindResp := doReq(http.MethodPatch, baseURL+"/api/v1/config", fmt.Sprintf(`{"patch":{"server":{"listen_port":%d}}}`, nextPort))
+	rebindResp := doReq(http.MethodPatch, baseURL+"/kakera/api/v1/config", fmt.Sprintf(`{"patch":{"server":{"listen_port":%d}}}`, nextPort))
 	rebindBytes, _ := io.ReadAll(rebindResp.Body)
 	_ = rebindResp.Body.Close()
 	if rebindResp.StatusCode != http.StatusOK {

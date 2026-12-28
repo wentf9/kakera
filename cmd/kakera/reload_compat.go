@@ -19,6 +19,7 @@ import (
 	"github.com/wentf9/kakera/internal/entry/transmission"
 	"github.com/wentf9/kakera/internal/host/config"
 	hosthttp "github.com/wentf9/kakera/internal/host/engine/http"
+	"github.com/wentf9/kakera/internal/routeprefix"
 )
 
 const compatTorrentFetchTimeout = 30 * time.Second
@@ -175,23 +176,26 @@ func buildCompatMounts(
 	mounts := make([]httpserver.CompatMount, 0, 3)
 	if aria2H != nil {
 		mounts = append(mounts, httpserver.CompatMount{
-			Name:    "aria2",
-			Prefix:  cfg.Compat.Aria2.PathPrefix,
-			Handler: aria2H,
+			Name:           "aria2",
+			Prefix:         cfg.Compat.Aria2.PathPrefix,
+			IntrinsicRoute: routeprefix.Aria2IntrinsicRoute,
+			Handler:        aria2H,
 		})
 	}
 	if qb != nil {
 		mounts = append(mounts, httpserver.CompatMount{
-			Name:    "qbittorrent",
-			Prefix:  cfg.Compat.QBittorrent.PathPrefix,
-			Handler: qb,
+			Name:           "qbittorrent",
+			Prefix:         cfg.Compat.QBittorrent.PathPrefix,
+			IntrinsicRoute: routeprefix.QBittorrentIntrinsicRoute,
+			Handler:        qb,
 		})
 	}
 	if tr != nil {
 		mounts = append(mounts, httpserver.CompatMount{
-			Name:    "transmission",
-			Prefix:  cfg.Compat.Transmission.PathPrefix,
-			Handler: tr,
+			Name:           "transmission",
+			Prefix:         cfg.Compat.Transmission.PathPrefix,
+			IntrinsicRoute: routeprefix.TransmissionIntrinsicRoute,
+			Handler:        tr,
 		})
 	}
 	return mounts

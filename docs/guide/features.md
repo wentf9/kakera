@@ -56,10 +56,10 @@ Kakera 是一款使用纯 Go（`CGO_ENABLED=0`）编写的高并发、断电安�
 ### 2.2 HTTP 认证（Cookie / `.netrc`）与 Metalink
 - **双层 RFC 6265 Cookie 存储**：
   - **文件层**：通过 `network.cookies_file` 加载 Netscape 格式或 JSON 格式 Cookie 文件，支持 `SIGHUP` 热重载。
-  - **内存导入层**：通过 CLI `kakera cookies import`、API `POST /api/v1/http/cookies/import` 或 WebUI 在线导入（支持 `merge` 合并与 `replace` 替换），重载文件层时自动保留内存层。
+  - **内存导入层**：通过 CLI `kakera cookies import`、API `POST /kakera/api/v1/http/cookies/import` 或 WebUI 在线导入（支持 `merge` 合并与 `replace` 替换），重载文件层时自动保留内存层。
   - **安全防泄露**：跨源重定向不转发原域 Cookie；HTTPS 降级至 HTTP 时严格阻断 `Secure` Cookie；所有对外状态接口均只返回按域名脱敏的统计摘要，永不回显 Cookie 明文。
 - **`.netrc` 凭证解析**：默认关闭（fail-closed）；启用 `network.netrc_enabled: true` 后可自动按主机匹配凭证，支持 HTTP、WebDAV 与 FTP 回退认证。
-- **Metalink v4 / v3（`.meta4` / `.metalink`）**：纯 Go 防 XXE（禁用外部实体）解析，自动拆单入队，继承优先序多镜像窃取与内置哈希校验；支持 `aria2.addMetalink`、`POST /api/v1/tasks/metalink`、CLI `add-metalink` 及 WebUI 上传。
+- **Metalink v4 / v3（`.meta4` / `.metalink`）**：纯 Go 防 XXE（禁用外部实体）解析，自动拆单入队，继承优先序多镜像窃取与内置哈希校验；支持 `aria2.addMetalink`、`POST /kakera/api/v1/tasks/metalink`、CLI `add-metalink` 及 WebUI 上传。
 
 ### 2.3 BitTorrent / Magnet、BEP-27 私有种子隔离与反吸血
 - **完整 BT 能力**：支持 `.torrent` 文件（含 HTTP WebSeed）与 `magnet:` 磁力链；默认监听端口 `26881`（TCP + UDP），BEP-20 Peer ID 前缀 `-KK0100-`；支持 DHT、PEX、LPD（默认关）、UPnP/NAT-PMP 端口转发（默认开）、按文件选择（0-based `select_file`，单索引合法范围 `0..1048575`）、**文件级优先级调度**（整数范围 `[-1, 2]`，依次对应 `low` / `norm` / `high` / `max`）与**顺序下载**（`bt_sequential`，边下边播友好）。
@@ -79,7 +79,7 @@ Kakera 是一款使用纯 Go（`CGO_ENABLED=0`）编写的高并发、断电安�
   - 支持主播放列表自动选轨与 `#EXT-X-MEDIA` 独立音轨/字幕轨道下载（通过 `streaming.track_selection`：`default` / `all` / `video_only` 及 BCP-47 语言偏好过滤，亦支持 0-based `select_file`）。
   - 支持 `AES-128-CBC` 分片加密解密（对不支持的 `SAMPLE-AES` 或非标准 `KEYFORMAT` fail-closed 报错）。
   - 纯 Go 流式 WebVTT 字幕合并清洗（自动去重头部）。
-  - **直播 / Event 滑动窗口并发录制**：默认从尾部 3 个分片窗口开始（可设 `hls_live_from_start: true` 从最旧分片开始），支持按最大时长（`hls_live_max_duration`）、最大字节数（`hls_live_max_bytes`）与停更超时（`hls_live_stall_timeout`）自动收口，支持暂停续录、链接热替换，以及通过 `POST /api/v1/tasks/{id}/finish`、CLI `kakera finish <id>`、WebUI「结束录制并保存」或直下模式首次 `Ctrl+C` **优雅交付已录制内容**。
+  - **直播 / Event 滑动窗口并发录制**：默认从尾部 3 个分片窗口开始（可设 `hls_live_from_start: true` 从最旧分片开始），支持按最大时长（`hls_live_max_duration`）、最大字节数（`hls_live_max_bytes`）与停更超时（`hls_live_stall_timeout`）自动收口，支持暂停续录、链接热替换，以及通过 `POST /kakera/api/v1/tasks/{id}/finish`、CLI `kakera finish <id>`、WebUI「结束录制并保存」或直下模式首次 `Ctrl+C` **优雅交付已录制内容**。
 - **MPEG-DASH（`.mpd` / `dash+http://` / `dash+https://`）**：
   - 静态 VOD 引擎，支持多 `<Period>`、`<SegmentTemplate>`（`$Number$` / `$Time$` / `<SegmentTimeline>`）、`<SegmentList>` 与 `<SegmentBase>`/`BaseURL`，复用统一多轨语言筛选与 0-based `select_file`。
   - **严格安全边界（Fail-Closed）**：检测到 `<ContentProtection>`（DRM 加密）或 `type="dynamic"`（动态直播流）时立即明确拒收；XML 解析严格禁止 `DOCTYPE`/`ENTITY` 以防 XXE 与实体炸弹。
@@ -98,9 +98,9 @@ Kakera 是一款使用纯 Go（`CGO_ENABLED=0`）编写的高并发、断电安�
 
 | 入口 | 路径 / 启动方式 | 核心能力 |
 | :--- | :--- | :--- |
-| **内嵌 WebUI** | `http://<host>:6800/` | `go:embed` 零依赖内嵌的**纯 `/api/v1/*` + SSE 单协议前端**（无 `/jsonrpc`、无 WebSocket、无远程关机按钮）；支持亮/暗主题与 **4 种语言**（`en`、`zh-CN`、`zh-TW`、`ja`）；含「下载」「设置」「状态」三大视图，由 `/api/v1/config` 下发的 155 字段 `schema` 元数据驱动单一配置面板，并内置任务管理、Metalink/种子上传、直播结束保存、分类标签、Cookie、BT 反吸血与 Watch/RSS 自动化面板；亦可配置 `webui.dir` 挂载外部前端 |
-| **原生 REST & SSE API v1** | `/api/v1/*` & `/api/v1/events` | 现代 Fail-Closed RESTful JSON 接口 + 实时 Server-Sent Events 推送（`/api/*` 永久专属原生 API，未匹配路径返回标准 JSON `404`）；全量 `RejectUnknownMembers`、纯 `snake_case`、**仅支持 `Authorization: Bearer <secret>` 鉴权**、RFC 7396 `null` 清除补丁、统一 `TaskID`/`error_kind`/`progress`+`metrics`/0-based `files[].index`，并由 `GET /api/v1/config` 导出 155 字段 `schema` 元数据 |
-| **Aria2 JSON-RPC 2.0（可选插件）** | `POST/WS /compat/aria2/jsonrpc` | 默认禁用（`compat.aria2.enabled: false`）；启用后提供标准 Aria2 RPC 方法、事件推送与 `system.multicall`，使用独立 `compat.aria2.secret`（非回环 Fail-Closed）且默认禁用远程关机（`allow_shutdown: false`），仅在插件边界做 `TaskID <-> GID` 与 `0-based <-> 1-based` 映射；通过未修改官方 **AriaNg 1.3.15** 的纯 Go 契约 + Chrome CDP 测试 |
+| **内嵌 WebUI** | `http://<host>:6800/` | `go:embed` 零依赖内嵌的**纯 `/kakera/api/v1/*` + SSE 单协议前端**（无 `/jsonrpc`、无 WebSocket、无远程关机按钮）；支持亮/暗主题与 **4 种语言**（`en`、`zh-CN`、`zh-TW`、`ja`）；含「下载」「设置」「状态」三大视图，由 `/kakera/api/v1/config` 下发的 155 字段 `schema` 元数据驱动单一配置面板，并内置任务管理、Metalink/种子上传、直播结束保存、分类标签、Cookie、BT 反吸血与 Watch/RSS 自动化面板；亦可配置 `webui.dir` 挂载外部前端 |
+| **原生 REST & SSE API v1** | `/kakera/api/v1/*` & `/kakera/api/v1/events` | 现代 Fail-Closed RESTful JSON 接口 + 实时 Server-Sent Events 推送（`/kakera/*` 永久专属原生 API，向兼容层让出 `/api/*` 等根路径，未匹配路径返回标准 JSON `404`）；全量 `RejectUnknownMembers`、纯 `snake_case`、**仅支持 `Authorization: Bearer <secret>` 鉴权**、RFC 7396 `null` 清除补丁、统一 `TaskID`/`error_kind`/`progress`+`metrics`/0-based `files[].index`，并由 `GET /kakera/api/v1/config` 导出 155 字段 `schema` 元数据 |
+| **Aria2 JSON-RPC 2.0（可选插件）** | `POST/WS /jsonrpc`（可选自定义 `<prefix>/jsonrpc`） | 默认禁用（`compat.aria2.enabled: false`）；启用后默认直出 `/jsonrpc`（开箱兼容 Aria2 Explorer 与 AriaNg），提供标准 Aria2 RPC 方法、事件推送与 `system.multicall`，使用独立 `compat.aria2.secret`（非回环 Fail-Closed）且默认禁用远程关机（`allow_shutdown: false`），仅在插件边界做 `TaskID <-> GID` 与 `0-based <-> 1-based` 映射；通过未修改官方 **AriaNg 1.3.15** 的纯 Go 契约 + Chrome CDP 测试 |
 | **CLI 与直下模式** | `kakera <cmd>` / `kakera <url>` | 20+ 管理子命令，支持 JSON 输出与彩色终端；支持双模式 `import-session`（`--api-url` 守护进程模式 / `EXCLUSIVE` 锁离线模式）及类 `aria2c` 的一次性前台直下模式（`kakera <url>` / `kakera get`，自带实时进度条） |
 | **交互式 TUI** | `kakera tui` | 基于 Bubble Tea v2 与 Native API v1 + SSE 的终端仪表盘：4 个状态分组 Tab、4 个任务详情子 Tab（总览 / 0-based 文件与 `[-1, 2]` 优先级 / Peers / 分块热力图）、搜索/分类/标签过滤与批量操作 |
 
@@ -120,12 +120,12 @@ Kakera 是一款使用纯 Go（`CGO_ENABLED=0`）编写的高并发、断电安�
 ### RSS / Torznab 订阅引擎
 - 支持 **RSS 2.0**、**Atom 1.0**、**RSS 1.0 / RDF** 及 **Torznab / Newznab** 扩展属性（`magneturl`、`infohash`、`size`、`category` 等），支持 `ETag`/`Last-Modified` 条件请求与同源 Cookie 转发。
 - **灵活规则引擎**：支持按优先级排序的多条规则、Go RE2 包含/排除正则（可选大小写敏感、指定匹配字段 `title`/`description`/`category`/`link`）、文件体积上下限、剧集过滤表达式（季集 `S01E01-24`、绝对集数 `1-12;15;20-`、日期 `YYYY-MM-DD`）与单次轮询配额（`max_downloads_per_poll`）。
-- **Smart Episode 智能剧集去重**：自动从标题解析季集（`S01E02`）、日期或中文/日文/英文集数（`第05话`、`EP05`、`[05]` 等，自动过滤分辨率/编码/CRC32 干扰），按 `(rule_id, episode_key)` 持久化去重，避免重复下载不同字幕组或重压版本；支持随时重置去重记录及 **零副作用 Dry-Run 试跑**（`POST /api/v1/rss/rules/test` / `kakera rss rule test`）。
+- **Smart Episode 智能剧集去重**：自动从标题解析季集（`S01E02`）、日期或中文/日文/英文集数（`第05话`、`EP05`、`[05]` 等，自动过滤分辨率/编码/CRC32 干扰），按 `(rule_id, episode_key)` 持久化去重，避免重复下载不同字幕组或重压版本；支持随时重置去重记录及 **零副作用 Dry-Run 试跑**（`POST /kakera/api/v1/rss/rules/test` / `kakera rss rule test`）。
 
 ### `*arr` 生态薄兼容适配层
-- 经由统一 `internal/entry/httpserver` 网关按需挂载（默认均禁用），三大兼容插件均要求**强制非空、两两不交的 `path_prefix`** 与**独立凭据（绝不回退 `server.secret`；非回环监听时缺失凭据一律 Fail-Closed 拒绝启动/重载）**：
-  - **qBittorrent WebUI API v2**（默认 `/compat/qbittorrent/api/v2/*`）：回报版本 `v4.6.7` / WebAPI `2.9.3`；`buildInfo` 诚实返回 `{"kakera_version": ..., "bitness": 64}`；不提供虚假 `altSpeedMode` 开关（`speedLimitsMode` 固定返回 `"0"`，`toggleSpeedLimitsMode` 返回 `501 Not Implemented`）。
-  - **Transmission RPC**（默认 `/compat/transmission/rpc`，单层 `/rpc`，自定义 `/tr` 即 `/tr/rpc`）：协议版本 `17` / `4.0.6 (Kakera)`。
+- 经由统一 `internal/entry/httpserver` 网关按需挂载（默认均禁用）；三大兼容插件均默认 `path_prefix: ""`（直接使用各自原生标准路径，彼此互不冲突），同时允许按需配置非重复自定义 `path_prefix`，均使用**独立凭据（绝不回退 `server.secret`；非回环监听时缺失凭据一律 Fail-Closed 拒绝启动/重载）**：
+  - **qBittorrent WebUI API v2**（默认 `/api/v2/*`，自定义 `<prefix>/api/v2/*`）：回报版本 `v4.6.7` / WebAPI `2.9.3`；`buildInfo` 诚实返回 `{"kakera_version": ..., "bitness": 64}`；不提供虚假 `altSpeedMode` 开关（`speedLimitsMode` 固定返回 `"0"`，`toggleSpeedLimitsMode` 返回 `501 Not Implemented`）。
+  - **Transmission RPC**（默认 `/transmission/rpc`，自定义 `<prefix>/transmission/rpc`）：协议版本 `17` / `4.0.6 (Kakera)`。
   - 无需额外部署胶水桥接器即可直接对接 **Sonarr、Radarr、Prowlarr、Lidarr**。
 - **落盘原子性保护**：当任务处于 `finalizing` 落盘/跨卷移动阶段时，兼容层主动上报进行中状态（qB `moving` / `<= 99.99%`，Transmission `downloading` / `leftUntilDone >= 1`），防止 `*arr` 抢在原子提交前导入未就绪文件。
 - 内置认证暴力破解防护：同一来源 IP 连续 5 次认证失败自动封禁 5 分钟。
@@ -134,20 +134,20 @@ Kakera 是一款使用纯 Go（`CGO_ENABLED=0`）编写的高并发、断电安�
 
 ## 5. 网络控制、通知钩子与运维守护
 
-- **自定义 DNS 与代理路由**：支持自定义上游 DNS 服务器、DNS-over-HTTPS（DoH）、IP 协议栈偏好（`auto` / `ipv4_first` / `ipv6_first` / `ipv4_only` / `ipv6_only`）、全局代理（`proxy.all_proxy`：HTTP/HTTPS/SOCKS5/SOCKS5h）+ `no_proxy` 及按顺序匹配的规则代理（`domain_suffix` / `keyword` / `cidr` / `default`，经由 `/api/v1/config` 与 WebUI 热更新）；单任务与分类支持强类型 `proxy_override`（`"direct"` 强制直连或指定代理 URL）。
-- **分时段限速计划（`schedule`）**：按星期与 `HH:MM` 时间窗口通过内存瞬态覆盖（`SetDynamicDownloadLimit`）动态调整全局下载限速，不改写持久配置表；关闭 `schedule` 或进程退出时必然清空；若 `download.max_overall_download_limit` 由 `env`/`cli` 锁定则跳过动态覆写并记录告警；当前实际生效上限可通过 `/api/v1/stats`（`effective_download_limit` / `effective_upload_limit`）与 qB 传输接口读取。
+- **自定义 DNS 与代理路由**：支持自定义上游 DNS 服务器、DNS-over-HTTPS（DoH）、IP 协议栈偏好（`auto` / `ipv4_first` / `ipv6_first` / `ipv4_only` / `ipv6_only`）、全局代理（`proxy.all_proxy`：HTTP/HTTPS/SOCKS5/SOCKS5h）+ `no_proxy` 及按顺序匹配的规则代理（`domain_suffix` / `keyword` / `cidr` / `default`，经由 `/kakera/api/v1/config` 与 WebUI 热更新）；单任务与分类支持强类型 `proxy_override`（`"direct"` 强制直连或指定代理 URL）。
+- **分时段限速计划（`schedule`）**：按星期与 `HH:MM` 时间窗口通过内存瞬态覆盖（`SetDynamicDownloadLimit`）动态调整全局下载限速，不改写持久配置表；关闭 `schedule` 或进程退出时必然清空；若 `download.max_overall_download_limit` 由 `env`/`cli` 锁定则跳过动态覆写并记录告警；当前实际生效上限可通过 `/kakera/api/v1/stats`（`effective_download_limit` / `effective_upload_limit`）与 qB 传输接口读取。
 - **事件钩子（Shell Hook & Webhook）**：覆盖 6 个任务生命周期事件（`on-download-start`、`on-download-pause`、`on-download-stop`、`on-download-complete`、`on-download-error`、`on-bt-download-complete`）。Shell Hook 位置参数 `$1 = TaskID`（16 位 hex），仅传递白名单环境变量与 10 个 `KAKERA_*` 变量（含 `KAKERA_TASK_ID`、`KAKERA_ERROR_KIND`，防密钥泄露）；Webhook 使用 16 位 hex 字符串 `task_id`、`error_kind` 与 0-based `files[].index`，支持自定义头、`X-Kakera-Signature-256`（HMAC-SHA256）签名校验与指数退避自动重试。
 - **自动维护与磁盘空间守护**：
   - 按条数（`history_max_items`）或保留天数（`history_max_age_days`）定期清理已停止任务历史（不删磁盘文件）。
   - 定期巡检下载/临时目录剩余空间，低于 `disk_space_min_free` 时自动暂停活跃下载防止撑爆磁盘。
-- **统一 155 字段分层配置热重载**：支持通过 `SIGHUP`、`POST /api/v1/config/reload`、CLI `kakera config` 或 WebUI 在线修改全部 `runtime_config` 配置并原子生效（无需重启中断下载）。
+- **统一 155 字段分层配置热重载**：支持通过 `SIGHUP`、`POST /kakera/api/v1/config/reload`、CLI `kakera config` 或 WebUI 在线修改全部 `runtime_config` 配置并原子生效（无需重启中断下载）。
 
 ---
 
 ## 6. 可观测性与工程验证体系
 
 - **健康检查与指标**：
-  - `GET /healthz`（免鉴权存活探针）与 `GET /api/v1/health`（免鉴权 API 健康检查）。
+  - `GET /healthz`（免鉴权存活探针）与 `GET /kakera/api/v1/health`（免鉴权 API 健康检查）。
   - `GET /metrics` 导出 **38 项 `kakera_*` Prometheus 指标**，涵盖传输速率、各状态任务数、磁盘写回缓冲与延迟直方图、BT 反吸血统计、历史清理与低磁盘保护、Watch/RSS 自动化及 Go 运行时指标。
   - 按需启用 `GET /debug/pprof/*` 用于线上 CPU/内存性能剖析。
 - **L0–L5 六层验证体系**：Kakera 在工程上建立了涵盖 Lean 4 无界代数证明（L0）、7 份 TLA+ 协议/并发规约（L1，`defects=0`、`open boundary_gaps=0`）、9 项 `kakeravet` 静态分析器（L2）、全量竞态/虚拟时钟/TCK/Fuzz（L3）、万级种子确定性仿真 DST（L4）以及进程/Chrome CDP E2E 与 9 平台发布校验（L5）的质量护栏，详情见 [六层验证体系文档](../development/formal-abstraction-layering.md)。

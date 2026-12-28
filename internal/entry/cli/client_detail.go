@@ -49,7 +49,7 @@ func (c *APIClient) GetTaskPeers(ctx context.Context, id string) (TaskPeersDTO, 
 		return TaskPeersDTO{}, err
 	}
 	var out TaskPeersDTO
-	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/tasks/"+cleanID+"/peers", nil, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, "/kakera/api/v1/tasks/"+cleanID+"/peers", nil, nil, &out); err != nil {
 		return TaskPeersDTO{}, err
 	}
 	if out.TaskID == "" {
@@ -93,7 +93,7 @@ func (c *APIClient) PatchTaskFiles(ctx context.Context, id string, req PatchTask
 		}
 	}
 	var out TaskDTO
-	if err := c.doJSON(ctx, http.MethodPatch, "/api/v1/tasks/"+cleanID+"/files", nil, req, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPatch, "/kakera/api/v1/tasks/"+cleanID+"/files", nil, req, &out); err != nil {
 		return TaskDTO{}, err
 	}
 	return out, nil

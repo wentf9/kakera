@@ -6,7 +6,7 @@ import (
 	"github.com/wentf9/kakera/core/engine"
 )
 
-// handleAddMetalink 处理 POST /api/v1/tasks/metalink，解析 Metalink 文档并拆单创建下载任务。
+// handleAddMetalink 处理 POST /kakera/api/v1/tasks/metalink，解析 Metalink 文档并拆单创建下载任务。
 func (h *Handler) handleAddMetalink(w http.ResponseWriter, r *http.Request) {
 	var req AddMetalinkRequest
 	if err := h.readStrictJSONObject(w, r, &req); err != nil {
@@ -51,7 +51,7 @@ func (h *Handler) handleAddMetalink(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, AddMetalinkResponse{Items: items})
 }
 
-// handleFinishTask 处理 POST /api/v1/tasks/{id}/finish，触发直播录制任务优雅收尾交付。
+// handleFinishTask 处理 POST /kakera/api/v1/tasks/{id}/finish，触发直播录制任务优雅收尾交付。
 func (h *Handler) handleFinishTask(w http.ResponseWriter, r *http.Request) {
 	id, err := parsePathTaskID(r)
 	if err != nil {

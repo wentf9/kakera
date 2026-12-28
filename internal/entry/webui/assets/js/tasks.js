@@ -161,20 +161,20 @@
 
     try {
       if (action === "pause") {
-        await kakera.apiFetch("/api/v1/tasks/" + encId + "/pause", { method: "POST" });
+        await kakera.apiFetch("/kakera/api/v1/tasks/" + encId + "/pause", { method: "POST" });
         kakera.showToast("toast.actionSuccess", { method: t("task.action.pause", null, "Pause") }, "success");
       } else if (action === "forcePause") {
-        await kakera.apiFetch("/api/v1/tasks/" + encId + "/pause?force=true", { method: "POST" });
+        await kakera.apiFetch("/kakera/api/v1/tasks/" + encId + "/pause?force=true", { method: "POST" });
         kakera.showToast("toast.actionSuccess", { method: t("task.action.forcePause", null, "Force Pause") }, "success");
       } else if (action === "resume" || action === "retry") {
-        await kakera.apiFetch("/api/v1/tasks/" + encId + "/resume", { method: "POST" });
+        await kakera.apiFetch("/kakera/api/v1/tasks/" + encId + "/resume", { method: "POST" });
         kakera.showToast("toast.actionSuccess", { method: t("task.action." + action, null, action) }, "success");
       } else if (action === "recheck") {
-        await kakera.apiFetch("/api/v1/tasks/" + encId + "/recheck", { method: "POST" });
+        await kakera.apiFetch("/kakera/api/v1/tasks/" + encId + "/recheck", { method: "POST" });
         kakera.showToast("toast.recheckStarted", null, "info", "Integrity recheck started.");
       } else if (action === "finish") {
         try {
-          await kakera.apiFetch("/api/v1/tasks/" + encId + "/finish", { method: "POST" });
+          await kakera.apiFetch("/kakera/api/v1/tasks/" + encId + "/finish", { method: "POST" });
           kakera.showToast("toast.finishRecordingStarted", null, "info", "Finishing live recording and saving file...");
         } catch (err) {
           if (err && (err.status === 409 || err.status === 400)) {
@@ -195,7 +195,7 @@
         });
         if (!res || !res.confirmed) return;
         const qs = res.deleteFiles ? "?delete_files=true" : "";
-        const delResp = await kakera.apiFetch("/api/v1/tasks/" + encId + qs, { method: "DELETE" });
+        const delResp = await kakera.apiFetch("/kakera/api/v1/tasks/" + encId + qs, { method: "DELETE" });
         if (delResp && Array.isArray(delResp.warnings) && delResp.warnings.length > 0) {
           kakera.showToast("toast.deleteFilesWarnings", { warnings: delResp.warnings.join("; ") }, "warn");
         } else {
@@ -212,7 +212,7 @@
         });
         if (!res || !res.confirmed) return;
         const qs = "?purge=true&only_if_stopped=true" + (res.deleteFiles ? "&delete_files=true" : "");
-        const delResp = await kakera.apiFetch("/api/v1/tasks/" + encId + qs, { method: "DELETE" });
+        const delResp = await kakera.apiFetch("/kakera/api/v1/tasks/" + encId + qs, { method: "DELETE" });
         if (delResp && Array.isArray(delResp.warnings) && delResp.warnings.length > 0) {
           kakera.showToast("toast.deleteFilesWarnings", { warnings: delResp.warnings.join("; ") }, "warn");
         } else {
@@ -232,7 +232,7 @@
   async function moveTaskPosition(task, pos, origin) {
     if (!task || !task.id) return;
     try {
-      const resp = await kakera.apiFetch("/api/v1/tasks/" + encodeURIComponent(task.id) + "/position", {
+      const resp = await kakera.apiFetch("/kakera/api/v1/tasks/" + encodeURIComponent(task.id) + "/position", {
         method: "POST",
         body: { pos, origin },
       });
@@ -247,7 +247,7 @@
   async function handleGlobalAction(action) {
     try {
       if (action === "pauseAll") {
-        await kakera.apiFetch("/api/v1/tasks/pause-all", { method: "POST" });
+        await kakera.apiFetch("/kakera/api/v1/tasks/pause-all", { method: "POST" });
         kakera.showToast("bulk.pauseAllSuccess", null, "success");
       } else if (action === "forcePauseAll") {
         const ok = await kakera.confirm({
@@ -257,10 +257,10 @@
           danger: true,
         });
         if (!ok) return;
-        await kakera.apiFetch("/api/v1/tasks/pause-all?force=true", { method: "POST" });
+        await kakera.apiFetch("/kakera/api/v1/tasks/pause-all?force=true", { method: "POST" });
         kakera.showToast("bulk.forcePauseAllSuccess", null, "success");
       } else if (action === "resumeAll") {
-        await kakera.apiFetch("/api/v1/tasks/resume-all", { method: "POST" });
+        await kakera.apiFetch("/kakera/api/v1/tasks/resume-all", { method: "POST" });
         kakera.showToast("bulk.resumeAllSuccess", null, "success");
       } else if (action === "purgeStopped") {
         const res = await kakera.confirm({
@@ -273,17 +273,17 @@
         if (!res || !res.confirmed) return;
 
         if (!res.deleteFiles) {
-          const resp = await kakera.apiFetch("/api/v1/tasks/purge-stopped", { method: "POST" });
+          const resp = await kakera.apiFetch("/kakera/api/v1/tasks/purge-stopped", { method: "POST" });
           const count = resp && typeof resp.purged === "number" ? resp.purged : 0;
           kakera.showToast("bulk.purgeSuccess", { count }, "success", "Purged " + count + " stopped download record(s).");
         } else {
-          const stoppedPage = await kakera.apiFetch("/api/v1/tasks?state=completed,error,removed&offset=0&limit=500");
+          const stoppedPage = await kakera.apiFetch("/kakera/api/v1/tasks?state=completed,error,removed&offset=0&limit=500");
           const stoppedItems = stoppedPage && Array.isArray(stoppedPage.items) ? stoppedPage.items : [];
           if (stoppedItems.length === 0) {
             kakera.showToast("bulk.purgeSuccess", { count: 0 }, "info");
           } else {
             const results = await runBoundedBatch(stoppedItems, (item) =>
-              kakera.apiFetch("/api/v1/tasks/" + encodeURIComponent(item.id) + "?purge=true&delete_files=true&only_if_stopped=true", {
+              kakera.apiFetch("/kakera/api/v1/tasks/" + encodeURIComponent(item.id) + "?purge=true&delete_files=true&only_if_stopped=true", {
                 method: "DELETE",
               })
             );
@@ -366,13 +366,13 @@
 
     const results = await runBoundedBatch(eligible, (tk) => {
       const enc = encodeURIComponent(tk.id);
-      if (action === "pause") return kakera.apiFetch("/api/v1/tasks/" + enc + "/pause", { method: "POST" });
-      if (action === "resume") return kakera.apiFetch("/api/v1/tasks/" + enc + "/resume", { method: "POST" });
+      if (action === "pause") return kakera.apiFetch("/kakera/api/v1/tasks/" + enc + "/pause", { method: "POST" });
+      if (action === "resume") return kakera.apiFetch("/kakera/api/v1/tasks/" + enc + "/resume", { method: "POST" });
       if (action === "remove") {
-        return kakera.apiFetch("/api/v1/tasks/" + enc + (deleteFiles ? "?delete_files=true" : ""), { method: "DELETE" });
+        return kakera.apiFetch("/kakera/api/v1/tasks/" + enc + (deleteFiles ? "?delete_files=true" : ""), { method: "DELETE" });
       }
       return kakera.apiFetch(
-        "/api/v1/tasks/" + enc + "?purge=true&only_if_stopped=true" + (deleteFiles ? "&delete_files=true" : ""),
+        "/kakera/api/v1/tasks/" + enc + "?purge=true&only_if_stopped=true" + (deleteFiles ? "&delete_files=true" : ""),
         { method: "DELETE" }
       );
     });

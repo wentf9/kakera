@@ -134,20 +134,20 @@ func (m *mockTUIServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/stats":
+	case r.Method == http.MethodGet && r.URL.Path == "/kakera/api/v1/stats":
 		m.mu.Lock()
 		st := m.stats
 		m.mu.Unlock()
 		writeTUIJSON(w, http.StatusOK, st)
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tasks":
+	case r.Method == http.MethodGet && r.URL.Path == "/kakera/api/v1/tasks":
 		m.handleListTasks(w, r)
-	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/tasks/") && strings.HasSuffix(r.URL.Path, "/peers"):
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/kakera/api/v1/tasks/") && strings.HasSuffix(r.URL.Path, "/peers"):
 		m.handleGetTaskPeers(w, r)
-	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/tasks/"):
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/kakera/api/v1/tasks/"):
 		m.handleGetTask(w, r)
-	case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/api/v1/tasks/") && strings.HasSuffix(r.URL.Path, "/files"):
+	case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/kakera/api/v1/tasks/") && strings.HasSuffix(r.URL.Path, "/files"):
 		m.handlePatchTaskFiles(w, r)
-	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/tasks":
+	case r.Method == http.MethodPost && r.URL.Path == "/kakera/api/v1/tasks":
 		m.handleAddTask(w, r)
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/pause"):
 		m.handlePauseTask(w, r)
@@ -157,9 +157,9 @@ func (m *mockTUIServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		m.handleRecheckTask(w, r)
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/hotswap"):
 		m.handleHotSwapTask(w, r)
-	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/v1/tasks/"):
+	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/kakera/api/v1/tasks/"):
 		m.handleDeleteTask(w, r)
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/events":
+	case r.Method == http.MethodGet && r.URL.Path == "/kakera/api/v1/events":
 		m.handleSSE(w, r)
 	default:
 		w.WriteHeader(http.StatusNotFound)
@@ -269,7 +269,7 @@ func (m *mockTUIServer) handleHotSwapTask(w http.ResponseWriter, r *http.Request
 }
 
 func (m *mockTUIServer) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimPrefix(r.URL.Path, "/api/v1/tasks/")
+	id := strings.TrimPrefix(r.URL.Path, "/kakera/api/v1/tasks/")
 	q := r.URL.Query()
 	m.mu.Lock()
 	errMsg := m.deleteErr[id]
@@ -305,7 +305,7 @@ func (m *mockTUIServer) lookupDetailTaskLocked(id string) (cli.TaskDTO, bool) {
 }
 
 func (m *mockTUIServer) handleGetTask(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimPrefix(r.URL.Path, "/api/v1/tasks/")
+	id := strings.TrimPrefix(r.URL.Path, "/kakera/api/v1/tasks/")
 	m.mu.Lock()
 	m.detailRequests = append(m.detailRequests, id)
 	errMsg := m.detailErr[id]
@@ -415,7 +415,7 @@ func (m *mockTUIServer) handleSSE(w http.ResponseWriter, r *http.Request) {
 }
 
 func extractPathID(path, suffix string) string {
-	s := strings.TrimPrefix(path, "/api/v1/tasks/")
+	s := strings.TrimPrefix(path, "/kakera/api/v1/tasks/")
 	return strings.TrimSuffix(s, suffix)
 }
 

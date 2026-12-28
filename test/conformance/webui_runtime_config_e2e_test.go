@@ -369,13 +369,13 @@ func (s rtConfigSnapshot) privilegedFields() []string {
 
 func (d *rtDaemon) getConfig(sec string) rtConfigSnapshot {
 	d.t.Helper()
-	code, raw := d.apiRequest(http.MethodGet, "/api/v1/config", sec, nil)
+	code, raw := d.apiRequest(http.MethodGet, "/kakera/api/v1/config", sec, nil)
 	if code != http.StatusOK {
-		d.t.Fatalf("GET /api/v1/config = %d: %s", code, raw)
+		d.t.Fatalf("GET /kakera/api/v1/config = %d: %s", code, raw)
 	}
 	var snap rtConfigSnapshot
 	if err := jsonv2.Unmarshal(raw, &snap); err != nil {
-		d.t.Fatalf("decode GET /api/v1/config: %v (%s)", err, raw)
+		d.t.Fatalf("decode GET /kakera/api/v1/config: %v (%s)", err, raw)
 	}
 	return snap
 }
@@ -388,25 +388,25 @@ func (d *rtDaemon) patchConfig(sec string, patch map[string]any, temporary bool)
 	}
 	rawReq, err := jsonv2.Marshal(payload)
 	if err != nil {
-		d.t.Fatalf("marshal PATCH /api/v1/config: %v", err)
+		d.t.Fatalf("marshal PATCH /kakera/api/v1/config: %v", err)
 	}
-	code, raw := d.apiRequest(http.MethodPatch, "/api/v1/config", sec, rawReq)
+	code, raw := d.apiRequest(http.MethodPatch, "/kakera/api/v1/config", sec, rawReq)
 	if code != http.StatusOK {
-		d.t.Fatalf("PATCH /api/v1/config = %d: %s", code, raw)
+		d.t.Fatalf("PATCH /kakera/api/v1/config = %d: %s", code, raw)
 	}
 }
 
 func (d *rtDaemon) versionFeatures(sec string) []string {
 	d.t.Helper()
-	code, raw := d.apiRequest(http.MethodGet, "/api/v1/version", sec, nil)
+	code, raw := d.apiRequest(http.MethodGet, "/kakera/api/v1/version", sec, nil)
 	if code != http.StatusOK {
-		d.t.Fatalf("GET /api/v1/version = %d: %s", code, raw)
+		d.t.Fatalf("GET /kakera/api/v1/version = %d: %s", code, raw)
 	}
 	var v struct {
 		Features []string `json:"features"`
 	}
 	if err := jsonv2.Unmarshal(raw, &v); err != nil {
-		d.t.Fatalf("decode /api/v1/version: %v (%s)", err, raw)
+		d.t.Fatalf("decode /kakera/api/v1/version: %v (%s)", err, raw)
 	}
 	return v.Features
 }
@@ -522,13 +522,13 @@ func requireRTFeatures(t *testing.T, label string, features []string) {
 func assertRTDaemonInitialSnapshot(t *testing.T, daemon *rtDaemon, opts rtDaemonOptions) {
 	t.Helper()
 	// Confirm compat.aria2 is disabled: POST falls through to WebUI (405 Method Not Allowed).
-	if code, _ := daemon.apiRequest(http.MethodPost, "/compat/aria2/jsonrpc", "", []byte(`{}`)); code != http.StatusMethodNotAllowed {
-		t.Fatalf("disabled POST /compat/aria2/jsonrpc = %d, want 405 (Aria2 compat unmounted)", code)
+	if code, _ := daemon.apiRequest(http.MethodPost, "/jsonrpc", "", []byte(`{}`)); code != http.StatusMethodNotAllowed {
+		t.Fatalf("disabled POST /jsonrpc = %d, want 405 (Aria2 compat unmounted)", code)
 	}
 
-	requireRTFeatures(t, "GET /api/v1/version", daemon.versionFeatures(rtSmokeSecret))
-	if code, _ := daemon.apiRequest(http.MethodGet, "/api/v1/config", "", nil); code != http.StatusUnauthorized {
-		t.Fatalf("unauthenticated GET /api/v1/config = %d, want 401", code)
+	requireRTFeatures(t, "GET /kakera/api/v1/version", daemon.versionFeatures(rtSmokeSecret))
+	if code, _ := daemon.apiRequest(http.MethodGet, "/kakera/api/v1/config", "", nil); code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated GET /kakera/api/v1/config = %d, want 401", code)
 	}
 	snap := daemon.getConfig(rtSmokeSecret)
 	if !snap.HasSecret || snap.ConfigFile != opts.configPath || snap.BoundAddr != daemon.addr {
@@ -593,27 +593,27 @@ func TestBuiltInWebUI_RuntimeConfigDaemonHarnessE2E(t *testing.T) {
 		t.Fatalf("unexpected console errors during login: %v", extra)
 	}
 
-	code, body := pageFetch(t, browser, http.MethodGet, "/api/v1/version", "")
+	code, body := pageFetch(t, browser, http.MethodGet, "/kakera/api/v1/version", "")
 	if code != http.StatusOK {
-		t.Fatalf("page GET /api/v1/version = %d: %s", code, body)
+		t.Fatalf("page GET /kakera/api/v1/version = %d: %s", code, body)
 	}
 	var ver struct {
 		Features []string `json:"features"`
 	}
 	if err := jsonv2.Unmarshal([]byte(body), &ver); err != nil {
-		t.Fatalf("decode page /api/v1/version: %v", err)
+		t.Fatalf("decode page /kakera/api/v1/version: %v", err)
 	}
-	requireRTFeatures(t, "page GET /api/v1/version", ver.Features)
-	if code, body = pageFetch(t, browser, http.MethodGet, "/api/v1/config", ""); code != http.StatusOK || !strings.Contains(body, `"has_secret":true`) {
-		t.Fatalf("page GET /api/v1/config = %d: %s", code, body)
+	requireRTFeatures(t, "page GET /kakera/api/v1/version", ver.Features)
+	if code, body = pageFetch(t, browser, http.MethodGet, "/kakera/api/v1/config", ""); code != http.StatusOK || !strings.Contains(body, `"has_secret":true`) {
+		t.Fatalf("page GET /kakera/api/v1/config = %d: %s", code, body)
 	}
 
 	const patchBody = `{"patch":{"log.level":"debug"}}`
 	browser.clearRecordedRequests()
-	if code, body = pageFetch(t, browser, http.MethodPatch, "/api/v1/config", patchBody); code != http.StatusOK {
-		t.Fatalf("page PATCH /api/v1/config = %d: %s", code, body)
+	if code, body = pageFetch(t, browser, http.MethodPatch, "/kakera/api/v1/config", patchBody); code != http.StatusOK {
+		t.Fatalf("page PATCH /kakera/api/v1/config = %d: %s", code, body)
 	}
-	patches := browser.recordedRequestsMatching(http.MethodPatch, "/api/v1/config")
+	patches := browser.recordedRequestsMatching(http.MethodPatch, "/kakera/api/v1/config")
 	if len(patches) != 1 || patches[0].PostData != patchBody {
 		t.Fatalf("recorded PATCH requests = %+v, want exactly one with body %s", patches, patchBody)
 	}
@@ -992,7 +992,7 @@ func verifyRTRedactionRoundTrip(t *testing.T, browser *ariaNgBrowserSession, dae
 	rtClickSave(browser)
 	rtWaitSource(browser, "extproto.s3.region", "db")
 	rtWaitSaveBarHidden(browser)
-	s3Body := rtDecodeSingleRecordedRequest(t, browser, http.MethodPatch, "/api/v1/config")
+	s3Body := rtDecodeSingleRecordedRequest(t, browser, http.MethodPatch, "/kakera/api/v1/config")
 	rtAssertNoPlaintextSecrets(t, "S3 PATCH", s3Body)
 	if strings.Contains(s3Body, "extproto.s3.secret_access_key") || strings.Contains(s3Body, rtRedacted) {
 		t.Fatalf("S3 PATCH must omit scalar secret and [REDACTED], got: %s", s3Body)
@@ -1004,7 +1004,7 @@ func verifyRTRedactionRoundTrip(t *testing.T, browser *ariaNgBrowserSession, dae
 	rtClickSave(browser)
 	rtWaitSource(browser, "proxy.no_proxy", "db")
 	rtWaitSaveBarHidden(browser)
-	proxyBody := rtDecodeSingleRecordedRequest(t, browser, http.MethodPatch, "/api/v1/config")
+	proxyBody := rtDecodeSingleRecordedRequest(t, browser, http.MethodPatch, "/kakera/api/v1/config")
 	rtAssertNoPlaintextSecrets(t, "proxy PATCH", proxyBody)
 	if strings.Contains(proxyBody, "proxy.all_proxy") || strings.Contains(proxyBody, rtRedacted) {
 		t.Fatalf("proxy PATCH must omit proxy.all_proxy and [REDACTED], got: %s", proxyBody)
@@ -1016,7 +1016,7 @@ func verifyRTRedactionRoundTrip(t *testing.T, browser *ariaNgBrowserSession, dae
 	rtClickSave(browser)
 	rtWaitSource(browser, "hooks.webhooks", "db")
 	rtWaitSaveBarHidden(browser)
-	whBody := rtDecodeSingleRecordedRequest(t, browser, http.MethodPatch, "/api/v1/config")
+	whBody := rtDecodeSingleRecordedRequest(t, browser, http.MethodPatch, "/kakera/api/v1/config")
 	rtAssertNoPlaintextSecrets(t, "webhook PATCH", whBody)
 	var whReq struct {
 		Patch map[string]any `json:"patch"`
@@ -1074,7 +1074,7 @@ func verifyRTSecretRotation(t *testing.T, browser *ariaNgBrowserSession, daemon 
 	if got := browser.evalString(`sessionStorage.getItem('kakera_api_secret') || ''`); got != oldSecret {
 		t.Fatalf("sessionStorage changed on canceled rotation: got %q, want %q", got, oldSecret)
 	}
-	if code, _ := daemon.apiRequest(http.MethodGet, "/api/v1/config", oldSecret, nil); code != http.StatusOK {
+	if code, _ := daemon.apiRequest(http.MethodGet, "/kakera/api/v1/config", oldSecret, nil); code != http.StatusOK {
 		t.Fatalf("old secret rejected after canceled rotation: %d", code)
 	}
 
@@ -1091,10 +1091,10 @@ func verifyRTSecretRotation(t *testing.T, browser *ariaNgBrowserSession, daemon 
 			`document.getElementById('transport-pill').textContent.trim() === 'SSE'`,
 			rtRotatedSecret, rtRotatedSecret))
 
-	if code, body := pageFetch(t, browser, http.MethodGet, "/api/v1/config", ""); code != http.StatusOK {
-		t.Fatalf("in-page GET /api/v1/config after rotation = %d: %s", code, body)
+	if code, body := pageFetch(t, browser, http.MethodGet, "/kakera/api/v1/config", ""); code != http.StatusOK {
+		t.Fatalf("in-page GET /kakera/api/v1/config after rotation = %d: %s", code, body)
 	}
-	if code, _ := daemon.apiRequest(http.MethodGet, "/api/v1/config", oldSecret, nil); code != http.StatusUnauthorized {
+	if code, _ := daemon.apiRequest(http.MethodGet, "/kakera/api/v1/config", oldSecret, nil); code != http.StatusUnauthorized {
 		t.Fatalf("old secret after rotation = %d, want 401", code)
 	}
 	return rtRotatedSecret
@@ -1152,7 +1152,7 @@ func verifyRTS1LockAndResetFilter(t *testing.T, chromeBin, bin string) {
 	if got := s1Browser.evalString(`document.querySelector('[data-cfg-input="log.level"]').value`); got != "info" {
 		t.Fatalf("log.level after section reset = %q, want info", got)
 	}
-	resetBody := rtDecodeSingleRecordedRequest(t, s1Browser, http.MethodPost, "/api/v1/config/reset")
+	resetBody := rtDecodeSingleRecordedRequest(t, s1Browser, http.MethodPost, "/kakera/api/v1/config/reset")
 	var resetReq struct {
 		Keys []string `json:"keys"`
 	}

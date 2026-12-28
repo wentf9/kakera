@@ -11,19 +11,45 @@ import (
 // MaxPrefixBytes is the maximum allowed byte length of a compat route prefix.
 const MaxPrefixBytes = 128
 
+// Canonical native API namespaces and compat adapter intrinsic root routes.
+const (
+	NativeAPIRootPrefix = "/kakera"
+	NativeAPIV1Prefix   = "/kakera/api/v1"
+
+	Aria2IntrinsicRoute        = "/jsonrpc"
+	QBittorrentIntrinsicRoute  = "/api/v2"
+	TransmissionIntrinsicRoute = "/transmission/rpc"
+)
+
 // ErrInvalidPrefix is returned when a route prefix fails syntax or reserved-route validation.
 var ErrInvalidPrefix = errors.New("routeprefix: invalid route prefix")
 
 // ErrPrefixConflict is returned when two compat route prefixes overlap on a path segment boundary.
 var ErrPrefixConflict = errors.New("routeprefix: route prefixes conflict")
 
-// ReservedPrefixes returns a fresh copy of the system-reserved route prefixes.
-func ReservedPrefixes() []string {
-	return []string{"/api", "/healthz", "/metrics", "/debug"}
+// CompatRoute pairs an optional user-configured path_prefix ("" for unprefixed root mount)
+// with the compatibility adapter's non-empty canonical intrinsic route prefix.
+type CompatRoute struct {
+	Prefix         string
+	IntrinsicRoute string
 }
 
-// ValidateCompatPrefix validates that prefix is a canonical, non-empty, non-reserved compat route prefix.
+// ReservedPrefixes returns a fresh copy of the system-reserved route prefixes.
+func ReservedPrefixes() []string {
+	return []string{NativeAPIRootPrefix, "/healthz", "/metrics", "/debug"}
+}
+
+// ValidateCompatPrefix validates an optional compat route prefix.
+// Empty string "" is valid and mounts the adapter at its intrinsic protocol path.
 func ValidateCompatPrefix(prefix string) error {
+	if prefix == "" {
+		return nil
+	}
+	return ValidateNonEmptyCompatPrefix(prefix)
+}
+
+// ValidateNonEmptyCompatPrefix validates that prefix is a canonical, non-empty, non-reserved route prefix.
+func ValidateNonEmptyCompatPrefix(prefix string) error {
 	if prefix == "" {
 		return fmt.Errorf("%w: must not be empty", ErrInvalidPrefix)
 	}
@@ -49,6 +75,21 @@ func ValidateCompatPrefix(prefix string) error {
 	return nil
 }
 
+// EffectivePrefix validates route and returns the effective gateway prefix it claims:
+// route.Prefix when non-empty, or route.IntrinsicRoute when route.Prefix is empty.
+func EffectivePrefix(route CompatRoute) (string, error) {
+	if err := ValidateCompatPrefix(route.Prefix); err != nil {
+		return "", err
+	}
+	if err := ValidateNonEmptyCompatPrefix(route.IntrinsicRoute); err != nil {
+		return "", err
+	}
+	if route.Prefix != "" {
+		return route.Prefix, nil
+	}
+	return route.IntrinsicRoute, nil
+}
+
 // PrefixesOverlap reports whether two route prefixes overlap on a case-insensitive path segment boundary.
 // Empty or non-canonical prefixes fail closed by returning true.
 func PrefixesOverlap(a, b string) bool {
@@ -60,10 +101,10 @@ func PrefixesOverlap(a, b string) bool {
 	return la == lb || strings.HasPrefix(la, lb+"/") || strings.HasPrefix(lb, la+"/")
 }
 
-// PrefixesDisjoint validates every prefix and verifies that no two prefixes overlap.
+// PrefixesDisjoint validates every non-empty prefix and verifies that no two prefixes overlap.
 func PrefixesDisjoint(prefixes ...string) error {
 	for _, prefix := range prefixes {
-		if err := ValidateCompatPrefix(prefix); err != nil {
+		if err := ValidateNonEmptyCompatPrefix(prefix); err != nil {
 			return err
 		}
 	}
@@ -75,6 +116,22 @@ func PrefixesDisjoint(prefixes ...string) error {
 		}
 	}
 	return nil
+}
+
+// CompatRoutesDisjoint validates every compat route and verifies that no two effective prefixes overlap.
+func CompatRoutesDisjoint(routes ...CompatRoute) error {
+	if len(routes) == 0 {
+		return nil
+	}
+	effective := make([]string, 0, len(routes))
+	for _, route := range routes {
+		eff, err := EffectivePrefix(route)
+		if err != nil {
+			return err
+		}
+		effective = append(effective, eff)
+	}
+	return PrefixesDisjoint(effective...)
 }
 
 // MatchSegmentPrefix strips a canonical case-sensitive segment prefix from reqPath.
@@ -92,12 +149,22 @@ func MatchSegmentPrefix(reqPath, prefix string) (rest string, ok bool) {
 	return rest, true
 }
 
-// CookiePath validates prefix and returns its canonical trailing-slash HTTP cookie path.
+// CookiePath validates a non-empty prefix and returns its canonical trailing-slash HTTP cookie path.
 func CookiePath(prefix string) (string, error) {
-	if err := ValidateCompatPrefix(prefix); err != nil {
+	if err := ValidateNonEmptyCompatPrefix(prefix); err != nil {
 		return "", err
 	}
 	return prefix + "/", nil
+}
+
+// CompatCookiePath resolves the effective route prefix for an optional compat prefix and intrinsic route,
+// returning its canonical trailing-slash HTTP cookie path (e.g. "/api/v2/" when unprefixed or "/qb/" when prefixed).
+func CompatCookiePath(prefix, intrinsic string) (string, error) {
+	eff, err := EffectivePrefix(CompatRoute{Prefix: prefix, IntrinsicRoute: intrinsic})
+	if err != nil {
+		return "", err
+	}
+	return eff + "/", nil
 }
 
 func hasCanonicalSlashShape(p string) bool {

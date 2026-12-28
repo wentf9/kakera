@@ -468,7 +468,7 @@ func openV2SSEClient(t *testing.T, env *v2ConformanceEnv, token string) *v2SSECl
 	tr := &http.Transport{}
 	client := &http.Client{Transport: tr}
 
-	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, env.httpSrv.URL+"/api/v1/events", nil)
+	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, env.httpSrv.URL+"/kakera/api/v1/events", nil)
 	if err != nil {
 		cancel()
 		t.Fatalf("NewRequest(SSE): %v", err)
@@ -480,7 +480,7 @@ func openV2SSEClient(t *testing.T, env *v2ConformanceEnv, token string) *v2SSECl
 	if err != nil {
 		cancel()
 		tr.CloseIdleConnections()
-		t.Fatalf("GET /api/v1/events: %v", err)
+		t.Fatalf("GET /kakera/api/v1/events: %v", err)
 	}
 	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
 		raw, _ := io.ReadAll(resp.Body)

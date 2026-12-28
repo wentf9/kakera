@@ -11,7 +11,7 @@ import (
 )
 
 func TestReservedPrefixesFreshCopy(t *testing.T) {
-	want := []string{"/api", "/healthz", "/metrics", "/debug"}
+	want := []string{"/kakera", "/healthz", "/metrics", "/debug"}
 	got := routeprefix.ReservedPrefixes()
 	if !slices.Equal(got, want) {
 		t.Fatalf("ReservedPrefixes() = %v, want %v", got, want)
@@ -28,17 +28,22 @@ func TestValidateCompatPrefix(t *testing.T) {
 	overMaxLen := "/" + strings.Repeat("a", routeprefix.MaxPrefixBytes)
 
 	valid := []string{
+		"",
 		"/compat/aria2",
 		"/compat/qbittorrent",
 		"/compat/transmission",
 		"/jsonrpc",
 		"/jsonrpc/v1",
-		"/apiv2",
-		"/api-v2",
+		"/api",
+		"/api/v1",
+		"/api/v2",
+		"/transmission/rpc",
+		"/kakerav2",
+		"/kakera-compat",
 		"/healthz2",
 		"/metrics_v1",
 		"/debugger",
-		"/compat/api",
+		"/compat/kakera",
 		"/compat/healthz",
 		"/v1.2_beta~test-0",
 		"/a",
@@ -53,13 +58,19 @@ func TestValidateCompatPrefix(t *testing.T) {
 		if err := routeprefix.ValidateCompatPrefix(p); err != nil {
 			t.Errorf("ValidateCompatPrefix(%q) unexpected error: %v", p, err)
 		}
+		if p == "" {
+			if err := routeprefix.ValidateNonEmptyCompatPrefix(p); !errors.Is(err, routeprefix.ErrInvalidPrefix) {
+				t.Errorf("ValidateNonEmptyCompatPrefix(%q) = %v, want ErrInvalidPrefix", p, err)
+			}
+		} else if err := routeprefix.ValidateNonEmptyCompatPrefix(p); err != nil {
+			t.Errorf("ValidateNonEmptyCompatPrefix(%q) unexpected error: %v", p, err)
+		}
 	}
 
 	invalid := []struct {
 		name   string
 		prefix string
 	}{
-		{name: "empty", prefix: ""},
 		{name: "root_slash", prefix: "/"},
 		{name: "double_slash_only", prefix: "//"},
 		{name: "missing_leading_slash", prefix: "compat/aria2"},
@@ -87,10 +98,10 @@ func TestValidateCompatPrefix(t *testing.T) {
 		{name: "del_control", prefix: "/compat/a\x7fb"},
 		{name: "exceeds_max_bytes", prefix: overMaxLen},
 		{name: "exceeds_max_bytes_with_control", prefix: "/\x00" + strings.Repeat("a", routeprefix.MaxPrefixBytes)},
-		{name: "reserved_api", prefix: "/api"},
-		{name: "reserved_api_upper", prefix: "/API"},
-		{name: "reserved_api_subpath", prefix: "/api/v2"},
-		{name: "reserved_api_mixed_subpath", prefix: "/Api/v1/tasks"},
+		{name: "reserved_kakera", prefix: "/kakera"},
+		{name: "reserved_kakera_upper", prefix: "/KAKERA"},
+		{name: "reserved_kakera_subpath", prefix: "/kakera/api/v1"},
+		{name: "reserved_kakera_mixed_subpath", prefix: "/Kakera/api/v1/tasks"},
 		{name: "reserved_healthz", prefix: "/healthz"},
 		{name: "reserved_healthz_mixed_subpath", prefix: "/Healthz/live"},
 		{name: "reserved_metrics", prefix: "/metrics"},
@@ -199,7 +210,7 @@ func TestPrefixesDisjoint(t *testing.T) {
 	invalidCases := [][]string{
 		{""},
 		{"/compat/aria2", ""},
-		{"/compat/aria2", "/api"},
+		{"/compat/aria2", "/kakera"},
 		{"/compat/aria2", "/compat/aria2", ""},
 		{"/compat/aria2", "/compat/bad/"},
 	}
@@ -222,6 +233,68 @@ func TestPrefixesDisjoint(t *testing.T) {
 		if !errors.Is(err, routeprefix.ErrPrefixConflict) {
 			t.Errorf("PrefixesDisjoint(%v) err = %v, want ErrPrefixConflict", inputs, err)
 		}
+	}
+	if err := routeprefix.CompatRoutesDisjoint(); err != nil {
+		t.Fatalf("CompatRoutesDisjoint() empty call failed: %v", err)
+	}
+	unprefixedAll := []routeprefix.CompatRoute{
+		{Prefix: "", IntrinsicRoute: routeprefix.Aria2IntrinsicRoute},
+		{Prefix: "", IntrinsicRoute: routeprefix.QBittorrentIntrinsicRoute},
+		{Prefix: "", IntrinsicRoute: routeprefix.TransmissionIntrinsicRoute},
+	}
+	if err := routeprefix.CompatRoutesDisjoint(unprefixedAll...); err != nil {
+		t.Fatalf("CompatRoutesDisjoint(all unprefixed defaults) failed: %v", err)
+	}
+	mixedOK := [][]routeprefix.CompatRoute{
+		{
+			{Prefix: "", IntrinsicRoute: routeprefix.Aria2IntrinsicRoute},
+			{Prefix: "/qb", IntrinsicRoute: routeprefix.QBittorrentIntrinsicRoute},
+			{Prefix: "", IntrinsicRoute: routeprefix.TransmissionIntrinsicRoute},
+		},
+		{
+			{Prefix: "/api/v1", IntrinsicRoute: routeprefix.Aria2IntrinsicRoute},
+			{Prefix: "", IntrinsicRoute: routeprefix.QBittorrentIntrinsicRoute},
+			{Prefix: "/transmission/other", IntrinsicRoute: routeprefix.TransmissionIntrinsicRoute},
+		},
+	}
+	for _, routes := range mixedOK {
+		if err := routeprefix.CompatRoutesDisjoint(routes...); err != nil {
+			t.Errorf("CompatRoutesDisjoint(%+v) unexpected error: %v", routes, err)
+		}
+	}
+	compatConflicts := [][]routeprefix.CompatRoute{
+		{
+			{Prefix: "", IntrinsicRoute: routeprefix.Aria2IntrinsicRoute},
+			{Prefix: "/jsonrpc", IntrinsicRoute: routeprefix.QBittorrentIntrinsicRoute},
+		},
+		{
+			{Prefix: "", IntrinsicRoute: routeprefix.Aria2IntrinsicRoute},
+			{Prefix: "/JSONRPC/sub", IntrinsicRoute: routeprefix.QBittorrentIntrinsicRoute},
+		},
+		{
+			{Prefix: "/api", IntrinsicRoute: routeprefix.Aria2IntrinsicRoute},
+			{Prefix: "", IntrinsicRoute: routeprefix.QBittorrentIntrinsicRoute},
+		},
+		{
+			{Prefix: "/api/v2/extra", IntrinsicRoute: routeprefix.Aria2IntrinsicRoute},
+			{Prefix: "", IntrinsicRoute: routeprefix.QBittorrentIntrinsicRoute},
+		},
+		{
+			{Prefix: "/transmission", IntrinsicRoute: routeprefix.Aria2IntrinsicRoute},
+			{Prefix: "", IntrinsicRoute: routeprefix.TransmissionIntrinsicRoute},
+		},
+		{
+			{Prefix: "/compat", IntrinsicRoute: routeprefix.Aria2IntrinsicRoute},
+			{Prefix: "/compat", IntrinsicRoute: routeprefix.QBittorrentIntrinsicRoute},
+		},
+	}
+	for _, routes := range compatConflicts {
+		if err := routeprefix.CompatRoutesDisjoint(routes...); !errors.Is(err, routeprefix.ErrPrefixConflict) {
+			t.Errorf("CompatRoutesDisjoint(%+v) = %v, want ErrPrefixConflict", routes, err)
+		}
+	}
+	if err := routeprefix.CompatRoutesDisjoint(routeprefix.CompatRoute{Prefix: "", IntrinsicRoute: ""}); !errors.Is(err, routeprefix.ErrInvalidPrefix) {
+		t.Fatalf("CompatRoutesDisjoint(empty intrinsic) = %v, want ErrInvalidPrefix", err)
 	}
 }
 
@@ -247,7 +320,7 @@ func TestMatchSegmentPrefix(t *testing.T) {
 		{name: "root_on_root_fail_closed", reqPath: "/", prefix: "/", wantRest: "", wantOK: false},
 		{name: "trailing_slash_prefix_fail_closed", reqPath: "/compat/aria2/jsonrpc", prefix: "/compat/aria2/", wantRest: "", wantOK: false},
 		{name: "missing_leading_slash_prefix_fail_closed", reqPath: "compat/aria2/jsonrpc", prefix: "compat/aria2", wantRest: "", wantOK: false},
-		{name: "native_api_prefix_supported", reqPath: "/api/v1/tasks", prefix: "/api/v1", wantRest: "/tasks", wantOK: true},
+		{name: "native_api_prefix_supported", reqPath: "/kakera/api/v1/tasks", prefix: "/kakera/api/v1", wantRest: "/tasks", wantOK: true},
 	}
 
 	for _, tc := range cases {
@@ -267,12 +340,24 @@ func TestCookiePath(t *testing.T) {
 		t.Fatalf("CookiePath(/compat/qbittorrent) = (%q, %v), want (\"/compat/qbittorrent/\", nil)", got, err)
 	}
 
-	bad := []string{"", "/", "/api", "/API/v2", "/compat/qb/", "/compat/qb;Path=/", "/compat/qb\r\nX: 1"}
+	bad := []string{"", "/", "/kakera", "/KAKERA/api", "/compat/qb/", "/compat/qb;Path=/", "/compat/qb\r\nX: 1"}
 	for _, p := range bad {
 		got, err := routeprefix.CookiePath(p)
 		if !errors.Is(err, routeprefix.ErrInvalidPrefix) || got != "" {
 			t.Errorf("CookiePath(%q) = (%q, %v), want (\"\", ErrInvalidPrefix)", p, got, err)
 		}
+	}
+
+	gotUnprefixed, err := routeprefix.CompatCookiePath("", routeprefix.QBittorrentIntrinsicRoute)
+	if err != nil || gotUnprefixed != "/api/v2/" {
+		t.Fatalf("CompatCookiePath(\"\", /api/v2) = (%q, %v), want (\"/api/v2/\", nil)", gotUnprefixed, err)
+	}
+	gotPrefixed, err := routeprefix.CompatCookiePath("/qb", routeprefix.QBittorrentIntrinsicRoute)
+	if err != nil || gotPrefixed != "/qb/" {
+		t.Fatalf("CompatCookiePath(/qb, /api/v2) = (%q, %v), want (\"/qb/\", nil)", gotPrefixed, err)
+	}
+	if _, err := routeprefix.CompatCookiePath("/", routeprefix.QBittorrentIntrinsicRoute); !errors.Is(err, routeprefix.ErrInvalidPrefix) {
+		t.Fatalf("CompatCookiePath(\"/\", /api/v2) err = %v, want ErrInvalidPrefix", err)
 	}
 }
 
@@ -281,13 +366,15 @@ func FuzzValidateCompatPrefix(f *testing.F) {
 		"",
 		"/",
 		"//",
+		"/kakera",
+		"/KAKERA/api/v1",
 		"/api",
-		"/API/v2",
+		"/api/v2",
 		"/healthz",
 		"/metrics",
 		"/debug",
 		"/jsonrpc",
-		"/apiv2",
+		"/transmission/rpc",
 		"/compat/aria2",
 		"/compat/qbittorrent",
 		"/compat/transmission",
@@ -315,6 +402,19 @@ func FuzzValidateCompatPrefix(f *testing.F) {
 			}
 			if _, cookieErr := routeprefix.CookiePath(prefix); !errors.Is(cookieErr, routeprefix.ErrInvalidPrefix) {
 				t.Fatalf("CookiePath(%q) err = %v, want ErrInvalidPrefix", prefix, cookieErr)
+			}
+			if _, compatCookieErr := routeprefix.CompatCookiePath(prefix, routeprefix.QBittorrentIntrinsicRoute); !errors.Is(compatCookieErr, routeprefix.ErrInvalidPrefix) {
+				t.Fatalf("CompatCookiePath(%q) err = %v, want ErrInvalidPrefix", prefix, compatCookieErr)
+			}
+			return
+		}
+		if prefix == "" {
+			if _, cookieErr := routeprefix.CookiePath(prefix); !errors.Is(cookieErr, routeprefix.ErrInvalidPrefix) {
+				t.Fatalf("CookiePath(\"\") err = %v, want ErrInvalidPrefix", cookieErr)
+			}
+			cp, err := routeprefix.CompatCookiePath(prefix, routeprefix.QBittorrentIntrinsicRoute)
+			if err != nil || cp != "/api/v2/" {
+				t.Fatalf("CompatCookiePath(\"\", /api/v2) = (%q, %v), want (\"/api/v2/\", nil)", cp, err)
 			}
 			return
 		}

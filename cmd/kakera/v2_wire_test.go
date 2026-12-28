@@ -87,12 +87,12 @@ func TestV1Wire_NativeAPIv1SSEMetricsPprofAndConfigProxyRules(t *testing.T) {
 func verifyV1HealthAuthAndPprofOff(t *testing.T, client *http.Client, addr, token string) {
 	t.Helper()
 
-	status, body := doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/api/v1/health", "", "")
+	status, body := doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/kakera/api/v1/health", "", "")
 	if status != http.StatusOK || !strings.Contains(body, `"ok"`) {
-		t.Fatalf("GET /api/v1/health = %d %s, want 200 ok", status, body)
+		t.Fatalf("GET /kakera/api/v1/health = %d %s, want 200 ok", status, body)
 	}
 
-	for _, path := range []string{"/api/v1/tasks", "/api/v1/events", "/metrics"} {
+	for _, path := range []string{"/kakera/api/v1/tasks", "/kakera/api/v1/events", "/metrics"} {
 		st, _ := doV1HTTP(t, client, http.MethodGet, "http://"+addr+path, "", "")
 		if st != http.StatusUnauthorized {
 			t.Fatalf("unauthenticated GET %s = %d, want 401", path, st)
@@ -111,9 +111,9 @@ func verifyV1HealthAuthAndPprofOff(t *testing.T, client *http.Client, addr, toke
 func verifyV1ConfigProxyRulesRedacted(t *testing.T, client *http.Client, addr, token, proxyPass string) {
 	t.Helper()
 
-	st, body := doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/api/v1/config", token, "")
+	st, body := doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/kakera/api/v1/config", token, "")
 	if st != http.StatusOK {
-		t.Fatalf("initial GET /api/v1/config = %d %s, want 200", st, body)
+		t.Fatalf("initial GET /kakera/api/v1/config = %d %s, want 200", st, body)
 	}
 
 	patchBody := `{"patch":{"proxy.rules":[` +
@@ -121,20 +121,20 @@ func verifyV1ConfigProxyRulesRedacted(t *testing.T, client *http.Client, addr, t
 		`{"kind":"keyword","pattern":"mirror","action":"proxy","proxy_url":"http://alice:` + proxyPass + `@127.0.0.1:7890"},` +
 		`{"kind":"default","action":"direct"}` +
 		`]}}`
-	st, body = doV1HTTP(t, client, http.MethodPatch, "http://"+addr+"/api/v1/config", token, patchBody)
+	st, body = doV1HTTP(t, client, http.MethodPatch, "http://"+addr+"/kakera/api/v1/config", token, patchBody)
 	if st != http.StatusOK {
-		t.Fatalf("PATCH /api/v1/config proxy.rules = %d %s, want 200", st, body)
+		t.Fatalf("PATCH /kakera/api/v1/config proxy.rules = %d %s, want 200", st, body)
 	}
 	if strings.Contains(body, proxyPass) {
-		t.Fatalf("PATCH /api/v1/config leaked proxy password: %s", body)
+		t.Fatalf("PATCH /kakera/api/v1/config leaked proxy password: %s", body)
 	}
 
-	st, body = doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/api/v1/config", token, "")
+	st, body = doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/kakera/api/v1/config", token, "")
 	if st != http.StatusOK {
-		t.Fatalf("GET /api/v1/config = %d %s, want 200", st, body)
+		t.Fatalf("GET /kakera/api/v1/config = %d %s, want 200", st, body)
 	}
 	if strings.Contains(body, proxyPass) {
-		t.Fatalf("GET /api/v1/config leaked proxy password: %s", body)
+		t.Fatalf("GET /kakera/api/v1/config leaked proxy password: %s", body)
 	}
 	var cfgSnap api.RuntimeConfigSnapshotDTO
 	if err := jsonv2.Unmarshal([]byte(body), &cfgSnap); err != nil {
@@ -151,23 +151,23 @@ func verifyV1ConfigProxyRulesRedacted(t *testing.T, client *http.Client, addr, t
 		`{"kind":"domain_suffix","pattern":"internal.local","action":"direct"},` +
 		`{"kind":"default","action":"direct"}` +
 		`]}}`
-	st, body = doV1HTTP(t, client, http.MethodPatch, "http://"+addr+"/api/v1/config", token, roundTripBody)
+	st, body = doV1HTTP(t, client, http.MethodPatch, "http://"+addr+"/kakera/api/v1/config", token, roundTripBody)
 	if st != http.StatusOK {
-		t.Fatalf("round-trip PATCH /api/v1/config = %d %s, want 200", st, body)
+		t.Fatalf("round-trip PATCH /kakera/api/v1/config = %d %s, want 200", st, body)
 	}
 	if strings.Contains(body, proxyPass) {
-		t.Fatalf("round-trip PATCH /api/v1/config leaked proxy password: %s", body)
+		t.Fatalf("round-trip PATCH /kakera/api/v1/config leaked proxy password: %s", body)
 	}
 
 	tamperedBody := `{"patch":{"proxy.rules":[{"kind":"keyword","pattern":"mirror","action":"proxy","proxy_url":"http://[REDACTED]@127.0.0.1:9999"}]}}`
-	st, _ = doV1HTTP(t, client, http.MethodPatch, "http://"+addr+"/api/v1/config", token, tamperedBody)
+	st, _ = doV1HTTP(t, client, http.MethodPatch, "http://"+addr+"/kakera/api/v1/config", token, tamperedBody)
 	if st != http.StatusBadRequest {
-		t.Fatalf("tampered redacted PATCH /api/v1/config = %d, want 400", st)
+		t.Fatalf("tampered redacted PATCH /kakera/api/v1/config = %d, want 400", st)
 	}
 
-	st, body = doV1HTTP(t, client, http.MethodPatch, "http://"+addr+"/api/v1/config", token, `{"patch":{"proxy.rules":[]}}`)
+	st, body = doV1HTTP(t, client, http.MethodPatch, "http://"+addr+"/kakera/api/v1/config", token, `{"patch":{"proxy.rules":[]}}`)
 	if st != http.StatusOK {
-		t.Fatalf("reset PATCH /api/v1/config = %d %s, want 200", st, body)
+		t.Fatalf("reset PATCH /kakera/api/v1/config = %d %s, want 200", st, body)
 	}
 }
 
@@ -210,18 +210,18 @@ func verifyV1TasksHotSwapSSEAndMetrics(
 	}
 
 	addReq := `{"uris":["` + srvURL + `/slow.bin"],"options":{"out":"v1-swap-target.bin","split":1}}`
-	st, body := doV1HTTP(t, client, http.MethodPost, "http://"+addr+"/api/v1/tasks", token, addReq)
+	st, body := doV1HTTP(t, client, http.MethodPost, "http://"+addr+"/kakera/api/v1/tasks", token, addReq)
 	if st != http.StatusCreated {
-		t.Fatalf("POST /api/v1/tasks = %d %s, want 201", st, body)
+		t.Fatalf("POST /kakera/api/v1/tasks = %d %s, want 201", st, body)
 	}
 	var added api.TaskDTO
 	if err := jsonv2.Unmarshal([]byte(body), &added); err != nil || len(added.ID) != 16 {
 		t.Fatalf("unmarshal added task: err=%v dto=%+v", err, added)
 	}
 
-	st, body = doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/api/v1/tasks?q=v1-swap-target", token, "")
+	st, body = doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/kakera/api/v1/tasks?q=v1-swap-target", token, "")
 	if st != http.StatusOK {
-		t.Fatalf("GET /api/v1/tasks?q= = %d %s, want 200", st, body)
+		t.Fatalf("GET /kakera/api/v1/tasks?q= = %d %s, want 200", st, body)
 	}
 	var listResp api.TaskListResponse
 	if err := jsonv2.Unmarshal([]byte(body), &listResp); err != nil {
@@ -231,19 +231,19 @@ func verifyV1TasksHotSwapSSEAndMetrics(
 		t.Fatalf("search result mismatch: %+v", listResp)
 	}
 
-	st, body = doV1HTTP(t, client, http.MethodPost, "http://"+addr+"/api/v1/tasks/"+added.ID+"/pause", token, "")
+	st, body = doV1HTTP(t, client, http.MethodPost, "http://"+addr+"/kakera/api/v1/tasks/"+added.ID+"/pause", token, "")
 	if st != http.StatusOK {
 		t.Fatalf("POST pause = %d %s, want 200", st, body)
 	}
 	waitV1TaskState(t, client, addr, token, added.ID, "paused")
 
 	swapReq := `{"uris":["` + srvURL + `/fast.bin"],"header":["X-HotSwap-Token: v1-hotswap-header-ok"]}`
-	st, body = doV1HTTP(t, client, http.MethodPost, "http://"+addr+"/api/v1/tasks/"+added.ID+"/hotswap", token, swapReq)
+	st, body = doV1HTTP(t, client, http.MethodPost, "http://"+addr+"/kakera/api/v1/tasks/"+added.ID+"/hotswap", token, swapReq)
 	if st != http.StatusOK {
 		t.Fatalf("POST hotswap = %d %s, want 200", st, body)
 	}
 
-	st, body = doV1HTTP(t, client, http.MethodPost, "http://"+addr+"/api/v1/tasks/"+added.ID+"/resume", token, "")
+	st, body = doV1HTTP(t, client, http.MethodPost, "http://"+addr+"/kakera/api/v1/tasks/"+added.ID+"/resume", token, "")
 	if st != http.StatusOK {
 		t.Fatalf("POST resume = %d %s, want 200", st, body)
 	}
@@ -348,13 +348,13 @@ func TestV1Wire_RateScheduleLiveUpdate(t *testing.T) {
 		defer tr.CloseIdleConnections()
 		client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
 
-		st, body := doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/api/v1/stats", "", "")
+		st, body := doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/kakera/api/v1/stats", "", "")
 		if st != http.StatusOK {
-			t.Fatalf("GET /api/v1/stats = %d %s, want 200", st, body)
+			t.Fatalf("GET /kakera/api/v1/stats = %d %s, want 200", st, body)
 		}
 		var stats api.StatsResponse
 		if err := jsonv2.Unmarshal([]byte(body), &stats); err != nil {
-			t.Fatalf("unmarshal /api/v1/stats: %v (%s)", err, body)
+			t.Fatalf("unmarshal /kakera/api/v1/stats: %v (%s)", err, body)
 		}
 		if stats.EffectiveDownloadLimit != 2<<20 {
 			t.Fatalf("effective_download_limit = %d, want %d (applied by RateScheduleController)", stats.EffectiveDownloadLimit, 2<<20)
@@ -469,9 +469,9 @@ func TestV1Wire_HLSWebDAVFTPAndS3EndToEnd(t *testing.T) {
 
 		for _, tc := range cases {
 			bodyReq := `{"uris":[` + strconv.Quote(tc.uri) + `],"options":{"out":` + strconv.Quote(tc.out) + `}}`
-			st, respBody := doV1HTTP(t, client, http.MethodPost, "http://"+addr+"/api/v1/tasks", "", bodyReq)
+			st, respBody := doV1HTTP(t, client, http.MethodPost, "http://"+addr+"/kakera/api/v1/tasks", "", bodyReq)
 			if st != http.StatusCreated {
-				t.Fatalf("%s POST /api/v1/tasks = %d %s, want 201", tc.name, st, respBody)
+				t.Fatalf("%s POST /kakera/api/v1/tasks = %d %s, want 201", tc.name, st, respBody)
 			}
 			var dto api.TaskDTO
 			if err := jsonv2.Unmarshal([]byte(respBody), &dto); err != nil {
@@ -792,7 +792,7 @@ func waitV1TaskState(t *testing.T, client *http.Client, addr, token, taskID, wan
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
-		st, body := doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/api/v1/tasks/"+taskID, token, "")
+		st, body := doV1HTTP(t, client, http.MethodGet, "http://"+addr+"/kakera/api/v1/tasks/"+taskID, token, "")
 		if st != http.StatusOK {
 			t.Fatalf("GET task %s = %d %s", taskID, st, body)
 		}
@@ -816,7 +816,7 @@ func readV1SSEStream(ctx context.Context, addr, token string, ready chan<- struc
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/api/v1/events", http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/kakera/api/v1/events", http.NoBody)
 	if err != nil {
 		return err
 	}

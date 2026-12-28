@@ -52,7 +52,7 @@ func TestRM_ClientAndCommandExecution(t *testing.T) {
 	const id = "00000000000000ab"
 	var gotQuery string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodDelete || r.URL.Path != "/api/v1/tasks/"+id {
+		if r.Method != http.MethodDelete || r.URL.Path != "/kakera/api/v1/tasks/"+id {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}

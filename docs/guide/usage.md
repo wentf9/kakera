@@ -113,7 +113,7 @@ sudo systemctl reload kakera.service
 
 ### 1.4 Nginx / Caddy 反向代理配置
 
-如果通过 HTTPS 域名访问 WebUI、原生 API SSE 事件流（`/api/v1/events`）以及可选启用的 Aria2 兼容插件 WebSocket（`/compat/aria2/jsonrpc`），务必开启 WebSocket 升级并**关闭 SSE 路径的代理缓冲**：
+如果通过 HTTPS 域名访问 WebUI、原生 API SSE 事件流（`/kakera/api/v1/events`）以及可选启用的 Aria2 兼容插件 WebSocket（默认 `/jsonrpc`），务必开启 WebSocket 升级并**关闭 SSE 路径的代理缓冲**：
 
 **Nginx 示例**：
 
@@ -131,13 +131,13 @@ server {
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        # 支持可选 /compat/aria2/jsonrpc WebSocket 升级
+        # 支持可选 /jsonrpc WebSocket 升级
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
         proxy_read_timeout 3600s;
     }
 
-    location = /api/v1/events {
+    location = /kakera/api/v1/events {
         proxy_pass http://127.0.0.1:6800;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
@@ -209,7 +209,7 @@ kakera --json -d /tmp https://example.com/file.bin | jq '.id, .state'
 
 ## 3. 守护进程 CLI 全命令手册
 
-除 `serve`、`get`、`version`、`help` 以及离线模式的 `import-session` 外，所有客户端子命令均通过 **Native API v1**（`/api/v1/*`）与运行中的守护进程通信，支持将参数与位置参数自由混排，并共享以下连接选项：
+除 `serve`、`get`、`version`、`help` 以及离线模式的 `import-session` 外，所有客户端子命令均通过 **Native API v1**（`/kakera/api/v1/*`）与运行中的守护进程通信，支持将参数与位置参数自由混排，并共享以下连接选项：
 
 | 参数 | 环境变量 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
@@ -360,7 +360,7 @@ kakera rss items --feed <feed-id> --status enqueued --limit 30
 kakera tui --refresh 1s
 ```
 
-TUI 自动通过 SSE `/api/v1/events` 实时订阅状态变更，并辅以定时轮询兜底，支持全屏双视图与多选批量操作。
+TUI 自动通过 SSE `/kakera/api/v1/events` 实时订阅状态变更，并辅以定时轮询兜底，支持全屏双视图与多选批量操作。
 
 ### 视图结构
 - **列表视图（4 个状态 Tab）**：
@@ -392,16 +392,16 @@ TUI 自动通过 SSE `/api/v1/events` 实时订阅状态变更，并辅以定时
 ## 5. 内嵌 WebUI 与外接 AriaNg
 
 ### 内嵌 WebUI
-默认开启（`webui.enabled: true`），访问 `http://<host>:6800/` 即可使用。内嵌 WebUI 是**纯 `/api/v1/*` + `/api/v1/events` SSE 单协议前端**（完全不依赖 `/compat/aria2/jsonrpc` 或 WebSocket）：
+默认开启（`webui.enabled: true`），访问 `http://<host>:6800/` 即可使用。内嵌 WebUI 是**纯 `/kakera/api/v1/*` + `/kakera/api/v1/events` SSE 单协议前端**（完全不依赖 `/jsonrpc` 或 WebSocket）：
 - **顶栏**：输入会话级 `API Secret`（对应 `server.secret`，经 `Authorization: Bearer` 鉴权）并点 **Apply**、新建下载（支持 URI / `.torrent` / `.meta4` 上传）、手动刷新、开关实时自动刷新、切换明暗主题、切换 **4 种界面语言**（English / 简体中文 / 繁體中文 / 日本語）。
 - **Downloads 视图**：全局速度、当前生效限速（`effective_*_limit`）与连接数统计、任务筛选与批量操作、任务详情抽屉（0-based 文件/优先级/Peers/分块/热替换）、活跃 HLS 直播任务提供**「结束录制并保存」**按钮，删除与清理弹窗支持勾选**同步删除磁盘文件**。
-- **Settings 视图**：由 `GET /api/v1/config` 下发的 **155 字段 `schema` 元数据驱动的单一统一配置面板**（覆盖全部 15 个配置节含 `download`/`proxy`/`compat` 等，含热重载与重置），以及 4 个运维子面板（`Watch & RSS`、`Categories & Tags`、`HTTP Cookies`、`BT Anti-Leech Bans`）。
+- **Settings 视图**：由 `GET /kakera/api/v1/config` 下发的 **155 字段 `schema` 元数据驱动的单一统一配置面板**（覆盖全部 15 个配置节含 `download`/`proxy`/`compat` 等，含热重载与重置），以及 4 个运维子面板（`Watch & RSS`、`Categories & Tags`、`HTTP Cookies`、`BT Anti-Leech Bans`）。
 - **Status 视图**：服务端版本、健康检查、磁盘写回缓冲与 Prometheus 指标总览（不包含远程 Shutdown 关机按钮）。
 
-### 外接 AriaNg（或其他 Aria2 WebUI）
-Aria2 JSON-RPC 2.0 现为默认关闭的可选边缘插件。使用 AriaNg 前，请先在配置或环境变量中启用 `compat.aria2.enabled: true`（`KAKERA_COMPAT_ARIA2_ENABLED=true`）；若 `server.listen_addr` 为非回环地址，还必须设置独立的 `compat.aria2.secret`（`KAKERA_COMPAT_ARIA2_SECRET`，不回退 `server.secret`；`compat.aria2.allow_shutdown` 默认 `false`）：
-- **方式一（直接连接）**：在任意独立部署的 AriaNg 中，设置 RPC 地址为 `http://<host>:6800/compat/aria2/jsonrpc`（或 WebSocket `ws://<host>:6800/compat/aria2/jsonrpc`，即 AriaNg 的 RPC Path 填 `compat/aria2/jsonrpc`），密钥填入 `compat.aria2.secret`。
-- **方式二（由 Kakera 托管）**：下载 AriaNg 静态文件解压至目录，启用 `compat.aria2.enabled: true` 并通过 `--web-ui-dir /path/to/ariang` 或配置 `webui.dir: "/path/to/ariang"` 启动，再将 AriaNg 指向 `/compat/aria2/jsonrpc`。
+### 外接 AriaNg / Aria2 Explorer（或其他 Aria2 WebUI）
+Aria2 JSON-RPC 2.0 现为默认关闭的可选边缘插件。使用前请先启用 `compat.aria2.enabled: true`（`KAKERA_COMPAT_ARIA2_ENABLED=true`）；若 `server.listen_addr` 为非回环地址，还必须设置独立的 `compat.aria2.secret`（`KAKERA_COMPAT_ARIA2_SECRET`，不回退 `server.secret`；`compat.aria2.allow_shutdown` 默认 `false`）：
+- **方式一（直接连接）**：默认 `compat.aria2.path_prefix: ""` 直接暴露标准 `http://<host>:6800/jsonrpc`（与 `ws://<host>:6800/jsonrpc`），可直接对接 **Aria2 Explorer Chrome 插件**（不支持自定义路径）或独立部署的 AriaNg（默认 RPC Path `jsonrpc`），密钥填入 `compat.aria2.secret`；如需自定义前缀（如 `"/compat/aria2"`）则对应 `<prefix>/jsonrpc`。
+- **方式二（由 Kakera 托管）**：下载 AriaNg 静态文件解压至目录，启用 `compat.aria2.enabled: true` 并通过 `--web-ui-dir /path/to/ariang` 或配置 `webui.dir: "/path/to/ariang"` 启动，AriaNg 默认指向 `/jsonrpc` 即可开箱使用。
 
 ---
 
@@ -412,7 +412,7 @@ Aria2 JSON-RPC 2.0 现为默认关闭的可选边缘插件。使用 AriaNg 前�
 `kakera import-session` 支持**守护进程模式**与**离线独占锁模式**两种互斥导入方式（均支持最大 16 MiB 的 `aria2.session`、多镜像、缩进选项、`--dry-run` 与 `--json`）：
 
 1. **方式 A：守护进程模式（向运行中的 Kakera 在线导入）**
-   显式传入 `--api-url`（注意：环境变量 `KAKERA_API_URL` **不会**自动触发守护进程模式；鉴权可通过 `--token`/`--secret` 或 `KAKERA_SECRET` 传入），经由 `POST /api/v1/tasks` 逐条入队：
+   显式传入 `--api-url`（注意：环境变量 `KAKERA_API_URL` **不会**自动触发守护进程模式；鉴权可通过 `--token`/`--secret` 或 `KAKERA_SECRET` 传入），经由 `POST /kakera/api/v1/tasks` 逐条入队：
    ```sh
    kakera import-session --dry-run --api-url http://127.0.0.1:6800 /path/to/aria2.session
    KAKERA_SECRET="change-me" kakera import-session --api-url http://127.0.0.1:6800 /path/to/aria2.session
@@ -423,24 +423,24 @@ Aria2 JSON-RPC 2.0 现为默认关闭的可选边缘插件。使用 AriaNg 前�
    kakera import-session --dry-run --state-dir ./state /path/to/aria2.session
    kakera import-session --config ./kakera.yaml /path/to/aria2.session
    ```
-3. 启动 `kakera serve --config ./kakera.yaml`，导入的未完成任务将自动按原配置（含 `pause=true` 状态）出现在队列中。若需继续使用原有 AriaNg 或 Aria2 RPC 脚本，请在配置中开启 `compat.aria2.enabled: true`（非回环监听需配置独立 `compat.aria2.secret`）并将客户端地址更新为 `/compat/aria2/jsonrpc`。
+3. 启动 `kakera serve --config ./kakera.yaml`，导入的未完成任务将自动按原配置（含 `pause=true` 状态）出现在队列中。若需继续使用原有 AriaNg、Aria2 Explorer 或 Aria2 RPC 脚本，请在配置中开启 `compat.aria2.enabled: true`（非回环监听需配置独立 `compat.aria2.secret`），默认即在标准路径 `/jsonrpc` 提供服务。
 
 ---
 
 ### 6.2 对接 Sonarr / Radarr / Prowlarr / Lidarr（`*arr`）
 
-在 `kakera.yaml` 中启用 qBittorrent 或 Transmission 兼容插件（两者均强制要求非空、两两不交的 `path_prefix`；推荐通过环境变量注入独立密码——**绝不回退 `server.secret`，且非回环监听时缺失密码会 Fail-Closed 拒绝启动/重载**）：
+在 `kakera.yaml` 中启用 qBittorrent 或 Transmission 兼容插件（默认 `path_prefix: ""` 直接暴露标准路径 `/api/v2/*` 与 `/transmission/rpc`，亦支持按需配置非重复自定义前缀；推荐通过环境变量注入独立密码——**绝不回退 `server.secret`，且非回环监听时缺失密码会 Fail-Closed 拒绝启动/重载**）：
 
 ```yaml
 compat:
   qbittorrent:
     enabled: true
-    path_prefix: "/compat/qbittorrent"   # 默认前缀，暴露 /compat/qbittorrent/api/v2/*（也可自定义如 "/qb"）
+    path_prefix: ""   # 默认无前缀，直接暴露 /api/v2/*（也可自定义如 "/qb" 暴露 /qb/api/v2/*）
     username: "admin"
     # 独立密码通过环境变量 KAKERA_COMPAT_QBITTORRENT_PASSWORD 设置
   transmission:
     enabled: true
-    path_prefix: "/compat/transmission"  # 默认前缀，单层 /rpc：暴露 /compat/transmission/rpc（自定义 "/tr" 即 /tr/rpc）
+    path_prefix: ""   # 默认无前缀，直接暴露 /transmission/rpc（自定义 "/tr" 则暴露 /tr/transmission/rpc）
     username: "admin"
     # 独立密码通过环境变量 KAKERA_COMPAT_TRANSMISSION_PASSWORD 设置
 ```
@@ -448,11 +448,11 @@ compat:
 在 Sonarr / Radarr → **Settings → Download Clients** 中添加客户端：
 - **选用 qBittorrent**：
   - Host: Kakera 主机地址，Port: `6800`
-  - URL Base: `/compat/qbittorrent`（或自定义前缀如 `/qb`，不可留空）
+  - URL Base: 留空（使用默认 `/api/v2/*`；若设置了自定义 `path_prefix` 如 `/qb` 则填 `/qb`）
   - Username / Password: 对应 `compat.qbittorrent` 独立凭据（不回退 `server.secret`）
   - Category: 如 `sonarr` / `radarr`（首次添加任务时可自动创建并绑定保存目录）
 - **选用 Transmission**：
-  - Host: Kakera 主机地址，Port: `6800`，URL Base: `/compat/transmission/`（使 `*arr` 请求 `/compat/transmission/rpc`；若自定义 `path_prefix: "/tr"` 则填 `/tr/` 以命中单层 `/tr/rpc`）
+  - Host: Kakera 主机地址，Port: `6800`，URL Base: `/transmission/`（保持 `*arr` 默认值即可直接命中 `/transmission/rpc`；若自定义 `path_prefix: "/tr"` 则填 `/tr/transmission/` 以命中 `/tr/transmission/rpc`）
   - Username / Password: 对应 `compat.transmission` 独立凭据（不回退 `server.secret`）
 
 > **安全与稳定性提示**：
@@ -530,13 +530,13 @@ compat:
 | 端点 | 是否需要鉴权 | 受控配置项 |
 | :--- | :--- | :--- |
 | `GET /healthz` | **否**（始终开放） | 无（独立于 `api.enabled`） |
-| `GET /api/v1/health` | **否** | `api.enabled` |
-| `/api/v1/*`、`/api/v1/events` | 配置 `server.secret` 时仅支持 `Authorization: Bearer <secret>`（`/api/*` 未匹配路径返回标准 JSON `404`） | `api.enabled`、`server.secret` |
+| `GET /kakera/api/v1/health` | **否** | `api.enabled` |
+| `/kakera/api/v1/*`、`/kakera/api/v1/events` | 配置 `server.secret` 时仅支持 `Authorization: Bearer <secret>`（`/kakera/*` 未匹配路径返回标准 JSON `404`） | `api.enabled`、`server.secret` |
 | `GET /metrics` | 同上（配置 `server.secret` 时仅支持 `Authorization: Bearer`） | `api.enabled`、`api.enable_metrics` |
 | `/debug/pprof/*` | 同上 | `api.enabled`、`api.enable_pprof`（默认 `false`） |
-| `POST/WS /compat/aria2/jsonrpc` | 独立 `compat.aria2.secret`（`token:<secret>`；不回退 `server.secret`，非回环必填） | `compat.aria2.*`（默认禁用，`allow_shutdown: false`） |
-| `/compat/qbittorrent/api/v2/*` | 独立 `compat.qbittorrent.{username,password}`（非回环必填） | `compat.qbittorrent.*`（默认禁用） |
-| `/compat/transmission/rpc` | 独立 `compat.transmission.{username,password}` HTTP Basic（非回环必填） | `compat.transmission.*`（默认禁用） |
+| `POST/WS /jsonrpc`（或 `<prefix>/jsonrpc`） | 独立 `compat.aria2.secret`（`token:<secret>`；不回退 `server.secret`，非回环必填） | `compat.aria2.*`（默认禁用，`allow_shutdown: false`） |
+| `/api/v2/*`（或 `<prefix>/api/v2/*`） | 独立 `compat.qbittorrent.{username,password}`（非回环必填） | `compat.qbittorrent.*`（默认禁用） |
+| `/transmission/rpc`（或 `<prefix>/transmission/rpc`） | 独立 `compat.transmission.{username,password}` HTTP Basic（非回环必填） | `compat.transmission.*`（默认禁用） |
 
 ### Prometheus 抓取配置与核心指标
 

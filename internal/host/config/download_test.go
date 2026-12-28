@@ -398,9 +398,9 @@ func TestRootKakeraYAMLTemplateLoadsCleanly(t *testing.T) {
 	if cfg.Server.ListenAddr != "127.0.0.1" || cfg.Server.ListenPort != 6800 || cfg.Server.CORSAllowOrigin != "*" {
 		t.Fatalf("unexpected template server config: %+v", cfg.Server)
 	}
-	if cfg.Compat.Aria2.Enabled || cfg.Compat.Aria2.PathPrefix != "/compat/aria2" ||
-		cfg.Compat.QBittorrent.Enabled || cfg.Compat.QBittorrent.PathPrefix != "/compat/qbittorrent" ||
-		cfg.Compat.Transmission.Enabled || cfg.Compat.Transmission.PathPrefix != "/compat/transmission" {
+	if cfg.Compat.Aria2.Enabled || cfg.Compat.Aria2.PathPrefix != "" ||
+		cfg.Compat.QBittorrent.Enabled || cfg.Compat.QBittorrent.PathPrefix != "" ||
+		cfg.Compat.Transmission.Enabled || cfg.Compat.Transmission.PathPrefix != "" {
 		t.Fatalf("unexpected template compat config: %+v", cfg.Compat)
 	}
 	if !cfg.Download.SeedTime.IsUnlimited() || cfg.Download.Split != 16 || cfg.Download.MaxConcurrentDownloads != 5 {

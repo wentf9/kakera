@@ -37,9 +37,9 @@ func TestHandler_TaskOptionsGetPatchAndRFC7396NullClear(t *testing.T) {
 			"bt_sequential": true
 		}
 	}`
-	addRec := doAPIReq(t, h, http.MethodPost, "/api/v1/tasks", createBody, nil)
+	addRec := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/tasks", createBody, nil)
 	if addRec.Code != http.StatusCreated {
-		t.Fatalf("POST /api/v1/tasks = (%d, %q)", addRec.Code, addRec.Body.String())
+		t.Fatalf("POST /kakera/api/v1/tasks = (%d, %q)", addRec.Code, addRec.Body.String())
 	}
 	var created TaskDTO
 	mustDecodeJSON(t, addRec.Body.Bytes(), &created)
@@ -50,8 +50,8 @@ func TestHandler_TaskOptionsGetPatchAndRFC7396NullClear(t *testing.T) {
 
 func assertInitialRedactedTaskOptions(t *testing.T, h *Handler, taskID string) {
 	t.Helper()
-	// GET /api/v1/tasks/{id}/options returns {effective, overrides} with secrets redacted.
-	getRec := doAPIReq(t, h, http.MethodGet, "/api/v1/tasks/"+taskID+"/options", "", nil)
+	// GET /kakera/api/v1/tasks/{id}/options returns {effective, overrides} with secrets redacted.
+	getRec := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/tasks/"+taskID+"/options", "", nil)
 	if getRec.Code != http.StatusOK {
 		t.Fatalf("GET task options = (%d, %q)", getRec.Code, getRec.Body.String())
 	}
@@ -83,7 +83,7 @@ func assertInitialRedactedTaskOptions(t *testing.T, h *Handler, taskID string) {
 func assertPatchAndNullClearTaskOptions(t *testing.T, h *Handler, taskID string) {
 	t.Helper()
 	// PATCH updates values: seed_time="0s", proxy_override="direct", max_upload_limit="512K", header=[].
-	patchRec := doAPIReq(t, h, http.MethodPatch, "/api/v1/tasks/"+taskID+"/options", `{
+	patchRec := doAPIReq(t, h, http.MethodPatch, "/kakera/api/v1/tasks/"+taskID+"/options", `{
 		"max_upload_limit": "512K",
 		"seed_time": "0s",
 		"proxy_override": "direct",
@@ -107,7 +107,7 @@ func assertPatchAndNullClearTaskOptions(t *testing.T, h *Handler, taskID string)
 	}
 
 	// RFC 7396 null clears overrides back to global defaults; omitted keys remain untouched.
-	clearRec := doAPIReq(t, h, http.MethodPatch, "/api/v1/tasks/"+taskID+"/options", `{
+	clearRec := doAPIReq(t, h, http.MethodPatch, "/kakera/api/v1/tasks/"+taskID+"/options", `{
 		"max_upload_limit": null,
 		"seed_time": null,
 		"proxy_override": null,
@@ -133,7 +133,7 @@ func assertPatchAndNullClearTaskOptions(t *testing.T, h *Handler, taskID string)
 	}
 
 	// Set seed_time="unlimited" explicitly as an override.
-	unlimRec := doAPIReq(t, h, http.MethodPatch, "/api/v1/tasks/"+taskID+"/options", `{"seed_time":"unlimited"}`, nil)
+	unlimRec := doAPIReq(t, h, http.MethodPatch, "/kakera/api/v1/tasks/"+taskID+"/options", `{"seed_time":"unlimited"}`, nil)
 	if unlimRec.Code != http.StatusOK {
 		t.Fatalf("PATCH seed_time unlimited = (%d, %q)", unlimRec.Code, unlimRec.Body.String())
 	}
@@ -155,7 +155,7 @@ func TestHandler_TaskOptionsStrictRejectionsAndTorrentOptions(t *testing.T) {
 	defer func() { _ = h.Shutdown(context.Background()) }()
 
 	// Removed global /options endpoints return 404.
-	for _, path := range []string{"/api/v1/options", "/api/v2/options"} {
+	for _, path := range []string{"/kakera/api/v1/options", "/api/v2/options"} {
 		if r := doAPIReq(t, h, http.MethodGet, path, "", nil); r.Code != http.StatusNotFound {
 			t.Fatalf("GET %s = %d, want 404", path, r.Code)
 		}
@@ -190,7 +190,7 @@ func TestHandler_TaskOptionsStrictRejectionsAndTorrentOptions(t *testing.T) {
 	}
 	for _, tc := range badPatches {
 		t.Run(tc.name, func(t *testing.T) {
-			rec := doAPIReq(t, h, http.MethodPatch, "/api/v1/tasks/"+created.ID+"/options", tc.body, nil)
+			rec := doAPIReq(t, h, http.MethodPatch, "/kakera/api/v1/tasks/"+created.ID+"/options", tc.body, nil)
 			if rec.Code != http.StatusBadRequest {
 				t.Fatalf("PATCH %s = (%d, %q), want 400", tc.body, rec.Code, rec.Body.String())
 			}
@@ -205,24 +205,24 @@ func TestHandler_TaskOptionsStrictRejectionsAndTorrentOptions(t *testing.T) {
 		})
 	}
 
-	// POST /api/v1/tasks also rejects literal [REDACTED] proxy_override on write.
-	badRedactedAdd := doAPIReq(t, h, http.MethodPost, "/api/v1/tasks",
+	// POST /kakera/api/v1/tasks also rejects literal [REDACTED] proxy_override on write.
+	badRedactedAdd := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/tasks",
 		`{"uris":["https://example.com/a.bin"],"options":{"proxy_override":"http://[REDACTED]@proxy.local:8080"}}`, nil)
 	assertAPIError(t, badRedactedAdd, http.StatusBadRequest, CodeInvalidOption)
 
 	// Torrent creation with unified options + paused flag.
 	torB64 := base64.StdEncoding.EncodeToString([]byte("d8:announce19:http://t.local/test4:infod4:name4:testee"))
-	torRec := doAPIReq(t, h, http.MethodPost, "/api/v1/tasks/torrent",
+	torRec := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/tasks/torrent",
 		fmt.Sprintf(`{"torrent_base64":%q,"paused":true,"options":{"max_upload_limit":"1M","bt_sequential":true,"seed_ratio":2.5}}`, torB64), nil)
 	if torRec.Code != http.StatusCreated {
-		t.Fatalf("POST /api/v1/tasks/torrent = (%d, %q)", torRec.Code, torRec.Body.String())
+		t.Fatalf("POST /kakera/api/v1/tasks/torrent = (%d, %q)", torRec.Code, torRec.Body.String())
 	}
 	var torTask TaskDTO
 	mustDecodeJSON(t, torRec.Body.Bytes(), &torTask)
 	if torTask.State != "paused" {
 		t.Fatalf("paused torrent state = %q, want paused", torTask.State)
 	}
-	optRec := doAPIReq(t, h, http.MethodGet, "/api/v1/tasks/"+torTask.ID+"/options", "", nil)
+	optRec := doAPIReq(t, h, http.MethodGet, "/kakera/api/v1/tasks/"+torTask.ID+"/options", "", nil)
 	var torOpts TaskOptionsResponse
 	mustDecodeJSON(t, optRec.Body.Bytes(), &torOpts)
 	if torOpts.Effective.MaxUploadLimit.BytesPerSec() != 1<<20 || !torOpts.Effective.SequentialDownload || torOpts.Effective.SeedRatio != 2.5 {
@@ -230,11 +230,11 @@ func TestHandler_TaskOptionsStrictRejectionsAndTorrentOptions(t *testing.T) {
 	}
 
 	// Torrent creation rejects legacy top-level option fields and invalid option values.
-	badTorTop := doAPIReq(t, h, http.MethodPost, "/api/v1/tasks/torrent",
+	badTorTop := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/tasks/torrent",
 		fmt.Sprintf(`{"torrent_base64":%q,"max_upload_limit":"1M"}`, torB64), nil)
 	assertAPIError(t, badTorTop, http.StatusBadRequest, CodeBadRequest)
 
-	badTorVal := doAPIReq(t, h, http.MethodPost, "/api/v1/tasks/torrent",
+	badTorVal := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/tasks/torrent",
 		fmt.Sprintf(`{"torrent_base64":%q,"options":{"max_upload_limit":"-5K"}}`, torB64), nil)
 	assertAPIError(t, badTorVal, http.StatusBadRequest, CodeInvalidOption)
 }

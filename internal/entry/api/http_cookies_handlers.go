@@ -20,7 +20,7 @@ func (h *Handler) requireHTTPCookieStore() error {
 	return nil
 }
 
-// handleGetHTTPCookies 处理 GET /api/v1/http/cookies，返回双层 Cookie 存储的脱敏统计摘要（绝不含明文值）。
+// handleGetHTTPCookies 处理 GET /kakera/api/v1/http/cookies，返回双层 Cookie 存储的脱敏统计摘要（绝不含明文值）。
 func (h *Handler) handleGetHTTPCookies(w http.ResponseWriter, r *http.Request) {
 	if err := h.requireHTTPCookieStore(); err != nil {
 		writeEngineError(w, err)
@@ -34,7 +34,7 @@ func (h *Handler) handleGetHTTPCookies(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, sanitizeCookieStoreSummary(summary))
 }
 
-// handleImportHTTPCookies 处理 POST /api/v1/http/cookies/import，将 Netscape/JSON Cookie 仅导入运行时内存层。
+// handleImportHTTPCookies 处理 POST /kakera/api/v1/http/cookies/import，将 Netscape/JSON Cookie 仅导入运行时内存层。
 func (h *Handler) handleImportHTTPCookies(w http.ResponseWriter, r *http.Request) {
 	if err := h.requireHTTPCookieStore(); err != nil {
 		writeEngineError(w, err)
@@ -65,7 +65,7 @@ func (h *Handler) handleImportHTTPCookies(w http.ResponseWriter, r *http.Request
 	})
 }
 
-// handleDeleteHTTPCookies 处理 DELETE /api/v1/http/cookies（可选 ?domain=...），清空全部或指定域名的内存层 Cookie。
+// handleDeleteHTTPCookies 处理 DELETE /kakera/api/v1/http/cookies（可选 ?domain=...），清空全部或指定域名的内存层 Cookie。
 func (h *Handler) handleDeleteHTTPCookies(w http.ResponseWriter, r *http.Request) {
 	if err := h.requireHTTPCookieStore(); err != nil {
 		writeEngineError(w, err)

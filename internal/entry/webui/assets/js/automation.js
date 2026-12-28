@@ -1011,7 +1011,7 @@
           requestRender();
           return;
         }
-        const resp = await kakera.apiFetch("/api/v1/categories", { cache: "no-cache" });
+        const resp = await kakera.apiFetch("/kakera/api/v1/categories", { cache: "no-cache" });
         if (seq !== catSeq) return;
         st.categories = resp && Array.isArray(resp.items) ? resp.items.slice() : [];
         st.categoriesLoaded = true;
@@ -1097,7 +1097,7 @@
       st.watch.error = null;
       requestRender();
       try {
-        const data = await kakera.apiFetch("/api/v1/watch/status", { cache: "no-cache" });
+        const data = await kakera.apiFetch("/kakera/api/v1/watch/status", { cache: "no-cache" });
         if (seq !== watchSeq) return;
         st.watch.data = data && typeof data === "object" ? data : { dirs: [] };
         if (!Array.isArray(st.watch.data.dirs)) st.watch.data.dirs = [];
@@ -1133,7 +1133,7 @@
       params.set("offset", String(st.watch.histOffset));
 
       try {
-        const page = await kakera.apiFetch("/api/v1/watch/history?" + params.toString(), { cache: "no-cache" });
+        const page = await kakera.apiFetch("/kakera/api/v1/watch/history?" + params.toString(), { cache: "no-cache" });
         if (seq !== watchHistSeq) return;
         st.watch.histTotal = Number((page && page.total) || 0);
         st.watch.histItems = page && Array.isArray(page.items) ? page.items : [];
@@ -1158,7 +1158,7 @@
       requestRender();
       try {
         const body = watchId ? { watch_id: watchId } : {};
-        const res = await kakera.apiFetch("/api/v1/watch/scan", {
+        const res = await kakera.apiFetch("/kakera/api/v1/watch/scan", {
           method: "POST",
           body,
         });
@@ -1209,7 +1209,7 @@
       st.feeds.error = null;
       requestRender();
       try {
-        const resp = await kakera.apiFetch("/api/v1/rss/feeds", { cache: "no-cache" });
+        const resp = await kakera.apiFetch("/kakera/api/v1/rss/feeds", { cache: "no-cache" });
         if (seq !== feedsSeq) return;
         st.feeds.items = resp && Array.isArray(resp.items) ? resp.items : [];
         st.feeds.status = PANEL_STATUS.READY;
@@ -1272,14 +1272,14 @@
       requestRender();
       try {
         if (isEdit) {
-          await kakera.apiFetch("/api/v1/rss/feeds/" + encodeURIComponent(st.feeds.form.editId), {
+          await kakera.apiFetch("/kakera/api/v1/rss/feeds/" + encodeURIComponent(st.feeds.form.editId), {
             method: "PATCH",
             body: check.payload,
           });
           if (gen !== sessionGen) return;
           showToast("automation.feedUpdated", { name: feedName }, "ok", "RSS feed '{name}' updated.");
         } else {
-          await kakera.apiFetch("/api/v1/rss/feeds", {
+          await kakera.apiFetch("/kakera/api/v1/rss/feeds", {
             method: "POST",
             body: check.payload,
           });
@@ -1322,7 +1322,7 @@
       st.feeds.mutating = true;
       requestRender();
       try {
-        await kakera.apiFetch("/api/v1/rss/feeds/" + encodeURIComponent(String(feed.id)), {
+        await kakera.apiFetch("/kakera/api/v1/rss/feeds/" + encodeURIComponent(String(feed.id)), {
           method: "DELETE",
         });
         if (gen !== sessionGen) return;
@@ -1348,7 +1348,7 @@
       st.feeds.refreshingId = String(feed.id || "");
       requestRender();
       try {
-        const res = await kakera.apiFetch("/api/v1/rss/feeds/" + encodeURIComponent(String(feed.id)) + "/refresh", {
+        const res = await kakera.apiFetch("/kakera/api/v1/rss/feeds/" + encodeURIComponent(String(feed.id)) + "/refresh", {
           method: "POST",
         });
         if (gen !== sessionGen) return;
@@ -1398,7 +1398,7 @@
       st.feeds.refreshingAll = true;
       requestRender();
       try {
-        const res = await kakera.apiFetch("/api/v1/rss/refresh", { method: "POST" });
+        const res = await kakera.apiFetch("/kakera/api/v1/rss/refresh", { method: "POST" });
         if (gen !== sessionGen) return;
         const okCount = Number((res && res.feeds_ok) || 0);
         const notMod = Number((res && res.feeds_not_modified) || 0);
@@ -1436,7 +1436,7 @@
       st.rules.error = null;
       requestRender();
       try {
-        const resp = await kakera.apiFetch("/api/v1/rss/rules", { cache: "no-cache" });
+        const resp = await kakera.apiFetch("/kakera/api/v1/rss/rules", { cache: "no-cache" });
         if (seq !== rulesSeq) return;
         st.rules.items = resp && Array.isArray(resp.items) ? resp.items : [];
         st.rules.status = PANEL_STATUS.READY;
@@ -1518,14 +1518,14 @@
       requestRender();
       try {
         if (isEdit) {
-          await kakera.apiFetch("/api/v1/rss/rules/" + encodeURIComponent(st.rules.form.editId), {
+          await kakera.apiFetch("/kakera/api/v1/rss/rules/" + encodeURIComponent(st.rules.form.editId), {
             method: "PATCH",
             body: check.payload,
           });
           if (gen !== sessionGen) return;
           showToast("automation.ruleUpdated", { name: ruleName }, "ok", "RSS rule '{name}' updated.");
         } else {
-          await kakera.apiFetch("/api/v1/rss/rules", {
+          await kakera.apiFetch("/kakera/api/v1/rss/rules", {
             method: "POST",
             body: check.payload,
           });
@@ -1568,7 +1568,7 @@
       st.rules.mutating = true;
       requestRender();
       try {
-        await kakera.apiFetch("/api/v1/rss/rules/" + encodeURIComponent(String(rule.id)), {
+        await kakera.apiFetch("/kakera/api/v1/rss/rules/" + encodeURIComponent(String(rule.id)), {
           method: "DELETE",
         });
         if (gen !== sessionGen) return;
@@ -1609,7 +1609,7 @@
       st.rules.mutating = true;
       requestRender();
       try {
-        const res = await kakera.apiFetch("/api/v1/rss/rules/" + encodeURIComponent(String(rule.id)) + "/episodes", {
+        const res = await kakera.apiFetch("/kakera/api/v1/rss/rules/" + encodeURIComponent(String(rule.id)) + "/episodes", {
           method: "DELETE",
         });
         if (gen !== sessionGen) return;
@@ -1745,7 +1745,7 @@
       dr.error = null;
       requestRender();
       try {
-        const res = await kakera.apiFetch("/api/v1/rss/rules/test", {
+        const res = await kakera.apiFetch("/kakera/api/v1/rss/rules/test", {
           method: "POST",
           body,
         });
@@ -1787,7 +1787,7 @@
       params.set("offset", String(st.activity.offset));
 
       try {
-        const page = await kakera.apiFetch("/api/v1/rss/items?" + params.toString(), { cache: "no-cache" });
+        const page = await kakera.apiFetch("/kakera/api/v1/rss/items?" + params.toString(), { cache: "no-cache" });
         if (seq !== activitySeq) return;
         st.activity.total = Number((page && page.total) || 0);
         st.activity.items = page && Array.isArray(page.items) ? page.items : [];
@@ -1855,7 +1855,7 @@
           t(
             "automation.apiDisabled",
             null,
-            "Automation management requires Native API v1 (/api/v1/watch/*, /api/v1/rss/*), which is currently disabled or unavailable on this daemon."
+            "Automation management requires Native API v1 (/kakera/api/v1/watch/*, /kakera/api/v1/rss/*), which is currently disabled or unavailable on this daemon."
           )
         );
       }

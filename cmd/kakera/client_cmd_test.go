@@ -123,7 +123,7 @@ func TestRunProcessWithContext_AddTorrentAndRetryWiring(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/tasks/torrent":
+		case r.Method == http.MethodPost && r.URL.Path == "/kakera/api/v1/tasks/torrent":
 			torrentHits.Add(1)
 			var req cli.AddTorrentRequest
 			if err := jsonv2.UnmarshalRead(r.Body, &req); err != nil {
@@ -133,11 +133,11 @@ func TestRunProcessWithContext_AddTorrentAndRetryWiring(t *testing.T) {
 			gotB64 = req.TorrentBase64
 			w.WriteHeader(http.StatusCreated)
 			_ = jsonv2.MarshalWrite(w, cli.TaskDTO{ID: idErr, Protocol: "bt", State: "pending", Name: "arch.iso"})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tasks/"+idErr:
+		case r.Method == http.MethodGet && r.URL.Path == "/kakera/api/v1/tasks/"+idErr:
 			_ = jsonv2.MarshalWrite(w, cli.TaskDTO{ID: idErr, State: "error"})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tasks/"+idPaused:
+		case r.Method == http.MethodGet && r.URL.Path == "/kakera/api/v1/tasks/"+idPaused:
 			_ = jsonv2.MarshalWrite(w, cli.TaskDTO{ID: idPaused, State: "paused"})
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/tasks/"+idErr+"/resume":
+		case r.Method == http.MethodPost && r.URL.Path == "/kakera/api/v1/tasks/"+idErr+"/resume":
 			resumeHits.Add(1)
 			_ = jsonv2.MarshalWrite(w, cli.StatusResponse{Status: "ok"})
 		default:
@@ -243,21 +243,21 @@ func TestRunProcessWithContext_WatchAndRSSDispatch(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/watch/status":
+		case r.Method == http.MethodGet && r.URL.Path == "/kakera/api/v1/watch/status":
 			watchHits.Add(1)
 			_ = jsonv2.MarshalWrite(w, cli.WatchStatusDTO{
 				Enabled: true, WatchEnabled: true, PollInterval: "10s", SettleDelay: "2s",
 				Dirs: []cli.WatchDirStatusDTO{{ID: "inbox", Path: "/watch", Enabled: true}},
 			})
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/watch/scan":
+		case r.Method == http.MethodPost && r.URL.Path == "/kakera/api/v1/watch/scan":
 			watchHits.Add(1)
 			_ = jsonv2.MarshalWrite(w, cli.WatchScanResultDTO{WatchID: "inbox", DirsScanned: 1, FilesEnqueued: 1})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/rss/feeds":
+		case r.Method == http.MethodGet && r.URL.Path == "/kakera/api/v1/rss/feeds":
 			rssHits.Add(1)
 			_ = jsonv2.MarshalWrite(w, cli.RSSFeedListResponse{
 				Items: []cli.RSSFeedDTO{{ID: "feed-1", Name: "PT", URL: "https://pt.example/rss", Enabled: true}},
 			})
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/rss/rules/test":
+		case r.Method == http.MethodPost && r.URL.Path == "/kakera/api/v1/rss/rules/test":
 			rssHits.Add(1)
 			_ = jsonv2.MarshalWrite(w, cli.TestRSSRuleResponse{
 				TotalItems: 1, MatchedItems: 1,

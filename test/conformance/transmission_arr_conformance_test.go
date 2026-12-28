@@ -39,11 +39,12 @@ import (
 	hosthttp "github.com/wentf9/kakera/internal/host/engine/http"
 	"github.com/wentf9/kakera/internal/host/storage/sqlite"
 	"github.com/wentf9/kakera/internal/host/sys"
+	"github.com/wentf9/kakera/internal/routeprefix"
 	"go.uber.org/goleak"
 )
 
 const (
-	trDefaultPrefix = "/compat/transmission"
+	trDefaultPrefix = transmission.DefaultPathPrefix
 	trTestUser      = "arr"
 	trTestPass      = "tr-dedicated-pass-42"
 	trTestWebUIStr  = "Kakera-webui-ok"
@@ -258,9 +259,10 @@ func startTREnvServers(
 		NativeAPI:       apiHandler,
 		WebUI:           webUIStub,
 		CompatMounts: []httpserver.CompatMount{{
-			Name:    "transmission",
-			Prefix:  trDefaultPrefix,
-			Handler: trHandler,
+			Name:           "transmission",
+			Prefix:         trDefaultPrefix,
+			IntrinsicRoute: routeprefix.TransmissionIntrinsicRoute,
+			Handler:        trHandler,
 		}},
 	})
 	if err != nil {
@@ -312,7 +314,7 @@ func (e *trConformanceEnv) newClient() *trRPCClient {
 	return &trRPCClient{
 		t:        e.t,
 		baseURL:  e.httpSrv.URL,
-		endpoint: trDefaultPrefix + "/rpc",
+		endpoint: trDefaultPrefix + "/transmission/rpc",
 		client:   e.httpClient,
 		user:     trTestUser,
 		pass:     trTestPass,
@@ -421,7 +423,7 @@ func TestTransmissionArrConformance_AuthCSRFMountingAndSession(t *testing.T) {
 
 func assertTRAuthCSRFAndRotation(t *testing.T, env *trConformanceEnv, client *trRPCClient) {
 	t.Helper()
-	const defaultRPC = trDefaultPrefix + "/rpc"
+	const defaultRPC = trDefaultPrefix + "/transmission/rpc"
 	reqBody := []byte(`{"method":"session-get","tag":42}`)
 
 	// Unauthenticated request -> 401 without leaking X-Transmission-Session-Id.
@@ -473,7 +475,7 @@ func assertTRAuthCSRFAndRotation(t *testing.T, env *trConformanceEnv, client *tr
 		t.Fatalf("409 Access-Control-Expose-Headers = %q, want %s", hdr.Get("Access-Control-Expose-Headers"), transmission.SessionIDHeader)
 	}
 
-	// Retry with session ID succeeds on both /compat/transmission/rpc and /compat/transmission/rpc/.
+	// Retry with session ID succeeds on both /transmission/rpc and /transmission/rpc/.
 	client.sessionID = sid
 	_, _ = client.callSuccess("session-get", nil)
 	client.endpoint = defaultRPC + "/"
@@ -507,42 +509,43 @@ func assertTRAuthCSRFAndRotation(t *testing.T, env *trConformanceEnv, client *tr
 func assertTRCustomPrefixMount(t *testing.T, env *trConformanceEnv, client *trRPCClient) {
 	t.Helper()
 	if err := env.gwSrv.UpdateCompatMounts([]httpserver.CompatMount{{
-		Name:    "transmission",
-		Prefix:  "/tr",
-		Handler: env.trHandler,
+		Name:           "transmission",
+		Prefix:         "/tr",
+		IntrinsicRoute: routeprefix.TransmissionIntrinsicRoute,
+		Handler:        env.trHandler,
 	}}); err != nil {
 		t.Fatalf("UpdateCompatMounts(/tr): %v", err)
 	}
 
-	// Custom prefix serves single-segment /tr/rpc and /tr/rpc/ (including *arr GET 409 handshake).
-	code, hdr, _ := client.doRaw(http.MethodGet, "/tr/rpc", client.user, client.pass, "", nil)
+	// Custom prefix serves /tr/transmission/rpc and /tr/transmission/rpc/ (including *arr GET 409 handshake).
+	code, hdr, _ := client.doRaw(http.MethodGet, "/tr/transmission/rpc", client.user, client.pass, "", nil)
 	if code != http.StatusConflict || hdr.Get(transmission.SessionIDHeader) != client.sessionID {
 		t.Fatalf("prefixed GET handshake = (%d, sid=%q), want (409, %q)", code, hdr.Get(transmission.SessionIDHeader), client.sessionID)
 	}
-	client.endpoint = "/tr/rpc"
+	client.endpoint = "/tr/transmission/rpc"
 	_, _ = client.callSuccess("session-get", nil)
-	client.endpoint = "/tr/rpc/"
+	client.endpoint = "/tr/transmission/rpc/"
 	_, _ = client.callSuccess("session-get", nil)
 
-	// Old default prefix now falls through to WebUI instead of Transmission RPC.
+	// Old default unprefixed route now falls through to WebUI instead of Transmission RPC.
 	var body []byte
-	code, hdr, body = client.doRaw(http.MethodPost, trDefaultPrefix+"/rpc", "", "", "", []byte(`{"method":"session-get"}`))
+	code, hdr, body = client.doRaw(http.MethodPost, trDefaultPrefix+"/transmission/rpc", "", "", "", []byte(`{"method":"session-get"}`))
 	if code != http.StatusOK || string(body) != trTestWebUIStr || hdr.Get(transmission.SessionIDHeader) != "" {
 		t.Fatalf("old prefix POST after /tr mount = (%d, %q, sid=%q), want WebUI fallback", code, string(body), hdr.Get(transmission.SessionIDHeader))
 	}
 
-	// Native /api/v1/health and / WebUI remain clean and healthy.
-	code, _, body = client.doRaw(http.MethodGet, "/api/v1/health", "", "", "", nil)
+	// Native /kakera/api/v1/health and / WebUI remain clean and healthy.
+	code, _, body = client.doRaw(http.MethodGet, "/kakera/api/v1/health", "", "", "", nil)
 	if code != http.StatusOK {
-		t.Fatalf("GET /api/v1/health = %d (%s), want 200", code, string(body))
+		t.Fatalf("GET /kakera/api/v1/health = %d (%s), want 200", code, string(body))
 	}
 	code, _, body = client.doRaw(http.MethodGet, "/", "", "", "", nil)
 	if code != http.StatusOK || string(body) != trTestWebUIStr {
 		t.Fatalf("GET / WebUI = (%d, %q), want (200, %q)", code, string(body), trTestWebUIStr)
 	}
 
-	// Keep endpoint at /tr/rpc for subsequent checks.
-	client.endpoint = "/tr/rpc"
+	// Keep endpoint at /tr/transmission/rpc for subsequent checks.
+	client.endpoint = "/tr/transmission/rpc"
 }
 
 func assertTRSessionAndFreeSpace(t *testing.T, env *trConformanceEnv, client *trRPCClient) {

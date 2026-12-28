@@ -500,9 +500,9 @@ func newConfigMockServer(t *testing.T) *configMockServer {
 	m.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/config":
+		case r.Method == http.MethodGet && r.URL.Path == "/kakera/api/v1/config":
 			_ = jsonv2.MarshalWrite(w, snap)
-		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/config":
+		case r.Method == http.MethodPatch && r.URL.Path == "/kakera/api/v1/config":
 			_ = jsonv2.UnmarshalRead(r.Body, &m.gotPatchReq)
 			_ = jsonv2.MarshalWrite(w, RuntimeConfigMutationDTO{
 				Result: ReloadResultDTO{
@@ -512,7 +512,7 @@ func newConfigMockServer(t *testing.T) *configMockServer {
 				},
 				Snapshot: snap,
 			})
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/config/reset":
+		case r.Method == http.MethodPost && r.URL.Path == "/kakera/api/v1/config/reset":
 			_ = jsonv2.UnmarshalRead(r.Body, &m.gotResetReq)
 			_ = jsonv2.MarshalWrite(w, RuntimeConfigMutationDTO{
 				Result: ReloadResultDTO{
@@ -521,7 +521,7 @@ func newConfigMockServer(t *testing.T) *configMockServer {
 				},
 				Snapshot: snap,
 			})
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/config/reload":
+		case r.Method == http.MethodPost && r.URL.Path == "/kakera/api/v1/config/reload":
 			_ = jsonv2.UnmarshalRead(r.Body, &m.gotReloadReq)
 			_ = jsonv2.MarshalWrite(w, ReloadResultDTO{
 				Reloaded:        true,

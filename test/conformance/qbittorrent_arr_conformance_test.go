@@ -34,6 +34,7 @@ import (
 	"github.com/wentf9/kakera/internal/host/engine/bt"
 	hosthttp "github.com/wentf9/kakera/internal/host/engine/http"
 	"github.com/wentf9/kakera/internal/host/storage/sqlite"
+	"github.com/wentf9/kakera/internal/routeprefix"
 )
 
 const (
@@ -281,9 +282,10 @@ func startQBEnvServers(
 		NativeAPI:       apiHandler,
 		WebUI:           webUIStub,
 		CompatMounts: []httpserver.CompatMount{{
-			Name:    "qbittorrent",
-			Prefix:  qbittorrent.DefaultPathPrefix,
-			Handler: qbHandler,
+			Name:           "qbittorrent",
+			Prefix:         qbittorrent.DefaultPathPrefix,
+			IntrinsicRoute: routeprefix.QBittorrentIntrinsicRoute,
+			Handler:        qbHandler,
 		}},
 	})
 	if err != nil {
@@ -536,7 +538,7 @@ func assertQBAuthBanAndRotation(t *testing.T, env *qbConformanceEnv, c *qbClient
 	// Advance deterministic clock past ban window -> valid login succeeds with SID cookie scoped to prefix.
 	env.clock.Advance(6 * time.Minute)
 	cookies := c.mustLogin(qbTestUser, qbTestPass)
-	if len(cookies) != 1 || cookies[0].Name != "SID" || !cookies[0].HttpOnly || cookies[0].Path != qbittorrent.DefaultPathPrefix+"/" {
+	if len(cookies) != 1 || cookies[0].Name != "SID" || !cookies[0].HttpOnly || cookies[0].Path != "/api/v2/" {
 		t.Fatalf("unexpected SID cookie: %+v", cookies)
 	}
 	oldSID := c.sid
@@ -573,7 +575,7 @@ func assertQBAuthBanAndRotation(t *testing.T, env *qbConformanceEnv, c *qbClient
 
 func assertQBMountsAndNoNativeAPI(t *testing.T, env *qbConformanceEnv, c *qbClient) {
 	t.Helper()
-	// Hot-switch custom path_prefix (/qb); native /api/v1/health & / WebUI must remain untouched.
+	// Hot-switch custom path_prefix (/qb); native /kakera/api/v1/health & / WebUI must remain untouched.
 	if err := env.qbHandler.UpdateRuntime(qbittorrent.RuntimeUpdate{
 		Credentials: compat.Credentials{
 			Username: qbTestUser,
@@ -585,9 +587,10 @@ func assertQBMountsAndNoNativeAPI(t *testing.T, env *qbConformanceEnv, c *qbClie
 		t.Fatalf("UpdateRuntime(/qb): %v", err)
 	}
 	if err := env.gwSrv.UpdateCompatMounts([]httpserver.CompatMount{{
-		Name:    "qbittorrent",
-		Prefix:  "/qb",
-		Handler: env.qbHandler,
+		Name:           "qbittorrent",
+		Prefix:         "/qb",
+		IntrinsicRoute: routeprefix.QBittorrentIntrinsicRoute,
+		Handler:        env.qbHandler,
 	}}); err != nil {
 		t.Fatalf("UpdateCompatMounts(/qb): %v", err)
 	}
@@ -600,25 +603,29 @@ func assertQBMountsAndNoNativeAPI(t *testing.T, env *qbConformanceEnv, c *qbClie
 	if got := c.getText("/api/v2/app/webapiVersion"); got != qbittorrent.WebAPIVersion {
 		t.Fatalf("/qb webapiVersion = %q, want %q", got, qbittorrent.WebAPIVersion)
 	}
-	// Reserved /api/v2/* outside compat prefix returns Gateway JSON 404 (both unauth and with Bearer token), while /api/v1/health & / work.
-	if code, _, _, _ := c.doRaw(http.MethodGet, "/api/v2/torrents/info", "", nil, c.sid); code != http.StatusNotFound {
-		t.Fatalf("unprefixed /api/v2/torrents/info = %d, want 404 (reserved /api/* gateway)", code)
+	// Reserved /kakera/api/v2/* returns Gateway JSON 404 (both unauth and with Bearer token);
+	// unmounted /api/v2/* falls through to WebUI instead of qB, while /kakera/api/v1/health & / work.
+	if code, _, _, _ := c.doRaw(http.MethodGet, "/kakera/api/v2/torrents/info", "", nil, c.sid); code != http.StatusNotFound {
+		t.Fatalf("reserved /kakera/api/v2/torrents/info = %d, want 404 (reserved /kakera/* gateway)", code)
 	}
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, c.baseURL+"/api/v2/torrents/info", nil)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, c.baseURL+"/kakera/api/v2/torrents/info", nil)
 	if err != nil {
 		t.Fatalf("NewRequest: %v", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+testRPCSecret)
 	resp, err := c.client.Do(req)
 	if err != nil {
-		t.Fatalf("Bearer GET /api/v2/torrents/info: %v", err)
+		t.Fatalf("Bearer GET /kakera/api/v2/torrents/info: %v", err)
 	}
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("Bearer unprefixed /api/v2/torrents/info = %d, want 404 (reserved /api/* gateway)", resp.StatusCode)
+		t.Fatalf("Bearer reserved /kakera/api/v2/torrents/info = %d, want 404 (reserved /kakera/* gateway)", resp.StatusCode)
 	}
-	if code, _, _, body := c.doRaw(http.MethodGet, "/api/v1/health", "", nil, ""); code != http.StatusOK {
-		t.Fatalf("GET /api/v1/health = %d (%s), want 200", code, string(body))
+	if code, _, _, body := c.doRaw(http.MethodGet, "/api/v2/torrents/info", "", nil, c.sid); code != http.StatusOK || string(body) != qbTestWebUIStr {
+		t.Fatalf("old unprefixed /api/v2/torrents/info after /qb switch = (%d, %q), want WebUI fallback", code, string(body))
+	}
+	if code, _, _, body := c.doRaw(http.MethodGet, "/kakera/api/v1/health", "", nil, ""); code != http.StatusOK {
+		t.Fatalf("GET /kakera/api/v1/health = %d (%s), want 200", code, string(body))
 	}
 	if code, _, _, body := c.doRaw(http.MethodGet, "/", "", nil, ""); code != http.StatusOK || string(body) != qbTestWebUIStr {
 		t.Fatalf("GET / WebUI = (%d, %q), want (200, %q)", code, string(body), qbTestWebUIStr)

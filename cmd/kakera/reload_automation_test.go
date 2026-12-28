@@ -352,16 +352,16 @@ bt:
 
 func assertDisabledWatchReadiness(t *testing.T, f *entryDaemonFixture, base string, hdr map[string]string) {
 	t.Helper()
-	wStatus := mustUnmarshalJSON[api.WatchStatusDTO](t, mustHTTPStatus(t, f, http.MethodGet, base+"/api/v1/watch/status", hdr, "", http.StatusOK))
+	wStatus := mustUnmarshalJSON[api.WatchStatusDTO](t, mustHTTPStatus(t, f, http.MethodGet, base+"/kakera/api/v1/watch/status", hdr, "", http.StatusOK))
 	if wStatus.Enabled || wStatus.WatchEnabled || len(wStatus.Dirs) != 0 {
 		t.Fatalf("unexpected disabled watch status: %+v", wStatus)
 	}
-	scanRes := mustUnmarshalJSON[api.WatchScanResultDTO](t, mustHTTPStatus(t, f, http.MethodPost, base+"/api/v1/watch/scan", hdr, `{}`, http.StatusOK))
+	scanRes := mustUnmarshalJSON[api.WatchScanResultDTO](t, mustHTTPStatus(t, f, http.MethodPost, base+"/kakera/api/v1/watch/scan", hdr, `{}`, http.StatusOK))
 	if scanRes.DirsScanned != 0 {
 		t.Fatalf("disabled ScanWatch dirs_scanned = %d, want 0", scanRes.DirsScanned)
 	}
-	mustHTTPStatus(t, f, http.MethodPost, base+"/api/v1/watch/scan", hdr, `{"watch_id":"missing"}`, http.StatusNotFound)
-	mustHTTPStatus(t, f, http.MethodGet, base+"/api/v1/watch/history", hdr, "", http.StatusOK)
+	mustHTTPStatus(t, f, http.MethodPost, base+"/kakera/api/v1/watch/scan", hdr, `{"watch_id":"missing"}`, http.StatusNotFound)
+	mustHTTPStatus(t, f, http.MethodGet, base+"/kakera/api/v1/watch/history", hdr, "", http.StatusOK)
 }
 
 func assertDisabledRSSCRUDAndDryRun(
@@ -380,28 +380,28 @@ func assertDisabledRSSCRUDAndDryRun(
 		"headers": {"Authorization": %q, "X-Site": "demo"},
 		"backfill": true
 	}`, srvURL, secretKey, secretCook, secretAuthH)
-	body := mustHTTPStatus(t, f, http.MethodPost, base+"/api/v1/rss/feeds", hdr, feedCreateBody, http.StatusCreated)
+	body := mustHTTPStatus(t, f, http.MethodPost, base+"/kakera/api/v1/rss/feeds", hdr, feedCreateBody, http.StatusCreated)
 	for _, leaked := range []string{secretKey, secretCook, secretAuthH} {
 		if strings.Contains(body, leaked) {
-			t.Fatalf("POST /api/v1/rss/feeds leaked secret %q: %s", leaked, body)
+			t.Fatalf("POST /kakera/api/v1/rss/feeds leaked secret %q: %s", leaked, body)
 		}
 	}
 	createdFeed := mustUnmarshalJSON[api.RSSFeedDTO](t, body)
 	if !createdFeed.HasCookie || createdFeed.Headers["X-Site"] != "demo" {
 		t.Fatalf("unexpected created feed: %+v", createdFeed)
 	}
-	mustHTTPStatus(t, f, http.MethodPost, base+"/api/v1/rss/feeds", hdr, feedCreateBody, http.StatusConflict)
+	mustHTTPStatus(t, f, http.MethodPost, base+"/kakera/api/v1/rss/feeds", hdr, feedCreateBody, http.StatusConflict)
 
-	patchedFeed := mustUnmarshalJSON[api.RSSFeedDTO](t, mustHTTPStatus(t, f, http.MethodPatch, base+"/api/v1/rss/feeds/"+createdFeed.ID, hdr, `{"user_agent":"Kakera-test/1"}`, http.StatusOK))
+	patchedFeed := mustUnmarshalJSON[api.RSSFeedDTO](t, mustHTTPStatus(t, f, http.MethodPatch, base+"/kakera/api/v1/rss/feeds/"+createdFeed.ID, hdr, `{"user_agent":"Kakera-test/1"}`, http.StatusOK))
 	if !patchedFeed.HasCookie || patchedFeed.UserAgent != "Kakera-test/1" {
 		t.Fatalf("PATCH feed should preserve cookie: %+v", patchedFeed)
 	}
 
 	ruleBody := `{"name":"DemoRule","include_regex":"Demo Show","smart_episode":true,"paused":true}`
-	createdRule := mustUnmarshalJSON[api.RSSRuleDTO](t, mustHTTPStatus(t, f, http.MethodPost, base+"/api/v1/rss/rules", hdr, ruleBody, http.StatusCreated))
-	mustHTTPStatus(t, f, http.MethodPost, base+"/api/v1/rss/rules", hdr, ruleBody, http.StatusConflict)
+	createdRule := mustUnmarshalJSON[api.RSSRuleDTO](t, mustHTTPStatus(t, f, http.MethodPost, base+"/kakera/api/v1/rss/rules", hdr, ruleBody, http.StatusCreated))
+	mustHTTPStatus(t, f, http.MethodPost, base+"/kakera/api/v1/rss/rules", hdr, ruleBody, http.StatusConflict)
 
-	dryBody := mustHTTPStatus(t, f, http.MethodPost, base+"/api/v1/rss/rules/test", hdr, fmt.Sprintf(`{"rule_id":%q,"feed_id":%q}`, createdRule.ID, createdFeed.ID), http.StatusOK)
+	dryBody := mustHTTPStatus(t, f, http.MethodPost, base+"/kakera/api/v1/rss/rules/test", hdr, fmt.Sprintf(`{"rule_id":%q,"feed_id":%q}`, createdRule.ID, createdFeed.ID), http.StatusOK)
 	if strings.Contains(dryBody, secretKey) {
 		t.Fatalf("TestRule leaked passkey: %s", dryBody)
 	}
@@ -423,30 +423,30 @@ func assertDisabledRSSRefreshCleanupAndMetrics(
 	feedID, ruleID, secretKey string,
 ) {
 	t.Helper()
-	refSum := mustUnmarshalJSON[api.RSSRefreshSummaryDTO](t, mustHTTPStatus(t, f, http.MethodPost, base+"/api/v1/rss/feeds/"+feedID+"/refresh", hdr, "", http.StatusOK))
+	refSum := mustUnmarshalJSON[api.RSSRefreshSummaryDTO](t, mustHTTPStatus(t, f, http.MethodPost, base+"/kakera/api/v1/rss/feeds/"+feedID+"/refresh", hdr, "", http.StatusOK))
 	if refSum.ItemsEnqueued != 1 || len(refSum.TaskIDs) != 1 {
 		t.Fatalf("manual refresh summary = %+v, want 1 enqueued", refSum)
 	}
-	itemsBody := mustHTTPStatus(t, f, http.MethodGet, base+"/api/v1/rss/items?feed_id="+feedID, hdr, "", http.StatusOK)
+	itemsBody := mustHTTPStatus(t, f, http.MethodGet, base+"/kakera/api/v1/rss/items?feed_id="+feedID, hdr, "", http.StatusOK)
 	if strings.Contains(itemsBody, secretKey) {
-		t.Fatalf("GET /api/v1/rss/items leaked passkey: %s", itemsBody)
+		t.Fatalf("GET /kakera/api/v1/rss/items leaked passkey: %s", itemsBody)
 	}
 	itemsPage := mustUnmarshalJSON[api.RSSItemsPageDTO](t, itemsBody)
 	if itemsPage.Total != 1 || itemsPage.Items[0].Status != "enqueued" {
 		t.Fatalf("unexpected rss items page: %+v", itemsPage)
 	}
-	resetEp := mustUnmarshalJSON[api.ResetRSSEpisodesResponse](t, mustHTTPStatus(t, f, http.MethodDelete, base+"/api/v1/rss/rules/"+ruleID+"/episodes", hdr, "", http.StatusOK))
+	resetEp := mustUnmarshalJSON[api.ResetRSSEpisodesResponse](t, mustHTTPStatus(t, f, http.MethodDelete, base+"/kakera/api/v1/rss/rules/"+ruleID+"/episodes", hdr, "", http.StatusOK))
 	if resetEp.Deleted != 1 {
 		t.Fatalf("reset episodes deleted = %d, want 1", resetEp.Deleted)
 	}
-	cleared := mustUnmarshalJSON[api.RSSFeedDTO](t, mustHTTPStatus(t, f, http.MethodPatch, base+"/api/v1/rss/feeds/"+feedID, hdr, `{"clear_cookie":true}`, http.StatusOK))
+	cleared := mustUnmarshalJSON[api.RSSFeedDTO](t, mustHTTPStatus(t, f, http.MethodPatch, base+"/kakera/api/v1/rss/feeds/"+feedID, hdr, `{"clear_cookie":true}`, http.StatusOK))
 	if cleared.HasCookie {
 		t.Fatalf("clear_cookie did not clear cookie: %+v", cleared)
 	}
-	mustHTTPStatus(t, f, http.MethodDelete, base+"/api/v1/rss/rules/"+ruleID, hdr, "", http.StatusOK)
-	mustHTTPStatus(t, f, http.MethodGet, base+"/api/v1/rss/rules/"+ruleID, hdr, "", http.StatusNotFound)
-	mustHTTPStatus(t, f, http.MethodDelete, base+"/api/v1/rss/feeds/"+feedID, hdr, "", http.StatusOK)
-	mustHTTPStatus(t, f, http.MethodGet, base+"/api/v1/rss/feeds/"+feedID, hdr, "", http.StatusNotFound)
+	mustHTTPStatus(t, f, http.MethodDelete, base+"/kakera/api/v1/rss/rules/"+ruleID, hdr, "", http.StatusOK)
+	mustHTTPStatus(t, f, http.MethodGet, base+"/kakera/api/v1/rss/rules/"+ruleID, hdr, "", http.StatusNotFound)
+	mustHTTPStatus(t, f, http.MethodDelete, base+"/kakera/api/v1/rss/feeds/"+feedID, hdr, "", http.StatusOK)
+	mustHTTPStatus(t, f, http.MethodGet, base+"/kakera/api/v1/rss/feeds/"+feedID, hdr, "", http.StatusNotFound)
 
 	metricsBody := mustHTTPStatus(t, f, http.MethodGet, base+"/metrics", hdr, "", http.StatusOK)
 	if !strings.Contains(metricsBody, `kakera_automation_rss_polls_total{result="ok"} 1`) ||
@@ -536,7 +536,7 @@ automation:
 		t.Fatal(err)
 	}
 
-	res := mustUnmarshalJSON[api.WatchScanResultDTO](t, mustHTTPStatus(t, f, http.MethodPost, base+"/api/v1/watch/scan", hdr, `{}`, http.StatusOK))
+	res := mustUnmarshalJSON[api.WatchScanResultDTO](t, mustHTTPStatus(t, f, http.MethodPost, base+"/kakera/api/v1/watch/scan", hdr, `{}`, http.StatusOK))
 	if res.DirsScanned != 2 || res.FilesEnqueued != 2 || res.FilesError != 1 || res.TasksEnqueued != 2 || len(res.TaskIDs) != 2 {
 		t.Fatalf("unexpected scan summary: %+v", res)
 	}
@@ -545,17 +545,17 @@ automation:
 			t.Fatalf("expected post-processed file %s: %v", wantPath, err)
 		}
 	}
-	mustHTTPStatus(t, f, http.MethodGet, base+"/api/v1/categories/anime", hdr, "", http.StatusOK)
+	mustHTTPStatus(t, f, http.MethodGet, base+"/kakera/api/v1/categories/anime", hdr, "", http.StatusOK)
 
-	histPage := mustUnmarshalJSON[api.WatchHistoryPageDTO](t, mustHTTPStatus(t, f, http.MethodGet, base+"/api/v1/watch/history?watch_id=w-cat&status=enqueued", hdr, "", http.StatusOK))
+	histPage := mustUnmarshalJSON[api.WatchHistoryPageDTO](t, mustHTTPStatus(t, f, http.MethodGet, base+"/kakera/api/v1/watch/history?watch_id=w-cat&status=enqueued", hdr, "", http.StatusOK))
 	if histPage.Total != 2 || len(histPage.Items) != 2 {
 		t.Fatalf("unexpected w-cat enqueued history: %+v", histPage)
 	}
-	errPage := mustUnmarshalJSON[api.WatchHistoryPageDTO](t, mustHTTPStatus(t, f, http.MethodGet, base+"/api/v1/watch/history?watch_id=w-strict&status=error", hdr, "", http.StatusOK))
+	errPage := mustUnmarshalJSON[api.WatchHistoryPageDTO](t, mustHTTPStatus(t, f, http.MethodGet, base+"/kakera/api/v1/watch/history?watch_id=w-strict&status=error", hdr, "", http.StatusOK))
 	if errPage.Total != 1 || errPage.Items[0].ErrorMessage == "" {
 		t.Fatalf("unexpected w-strict error history: %+v", errPage)
 	}
-	wStatus := mustUnmarshalJSON[api.WatchStatusDTO](t, mustHTTPStatus(t, f, http.MethodGet, base+"/api/v1/watch/status", hdr, "", http.StatusOK))
+	wStatus := mustUnmarshalJSON[api.WatchStatusDTO](t, mustHTTPStatus(t, f, http.MethodGet, base+"/kakera/api/v1/watch/status", hdr, "", http.StatusOK))
 	if !wStatus.Enabled || !wStatus.WatchEnabled || wStatus.ActiveDirs != 2 || wStatus.EnqueuedTotal < 2 || wStatus.ErrorTotal < 1 {
 		t.Fatalf("unexpected watch status: %+v", wStatus)
 	}
@@ -664,19 +664,19 @@ automation:
 	base := "http://" + f.daemon.addr
 	hdr := authHeaders(rpcSecret)
 
-	feed := mustUnmarshalJSON[api.RSSFeedDTO](t, mustHTTPStatus(t, f, http.MethodPost, base+"/api/v1/rss/feeds", hdr, fmt.Sprintf(`{
+	feed := mustUnmarshalJSON[api.RSSFeedDTO](t, mustHTTPStatus(t, f, http.MethodPost, base+"/kakera/api/v1/rss/feeds", hdr, fmt.Sprintf(`{
 		"name": "AnimePT",
 		"url": "%s/rss?passkey=secret-rss-pk",
 		"enabled": false,
 		"backfill": false
 	}`, rssSrv.URL), http.StatusCreated))
 
-	p1 := mustUnmarshalJSON[api.RSSRefreshSummaryDTO](t, mustHTTPStatus(t, f, http.MethodPost, base+"/api/v1/rss/feeds/"+feed.ID+"/refresh", hdr, "", http.StatusOK))
+	p1 := mustUnmarshalJSON[api.RSSRefreshSummaryDTO](t, mustHTTPStatus(t, f, http.MethodPost, base+"/kakera/api/v1/rss/feeds/"+feed.ID+"/refresh", hdr, "", http.StatusOK))
 	if !p1.Seeded || p1.ItemsSeeded != 1 || p1.ItemsEnqueued != 0 {
 		t.Fatalf("phase1 seed mismatch: %+v", p1)
 	}
 
-	rule := mustUnmarshalJSON[api.RSSRuleDTO](t, mustHTTPStatus(t, f, http.MethodPost, base+"/api/v1/rss/rules", hdr, `{
+	rule := mustUnmarshalJSON[api.RSSRuleDTO](t, mustHTTPStatus(t, f, http.MethodPost, base+"/kakera/api/v1/rss/rules", hdr, `{
 		"name": "ShowHD",
 		"include_regex": "Show",
 		"exclude_regex": "CAM",
@@ -686,18 +686,18 @@ automation:
 		"tags": ["rss"],
 		"paused": true
 	}`, http.StatusCreated))
-	mustHTTPStatus(t, f, http.MethodPatch, base+"/api/v1/rss/feeds/"+feed.ID, hdr, `{"enabled":true}`, http.StatusOK)
+	mustHTTPStatus(t, f, http.MethodPatch, base+"/kakera/api/v1/rss/feeds/"+feed.ID, hdr, `{"enabled":true}`, http.StatusOK)
 
 	setPhase(2)
 
-	dryBody := mustHTTPStatus(t, f, http.MethodPost, base+"/api/v1/rss/rules/test", hdr,
+	dryBody := mustHTTPStatus(t, f, http.MethodPost, base+"/kakera/api/v1/rss/rules/test", hdr,
 		fmt.Sprintf(`{"rule_id":%q,"feed_id":%q}`, rule.ID, feed.ID), http.StatusOK)
 	dryRes := mustUnmarshalJSON[api.TestRSSRuleResponse](t, dryBody)
 	if dryRes.TotalItems != 3 || dryRes.MatchedItems != 1 || dryRes.RuleID != rule.ID {
 		t.Fatalf("unexpected phase2 dry-run: %+v", dryRes)
 	}
 
-	refAll := mustUnmarshalJSON[api.RSSRefreshAllDTO](t, mustHTTPStatus(t, f, http.MethodPost, base+"/api/v1/rss/refresh", hdr, "", http.StatusOK))
+	refAll := mustUnmarshalJSON[api.RSSRefreshAllDTO](t, mustHTTPStatus(t, f, http.MethodPost, base+"/kakera/api/v1/rss/refresh", hdr, "", http.StatusOK))
 	if refAll.FeedsTotal != 1 || refAll.FeedsOK != 1 || refAll.ItemsEnqueued != 1 {
 		t.Fatalf("unexpected refresh-all summary: %+v", refAll)
 	}
@@ -706,7 +706,7 @@ automation:
 		t.Fatalf("unexpected phase2 feed summary: %+v", r0)
 	}
 
-	ref304 := mustUnmarshalJSON[api.RSSRefreshSummaryDTO](t, mustHTTPStatus(t, f, http.MethodPost, base+"/api/v1/rss/feeds/"+feed.ID+"/refresh", hdr, "", http.StatusOK))
+	ref304 := mustUnmarshalJSON[api.RSSRefreshSummaryDTO](t, mustHTTPStatus(t, f, http.MethodPost, base+"/kakera/api/v1/rss/feeds/"+feed.ID+"/refresh", hdr, "", http.StatusOK))
 	if !ref304.NotModified {
 		t.Fatalf("expected 304 NotModified, got %+v", ref304)
 	}
@@ -784,11 +784,12 @@ automation:
 	if err := os.WriteFile(filepath.Join(w1Dir, "a.urls"), []byte("https://dl.example.com/a.bin\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if res := mustUnmarshalJSON[api.WatchScanResultDTO](t, mustHTTPStatus(t, f, http.MethodPost, base+"/api/v1/watch/scan", hdr, `{}`, http.StatusOK)); res.FilesEnqueued != 1 {
+	if res := mustUnmarshalJSON[api.WatchScanResultDTO](t, mustHTTPStatus(t, f, http.MethodPost, base+"/kakera/api/v1/watch/scan", hdr, `{}`, http.StatusOK)); res.FilesEnqueued != 1 {
 		t.Fatalf("initial watch scan = %+v", res)
 	}
-	feed := mustUnmarshalJSON[api.RSSFeedDTO](t, mustHTTPStatus(t, f, http.MethodPost, base+"/api/v1/rss/feeds", hdr, fmt.Sprintf(`{"name":"HotFeed","url":"%s/rss"}`, rssSrv.URL), http.StatusCreated))
-	mustHTTPStatus(t, f, http.MethodPost, base+"/api/v1/rss/feeds/"+feed.ID+"/refresh", hdr, "", http.StatusOK)
+	feedBody := fmt.Sprintf(`{"name":"HotFeed","url":"%s/rss"}`, rssSrv.URL)
+	feed := mustUnmarshalJSON[api.RSSFeedDTO](t, mustHTTPStatus(t, f, http.MethodPost, base+"/kakera/api/v1/rss/feeds", hdr, feedBody, http.StatusCreated))
+	mustHTTPStatus(t, f, http.MethodPost, base+"/kakera/api/v1/rss/feeds/"+feed.ID+"/refresh", hdr, "", http.StatusOK)
 
 	assertHotReloadAddInvalidAndDisable(t, f, base, hdr, w1Dir, w2Dir, feed.ID)
 	assertHotReloadAPITogglePreservesAutomation(t, f, base, hdr, feed.ID)
@@ -798,7 +799,7 @@ automation:
 func assertHotReloadAddInvalidAndDisable(t *testing.T, f *entryDaemonFixture, base string, hdr map[string]string, w1Dir, w2Dir, feedID string) {
 	t.Helper()
 	// Add watch dir w2 + update RSS policy; cumulative metrics must be preserved.
-	mustHTTPStatus(t, f, http.MethodPatch, base+"/api/v1/config", hdr, mustMarshalJSON(t, map[string]any{
+	mustHTTPStatus(t, f, http.MethodPatch, base+"/kakera/api/v1/config", hdr, mustMarshalJSON(t, map[string]any{
 		"patch": map[string]any{
 			"automation.watch.dirs": []map[string]any{
 				{"id": "w1", "path": w1Dir, "enabled": true, "paused": true, "on_success": "rename"},
@@ -808,26 +809,26 @@ func assertHotReloadAddInvalidAndDisable(t *testing.T, f *entryDaemonFixture, ba
 			"automation.rss.max_concurrent_fetches": 5,
 		},
 	}), http.StatusOK)
-	wStat := mustUnmarshalJSON[api.WatchStatusDTO](t, mustHTTPStatus(t, f, http.MethodGet, base+"/api/v1/watch/status", hdr, "", http.StatusOK))
+	wStat := mustUnmarshalJSON[api.WatchStatusDTO](t, mustHTTPStatus(t, f, http.MethodGet, base+"/kakera/api/v1/watch/status", hdr, "", http.StatusOK))
 	if len(wStat.Dirs) != 2 || wStat.ActiveDirs != 2 || wStat.ScansTotal < 1 || wStat.EnqueuedTotal < 1 {
 		t.Fatalf("hot-reload add w2 lost state or metrics: %+v", wStat)
 	}
 
 	// Unsupported watch pattern (.zip) fails in Prepare -> 400 and preserves live w1+w2 controller.
-	mustHTTPStatus(t, f, http.MethodPatch, base+"/api/v1/config", hdr, mustMarshalJSON(t, map[string]any{
+	mustHTTPStatus(t, f, http.MethodPatch, base+"/kakera/api/v1/config", hdr, mustMarshalJSON(t, map[string]any{
 		"patch": map[string]any{
 			"automation.watch.dirs": []map[string]any{
 				{"id": "bad", "path": w1Dir, "enabled": true, "patterns": []string{".zip"}},
 			},
 		},
 	}), http.StatusBadRequest)
-	wAfterBad := mustUnmarshalJSON[api.WatchStatusDTO](t, mustHTTPStatus(t, f, http.MethodGet, base+"/api/v1/watch/status", hdr, "", http.StatusOK))
+	wAfterBad := mustUnmarshalJSON[api.WatchStatusDTO](t, mustHTTPStatus(t, f, http.MethodGet, base+"/kakera/api/v1/watch/status", hdr, "", http.StatusOK))
 	if len(wAfterBad.Dirs) != 2 || wAfterBad.Dirs[0].ID != "w1" || wAfterBad.Dirs[1].ID != "w2" {
 		t.Fatalf("invalid patch corrupted live watch controller: %+v", wAfterBad)
 	}
 
 	// Remove w2 and disable automation -> active_dirs=0, cumulative metrics preserved, RSS CRUD still works.
-	mustHTTPStatus(t, f, http.MethodPatch, base+"/api/v1/config", hdr, mustMarshalJSON(t, map[string]any{
+	mustHTTPStatus(t, f, http.MethodPatch, base+"/kakera/api/v1/config", hdr, mustMarshalJSON(t, map[string]any{
 		"patch": map[string]any{
 			"automation.enabled": false,
 			"automation.watch.dirs": []map[string]any{
@@ -835,17 +836,17 @@ func assertHotReloadAddInvalidAndDisable(t *testing.T, f *entryDaemonFixture, ba
 			},
 		},
 	}), http.StatusOK)
-	wDis := mustUnmarshalJSON[api.WatchStatusDTO](t, mustHTTPStatus(t, f, http.MethodGet, base+"/api/v1/watch/status", hdr, "", http.StatusOK))
+	wDis := mustUnmarshalJSON[api.WatchStatusDTO](t, mustHTTPStatus(t, f, http.MethodGet, base+"/kakera/api/v1/watch/status", hdr, "", http.StatusOK))
 	if wDis.Enabled || wDis.ActiveDirs != 0 || len(wDis.Dirs) != 1 || wDis.EnqueuedTotal < 1 {
 		t.Fatalf("disabled watch status mismatch: %+v", wDis)
 	}
-	mustHTTPStatus(t, f, http.MethodGet, base+"/api/v1/rss/feeds/"+feedID, hdr, "", http.StatusOK)
+	mustHTTPStatus(t, f, http.MethodGet, base+"/kakera/api/v1/rss/feeds/"+feedID, hdr, "", http.StatusOK)
 }
 
 func assertHotReloadAPITogglePreservesAutomation(t *testing.T, f *entryDaemonFixture, base string, hdr map[string]string, feedID string) {
 	t.Helper()
-	mustHTTPStatus(t, f, http.MethodPatch, base+"/api/v1/config", hdr, `{"patch":{"api.enabled":false}}`, http.StatusOK)
-	mustHTTPStatus(t, f, http.MethodGet, base+"/api/v1/watch/status", hdr, "", http.StatusNotFound)
+	mustHTTPStatus(t, f, http.MethodPatch, base+"/kakera/api/v1/config", hdr, `{"patch":{"api.enabled":false}}`, http.StatusOK)
+	mustHTTPStatus(t, f, http.MethodGet, base+"/kakera/api/v1/watch/status", hdr, "", http.StatusNotFound)
 
 	rep, err := f.daemon.reloader.ApplyPatch(context.Background(), makeSparse(t, map[string]any{"api.enabled": true}), false, true)
 	if err != nil {
@@ -855,7 +856,7 @@ func assertHotReloadAPITogglePreservesAutomation(t *testing.T, f *entryDaemonFix
 		rep.AfterResponseFlush()
 	}
 
-	mustHTTPStatus(t, f, http.MethodGet, base+"/api/v1/rss/feeds/"+feedID, hdr, "", http.StatusOK)
+	mustHTTPStatus(t, f, http.MethodGet, base+"/kakera/api/v1/rss/feeds/"+feedID, hdr, "", http.StatusOK)
 	metricsBody := mustHTTPStatus(t, f, http.MethodGet, base+"/metrics", hdr, "", http.StatusOK)
 	if !strings.Contains(metricsBody, `kakera_automation_watch_files_total{result="enqueued"} 1`) ||
 		!strings.Contains(metricsBody, `kakera_automation_rss_polls_total{result="ok"} 1`) {
@@ -878,7 +879,7 @@ bt:
 `
 	fNoSec := startEntryDaemon(t, noSecretYAML, nil, true)
 	noSecBase := "http://" + fNoSec.daemon.addr
-	mustHTTPStatus(t, fNoSec, http.MethodPatch, noSecBase+"/api/v1/config", authHeaders(""), mustMarshalJSON(t, map[string]any{
+	mustHTTPStatus(t, fNoSec, http.MethodPatch, noSecBase+"/kakera/api/v1/config", authHeaders(""), mustMarshalJSON(t, map[string]any{
 		"patch": map[string]any{
 			"automation.watch.dirs": []map[string]any{{"id": "p1", "path": watchDir}},
 		},
@@ -1014,7 +1015,7 @@ automation:
 	if err := os.WriteFile(filepath.Join(w1Dir, "rb.urls"), []byte("https://dl.example.com/rb.bin\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	mustHTTPStatus(t, f, http.MethodPost, base+"/api/v1/watch/scan", hdr, `{}`, http.StatusOK)
+	mustHTTPStatus(t, f, http.MethodPost, base+"/kakera/api/v1/watch/scan", hdr, `{}`, http.StatusOK)
 
 	r := f.daemon.reloader
 	prevMetrics := r.autoHolder.Metrics()

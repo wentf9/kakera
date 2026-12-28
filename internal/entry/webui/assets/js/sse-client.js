@@ -57,7 +57,7 @@
 
   function create(opts) {
     const cfg = opts || {};
-    const url = cfg.url || "/api/v1/events";
+    const url = cfg.url || "/kakera/api/v1/events";
     const getSecret = typeof cfg.getSecret === "function" ? cfg.getSecret : () => "";
     const onStateChange = typeof cfg.onStateChange === "function" ? cfg.onStateChange : null;
     const onEvent = typeof cfg.onEvent === "function" ? cfg.onEvent : null;

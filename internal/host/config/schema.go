@@ -86,9 +86,9 @@ const (
 
 	DefaultWebUIEnabled                 = true
 	DefaultCompatUsername               = "admin"
-	DefaultCompatAria2PathPrefix        = "/compat/aria2"
-	DefaultCompatQBittorrentPathPrefix  = "/compat/qbittorrent"
-	DefaultCompatTransmissionPathPrefix = "/compat/transmission"
+	DefaultCompatAria2PathPrefix        = ""
+	DefaultCompatQBittorrentPathPrefix  = ""
+	DefaultCompatTransmissionPathPrefix = ""
 
 	MaxConfigFileBytes = 1 * miB
 )

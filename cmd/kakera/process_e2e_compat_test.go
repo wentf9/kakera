@@ -41,9 +41,9 @@ func patchV1ConfigE2E(t *testing.T, client *http.Client, baseURL, token string, 
 	if err != nil {
 		t.Fatalf("marshal config patch: %v", err)
 	}
-	st, body := doV1HTTP(t, client, http.MethodPatch, baseURL+"/api/v1/config", token, string(payload))
+	st, body := doV1HTTP(t, client, http.MethodPatch, baseURL+"/kakera/api/v1/config", token, string(payload))
 	if st != http.StatusOK {
-		t.Fatalf("PATCH /api/v1/config = %d %s, want 200", st, body)
+		t.Fatalf("PATCH /kakera/api/v1/config = %d %s, want 200", st, body)
 	}
 }
 
@@ -149,23 +149,25 @@ func TestProcessE2E_Compat_DefaultHotReloadPrefixAuthAndTaskRoundtrip(t *testing
 
 func assertE2ECompatDefaultDisabled(t *testing.T, client *http.Client, base, token string) {
 	t.Helper()
-	if st, _, _ := doEntryHTTP(t, client, http.MethodPost, base+"/compat/aria2/jsonrpc", nil, `{}`); st != http.StatusNotFound {
-		t.Fatalf("default POST /compat/aria2/jsonrpc = %d, want 404", st)
+	if st, _, _ := doEntryHTTP(t, client, http.MethodPost, base+"/jsonrpc", nil, `{}`); st != http.StatusNotFound {
+		t.Fatalf("default POST /jsonrpc = %d, want 404", st)
 	}
-	if st, _, _ := doEntryHTTP(t, client, http.MethodGet, base+"/compat/qbittorrent/api/v2/torrents/info", nil, ""); st != http.StatusNotFound {
-		t.Fatalf("default GET /compat/qbittorrent/api/v2/torrents/info = %d, want 404", st)
-	}
-	if st, _, _ := doEntryHTTP(t, client, http.MethodPost, base+"/compat/transmission/rpc", nil, `{"method":"session-get"}`); st != http.StatusNotFound {
-		t.Fatalf("default POST /compat/transmission/rpc = %d, want 404", st)
-	}
-	st, hdr, body := doEntryHTTP(t, client, http.MethodGet, base+"/api/v2/torrents/info", map[string]string{
-		"Authorization": "Bearer " + token,
-	}, "")
-	if st != http.StatusNotFound || !strings.Contains(hdr.Get("Content-Type"), "application/json") {
-		t.Fatalf("legacy GET /api/v2/torrents/info = (%d, ct=%q, body=%q), want gateway 404 JSON", st, hdr.Get("Content-Type"), body)
+	if st, _, _ := doEntryHTTP(t, client, http.MethodGet, base+"/api/v2/torrents/info", nil, ""); st != http.StatusNotFound {
+		t.Fatalf("default GET /api/v2/torrents/info = %d, want 404", st)
 	}
 	if st, _, _ := doEntryHTTP(t, client, http.MethodPost, base+"/transmission/rpc", nil, `{"method":"session-get"}`); st != http.StatusNotFound {
-		t.Fatalf("legacy POST /transmission/rpc = %d, want 404", st)
+		t.Fatalf("default POST /transmission/rpc = %d, want 404", st)
+	}
+	authHdr := map[string]string{"Authorization": "Bearer " + token}
+	st, hdr, body := doEntryHTTP(t, client, http.MethodGet, base+"/kakera/api/v2/tasks", authHdr, "")
+	if st != http.StatusNotFound || !strings.Contains(hdr.Get("Content-Type"), "application/json") {
+		t.Fatalf("reserved GET /kakera/api/v2/tasks = (%d, ct=%q, body=%q), want gateway 404 JSON", st, hdr.Get("Content-Type"), body)
+	}
+	for _, legacyPath := range []string{"/api/v1/health", "/api/v1/tasks", "/api/v1/config"} {
+		st, hdr, body := doEntryHTTP(t, client, http.MethodGet, base+legacyPath, authHdr, "")
+		if st != http.StatusNotFound || strings.Contains(hdr.Get("Content-Type"), "application/json") {
+			t.Fatalf("legacy GET %s = (%d, ct=%q, body=%q), want 404 non-API response", legacyPath, st, hdr.Get("Content-Type"), body)
+		}
 	}
 }
 
@@ -189,13 +191,13 @@ func assertE2ECompatHotEnableAndIndependentAuth(
 		t.Fatalf("aria2 getVersion with independent secret = (%d, %v), want 200", code, out)
 	}
 
-	qbBase := base + "/compat/qbittorrent"
+	qbBase := base
 	if st, sid, body := qbLogin(t, client, qbBase, "admin", serverSec); st != http.StatusOK || sid != nil || body != "Fails." {
 		t.Fatalf("qB must reject server.secret (no fallback) = (%d, %v, %q)", st, sid, body)
 	}
 	st, qbSID, body := qbLogin(t, client, qbBase, "admin", qbPass)
-	if st != http.StatusOK || qbSID == nil || body != "Ok." || qbSID.Path != "/compat/qbittorrent/" {
-		t.Fatalf("qB login = (%d, %+v, %q), want (200, Path=/compat/qbittorrent/, Ok.)", st, qbSID, body)
+	if st != http.StatusOK || qbSID == nil || body != "Ok." || qbSID.Path != "/api/v2/" {
+		t.Fatalf("qB login = (%d, %+v, %q), want (200, Path=/api/v2/, Ok.)", st, qbSID, body)
 	}
 	qbCookie := map[string]string{"Cookie": "SID=" + qbSID.Value}
 	if st, _, ver := doEntryHTTP(t, client, http.MethodGet, qbBase+"/api/v2/app/webapiVersion", qbCookie, ""); st != http.StatusOK || strings.TrimSpace(ver) != "2.9.3" {
@@ -205,7 +207,7 @@ func assertE2ECompatHotEnableAndIndependentAuth(
 		t.Fatalf("GET %s/api/v2/torrents/info = (%d, %q), want (200, [])", qbBase, st, listBody)
 	}
 
-	trURL := base + "/compat/transmission/rpc"
+	trURL := base + "/transmission/rpc"
 	if st, _, _ := trHandshakeAndCall(t, client, trURL, "", "", "", "session-get", nil); st != http.StatusUnauthorized {
 		t.Fatalf("unauth TR %s = %d, want 401", trURL, st)
 	}
@@ -237,14 +239,14 @@ func assertE2ECompatPrefixHotSwitch(
 		"compat.transmission.path_prefix": "/tr",
 	})
 
-	if st, _, _ := doEntryHTTP(t, client, http.MethodPost, base+"/compat/aria2/jsonrpc", nil, `{}`); st != http.StatusNotFound {
-		t.Fatalf("old /compat/aria2/jsonrpc after prefix switch = %d, want 404", st)
+	if st, _, _ := doEntryHTTP(t, client, http.MethodPost, base+"/jsonrpc", nil, `{}`); st != http.StatusNotFound {
+		t.Fatalf("old /jsonrpc after prefix switch = %d, want 404", st)
 	}
-	if st, _, _ := doEntryHTTP(t, client, http.MethodGet, base+"/compat/qbittorrent/api/v2/app/version", nil, ""); st != http.StatusNotFound {
-		t.Fatalf("old /compat/qbittorrent/api/v2/app/version after prefix switch = %d, want 404", st)
+	if st, _, _ := doEntryHTTP(t, client, http.MethodGet, base+"/api/v2/app/version", nil, ""); st != http.StatusNotFound {
+		t.Fatalf("old /api/v2/app/version after prefix switch = %d, want 404", st)
 	}
-	if st, _, _ := trHandshakeAndCall(t, client, base+"/compat/transmission/rpc", "admin", trPass, trSID, "session-get", nil); st != http.StatusNotFound {
-		t.Fatalf("old /compat/transmission/rpc after prefix switch = %d, want 404", st)
+	if st, _, _ := trHandshakeAndCall(t, client, base+"/transmission/rpc", "admin", trPass, trSID, "session-get", nil); st != http.StatusNotFound {
+		t.Fatalf("old /transmission/rpc after prefix switch = %d, want 404", st)
 	}
 	if code, out := callEntryJSONRPCAt(t, client, base+"/a2/jsonrpc", "aria2.getVersion", "token:"+aria2Sec); code != http.StatusOK || out["error"] != nil {
 		t.Fatalf("new /a2/jsonrpc = (%d, %v), want 200", code, out)
@@ -252,11 +254,11 @@ func assertE2ECompatPrefixHotSwitch(
 	if st, _, ver := doEntryHTTP(t, client, http.MethodGet, base+"/qb/api/v2/app/version", map[string]string{"Cookie": "SID=" + qbSID.Value}, ""); st != http.StatusOK || strings.TrimSpace(ver) == "" {
 		t.Fatalf("new /qb/api/v2/app/version = (%d, %q), want 200", st, ver)
 	}
-	if st, _, resp := trHandshakeAndCall(t, client, base+"/tr/rpc", "admin", trPass, trSID, "session-get", nil); st != http.StatusOK || resp["result"] != "success" {
-		t.Fatalf("new /tr/rpc session-get = (%d, %v), want 200 success", st, resp)
+	if st, _, resp := trHandshakeAndCall(t, client, base+"/tr/transmission/rpc", "admin", trPass, trSID, "session-get", nil); st != http.StatusOK || resp["result"] != "success" {
+		t.Fatalf("new /tr/transmission/rpc session-get = (%d, %v), want 200 success", st, resp)
 	}
-	if st, body := doV1HTTP(t, client, http.MethodGet, base+"/api/v1/health", "", ""); st != http.StatusOK || !strings.Contains(body, `"ok"`) {
-		t.Fatalf("GET /api/v1/health = (%d, %q), want 200 ok", st, body)
+	if st, body := doV1HTTP(t, client, http.MethodGet, base+"/kakera/api/v1/health", "", ""); st != http.StatusOK || !strings.Contains(body, `"ok"`) {
+		t.Fatalf("GET /kakera/api/v1/health = (%d, %q), want 200 ok", st, body)
 	}
 }
 
@@ -290,10 +292,10 @@ func assertE2ECompatPasswordAndIndependentSecretRotation(
 	if st != http.StatusOK || qbNewSID == nil || body != "Ok." || qbNewSID.Path != "/qb/" {
 		t.Fatalf("qB login with rotated password = (%d, %+v, %q), want (200, Path=/qb/, Ok.)", st, qbNewSID, body)
 	}
-	if st, _, _ := trHandshakeAndCall(t, client, base+"/tr/rpc", "admin", trPass1, prevTRSID, "session-get", nil); st != http.StatusUnauthorized {
+	if st, _, _ := trHandshakeAndCall(t, client, base+"/tr/transmission/rpc", "admin", trPass1, prevTRSID, "session-get", nil); st != http.StatusUnauthorized {
 		t.Fatalf("TR with old password after rotation = %d, want 401", st)
 	}
-	st, trNewSID, _ := trHandshakeAndCall(t, client, base+"/tr/rpc", "admin", trPass2, prevTRSID, "session-get", nil)
+	st, trNewSID, _ := trHandshakeAndCall(t, client, base+"/tr/transmission/rpc", "admin", trPass2, prevTRSID, "session-get", nil)
 	if st != http.StatusConflict || len(trNewSID) != 48 || trNewSID == prevTRSID {
 		t.Fatalf("TR stale session after password rotation = (%d, %q vs %q), want 409 rotated", st, trNewSID, prevTRSID)
 	}
@@ -302,8 +304,8 @@ func assertE2ECompatPasswordAndIndependentSecretRotation(
 
 	// Rotating server.secret must update native API auth without affecting independent compat credentials or sessions.
 	patchV1ConfigE2E(t, client, base, serverSec1, map[string]any{"server.secret": serverSec2})
-	if st, _ := doV1HTTP(t, client, http.MethodGet, base+"/api/v1/config", serverSec1, ""); st != http.StatusUnauthorized {
-		t.Fatalf("GET /api/v1/config with old server.secret = %d, want 401", st)
+	if st, _ := doV1HTTP(t, client, http.MethodGet, base+"/kakera/api/v1/config", serverSec1, ""); st != http.StatusUnauthorized {
+		t.Fatalf("GET /kakera/api/v1/config with old server.secret = %d, want 401", st)
 	}
 	if code, out := callEntryJSONRPCAt(t, client, base+"/a2/jsonrpc", "aria2.getVersion", "token:"+aria2Sec2); code != http.StatusOK || out["error"] != nil {
 		t.Fatalf("aria2 after server.secret rotation = (%d, %v), want 200", code, out)
@@ -311,7 +313,7 @@ func assertE2ECompatPasswordAndIndependentSecretRotation(
 	if st, _, _ := doEntryHTTP(t, client, http.MethodGet, base+"/qb/api/v2/app/version", map[string]string{"Cookie": "SID=" + qbNewSID.Value}, ""); st != http.StatusOK {
 		t.Fatalf("qB SID after server.secret rotation = %d, want 200", st)
 	}
-	if st, _, resp := trHandshakeAndCall(t, client, base+"/tr/rpc", "admin", trPass2, trNewSID, "session-get", nil); st != http.StatusOK || resp["result"] != "success" {
+	if st, _, resp := trHandshakeAndCall(t, client, base+"/tr/transmission/rpc", "admin", trPass2, trNewSID, "session-get", nil); st != http.StatusOK || resp["result"] != "success" {
 		t.Fatalf("TR session after server.secret rotation = (%d, %v), want 200 success", st, resp)
 	}
 	return qbNewSID, trNewSID
@@ -319,18 +321,18 @@ func assertE2ECompatPasswordAndIndependentSecretRotation(
 
 func assertConfigPasswordsRedacted(t *testing.T, client *http.Client, base, token, aria2Sec, qbPass, trPass string) {
 	t.Helper()
-	st, cfgBody := doV1HTTP(t, client, http.MethodGet, base+"/api/v1/config", token, "")
+	st, cfgBody := doV1HTTP(t, client, http.MethodGet, base+"/kakera/api/v1/config", token, "")
 	if st != http.StatusOK {
-		t.Fatalf("GET /api/v1/config = %d %s, want 200", st, cfgBody)
+		t.Fatalf("GET /kakera/api/v1/config = %d %s, want 200", st, cfgBody)
 	}
-	assertNoSecretLeak(t, "GET /api/v1/config", cfgBody, aria2Sec, qbPass, trPass)
+	assertNoSecretLeak(t, "GET /kakera/api/v1/config", cfgBody, aria2Sec, qbPass, trPass)
 	var snap api.RuntimeConfigSnapshotDTO
 	if err := jsonv2.Unmarshal([]byte(cfgBody), &snap); err != nil {
-		t.Fatalf("unmarshal /api/v1/config: %v", err)
+		t.Fatalf("unmarshal /kakera/api/v1/config: %v", err)
 	}
 	c := snap.Values.Compat
 	if c.Aria2.Secret != redact.Placeholder || c.QBittorrent.Password != redact.Placeholder || c.Transmission.Password != redact.Placeholder {
-		t.Fatalf("compat secrets in /api/v1/config = (aria2=%q, qb=%q, tr=%q), want %q",
+		t.Fatalf("compat secrets in /kakera/api/v1/config = (aria2=%q, qb=%q, tr=%q), want %q",
 			c.Aria2.Secret, c.QBittorrent.Password, c.Transmission.Password, redact.Placeholder)
 	}
 }
@@ -352,9 +354,9 @@ func assertE2ECompatTaskRoundtripAndHTTPIsolation(
 		_, _ = io.WriteString(w, "hidden-http-payload")
 	}))
 	defer httpSrv.Close()
-	st, addHTTPBody := doV1HTTP(t, client, http.MethodPost, base+"/api/v1/tasks", serverSec, `{"uris":["`+httpSrv.URL+`/hidden.bin"],"paused":true}`)
+	st, addHTTPBody := doV1HTTP(t, client, http.MethodPost, base+"/kakera/api/v1/tasks", serverSec, `{"uris":["`+httpSrv.URL+`/hidden.bin"],"paused":true}`)
 	if st != http.StatusCreated {
-		t.Fatalf("POST /api/v1/tasks (paused HTTP) = %d %s, want 201", st, addHTTPBody)
+		t.Fatalf("POST /kakera/api/v1/tasks (paused HTTP) = %d %s, want 201", st, addHTTPBody)
 	}
 	var httpTask api.TaskDTO
 	if err := jsonv2.Unmarshal([]byte(addHTTPBody), &httpTask); err != nil || httpTask.ID == "" {
@@ -363,7 +365,7 @@ func assertE2ECompatTaskRoundtripAndHTTPIsolation(
 
 	assertQBVisibleHashes(t, client, base+"/qb", qbSID.Value, []string{wantHash})
 
-	trURL := base + "/tr/rpc"
+	trURL := base + "/tr/transmission/rpc"
 	assertTRVisibleHashes(t, client, trURL, "admin", trPass, trSID, []string{wantHash})
 
 	// Delete BT task via qBittorrent /api/v2/torrents/delete and verify disappearance in both adapters.
@@ -378,7 +380,7 @@ func assertE2ECompatTaskRoundtripAndHTTPIsolation(
 	assertTRVisibleHashes(t, client, trURL, "admin", trPass, trSID, nil)
 
 	// Confirm the native HTTP task is still intact in native API.
-	if st, _ := doV1HTTP(t, client, http.MethodGet, base+"/api/v1/tasks/"+httpTask.ID, serverSec, ""); st != http.StatusOK {
+	if st, _ := doV1HTTP(t, client, http.MethodGet, base+"/kakera/api/v1/tasks/"+httpTask.ID, serverSec, ""); st != http.StatusOK {
 		t.Fatalf("native HTTP task %s missing after qB delete: status=%d", httpTask.ID, st)
 	}
 }
@@ -488,8 +490,8 @@ func TestProcessE2E_Compat_Tier1PersistenceYAMLAndEnvRestart(t *testing.T) {
 	if st, _, _ := doEntryHTTP(t, client, http.MethodGet, base2+"/rtqb/api/v2/app/version", nil, ""); st != http.StatusNotFound {
 		t.Fatalf("after restart /rtqb/api/v2/app/version = %d, want 404", st)
 	}
-	if st, _, _ := doEntryHTTP(t, client, http.MethodPost, base2+"/rttr/rpc", nil, `{}`); st != http.StatusNotFound {
-		t.Fatalf("after restart /rttr/rpc = %d, want 404", st)
+	if st, _, _ := doEntryHTTP(t, client, http.MethodPost, base2+"/rttr/transmission/rpc", nil, `{}`); st != http.StatusNotFound {
+		t.Fatalf("after restart /rttr/transmission/rpc = %d, want 404", st)
 	}
 	assertE2ECompatDefaultDisabled(t, client, base2, serverSec)
 	d2.StopGracefully(t, 10*time.Second)
@@ -519,11 +521,11 @@ func TestProcessE2E_Compat_Tier1PersistenceYAMLAndEnvRestart(t *testing.T) {
 		if st != http.StatusOK || sid == nil || body != "Ok." || sid.Path != "/yamlqb/" {
 			t.Fatalf("round %d YAML qB login = (%d, %+v, %q)", round, st, sid, body)
 		}
-		st, trSID, _ := trHandshakeAndCall(t, client, base+"/envtr/rpc", "envtr", envTRPw, "", "session-get", nil)
+		st, trSID, _ := trHandshakeAndCall(t, client, base+"/envtr/transmission/rpc", "envtr", envTRPw, "", "session-get", nil)
 		if st != http.StatusConflict || len(trSID) != 48 {
 			t.Fatalf("round %d env TR handshake = (%d, len=%d)", round, st, len(trSID))
 		}
-		if st, _, resp := trHandshakeAndCall(t, client, base+"/envtr/rpc", "envtr", envTRPw, trSID, "session-get", nil); st != http.StatusOK || resp["result"] != "success" {
+		if st, _, resp := trHandshakeAndCall(t, client, base+"/envtr/transmission/rpc", "envtr", envTRPw, trSID, "session-get", nil); st != http.StatusOK || resp["result"] != "success" {
 			t.Fatalf("round %d env TR session-get = (%d, %v)", round, st, resp)
 		}
 		d.StopGracefully(t, 10*time.Second)
@@ -534,9 +536,9 @@ func TestProcessE2E_Compat_Tier1PersistenceYAMLAndEnvRestart(t *testing.T) {
 
 func assertTier1CompatRuntimeOverridesOnly(t *testing.T, client *http.Client, base, token string) {
 	t.Helper()
-	st, body := doV1HTTP(t, client, http.MethodGet, base+"/api/v1/config", token, "")
+	st, body := doV1HTTP(t, client, http.MethodGet, base+"/kakera/api/v1/config", token, "")
 	if st != http.StatusOK {
-		t.Fatalf("GET /api/v1/config = %d %s", st, body)
+		t.Fatalf("GET /kakera/api/v1/config = %d %s", st, body)
 	}
 	var snap struct {
 		DBOverrides      []string `json:"db_overrides"`

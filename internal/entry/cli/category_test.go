@@ -164,7 +164,7 @@ func TestRunCategoryCommand_AllSevenActionsAndRendering(t *testing.T) {
 		body, _ := io.ReadAll(r.Body)
 		mu.Lock()
 		methods = append(methods, r.Method+" "+r.URL.EscapedPath())
-		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/categories" {
+		if r.Method == http.MethodPost && r.URL.Path == "/kakera/api/v1/categories" {
 			_ = jsonv2.Unmarshal(body, &lastPut)
 		}
 		if r.Method == http.MethodPatch {
@@ -244,14 +244,14 @@ func serveMockCategoryCmdAPI(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	catJSON := `{"name":"movies/4k","options":{"dir":"movies/4k","max_download_limit":"5242880","seed_ratio":0,"bt_sequential":false,"proxy_override":"http://u:SecretProxyPw77@p:8080","user_agent":"ua-test"},"task_count":1}`
 	switch {
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/categories":
+	case r.Method == http.MethodGet && r.URL.Path == "/kakera/api/v1/categories":
 		_, _ = w.Write([]byte(`{"items":[` + catJSON + `]}`))
-	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/categories":
+	case r.Method == http.MethodPost && r.URL.Path == "/kakera/api/v1/categories":
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(catJSON))
-	case strings.HasPrefix(r.URL.Path, "/api/v1/categories/") && r.Method == http.MethodDelete:
+	case strings.HasPrefix(r.URL.Path, "/kakera/api/v1/categories/") && r.Method == http.MethodDelete:
 		_, _ = w.Write([]byte(`{"status":"ok","affected_tasks":2}`))
-	case strings.HasPrefix(r.URL.Path, "/api/v1/categories/"):
+	case strings.HasPrefix(r.URL.Path, "/kakera/api/v1/categories/"):
 		_, _ = w.Write([]byte(catJSON))
 	case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/category"):
 		_, _ = w.Write([]byte(`{"id":"0123456789abcdef","protocol":"http","state":"paused","name":"f.mkv",` +

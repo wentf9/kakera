@@ -28,6 +28,7 @@ import (
 	"github.com/wentf9/kakera/internal/entry/compat"
 	"github.com/wentf9/kakera/internal/entry/httpserver"
 	"github.com/wentf9/kakera/internal/entry/webui"
+	"github.com/wentf9/kakera/internal/routeprefix"
 	"go.uber.org/goleak"
 )
 
@@ -176,9 +177,10 @@ func newCustomAria2HTTPServer(
 		WebUI:           webUI,
 		Logger:          slog.New(slog.DiscardHandler),
 		CompatMounts: []httpserver.CompatMount{{
-			Name:    "aria2",
-			Prefix:  aria2rpc.DefaultPathPrefix,
-			Handler: rpcHandler,
+			Name:           "aria2",
+			Prefix:         aria2rpc.DefaultPathPrefix,
+			IntrinsicRoute: routeprefix.Aria2IntrinsicRoute,
+			Handler:        rpcHandler,
 		}},
 	})
 	if err != nil {

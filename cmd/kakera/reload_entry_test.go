@@ -157,7 +157,7 @@ func doEntryHTTP(t *testing.T, client *http.Client, method, rawURL string, heade
 
 func callEntryJSONRPC(t *testing.T, client *http.Client, baseURL, method string, params ...any) (int, map[string]any) {
 	t.Helper()
-	return callEntryJSONRPCAt(t, client, baseURL+"/compat/aria2/jsonrpc", method, params...)
+	return callEntryJSONRPCAt(t, client, baseURL+"/jsonrpc", method, params...)
 }
 
 func callEntryJSONRPCAt(t *testing.T, client *http.Client, rpcURL, method string, params ...any) (int, map[string]any) {
@@ -249,8 +249,8 @@ bt:
 	}
 	base := "http://" + f.daemon.addr
 
-	if st, _, _ := doEntryHTTP(t, f.client, http.MethodGet, base+"/api/v1/version", nil, ""); st != http.StatusNotFound {
-		t.Fatalf("initial /api/v1/version = %d, want 404", st)
+	if st, _, _ := doEntryHTTP(t, f.client, http.MethodGet, base+"/kakera/api/v1/version", nil, ""); st != http.StatusNotFound {
+		t.Fatalf("initial /kakera/api/v1/version = %d, want 404", st)
 	}
 	if st, _, _ := doEntryHTTP(t, f.client, http.MethodGet, base+"/", nil, ""); st != http.StatusNotFound {
 		t.Fatalf("initial / = %d, want 404", st)
@@ -274,8 +274,8 @@ func assertEntryReloadAPIToggles(t *testing.T, ctx context.Context, f *entryDaem
 	if err != nil || !rep.Reloaded {
 		t.Fatalf("enable api: %+v err=%v", rep, err)
 	}
-	if st, _ := doV1HTTP(t, f.client, http.MethodGet, base+"/api/v1/version", "init-sec", ""); st != http.StatusOK {
-		t.Fatalf("GET /api/v1/version after enable = %d, want 200", st)
+	if st, _ := doV1HTTP(t, f.client, http.MethodGet, base+"/kakera/api/v1/version", "init-sec", ""); st != http.StatusOK {
+		t.Fatalf("GET /kakera/api/v1/version after enable = %d, want 200", st)
 	}
 	if st, _ := doV1HTTP(t, f.client, http.MethodGet, base+"/metrics", "init-sec", ""); st != http.StatusOK {
 		t.Fatalf("GET /metrics = %d, want 200", st)
@@ -377,10 +377,10 @@ func assertEntryReloadTLSAndRebind(t *testing.T, ctx context.Context, f *entryDa
 	}), false, true); err != nil {
 		t.Fatalf("rotate secrets: %v", err)
 	}
-	if st, _ := doV1HTTP(t, f.client, http.MethodGet, base+"/api/v1/version", "init-sec", ""); st != http.StatusUnauthorized {
+	if st, _ := doV1HTTP(t, f.client, http.MethodGet, base+"/kakera/api/v1/version", "init-sec", ""); st != http.StatusUnauthorized {
 		t.Fatalf("old secret = %d, want 401", st)
 	}
-	if st, _ := doV1HTTP(t, f.client, http.MethodGet, base+"/api/v1/version", "new-sec", ""); st != http.StatusOK {
+	if st, _ := doV1HTTP(t, f.client, http.MethodGet, base+"/kakera/api/v1/version", "new-sec", ""); st != http.StatusOK {
 		t.Fatalf("new secret = %d, want 200", st)
 	}
 	if code, _ := callEntryJSONRPC(t, f.client, base, "aria2.getVersion", "token:aria2-new-sec"); code != http.StatusOK {
@@ -463,7 +463,7 @@ bt:
 	}
 	rep.AfterResponseFlush()
 	nextAddr := fmt.Sprintf("127.0.0.1:%d", nextPort)
-	if st, _ := doV1HTTP(t, f.client, http.MethodGet, "http://"+nextAddr+"/api/v1/version", "yaml-sec", ""); st != http.StatusOK {
+	if st, _ := doV1HTTP(t, f.client, http.MethodGet, "http://"+nextAddr+"/kakera/api/v1/version", "yaml-sec", ""); st != http.StatusOK {
 		t.Fatalf("yaml reload api = %d, want 200", st)
 	}
 
@@ -658,7 +658,7 @@ bt:
 	if got := r.Snapshot().BoundAddr; got != origAddr {
 		t.Fatalf("BoundAddr changed on failed rebind: %q", got)
 	}
-	if st, _ := doV1HTTP(t, f.client, http.MethodGet, base+"/api/v1/version", "sec1", ""); st != http.StatusOK {
+	if st, _ := doV1HTTP(t, f.client, http.MethodGet, base+"/kakera/api/v1/version", "sec1", ""); st != http.StatusOK {
 		t.Fatalf("old secret/API broken after failed rebind: %d", st)
 	}
 	entries, err := r.store.GetRuntimeConfig(ctx)
@@ -677,7 +677,7 @@ bt:
 	}), false, true); !errors.Is(err, config.ErrInvalidConfig) {
 		t.Fatalf("bad TLS PEM err = %v, want ErrInvalidConfig", err)
 	}
-	if st, _ := doV1HTTP(t, f.client, http.MethodGet, base+"/api/v1/version", "sec1", ""); st != http.StatusOK {
+	if st, _ := doV1HTTP(t, f.client, http.MethodGet, base+"/kakera/api/v1/version", "sec1", ""); st != http.StatusOK {
 		t.Fatalf("API broken after bad TLS PEM: %d", st)
 	}
 
@@ -794,7 +794,7 @@ func assertAPIDisableDrain(t *testing.T, ctx context.Context, f *entryDaemonFixt
 	if err != nil || rep.AfterResponseFlush == nil {
 		t.Fatalf("disable api: %+v err=%v", rep, err)
 	}
-	if st, _, _ := doEntryHTTP(t, f.client, http.MethodGet, base+"/api/v1/version", nil, ""); st != http.StatusNotFound {
+	if st, _, _ := doEntryHTTP(t, f.client, http.MethodGet, base+"/kakera/api/v1/version", nil, ""); st != http.StatusNotFound {
 		t.Fatalf("disabled api = %d, want 404", st)
 	}
 	rep.AfterResponseFlush()
