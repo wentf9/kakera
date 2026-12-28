@@ -557,6 +557,10 @@ func (e *Engine) buildPublicClientConfig(pt *peerTracker, listenPort int) (*torr
 	cc.NoDefaultPortForwarding = active.NoDefaultPortForwarding
 	cc.UpnpID = active.UserAgent
 	cc.DisableTrackers = false
+	trackerCompat := newTrackerHTTPCompatBridge(false)
+	cc.HttpRequestDirector = trackerCompat.DirectRequest
+	cc.HTTPProxy = trackerCompat.Proxy
+	cc.TrackerDialContext = trackerCompat.DialContext
 	cc.DisableWebseeds = false
 	cc.DisableWebtorrent = true
 	cc.NoUpload = false
@@ -611,6 +615,10 @@ func (e *Engine) buildPrivateClientConfig(pt *peerTracker, listenPort int) (*tor
 	cc.LocalServiceDiscovery = nil
 	cc.DisableWebtorrent = true
 	cc.DisableTrackers = false
+	trackerCompat := newTrackerHTTPCompatBridge(false)
+	cc.HttpRequestDirector = trackerCompat.DirectRequest
+	cc.HTTPProxy = trackerCompat.Proxy
+	cc.TrackerDialContext = trackerCompat.DialContext
 	cc.DisableWebseeds = false
 	cc.NoUpload = false
 	cc.Seed = true

@@ -198,12 +198,23 @@ func announceStoppedSingle(
 	if err != nil {
 		return
 	}
+	var trackerCompat *trackerHTTPCompatBridge
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme == "http" || scheme == "https" {
+		trackerCompat = newTrackerHTTPCompatBridge(skipVerifyTLS)
+		defer trackerCompat.Close()
+	}
+	httpOpts := trHttp.NewClientOpts{
+		ServerName:         parsed.Hostname(),
+		InsecureSkipVerify: skipVerifyTLS,
+		AllowKeepAlive:     false,
+	}
+	if trackerCompat != nil {
+		httpOpts.Proxy = trackerCompat.Proxy
+		httpOpts.DialContext = trackerCompat.DialContext
+	}
 	tc, err := tracker.NewClient(trackerURL, tracker.NewClientOpts{
-		Http: trHttp.NewClientOpts{
-			ServerName:         parsed.Hostname(),
-			InsecureSkipVerify: skipVerifyTLS,
-			AllowKeepAlive:     false,
-		},
+		Http:       httpOpts,
 		UdpNetwork: parsed.Scheme,
 		Slogger:    logger,
 	})
@@ -218,10 +229,14 @@ func announceStoppedSingle(
 	}
 	defer func() { _ = tc.Close() }()
 
-	_, err = tc.Announce(ctx, req, tracker.AnnounceOpt{
+	announceOpt := tracker.AnnounceOpt{
 		UserAgent:  userAgent,
 		HostHeader: parsed.Host,
-	})
+	}
+	if trackerCompat != nil {
+		announceOpt.HttpRequestDirector = trackerCompat.DirectRequest
+	}
+	_, err = tc.Announce(ctx, req, announceOpt)
 	if err != nil && logger != nil {
 		logger.Debug("bt tracker stopped announce failed",
 			slog.String("tracker", redact.URL(trackerURL)),

@@ -1243,6 +1243,35 @@ async function main() {
     apiFetch: async (url) => {
       if (url === "/kakera/api/v1/categories" || url === "/kakera/api/v1/tags") return { items: [] };
       if (url.endsWith("/options")) return { effective: { proxy_override: "direct", seed_time: "0s" }, overrides: {} };
+      if (url === "/kakera/api/v1/tasks/0000000000000002/trackers") {
+        return {
+          task_id: "0000000000000002",
+          trackers: [
+            { tier: 0, url: "http://err-t0.example/announce", status: "not_working", num_peers: 0, num_seeds: -1, num_leeches: -1, message: "EOF", announce_success: false },
+            { tier: 0, url: "http://upd-t0.example/announce", status: "updating", num_peers: 0, num_seeds: -1, num_leeches: -1, message: "", announce_success: false },
+            { tier: 0, url: "http://dis-t0.example/announce", status: "disabled", num_peers: 0, num_seeds: -1, num_leeches: -1, message: "", announce_success: false },
+            { tier: 1, url: "http://nc-t1.example/announce", status: "not_contacted", num_peers: 0, num_seeds: -1, num_leeches: -1, message: "", announce_success: false },
+            { tier: 12, url: "http://ok-t12.example/announce", status: "working", num_peers: 5, num_seeds: 2, num_leeches: 3, message: "", announce_success: true },
+            { tier: 0, url: "http://err-empty-t0.example/announce", status: "not_working", num_peers: 0, num_seeds: -1, num_leeches: -1, message: "", announce_success: false },
+            { tier: 0, url: "http://ok-t0.example/announce", status: "working", num_peers: 40, num_seeds: 20, num_leeches: 20, message: "", announce_success: true },
+            { tier: 5, url: "http://ok-t5.example/announce", status: "working", num_peers: 10, num_seeds: 4, num_leeches: 6, message: "", announce_success: true },
+          ],
+        };
+      }
+      if (url.startsWith("/kakera/api/v1/tasks/0000000000000002")) {
+        return {
+          id: "0000000000000002",
+          name: "anime.mkv",
+          state: "active",
+          protocol: "bt",
+          dir: "/downloads",
+          uris: ["magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"],
+          info_hash: "0123456789abcdef0123456789abcdef01234567",
+          files: [],
+          progress: { total_length: 1000, completed_length: 500, uploaded_length: 0 },
+          metrics: { download_speed: 1024, upload_speed: 0, connections: 5, num_seeders: 2 },
+        };
+      }
       if (url.startsWith("/kakera/api/v1/tasks/0000000000000001")) {
         return {
           id: "0000000000000001",
@@ -1335,6 +1364,33 @@ async function main() {
   await detailForm.dispatch("submit");
   assert.ok(toasts.length > 0, "expected detail.js validation error toast");
   assert.ok(!toasts[0].msg.includes("[object Object]"), "detail.js rendered [object Object]: " + toasts[0].msg);
+
+  // 3b) detail.js Trackers tab pins working trackers first (sorted by tier ascending, then status rank)
+  // and styles empty-message not_working rows with badge-err.
+  ctx.kakera.bus.emit("detail:open", { id: "0000000000000002" });
+  await new Promise((r) => setTimeout(r, 25));
+  const trackersTab = findNode(detailMount, (n) => n.tagName === "BUTTON" && n.getAttribute("data-detail-tab") === "trackers");
+  assert.ok(trackersTab, "expected Trackers tab on BT task");
+  trackersTab.dispatch("click");
+  await new Promise((r) => setTimeout(r, 25));
+  const trackersTable = findNode(detailMount, (n) => n.tagName === "TABLE" && n.classList && n.classList.contains("detail-trackers-table"));
+  assert.ok(trackersTable, "expected detail-trackers-table");
+  const tbody = findNode(trackersTable, (n) => n.tagName === "TBODY");
+  assert.ok(tbody && tbody.children.length === 8, "expected 8 tracker rows, got " + (tbody ? tbody.children.length : 0));
+  const renderedUrls = tbody.children.map((tr) => tr.children[1].textContent);
+  assert.deepEqual(renderedUrls, [
+    "http://ok-t0.example/announce",
+    "http://ok-t5.example/announce",
+    "http://ok-t12.example/announce",
+    "http://upd-t0.example/announce",
+    "http://nc-t1.example/announce",
+    "http://err-t0.example/announce",
+    "http://err-empty-t0.example/announce",
+    "http://dis-t0.example/announce",
+  ]);
+  const emptyErrBadge = findNode(tbody.children[6], (n) => n.classList && n.classList.contains("badge"));
+  assert.ok(emptyErrBadge && emptyErrBadge.classList.contains("badge-err"), "empty-message not_working tracker must render with badge-err");
+  detailMod.close();
 
   // 4) taxonomy-panel.js Category form validation (both validateTypedOption & direct validateProxyOverride)
   let taxTree = null;

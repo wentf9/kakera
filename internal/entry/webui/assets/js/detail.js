@@ -1177,6 +1177,33 @@
     return wrap;
   }
 
+  function trackerStatusRank(tr) {
+    const raw = String(tr && tr.status ? tr.status : "").toLowerCase();
+    if (raw === "working" || raw === "ok" || (raw === "" && tr && tr.announce_success)) {
+      return 0;
+    }
+    if (raw === "updating" || raw === "announcing") {
+      return 1;
+    }
+    if (raw === "not_contacted") {
+      return 2;
+    }
+    if (raw === "not_working" || raw === "error" || (tr && tr.message && !tr.announce_success)) {
+      return 3;
+    }
+    if (raw === "disabled") {
+      return 4;
+    }
+    return 5;
+  }
+
+  function sortTrackersForDisplay(trackers) {
+    return trackers
+      .map((tr, index) => ({ tr, index, rank: trackerStatusRank(tr), tier: Number(tr && tr.tier) || 0 }))
+      .sort((a, b) => a.rank - b.rank || a.tier - b.tier || a.index - b.index)
+      .map((item) => item.tr);
+  }
+
   function formatTrackerStatus(tr) {
     const raw = String(tr && tr.status ? tr.status : "").toLowerCase();
     if (raw === "working" || raw === "ok" || (raw === "" && tr && tr.announce_success)) {
@@ -1191,7 +1218,7 @@
     if (raw === "not_contacted") {
       return { text: t("detail.trackers.statusNotContacted", null, "Not Contacted"), cls: "badge-muted" };
     }
-    if (raw === "error" || (tr && tr.message && !tr.announce_success)) {
+    if (raw === "not_working" || raw === "error" || (tr && tr.message && !tr.announce_success)) {
       return { text: t("detail.trackers.statusError", null, "Error"), cls: "badge-err" };
     }
     return { text: raw || "--", cls: "badge-muted" };
@@ -1228,7 +1255,7 @@
     bar.appendChild(btnReannounce);
     wrap.appendChild(bar);
 
-    const trackers = Array.isArray(dState.trackers) ? dState.trackers : [];
+    const trackers = sortTrackersForDisplay(Array.isArray(dState.trackers) ? dState.trackers : []);
     if (trackers.length === 0) {
       wrap.appendChild(makeEl("div", "empty-state", t("detail.trackers.empty", null, "No trackers reported for this BitTorrent task.")));
       return wrap;
