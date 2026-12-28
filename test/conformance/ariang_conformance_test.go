@@ -316,8 +316,19 @@ func assertAriaNgOptionsAndInspection(t *testing.T, env *conformanceEnv, gid, sr
 		t.Fatalf("changeGlobalOption = %q, want OK", ok)
 	}
 	gopts := callRPC[map[string]string](env, "lc-getglob", "aria2.getGlobalOption")
-	if gopts["enable-mmap"] != "false" || gopts["file-allocation"] != "prealloc" || gopts["max-overall-download-limit"] != "2097152" {
-		t.Fatalf("getGlobalOption did not echo legacy passthrough + limit: %+v", gopts)
+	if gopts["max-overall-download-limit"] != "2097152" {
+		t.Fatalf("getGlobalOption[max-overall-download-limit] = %q, want 2097152", gopts["max-overall-download-limit"])
+	}
+	if _, persisted := gopts["enable-mmap"]; persisted {
+		t.Fatalf("harmless AriaNg UI key enable-mmap must not persist in getGlobalOption: %+v", gopts)
+	}
+	if _, persisted := gopts["file-allocation"]; persisted {
+		t.Fatalf("harmless AriaNg UI key file-allocation must not persist in getGlobalOption: %+v", gopts)
+	}
+	if errObj := callRPCExpectError(env, "lc-unknown-opt", "aria2.changeGlobalOption", map[string]any{
+		"unknown-nonexistent-option": "1",
+	}); errObj.Code != aria2rpc.CodeAria2InvalidOption {
+		t.Fatalf("unknown global option error = %+v, want code %d", errObj, aria2rpc.CodeAria2InvalidOption)
 	}
 }
 

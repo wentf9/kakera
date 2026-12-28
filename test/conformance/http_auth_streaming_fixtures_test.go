@@ -37,6 +37,8 @@ import (
 	"github.com/wentf9/kakera/core/ports"
 	"github.com/wentf9/kakera/internal/entry/api"
 	"github.com/wentf9/kakera/internal/entry/aria2rpc"
+	"github.com/wentf9/kakera/internal/entry/compat"
+	"github.com/wentf9/kakera/internal/entry/httpserver"
 	"github.com/wentf9/kakera/internal/host/disk"
 	"github.com/wentf9/kakera/internal/host/engine/dash"
 	"github.com/wentf9/kakera/internal/host/engine/extproto"
@@ -126,7 +128,7 @@ func serverPort(t *testing.T, srv *httptest.Server) string {
 	return port
 }
 
-// httpCookieStoreAPIAdapter 将 httpauth.CookieStore 适配为 Native API v2 的 HTTPCookieStore 接口。
+// httpCookieStoreAPIAdapter 将 httpauth.CookieStore 适配为 Native API v1 的 HTTPCookieStore 接口。
 type httpCookieStoreAPIAdapter struct {
 	store *httpauth.CookieStore
 }
@@ -205,7 +207,7 @@ type authStreamingEnvConfig struct {
 	secretToken string
 }
 
-// authStreamingE2EEnv 封装真实全栈引擎、SQLite、osfs、HTTP 认证、HLS/DASH/WebDAV/FTP 协议引擎及 API v2 / Aria2 RPC 端点。
+// authStreamingE2EEnv 封装真实全栈引擎、SQLite、osfs、HTTP 认证、HLS/DASH/WebDAV/FTP 协议引擎及 API v1 / Aria2 RPC 端点。
 type authStreamingE2EEnv struct {
 	t           *testing.T
 	sfs         *osfs.ScopedFS
@@ -219,8 +221,10 @@ type authStreamingE2EEnv struct {
 	webdavEng   *extproto.WebDAVEngine
 	ftpEng      *extproto.FTPEngine
 	eng         *engine.Engine
+	cfgBridge   *testGlobalConfigBridge
 	apiHandler  *api.Handler
-	rpcSrv      *aria2rpc.Server
+	rpcHandler  *aria2rpc.Handler
+	gwSrv       *httpserver.Server
 	httpSrv     *httptest.Server
 	httpClient  *http.Client
 	secret      string
@@ -366,6 +370,9 @@ func (e *authStreamingE2EEnv) startControlPlane(t *testing.T) {
 		apiSec = secret.New(e.secret)
 		rpcSec = secret.New(e.secret)
 	}
+	cfgBridge := newTestGlobalConfigBridge(t, e.eng, e.sfs, compat.GlobalConfigSnapshot{
+		Dir: e.downloadDir.Raw(),
+	}, nil, nil)
 	apiHandler, err := api.NewHandler(api.Config{
 		Engine:          e.eng,
 		Secret:          apiSec,
@@ -377,21 +384,38 @@ func (e *authStreamingE2EEnv) startControlPlane(t *testing.T) {
 		e.close()
 		t.Fatalf("api.NewHandler: %v", err)
 	}
-	rpcSrv, err := aria2rpc.NewServer(aria2rpc.Config{
+	rpcHandler, err := aria2rpc.NewHandler(aria2rpc.Config{
 		Engine:       e.eng,
-		Secret:       rpcSec,
+		GlobalConfig: cfgBridge,
+		Credentials:  compat.Credentials{Password: rpcSec},
 		BuildVersion: testV2BuildVersion,
 		Logger:       slog.New(slog.DiscardHandler),
-		NativeAPI:    apiHandler,
 	})
 	if err != nil {
 		_ = apiHandler.Shutdown(context.Background())
 		e.close()
-		t.Fatalf("aria2rpc.NewServer: %v", err)
+		t.Fatalf("aria2rpc.NewHandler: %v", err)
 	}
+	gwSrv, err := httpserver.NewServer(httpserver.Config{
+		Logger:    slog.New(slog.DiscardHandler),
+		NativeAPI: apiHandler,
+		CompatMounts: []httpserver.CompatMount{{
+			Name:    "aria2",
+			Prefix:  aria2rpc.DefaultPathPrefix,
+			Handler: rpcHandler,
+		}},
+	})
+	if err != nil {
+		_ = rpcHandler.Shutdown(context.Background())
+		_ = apiHandler.Shutdown(context.Background())
+		e.close()
+		t.Fatalf("httpserver.NewServer: %v", err)
+	}
+	e.cfgBridge = cfgBridge
 	e.apiHandler = apiHandler
-	e.rpcSrv = rpcSrv
-	e.httpSrv = httptest.NewServer(rpcSrv.Handler())
+	e.rpcHandler = rpcHandler
+	e.gwSrv = gwSrv
+	e.httpSrv = httptest.NewServer(gwSrv.Handler())
 	e.httpClient = &http.Client{
 		Transport: &http.Transport{DisableKeepAlives: true},
 		Timeout:   15 * time.Second,
@@ -411,8 +435,11 @@ func (e *authStreamingE2EEnv) close() {
 	if e.apiHandler != nil {
 		_ = e.apiHandler.Shutdown(ctx)
 	}
-	if e.rpcSrv != nil {
-		_ = e.rpcSrv.Shutdown(ctx)
+	if e.rpcHandler != nil {
+		_ = e.rpcHandler.Shutdown(ctx)
+	}
+	if e.gwSrv != nil {
+		_ = e.gwSrv.Shutdown(ctx)
 	}
 	if e.httpSrv != nil {
 		e.httpSrv.Close()
@@ -479,7 +506,7 @@ func (e *authStreamingE2EEnv) postRPC(method string, params ...any) rpcEnvelope 
 		fullParams = append(fullParams, "token:"+e.secret)
 	}
 	fullParams = append(fullParams, params...)
-	code, raw := e.apiJSON(http.MethodPost, "/jsonrpc", map[string]any{
+	code, raw := e.apiJSON(http.MethodPost, aria2rpc.DefaultPathPrefix+"/jsonrpc", map[string]any{
 		"jsonrpc": "2.0",
 		"id":      "e2e-rpc",
 		"method":  method,
@@ -495,45 +522,45 @@ func (e *authStreamingE2EEnv) postRPC(method string, params ...any) rpcEnvelope 
 	return env
 }
 
-func (e *authStreamingE2EEnv) waitTaskState(gid string, wantState string, timeout time.Duration) api.TaskDTO {
+func (e *authStreamingE2EEnv) waitTaskState(taskID string, wantState string, timeout time.Duration) api.TaskDTO {
 	e.t.Helper()
 	deadline := time.Now().Add(timeout)
 	var last api.TaskDTO
 	for time.Now().Before(deadline) {
-		code, raw := e.apiJSON(http.MethodGet, "/api/v2/tasks/"+gid, nil)
+		code, raw := e.apiJSON(http.MethodGet, "/api/v1/tasks/"+taskID, nil)
 		if code == http.StatusOK {
 			last = mustDecodeJSONInto[api.TaskDTO](e.t, raw)
 			if last.State == wantState {
 				return last
 			}
 			if wantState == task.StateCompleted.String() && last.State == task.StateError.String() {
-				e.t.Fatalf("task %s entered error state while waiting for completed: code=%d msg=%q", gid, last.ErrorCode, last.ErrorMessage)
+				e.t.Fatalf("task %s entered error state while waiting for completed: kind=%s msg=%q", taskID, last.ErrorKind, last.ErrorMessage)
 			}
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	e.t.Fatalf("timed out waiting for task %s state %q (last=%+v)", gid, wantState, last)
+	e.t.Fatalf("timed out waiting for task %s state %q (last=%+v)", taskID, wantState, last)
 	return api.TaskDTO{}
 }
 
-func (e *authStreamingE2EEnv) waitCompletedBytesAtLeast(gid string, minBytes int64, timeout time.Duration) api.TaskDTO {
+func (e *authStreamingE2EEnv) waitCompletedBytesAtLeast(taskID string, minBytes int64, timeout time.Duration) api.TaskDTO {
 	e.t.Helper()
 	deadline := time.Now().Add(timeout)
 	var last api.TaskDTO
 	for time.Now().Before(deadline) {
-		code, raw := e.apiJSON(http.MethodGet, "/api/v2/tasks/"+gid, nil)
+		code, raw := e.apiJSON(http.MethodGet, "/api/v1/tasks/"+taskID, nil)
 		if code == http.StatusOK {
 			last = mustDecodeJSONInto[api.TaskDTO](e.t, raw)
 			if last.State == task.StateError.String() {
-				e.t.Fatalf("task %s errored: code=%d msg=%q", gid, last.ErrorCode, last.ErrorMessage)
+				e.t.Fatalf("task %s errored: kind=%s msg=%q", taskID, last.ErrorKind, last.ErrorMessage)
 			}
-			if last.CompletedLength >= minBytes {
+			if last.Progress.CompletedLength >= minBytes {
 				return last
 			}
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	e.t.Fatalf("timed out waiting for task %s bytes >= %d (last=%+v)", gid, minBytes, last)
+	e.t.Fatalf("timed out waiting for task %s bytes >= %d (last=%+v)", taskID, minBytes, last)
 	return api.TaskDTO{}
 }
 

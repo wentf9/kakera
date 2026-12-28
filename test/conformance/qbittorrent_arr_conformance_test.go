@@ -21,7 +21,6 @@ import (
 
 	"go.uber.org/goleak"
 
-	"github.com/wentf9/kakera/core/domain/algebraic"
 	"github.com/wentf9/kakera/core/domain/pathalg"
 	"github.com/wentf9/kakera/core/domain/secret"
 	"github.com/wentf9/kakera/core/domain/task"
@@ -30,6 +29,7 @@ import (
 	"github.com/wentf9/kakera/internal/entry/api"
 	"github.com/wentf9/kakera/internal/entry/aria2rpc"
 	"github.com/wentf9/kakera/internal/entry/compat"
+	"github.com/wentf9/kakera/internal/entry/httpserver"
 	"github.com/wentf9/kakera/internal/entry/qbittorrent"
 	"github.com/wentf9/kakera/internal/host/engine/bt"
 	hosthttp "github.com/wentf9/kakera/internal/host/engine/http"
@@ -68,9 +68,10 @@ type qbConformanceEnv struct {
 	fetcher     *hosthttp.Fetcher
 	btEng       *bt.Engine
 	eng         *engine.Engine
+	cfgBridge   *testGlobalConfigBridge
 	apiHandler  *api.Handler
 	qbHandler   *qbittorrent.Handler
-	rpcSrv      *aria2rpc.Server
+	gwSrv       *httpserver.Server
 	httpSrv     *httptest.Server
 	fileSrv     *fileServerFixture
 	transport   *http.Transport
@@ -179,9 +180,13 @@ func newQBConformanceEnv(t *testing.T) *qbConformanceEnv {
 	store := openEnvStore(t, ctx, sfs, stateDir)
 	eng, fetcher, btEng := startEnvEngine(t, ctx, sfs, store, downloadDir, tempDir, envOptions{})
 	clk := &qbFakeClock{now: time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)}
-	apiHandler, qbHandler, rpcSrv := startQBEnvServers(t, sfs, eng, fetcher, btEng, clk)
+	cfgBridge := newTestGlobalConfigBridge(t, eng, sfs, compat.GlobalConfigSnapshot{
+		Dir:       downloadDir.Raw(),
+		BTEnabled: true,
+	}, nil, nil)
+	apiHandler, qbHandler, gwSrv := startQBEnvServers(t, sfs, eng, cfgBridge, fetcher, btEng, clk)
 
-	httpSrv := httptest.NewServer(rpcSrv.Handler())
+	httpSrv := httptest.NewServer(gwSrv.Handler())
 	fileSrv := newFileServerFixture()
 	tr := &http.Transport{}
 	return &qbConformanceEnv{
@@ -193,9 +198,10 @@ func newQBConformanceEnv(t *testing.T) *qbConformanceEnv {
 		fetcher:     fetcher,
 		btEng:       btEng,
 		eng:         eng,
+		cfgBridge:   cfgBridge,
 		apiHandler:  apiHandler,
 		qbHandler:   qbHandler,
-		rpcSrv:      rpcSrv,
+		gwSrv:       gwSrv,
 		httpSrv:     httpSrv,
 		fileSrv:     fileSrv,
 		transport:   tr,
@@ -208,10 +214,11 @@ func startQBEnvServers(
 	t *testing.T,
 	sfs *osfs.ScopedFS,
 	eng *engine.Engine,
+	cfgBridge compat.GlobalConfigBridge,
 	fetcher *hosthttp.Fetcher,
 	btEng *bt.Engine,
 	clk *qbFakeClock,
-) (*api.Handler, *qbittorrent.Handler, *aria2rpc.Server) {
+) (*api.Handler, *qbittorrent.Handler, *httpserver.Server) {
 	t.Helper()
 	logger := slog.New(slog.DiscardHandler)
 	apiHandler, err := api.NewHandler(api.Config{
@@ -225,12 +232,13 @@ func startQBEnvServers(
 		t.Fatalf("api.NewHandler: %v", err)
 	}
 	qbHandler, err := qbittorrent.NewHandler(qbittorrent.Config{
-		Engine: eng,
+		Engine:       eng,
+		GlobalConfig: cfgBridge,
 		Credentials: compat.Credentials{
-			Username:       qbTestUser,
-			Password:       secret.New(qbTestPass),
-			FallbackSecret: secret.New(testRPCSecret),
+			Username: qbTestUser,
+			Password: secret.New(qbTestPass),
 		},
+		PathPrefix:      qbittorrent.DefaultPathPrefix,
 		CORSAllowOrigin: aria2rpc.DefaultCORSAllowOrigin,
 		BuildVersion:    qbittorrent.DefaultBuildVersion,
 		TorrentFetcher: func(ctx context.Context, rawURL, cookie string) ([]byte, error) {
@@ -267,22 +275,23 @@ func startQBEnvServers(
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(qbTestWebUIStr))
 	})
-	rpcSrv, err := aria2rpc.NewServer(aria2rpc.Config{
-		Engine:          eng,
-		Secret:          secret.New(testRPCSecret),
+	gwSrv, err := httpserver.NewServer(httpserver.Config{
 		CORSAllowOrigin: aria2rpc.DefaultCORSAllowOrigin,
-		BuildVersion:    testBuildVersion,
 		Logger:          logger,
 		NativeAPI:       apiHandler,
 		WebUI:           webUIStub,
-		Compat:          &aria2rpc.CompatMount{QBittorrent: qbHandler},
+		CompatMounts: []httpserver.CompatMount{{
+			Name:    "qbittorrent",
+			Prefix:  qbittorrent.DefaultPathPrefix,
+			Handler: qbHandler,
+		}},
 	})
 	if err != nil {
 		_ = qbHandler.Shutdown(context.Background())
 		_ = apiHandler.Shutdown(context.Background())
-		t.Fatalf("aria2rpc.NewServer: %v", err)
+		t.Fatalf("httpserver.NewServer: %v", err)
 	}
-	return apiHandler, qbHandler, rpcSrv
+	return apiHandler, qbHandler, gwSrv
 }
 
 func (e *qbConformanceEnv) close() {
@@ -301,8 +310,8 @@ func (e *qbConformanceEnv) close() {
 	if err := e.apiHandler.Shutdown(ctx); err != nil {
 		e.t.Errorf("apiHandler.Shutdown: %v", err)
 	}
-	if err := e.rpcSrv.Shutdown(ctx); err != nil {
-		e.t.Errorf("rpcSrv.Shutdown: %v", err)
+	if err := e.gwSrv.Shutdown(ctx); err != nil {
+		e.t.Errorf("gwSrv.Shutdown: %v", err)
 	}
 	e.httpSrv.Close()
 	if err := e.eng.Close(ctx); err != nil {
@@ -326,6 +335,7 @@ func (e *qbConformanceEnv) newClient() *qbClient {
 	return &qbClient{
 		t:       e.t,
 		baseURL: e.httpSrv.URL,
+		prefix:  qbittorrent.DefaultPathPrefix,
 		client:  e.httpClient,
 	}
 }
@@ -510,7 +520,7 @@ func TestQBittorrentArrConformance_AuthMountPrefsAndTaxonomy(t *testing.T) {
 func assertQBAuthBanAndRotation(t *testing.T, env *qbConformanceEnv, c *qbClient) {
 	t.Helper()
 	// Unauthenticated request -> 403 Forbidden.
-	if code, _, _, _ := c.doRaw(http.MethodGet, "/api/v2/torrents/info", "", nil, ""); code != http.StatusForbidden {
+	if code, _, _, _ := c.doRaw(http.MethodGet, c.prefix+"/api/v2/torrents/info", "", nil, ""); code != http.StatusForbidden {
 		t.Fatalf("unauth torrents/info = %d, want 403", code)
 	}
 	// Wrong password -> 200 Fails. (no SID); 5 consecutive failures trigger IP brute-force ban (403).
@@ -523,10 +533,10 @@ func assertQBAuthBanAndRotation(t *testing.T, env *qbConformanceEnv, c *qbClient
 	if code, _, _ := c.login(qbTestUser, qbTestPass); code != http.StatusForbidden {
 		t.Fatalf("banned IP login = %d, want 403", code)
 	}
-	// Advance deterministic clock past ban window -> valid login succeeds with SID cookie.
+	// Advance deterministic clock past ban window -> valid login succeeds with SID cookie scoped to prefix.
 	env.clock.Advance(6 * time.Minute)
 	cookies := c.mustLogin(qbTestUser, qbTestPass)
-	if len(cookies) != 1 || cookies[0].Name != "SID" || !cookies[0].HttpOnly || cookies[0].Path != "/" {
+	if len(cookies) != 1 || cookies[0].Name != "SID" || !cookies[0].HttpOnly || cookies[0].Path != qbittorrent.DefaultPathPrefix+"/" {
 		t.Fatalf("unexpected SID cookie: %+v", cookies)
 	}
 	oldSID := c.sid
@@ -535,46 +545,52 @@ func assertQBAuthBanAndRotation(t *testing.T, env *qbConformanceEnv, c *qbClient
 	if len(list) != 0 {
 		t.Fatalf("initial torrents/info len = %d, want 0", len(list))
 	}
+	// Independent credentials: server.secret must NOT authenticate qBittorrent.
+	if code, body, _ := c.login(qbTestUser, testRPCSecret); code != http.StatusOK || body != "Fails." {
+		t.Fatalf("server.secret login = (%d, %q), want (200, Fails.)", code, body)
+	}
 
-	// Switch to server.rpc_secret fallback (empty Password) -> old SID immediately invalidated (403).
-	var emptySecret secret.Box
+	// Rotate dedicated qB password -> old SID immediately invalidated (403).
+	const rotatedPass = "qb-rotated-pass-77"
 	if err := env.qbHandler.UpdateRuntime(qbittorrent.RuntimeUpdate{
 		Credentials: compat.Credentials{
-			Username:       qbTestUser,
-			Password:       emptySecret,
-			FallbackSecret: secret.New(testRPCSecret),
+			Username: qbTestUser,
+			Password: secret.New(rotatedPass),
 		},
+		PathPrefix:      qbittorrent.DefaultPathPrefix,
 		CORSAllowOrigin: aria2rpc.DefaultCORSAllowOrigin,
 	}); err != nil {
-		t.Fatalf("UpdateRuntime(fallback): %v", err)
+		t.Fatalf("UpdateRuntime(rotate): %v", err)
 	}
-	if code, _, _, _ := c.doRaw(http.MethodGet, "/api/v2/torrents/info", "", nil, oldSID); code != http.StatusForbidden {
+	if code, _, _, _ := c.doRaw(http.MethodGet, c.prefix+"/api/v2/torrents/info", "", nil, oldSID); code != http.StatusForbidden {
 		t.Fatalf("old SID after password rotation = %d, want 403", code)
 	}
 	if code, body, _ := c.login(qbTestUser, qbTestPass); code != http.StatusOK || body != "Fails." {
-		t.Fatalf("old dedicated pass after fallback switch = (%d, %q), want (200, Fails.)", code, body)
+		t.Fatalf("old dedicated pass after rotation = (%d, %q), want (200, Fails.)", code, body)
 	}
-	c.mustLogin(qbTestUser, testRPCSecret)
+	c.mustLogin(qbTestUser, rotatedPass)
 }
 
 func assertQBMountsAndNoNativeAPI(t *testing.T, env *qbConformanceEnv, c *qbClient) {
 	t.Helper()
-	// Hot-switch custom path_prefix (/qb); native /api/v2/health & / WebUI must remain untouched.
+	// Hot-switch custom path_prefix (/qb); native /api/v1/health & / WebUI must remain untouched.
 	if err := env.qbHandler.UpdateRuntime(qbittorrent.RuntimeUpdate{
 		Credentials: compat.Credentials{
-			Username:       qbTestUser,
-			Password:       secret.New(qbTestPass),
-			FallbackSecret: secret.New(testRPCSecret),
+			Username: qbTestUser,
+			Password: secret.New(qbTestPass),
 		},
 		PathPrefix:      "/qb",
 		CORSAllowOrigin: aria2rpc.DefaultCORSAllowOrigin,
 	}); err != nil {
 		t.Fatalf("UpdateRuntime(/qb): %v", err)
 	}
-	env.rpcSrv.SetCompat(&aria2rpc.CompatMount{
-		QBittorrentPrefix: "/qb",
-		QBittorrent:       env.qbHandler,
-	})
+	if err := env.gwSrv.UpdateCompatMounts([]httpserver.CompatMount{{
+		Name:    "qbittorrent",
+		Prefix:  "/qb",
+		Handler: env.qbHandler,
+	}}); err != nil {
+		t.Fatalf("UpdateCompatMounts(/qb): %v", err)
+	}
 
 	c.prefix = "/qb"
 	cookies := c.mustLogin(qbTestUser, qbTestPass)
@@ -584,9 +600,9 @@ func assertQBMountsAndNoNativeAPI(t *testing.T, env *qbConformanceEnv, c *qbClie
 	if got := c.getText("/api/v2/app/webapiVersion"); got != qbittorrent.WebAPIVersion {
 		t.Fatalf("/qb webapiVersion = %q, want %q", got, qbittorrent.WebAPIVersion)
 	}
-	// Unprefixed /api/v2/torrents/info falls through to Native API (401 unauth, 404 with Bearer token), while /api/v2/health & / work.
-	if code, _, _, _ := c.doRaw(http.MethodGet, "/api/v2/torrents/info", "", nil, c.sid); code != http.StatusUnauthorized {
-		t.Fatalf("unprefixed /api/v2/torrents/info after /qb mount = %d, want 401 (native API)", code)
+	// Reserved /api/v2/* outside compat prefix returns Gateway JSON 404 (both unauth and with Bearer token), while /api/v1/health & / work.
+	if code, _, _, _ := c.doRaw(http.MethodGet, "/api/v2/torrents/info", "", nil, c.sid); code != http.StatusNotFound {
+		t.Fatalf("unprefixed /api/v2/torrents/info = %d, want 404 (reserved /api/* gateway)", code)
 	}
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, c.baseURL+"/api/v2/torrents/info", nil)
 	if err != nil {
@@ -599,34 +615,35 @@ func assertQBMountsAndNoNativeAPI(t *testing.T, env *qbConformanceEnv, c *qbClie
 	}
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("Bearer unprefixed /api/v2/torrents/info = %d, want 404 (native API)", resp.StatusCode)
+		t.Fatalf("Bearer unprefixed /api/v2/torrents/info = %d, want 404 (reserved /api/* gateway)", resp.StatusCode)
 	}
-	if code, _, _, body := c.doRaw(http.MethodGet, "/api/v2/health", "", nil, ""); code != http.StatusOK {
-		t.Fatalf("GET /api/v2/health = %d (%s), want 200", code, string(body))
+	if code, _, _, body := c.doRaw(http.MethodGet, "/api/v1/health", "", nil, ""); code != http.StatusOK {
+		t.Fatalf("GET /api/v1/health = %d (%s), want 200", code, string(body))
 	}
 	if code, _, _, body := c.doRaw(http.MethodGet, "/", "", nil, ""); code != http.StatusOK || string(body) != qbTestWebUIStr {
 		t.Fatalf("GET / WebUI = (%d, %q), want (200, %q)", code, string(body), qbTestWebUIStr)
 	}
 
-	// Verify qB works on default prefix even when aria2rpc.Server has NativeAPI == nil.
-	noNativeSrv, err := aria2rpc.NewServer(aria2rpc.Config{
-		Engine:          env.eng,
-		Secret:          secret.New(testRPCSecret),
+	// Verify qB works when httpserver.Server has NativeAPI == nil.
+	noNativeSrv, err := httpserver.NewServer(httpserver.Config{
 		CORSAllowOrigin: aria2rpc.DefaultCORSAllowOrigin,
-		BuildVersion:    testBuildVersion,
 		Logger:          slog.New(slog.DiscardHandler),
 		NativeAPI:       nil,
-		Compat:          &aria2rpc.CompatMount{QBittorrent: env.qbHandler},
+		CompatMounts: []httpserver.CompatMount{{
+			Name:    "qbittorrent",
+			Prefix:  "/qb",
+			Handler: env.qbHandler,
+		}},
 	})
 	if err != nil {
-		t.Fatalf("aria2rpc.NewServer(NativeAPI=nil): %v", err)
+		t.Fatalf("httpserver.NewServer(NativeAPI=nil): %v", err)
 	}
 	ts := httptest.NewServer(noNativeSrv.Handler())
 	defer func() {
 		ts.Close()
 		_ = noNativeSrv.Shutdown(context.Background())
 	}()
-	standalone := &qbClient{t: t, baseURL: ts.URL, client: env.httpClient, sid: c.sid}
+	standalone := &qbClient{t: t, baseURL: ts.URL, prefix: "/qb", client: env.httpClient, sid: c.sid}
 	if got := standalone.getText("/api/v2/app/webapiVersion"); got != qbittorrent.WebAPIVersion {
 		t.Fatalf("NativeAPI=nil webapiVersion = %q, want %q", got, qbittorrent.WebAPIVersion)
 	}
@@ -645,11 +662,23 @@ func assertQBVersionPrefsAndTransfer(t *testing.T, env *qbConformanceEnv, c *qbC
 	}
 	var buildInfo map[string]any
 	c.getJSON("/api/v2/app/buildInfo", &buildInfo)
-	if buildInfo["kakera_version"] != qbittorrent.DefaultBuildVersion {
-		t.Fatalf("buildInfo kakera_version = %v", buildInfo["kakera_version"])
+	if len(buildInfo) != 2 || buildInfo["kakera_version"] != qbittorrent.DefaultBuildVersion || buildInfo["bitness"] != float64(64) {
+		t.Fatalf("buildInfo honest response mismatch: %+v", buildInfo)
+	}
+	if got := c.getText("/api/v2/transfer/speedLimitsMode"); got != "0" {
+		t.Fatalf("speedLimitsMode = %q, want \"0\"", got)
+	}
+	if code, _ := c.postForm("/api/v2/transfer/toggleSpeedLimitsMode", url.Values{}); code != http.StatusNotImplemented {
+		t.Fatalf("toggleSpeedLimitsMode = %d, want 501", code)
+	}
+	if code, _ := c.postForm("/api/v2/torrents/setForceStart", url.Values{"hashes": {"all"}, "value": {"true"}}); code != http.StatusNotImplemented {
+		t.Fatalf("setForceStart = %d, want 501", code)
+	}
+	if code, _ := c.postForm("/api/v2/torrents/setAutoManagement", url.Values{"hashes": {"all"}, "enable": {"true"}}); code != http.StatusNotImplemented {
+		t.Fatalf("setAutoManagement = %d, want 501", code)
 	}
 
-	// setPreferences: speed limits + ratio + #77 max_seeding_time_enabled=false must NOT set SeedTime=Some(0).
+	// setPreferences: speed limits + ratio + max_seeding_time_enabled=false writes SeedTimeUnlimited().
 	patchRaw, err := jsonv2.Marshal(map[string]any{
 		"dl_limit":                 500_000,
 		"up_limit":                 250_000,
@@ -669,13 +698,13 @@ func assertQBVersionPrefsAndTransfer(t *testing.T, env *qbConformanceEnv, c *qbC
 		prefs.MaxSeedingTimeEnabled || prefs.MaxSeedingTime != -1 {
 		t.Fatalf("preferences mismatch: %+v", prefs)
 	}
-	snap, err := env.eng.Options().GetEffectiveGlobalOptions(context.Background())
+	snap, err := env.eng.RuntimeConfig().GlobalOptions(context.Background())
 	if err != nil {
-		t.Fatalf("GetEffectiveGlobalOptions: %v", err)
+		t.Fatalf("RuntimeConfig.GlobalOptions: %v", err)
 	}
-	if snap.Global.MaxOverallDownloadLimit.BytesPerSec() != 500_000 || snap.Global.MaxOverallUploadLimit.BytesPerSec() != 250_000 || snap.Defaults.SeedTime.IsSome() {
+	if snap.Options.MaxOverallDownloadLimit.BytesPerSec() != 500_000 || snap.Options.MaxOverallUploadLimit.BytesPerSec() != 250_000 || !snap.Options.SeedTime.IsUnlimited() {
 		t.Fatalf("engine global opts mismatch: dl=%d ul=%d seedTime=%v",
-			snap.Global.MaxOverallDownloadLimit.BytesPerSec(), snap.Global.MaxOverallUploadLimit.BytesPerSec(), snap.Defaults.SeedTime)
+			snap.Options.MaxOverallDownloadLimit.BytesPerSec(), snap.Options.MaxOverallUploadLimit.BytesPerSec(), snap.Options.SeedTime)
 	}
 
 	// transfer/info + downloadLimit/uploadLimit roundtrip and reset to 0.
@@ -854,7 +883,8 @@ func assertQBFilePrioFlow(t *testing.T, c *qbClient, hash string) {
 
 func assertQBShareLimitsAndQueue(t *testing.T, env *qbConformanceEnv, c *qbClient, h1, h2, h3 string) {
 	t.Helper()
-	// #77 setShareLimits: explicit ratio+time, unlimited (-1/-1 -> SeedRatio=0, SeedTime=None), global+0 (-2/0 -> SeedTime=Some(0)).
+	// 3-state SeedTime setShareLimits:
+	// h1: explicit duration (90m), h2: unlimited (-1 -> SeedTimeUnlimited), h3: explicit 0m (0 -> SeedTimeDuration(0)).
 	c.mustPostForm("/api/v2/torrents/setShareLimits", url.Values{
 		"hashes": {h1}, "ratioLimit": {"2.0"}, "seedingTimeLimit": {"90"}, "inactiveSeedingTimeLimit": {"-2"},
 	})
@@ -872,14 +902,32 @@ func assertQBShareLimitsAndQueue(t *testing.T, env *qbConformanceEnv, c *qbClien
 	for _, btTask := range tasks {
 		byHash[compat.TaskHash(btTask)] = btTask
 	}
-	if byHash[h1].Options.SeedRatio.OrElse(0) != 2.0 || byHash[h1].Options.SeedTime.OrElse(algebraic.ZeroDuration()).Std() != 90*time.Minute {
+	h1ST, h1OK := byHash[h1].Options.SeedTime.Get()
+	h1Dur, h1HasDur := h1ST.Duration()
+	if byHash[h1].Options.SeedRatio.OrElse(0) != 2.0 || !h1OK || !h1HasDur || h1Dur.Std() != 90*time.Minute {
 		t.Fatalf("h1 share limits mismatch: %+v", byHash[h1].Options)
 	}
-	if !byHash[h2].Options.SeedRatio.IsSome() || byHash[h2].Options.SeedRatio.OrElse(-1) != 0.0 || byHash[h2].Options.SeedTime.IsSome() {
-		t.Fatalf("h2 (-1/-1) violated #77 contract: ratio=%v time=%v", byHash[h2].Options.SeedRatio, byHash[h2].Options.SeedTime)
+	h2ST, h2OK := byHash[h2].Options.SeedTime.Get()
+	if !byHash[h2].Options.SeedRatio.IsSome() || byHash[h2].Options.SeedRatio.OrElse(-1) != 0.0 || !h2OK || !h2ST.IsUnlimited() {
+		t.Fatalf("h2 (-1/-1) violated 3-state SeedTime contract: ratio=%v time=%v", byHash[h2].Options.SeedRatio, byHash[h2].Options.SeedTime)
 	}
-	if byHash[h3].Options.SeedRatio.IsSome() || !byHash[h3].Options.SeedTime.IsSome() || byHash[h3].Options.SeedTime.OrElse(algebraic.ZeroDuration()).Std() != 0 {
-		t.Fatalf("h3 (-2/0) violated #77 contract: ratio=%v time=%v", byHash[h3].Options.SeedRatio, byHash[h3].Options.SeedTime)
+	h3ST, h3OK := byHash[h3].Options.SeedTime.Get()
+	h3Dur, h3HasDur := h3ST.Duration()
+	if byHash[h3].Options.SeedRatio.IsSome() || !h3OK || !h3HasDur || h3Dur.Std() != 0 {
+		t.Fatalf("h3 (-2/0) violated 3-state SeedTime contract: ratio=%v time=%v", byHash[h3].Options.SeedRatio, byHash[h3].Options.SeedTime)
+	}
+	// Verify -2 clears task-level SeedTime override back to None (inherit global).
+	c.mustPostForm("/api/v2/torrents/setShareLimits", url.Values{
+		"hashes": {h2}, "ratioLimit": {"-2"}, "seedingTimeLimit": {"-2"},
+	})
+	tasksAfterClear, err := compat.ListBTTasks(context.Background(), env.eng.Tasks())
+	if err != nil {
+		t.Fatalf("ListBTTasks(after clear): %v", err)
+	}
+	for _, btTask := range tasksAfterClear {
+		if compat.TaskHash(btTask) == h2 && (btTask.Options.SeedRatio.IsSome() || btTask.Options.SeedTime.IsSome()) {
+			t.Fatalf("h2 (-2/-2) did not clear overrides: ratio=%v time=%v", btTask.Options.SeedRatio, btTask.Options.SeedTime)
+		}
 	}
 
 	assertOrder := func(step string, want []string) {
@@ -983,7 +1031,7 @@ func addAndWaitHTTPCompletedOnEngine(t *testing.T, eng *engine.Engine, rawURL st
 	ticker := time.NewTicker(testPollInterval)
 	defer ticker.Stop()
 	for {
-		cur, gErr := eng.Tasks().Get(ctx, added.GID)
+		cur, gErr := eng.Tasks().Get(ctx, added.ID)
 		if gErr != nil {
 			t.Fatalf("Tasks.Get(http): %v", gErr)
 		}

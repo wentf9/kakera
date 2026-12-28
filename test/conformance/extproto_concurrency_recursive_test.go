@@ -28,9 +28,9 @@ func mustExtE2EByteSize(t *testing.T, n int64) option.ByteSize {
 	return bs
 }
 
-func makeExtE2EConcurrentTaskOpts(t *testing.T, split int, minSplitBytes int64) option.TaskOptionLayer {
+func makeExtE2EConcurrentTaskOpts(t *testing.T, split int, minSplitBytes int64) option.TaskOptions {
 	t.Helper()
-	return option.TaskOptionLayer{
+	return option.TaskOptions{
 		Split:                  algebraic.Some(split),
 		MaxConnectionPerServer: algebraic.Some(split),
 		MinSplitSize:           algebraic.Some(mustExtE2EByteSize(t, minSplitBytes)),
@@ -187,8 +187,8 @@ func runExtProtoE2ERecursiveCase(
 		t.Fatalf("Protocol = %s, want %s", added.Protocol, wantProto)
 	}
 
-	done := h.waitState(t, added.GID, task.StateCompleted, 15*time.Second)
-	rec.assertSubsequence(t, added.GID, wantLifecycle, 5*time.Second)
+	done := h.waitState(t, added.ID, task.StateCompleted, 15*time.Second)
+	rec.assertSubsequence(t, added.ID, wantLifecycle, 5*time.Second)
 
 	if done.Progress.TotalLength != wantTotal || done.Progress.CompletedLength != wantTotal {
 		t.Fatalf("progress = %d/%d, want %d/%d",
@@ -252,7 +252,7 @@ func TestExtProtoE2E_RootURIsAcrossProtocols(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s AddURI(%s): %v", tc.name, tc.uri, err)
 		}
-		_ = h.waitState(t, added.GID, task.StateCompleted, 15*time.Second)
+		_ = h.waitState(t, added.ID, task.StateCompleted, 15*time.Second)
 		for rel, wantData := range rootFiles {
 			h.assertFileSHA256(t, h.downloadDir, tc.out+"/"+rel, wantData)
 		}
@@ -263,11 +263,11 @@ func TestExtProtoE2E_RootURIsAcrossProtocols(t *testing.T) {
 func TestExtProtoE2E_OutSelectFileAndAutoRenaming(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
-	// Sorted RemoteKey order:
-	// 1: pack/01-keep.bin
-	// 2: pack/02-skip.bin
-	// 3: pack/sub/03-conflict.bin
-	// 4: pack/sub/04-skip.bin
+	// Sorted RemoteKey order (0-based):
+	// 0: pack/01-keep.bin
+	// 1: pack/02-skip.bin
+	// 2: pack/sub/03-conflict.bin
+	// 3: pack/sub/04-skip.bin
 	objects := map[string][]byte{
 		"pack/01-keep.bin":         makeDeterministicPayload(0x51, 32<<10),
 		"pack/02-skip.bin":         makeDeterministicPayload(0x52, 24<<10),
@@ -291,7 +291,7 @@ func TestExtProtoE2E_OutSelectFileAndAutoRenaming(t *testing.T) {
 		t.Fatalf("WriteFile pre-existing: %v", err)
 	}
 
-	sel, err := option.ParseFileSelection("1,3")
+	sel, err := option.ParseFileSelection("0,2")
 	if err != nil {
 		t.Fatalf("ParseFileSelection: %v", err)
 	}
@@ -310,7 +310,7 @@ func TestExtProtoE2E_OutSelectFileAndAutoRenaming(t *testing.T) {
 		t.Fatalf("AddURI: %v", err)
 	}
 
-	done := h.waitState(t, added.GID, task.StateCompleted, 15*time.Second)
+	done := h.waitState(t, added.ID, task.StateCompleted, 15*time.Second)
 	if len(done.Files) != 4 {
 		t.Fatalf("len(Files) = %d, want 4", len(done.Files))
 	}
@@ -360,14 +360,14 @@ func TestExtProtoE2E_RemoveWithDeleteFilesCleansTree(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddURI: %v", err)
 	}
-	_ = h.waitState(t, added.GID, task.StateCompleted, 15*time.Second)
+	_ = h.waitState(t, added.ID, task.StateCompleted, 15*time.Second)
 
-	res, err := h.eng.Tasks().RemoveWithOptions(ctx, added.GID, engine.RemoveOptions{
+	res, err := h.eng.Tasks().Remove(ctx, added.ID, engine.RemoveOptions{
 		DeleteFiles: true,
 		Purge:       true,
 	})
 	if err != nil {
-		t.Fatalf("RemoveWithOptions(DeleteFiles): %v", err)
+		t.Fatalf("Remove(DeleteFiles): %v", err)
 	}
 	if len(res.DeletedFiles) != 3 {
 		t.Fatalf("DeletedFiles = %v (len=%d), want 3", res.DeletedFiles, len(res.DeletedFiles))
@@ -388,7 +388,7 @@ func TestExtProtoE2E_RemoveWithDeleteFilesCleansTree(t *testing.T) {
 			t.Fatalf("expected %s to be deleted (statErr=%v)", gonePath, statErr)
 		}
 	}
-	if _, err := h.eng.Tasks().Get(ctx, added.GID); !errors.Is(err, engine.ErrNotFound) {
+	if _, err := h.eng.Tasks().Get(ctx, added.ID); !errors.Is(err, engine.ErrNotFound) {
 		t.Fatalf("Get after Purge = %v, want ErrNotFound", err)
 	}
 }
@@ -418,12 +418,12 @@ func runExtProtoE2ERecheckCompleted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddURI: %v", err)
 	}
-	done := h.waitState(t, added.GID, task.StateCompleted, 15*time.Second)
+	done := h.waitState(t, added.ID, task.StateCompleted, 15*time.Second)
 
-	if err := h.eng.Tasks().Recheck(ctx, added.GID); err != nil {
+	if err := h.eng.Tasks().Recheck(ctx, added.ID); err != nil {
 		t.Fatalf("Recheck(valid): %v", err)
 	}
-	rechecked := h.waitState(t, added.GID, task.StateCompleted, 15*time.Second)
+	rechecked := h.waitState(t, added.ID, task.StateCompleted, 15*time.Second)
 	if rechecked.Progress.CompletedLength != done.Progress.TotalLength {
 		t.Fatalf("rechecked completed = %d, want %d", rechecked.Progress.CompletedLength, done.Progress.TotalLength)
 	}
@@ -433,13 +433,13 @@ func runExtProtoE2ERecheckCompleted(t *testing.T) {
 	if err := os.Truncate(corruptPath, 1024); err != nil {
 		t.Fatalf("Truncate(%s): %v", corruptPath, err)
 	}
-	if err := h.eng.Tasks().Recheck(ctx, added.GID); err != nil {
+	if err := h.eng.Tasks().Recheck(ctx, added.ID); err != nil {
 		t.Fatalf("Recheck(corrupt): %v", err)
 	}
-	failed := h.waitState(t, added.GID, task.StateError, 15*time.Second)
-	if failed.ErrorCode == 0 || failed.CompletedAt.IsSome() {
-		t.Fatalf("expected failed recheck to clear CompletedAt and set ErrorCode: code=%d completedAt=%v",
-			failed.ErrorCode, failed.CompletedAt)
+	failed := h.waitState(t, added.ID, task.StateError, 15*time.Second)
+	if failed.ErrorKind == task.ErrorNone || failed.CompletedAt.IsSome() {
+		t.Fatalf("expected failed recheck to clear CompletedAt and set ErrorKind: kind=%s completedAt=%v",
+			failed.ErrorKind, failed.CompletedAt)
 	}
 }
 
@@ -474,16 +474,16 @@ func runExtProtoE2ERecheckPausedPartial(t *testing.T) {
 		t.Fatalf("AddURI: %v", err)
 	}
 	gate.waitReached(t, 10*time.Second)
-	_ = h.waitCondition(t, added.GID, "file1 durable", 10*time.Second, func(tk *task.Task) bool {
+	_ = h.waitCondition(t, added.ID, "file1 durable", 10*time.Second, func(tk *task.Task) bool {
 		return tk.Progress.CompletedLength >= int64(len(f1))
 	})
 	h.waitPartFilePrefixMatches(t, h.downloadDir, "recheck-partial/02-second.bin"+extE2EPartSuffix, f2[:32<<10], 10*time.Second)
 
-	if err := h.eng.Tasks().Pause(ctx, added.GID); err != nil {
+	if err := h.eng.Tasks().Pause(ctx, added.ID, engine.PauseOptions{}); err != nil {
 		t.Fatalf("Pause: %v", err)
 	}
-	paused := h.waitCondition(t, added.GID, "paused with flushed partial progress", 10*time.Second, func(tk *task.Task) bool {
-		return tk.State == task.StatePaused && tk.Progress.CompletedLength > int64(len(f1)) && tk.Progress.Connections == 0
+	paused := h.waitCondition(t, added.ID, "paused with flushed partial progress", 10*time.Second, func(tk *task.Task) bool {
+		return tk.State == task.StatePaused && tk.Progress.CompletedLength > int64(len(f1)) && tk.Metrics.Connections == 0
 	})
 	if paused.Progress.CompletedLength >= paused.Progress.TotalLength {
 		t.Fatalf("paused progress = %d/%d, want partial < total",
@@ -495,10 +495,10 @@ func runExtProtoE2ERecheckPausedPartial(t *testing.T) {
 	}
 
 	// Valid partial recheck must return cleanly to StatePaused.
-	if err := h.eng.Tasks().Recheck(ctx, added.GID); err != nil {
+	if err := h.eng.Tasks().Recheck(ctx, added.ID); err != nil {
 		t.Fatalf("Recheck(paused partial): %v", err)
 	}
-	recheckedPaused := h.waitState(t, added.GID, task.StatePaused, 15*time.Second)
+	recheckedPaused := h.waitState(t, added.ID, task.StatePaused, 15*time.Second)
 	if recheckedPaused.Progress.CompletedLength < int64(len(f1)) {
 		t.Fatalf("recheck lost valid partial progress: %d", recheckedPaused.Progress.CompletedLength)
 	}
@@ -508,10 +508,10 @@ func runExtProtoE2ERecheckPausedPartial(t *testing.T) {
 	if err := os.Truncate(f1Part, 1024); err != nil {
 		t.Fatalf("Truncate(%s): %v", f1Part, err)
 	}
-	if err := h.eng.Tasks().Recheck(ctx, added.GID); err != nil {
+	if err := h.eng.Tasks().Recheck(ctx, added.ID); err != nil {
 		t.Fatalf("Recheck(truncated partial): %v", err)
 	}
-	_ = h.waitState(t, added.GID, task.StateError, 15*time.Second)
+	_ = h.waitState(t, added.ID, task.StateError, 15*time.Second)
 }
 
 func TestExtProtoE2E_PauseRestartResumeRecursiveAndSingleRange(t *testing.T) {
@@ -550,16 +550,16 @@ func runExtProtoE2ERecursiveRestart(t *testing.T) {
 		t.Fatalf("AddURI: %v", err)
 	}
 	gate.waitReached(t, 10*time.Second)
-	_ = h.waitCondition(t, added.GID, "file1 durable before pause", 10*time.Second, func(tk *task.Task) bool {
+	_ = h.waitCondition(t, added.ID, "file1 durable before pause", 10*time.Second, func(tk *task.Task) bool {
 		return tk.Progress.CompletedLength >= int64(len(f1))
 	})
 	h.waitPartFilePrefixMatches(t, h.downloadDir, "restart-tree/02-partial.bin"+extE2EPartSuffix, f2[:32<<10], 10*time.Second)
 
-	if err := h.eng.Tasks().Pause(ctx, added.GID); err != nil {
+	if err := h.eng.Tasks().Pause(ctx, added.ID, engine.PauseOptions{}); err != nil {
 		t.Fatalf("Pause: %v", err)
 	}
-	beforeRestart := h.waitCondition(t, added.GID, "paused with flushed partial progress before restart", 10*time.Second, func(tk *task.Task) bool {
-		return tk.State == task.StatePaused && tk.Progress.CompletedLength > int64(len(f1)) && tk.Progress.Connections == 0
+	beforeRestart := h.waitCondition(t, added.ID, "paused with flushed partial progress before restart", 10*time.Second, func(tk *task.Task) bool {
+		return tk.State == task.StatePaused && tk.Progress.CompletedLength > int64(len(f1)) && tk.Metrics.Connections == 0
 	})
 	if !strings.HasPrefix(beforeRestart.Progress.ETag, "manifest:sha256:") {
 		t.Fatalf("expected manifest ETag before restart, got %q", beforeRestart.Progress.ETag)
@@ -572,7 +572,7 @@ func runExtProtoE2ERecursiveRestart(t *testing.T) {
 	// Full engine.Engine close + SQLite reopen + Bootstrap.
 	h.restart()
 
-	afterBoot, err := h.eng.Tasks().Get(ctx, added.GID)
+	afterBoot, err := h.eng.Tasks().Get(ctx, added.ID)
 	if err != nil {
 		t.Fatalf("Get after restart: %v", err)
 	}
@@ -586,10 +586,10 @@ func runExtProtoE2ERecursiveRestart(t *testing.T) {
 
 	gate.release()
 	s3Srv.resetMetrics()
-	if err := h.eng.Tasks().Unpause(ctx, added.GID); err != nil {
-		t.Fatalf("Unpause after restart: %v", err)
+	if err := h.eng.Tasks().Resume(ctx, added.ID); err != nil {
+		t.Fatalf("Resume after restart: %v", err)
 	}
-	_ = h.waitState(t, added.GID, task.StateCompleted, 15*time.Second)
+	_ = h.waitState(t, added.ID, task.StateCompleted, 15*time.Second)
 
 	if gotF1Fetches := s3Srv.fetchCount("res/01-done.bin"); gotF1Fetches != 0 {
 		t.Fatalf("completed file 01-done.bin was re-fetched %d times after restart, want 0", gotF1Fetches)
@@ -626,10 +626,10 @@ func runExtProtoE2ESingleRangeRestart(t *testing.T) {
 	gate.waitReached(t, 10*time.Second)
 	waitS3NonZeroStealCount(t, s3Srv, "single/large.bin", 2, 10*time.Second)
 
-	if err := h.eng.Tasks().Pause(ctx, added.GID); err != nil {
+	if err := h.eng.Tasks().Pause(ctx, added.ID, engine.PauseOptions{}); err != nil {
 		t.Fatalf("Pause: %v", err)
 	}
-	paused := h.waitCondition(t, added.GID, "paused with non-contiguous durable segments", 10*time.Second, func(tk *task.Task) bool {
+	paused := h.waitCondition(t, added.ID, "paused with non-contiguous durable segments", 10*time.Second, func(tk *task.Task) bool {
 		return tk.State == task.StatePaused && len(tk.Progress.Segments.Ranges()) >= 2
 	})
 	rangesBefore := paused.Progress.Segments.Ranges()
@@ -637,7 +637,7 @@ func runExtProtoE2ESingleRangeRestart(t *testing.T) {
 	// Full close + SQLite reopen + Bootstrap.
 	h.restart()
 
-	afterBoot, err := h.eng.Tasks().Get(ctx, added.GID)
+	afterBoot, err := h.eng.Tasks().Get(ctx, added.ID)
 	if err != nil {
 		t.Fatalf("Get after restart: %v", err)
 	}
@@ -652,10 +652,10 @@ func runExtProtoE2ESingleRangeRestart(t *testing.T) {
 	tailStart := rangesAfter[len(rangesAfter)-1].Start
 	gate.release()
 	s3Srv.resetMetrics()
-	if err := h.eng.Tasks().Unpause(ctx, added.GID); err != nil {
-		t.Fatalf("Unpause: %v", err)
+	if err := h.eng.Tasks().Resume(ctx, added.ID); err != nil {
+		t.Fatalf("Resume: %v", err)
 	}
-	_ = h.waitState(t, added.GID, task.StateCompleted, 15*time.Second)
+	_ = h.waitState(t, added.ID, task.StateCompleted, 15*time.Second)
 
 	for _, sp := range s3Srv.requestedSpans("single/large.bin") {
 		if sp.start >= tailStart {
@@ -715,7 +715,7 @@ func TestExtProtoE2E_MultiFileChecksumRejection(t *testing.T) {
 		if addErr != nil {
 			t.Fatalf("AddURI: %v", addErr)
 		}
-		failed := h.waitState(t, added.GID, task.StateError, 15*time.Second)
+		failed := h.waitState(t, added.ID, task.StateError, 15*time.Second)
 		if !strings.Contains(strings.ToLower(failed.ErrorMessage), "checksum") {
 			t.Fatalf("expected checksum error message, got %q", failed.ErrorMessage)
 		}
@@ -724,7 +724,7 @@ func TestExtProtoE2E_MultiFileChecksumRejection(t *testing.T) {
 		}
 	})
 
-	// Case 2: ChangeOption(Checksum) after metadata resolved -> rejected with ErrInvalidOption.
+	// Case 2: PatchOptions(Checksum) after metadata resolved -> rejected with ErrInvalidOption.
 	t.Run("change-option-after-metadata-rejected", func(t *testing.T) {
 		gate := newExtE2ES3Gate("cs/b.bin", -1, 4<<10)
 		s3Srv.setGate(gate)
@@ -740,19 +740,19 @@ func TestExtProtoE2E_MultiFileChecksumRejection(t *testing.T) {
 			t.Fatalf("AddURI: %v", addErr)
 		}
 		gate.waitReached(t, 10*time.Second)
-		_ = h.waitCondition(t, added.GID, "metadata resolved with >1 files", 10*time.Second, func(tk *task.Task) bool {
+		_ = h.waitCondition(t, added.ID, "metadata resolved with >1 files", 10*time.Second, func(tk *task.Task) bool {
 			return len(tk.Files) > 1
 		})
 
-		changeErr := h.eng.Options().ChangeTaskOption(ctx, added.GID, option.TaskOptionLayer{
-			Checksum: algebraic.Some(cs),
+		changeErr := h.eng.Tasks().PatchOptions(ctx, added.ID, option.TaskOptionsPatch{
+			Checksum: algebraic.SetPatch(cs),
 		})
 		if !errors.Is(changeErr, engine.ErrInvalidOption) {
-			t.Fatalf("ChangeTaskOption(Checksum on multi-file) = %v, want ErrInvalidOption", changeErr)
+			t.Fatalf("PatchOptions(Checksum on multi-file) = %v, want ErrInvalidOption", changeErr)
 		}
 
 		gate.release()
-		_ = h.waitState(t, added.GID, task.StateCompleted, 15*time.Second)
+		_ = h.waitState(t, added.ID, task.StateCompleted, 15*time.Second)
 		h.assertFileSHA256(t, h.downloadDir, "cs-changeopt/a.bin", objects["cs/a.bin"])
 		h.assertFileSHA256(t, h.downloadDir, "cs-changeopt/b.bin", objects["cs/b.bin"])
 	})
@@ -778,13 +778,13 @@ func TestExtProtoE2E_MoveLocationCompletedRecursive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddURI: %v", err)
 	}
-	_ = h.waitState(t, added.GID, task.StateCompleted, 15*time.Second)
+	_ = h.waitState(t, added.ID, task.StateCompleted, 15*time.Second)
 
 	movedDir, err := osfs.ResolveLocalDir(filepath.Join(t.TempDir(), "moved-dest"))
 	if err != nil {
 		t.Fatalf("ResolveLocalDir: %v", err)
 	}
-	moved, err := h.eng.Tasks().MoveLocation(ctx, added.GID, engine.MoveLocationRequest{
+	moved, err := h.eng.Tasks().MoveLocation(ctx, added.ID, engine.MoveLocationRequest{
 		Dir:       movedDir.Raw(),
 		MoveFiles: true,
 	})
@@ -807,9 +807,9 @@ func TestExtProtoE2E_MoveLocationCompletedRecursive(t *testing.T) {
 	}
 
 	// Recheck after MoveLocation must still succeed against the new TargetDir.
-	if err := h.eng.Tasks().Recheck(ctx, added.GID); err != nil {
+	if err := h.eng.Tasks().Recheck(ctx, added.ID); err != nil {
 		t.Fatalf("Recheck after MoveLocation: %v", err)
 	}
-	_ = h.waitState(t, added.GID, task.StateCompleted, 15*time.Second)
+	_ = h.waitState(t, added.ID, task.StateCompleted, 15*time.Second)
 	h.assertNoPartFiles(t, movedDir)
 }

@@ -118,18 +118,29 @@ func TestV1_WebSocketPushNotifications(t *testing.T) {
 func TestV1_AdvancedRPCMethods_PauseAllUnpauseAllChangeUriGetServers(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
-	shutdownCh := make(chan bool, 2)
+	blockedShutdownCh := make(chan bool, 2)
 	env := newConformanceEnv(t, envOptions{
 		secret: testRPCSecret,
 		onShutdown: func(force bool) {
-			shutdownCh <- force
+			blockedShutdownCh <- force
 		},
 	})
 	defer env.close()
 
 	verifyPauseAllAndUnpauseAll(t, env)
 	verifyChangeURIHotSwapAndGetServers(t, env)
-	verifyShutdownCallbacks(t, env, shutdownCh)
+	verifyShutdownDeniedByDefault(t, env, blockedShutdownCh)
+
+	allowedShutdownCh := make(chan bool, 2)
+	shutdownEnv := newConformanceEnv(t, envOptions{
+		secret:        testRPCSecret,
+		allowShutdown: true,
+		onShutdown: func(force bool) {
+			allowedShutdownCh <- force
+		},
+	})
+	defer shutdownEnv.close()
+	verifyShutdownCallbacks(t, shutdownEnv, allowedShutdownCh)
 }
 
 func verifyPauseAllAndUnpauseAll(t *testing.T, env *conformanceEnv) {
@@ -253,6 +264,23 @@ func assertGetServersWire(t *testing.T, env *conformanceEnv, reqID, gid, wantURI
 	}
 	if speed, err := strconv.ParseInt(srv.DownloadSpeed, 10, 64); err != nil || speed < 0 {
 		t.Fatalf("getServers downloadSpeed = %q, want non-negative integer string (err=%v)", srv.DownloadSpeed, err)
+	}
+}
+
+func verifyShutdownDeniedByDefault(t *testing.T, env *conformanceEnv, shutdownCh <-chan bool) {
+	t.Helper()
+	if errObj := callRPCExpectError(env, "sd-deny-graceful", "aria2.shutdown"); errObj.Code != aria2rpc.CodeAria2Unauthorized {
+		t.Fatalf("aria2.shutdown with allowShutdown=false code = %d, want %d (%+v)",
+			errObj.Code, aria2rpc.CodeAria2Unauthorized, errObj)
+	}
+	if errObj := callRPCExpectError(env, "sd-deny-force", "aria2.forceShutdown"); errObj.Code != aria2rpc.CodeAria2Unauthorized {
+		t.Fatalf("aria2.forceShutdown with allowShutdown=false code = %d, want %d (%+v)",
+			errObj.Code, aria2rpc.CodeAria2Unauthorized, errObj)
+	}
+	select {
+	case forced := <-shutdownCh:
+		t.Fatalf("OnShutdown(%v) unexpectedly fired when allowShutdown=false", forced)
+	default:
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 
 	"github.com/wentf9/kakera/core/osfs"
 	"github.com/wentf9/kakera/internal/entry/aria2rpc"
+	"github.com/wentf9/kakera/internal/entry/compat"
 	"github.com/wentf9/kakera/internal/host/sys"
 	"go.uber.org/goleak"
 )
@@ -27,19 +28,29 @@ func TestAriaNgBrowserE2E_BitTorrentAndHighValueFeatures(t *testing.T) {
 	tracker := newBTLoopbackTracker(t)
 	defer tracker.close()
 
-	readOnlyBT := map[string]string{
-		"listen-port":          "26881",
-		"enable-dht":           "true",
-		"enable-peer-exchange": "true",
-		"bt-enable-lpd":        "false",
-		"peer-id-prefix":       "-KK0100-",
-		"peer-agent":           "Kakera/0.1.0",
-		"no-proxy":             "localhost,127.0.0.1",
-		"log-level":            "info",
-	}
 	env := newConformanceEnv(t, envOptions{
-		secret:                testRPCSecret,
-		readOnlyGlobalOptions: readOnlyBT,
+		secret: testRPCSecret,
+		initialConfig: &compat.GlobalConfigSnapshot{
+			BTEnabled:      true,
+			BTListenPort:   26881,
+			BTEnableDHT:    true,
+			BTEnablePEX:    true,
+			BTEnableLPD:    false,
+			BTPeerIDPrefix: "-KK0100-",
+			BTUserAgent:    "Kakera/0.1.0",
+			NoProxy:        []string{"localhost", "127.0.0.1"},
+			LogLevel:       "info",
+		},
+		readOnlyConfigKeys: []string{
+			"bt.listen_port",
+			"bt.enable_dht",
+			"bt.enable_pex",
+			"bt.enable_lpd",
+			"bt.peer_id_prefix",
+			"bt.user_agent",
+			"proxy.no_proxy",
+			"log.level",
+		},
 	})
 	defer env.close()
 

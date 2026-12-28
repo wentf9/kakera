@@ -97,21 +97,21 @@ func TestHTTPAuth_CookiesLayeredRedirectDowngradeAndSummaryE2E(t *testing.T) {
 		t.Fatalf("ReplaceFileCookies: %v", err)
 	}
 
-	// 2. 经 API v2 在线导入 JSON 内存层 Cookie 覆盖 override_k 并新增 rt_only。
+	// 2. 经 API v1 在线导入 JSON 内存层 Cookie 覆盖 override_k 并新增 rt_only。
 	jsonCookies := `[
 		{"domain":".origin.test","path":"/","secure":true,"httpOnly":true,"name":"override_k","value":"NEW_RUNTIME_VAL"},
 		{"domain":".origin.test","path":"/","secure":true,"httpOnly":false,"name":"rt_only","value":"RT_SECRET_VAL"}
 	]`
-	code, impRaw := env.apiJSON(http.MethodPost, "/api/v2/http/cookies/import", api.ImportHTTPCookiesRequest{
+	code, impRaw := env.apiJSON(http.MethodPost, "/api/v1/http/cookies/import", api.ImportHTTPCookiesRequest{
 		Content: jsonCookies,
 		Mode:    "merge",
 	})
 	if code != http.StatusOK {
-		t.Fatalf("POST /api/v2/http/cookies/import = %d (%s)", code, string(impRaw))
+		t.Fatalf("POST /api/v1/http/cookies/import = %d (%s)", code, string(impRaw))
 	}
-	code, sumRaw := env.apiJSON(http.MethodGet, "/api/v2/http/cookies", nil)
+	code, sumRaw := env.apiJSON(http.MethodGet, "/api/v1/http/cookies", nil)
 	if code != http.StatusOK {
-		t.Fatalf("GET /api/v2/http/cookies = %d (%s)", code, string(sumRaw))
+		t.Fatalf("GET /api/v1/http/cookies = %d (%s)", code, string(sumRaw))
 	}
 	for _, secret := range []string{"FILE_VAL", "OLD_FILE_VAL", "NEW_RUNTIME_VAL", "RT_SECRET_VAL", "PLAIN_VAL"} {
 		if strings.Contains(string(sumRaw), secret) || strings.Contains(string(impRaw), secret) {
@@ -124,42 +124,42 @@ func TestHTTPAuth_CookiesLayeredRedirectDowngradeAndSummaryE2E(t *testing.T) {
 	}
 
 	// 3. 文件层 + 内存层覆盖 + 子域匹配全栈下载。
-	code, addRaw := env.apiJSON(http.MethodPost, "/api/v2/tasks", map[string]any{
-		"uris": []string{"https://sub.origin.test:" + originPort + "/protected.bin"},
-		"out":  "protected.bin",
+	code, addRaw := env.apiJSON(http.MethodPost, "/api/v1/tasks", map[string]any{
+		"uris":    []string{"https://sub.origin.test:" + originPort + "/protected.bin"},
+		"options": map[string]any{"out": "protected.bin"},
 	})
 	if code != http.StatusCreated {
 		t.Fatalf("add protected task = %d (%s)", code, string(addRaw))
 	}
 	tk1 := mustDecodeJSONInto[api.TaskDTO](t, addRaw)
-	env.waitTaskState(tk1.GID, task.StateCompleted.String(), testPollTimeout)
+	env.waitTaskState(tk1.ID, task.StateCompleted.String(), testPollTimeout)
 	env.assertFileBytesEqual("protected.bin", payloadMain)
 
 	// 4. 跨源重定向不泄露首跳 Cookie。
-	code, addCross := env.apiJSON(http.MethodPost, "/api/v2/tasks", map[string]any{
-		"uris": []string{"https://origin.test:" + originPort + "/redir-cross"},
-		"out":  "cross.bin",
+	code, addCross := env.apiJSON(http.MethodPost, "/api/v1/tasks", map[string]any{
+		"uris":    []string{"https://origin.test:" + originPort + "/redir-cross"},
+		"options": map[string]any{"out": "cross.bin"},
 	})
 	if code != http.StatusCreated {
 		t.Fatalf("add cross task = %d (%s)", code, string(addCross))
 	}
 	tkCross := mustDecodeJSONInto[api.TaskDTO](t, addCross)
-	env.waitTaskState(tkCross.GID, task.StateCompleted.String(), testPollTimeout)
+	env.waitTaskState(tkCross.ID, task.StateCompleted.String(), testPollTimeout)
 	env.assertFileBytesEqual("cross.bin", payloadCross)
 	if got, _ := crossCookieHeader.Load().(string); got != "" {
 		t.Fatalf("cross-origin redirect leaked Cookie header: %q", got)
 	}
 
 	// 5. HTTPS->HTTP 降级不发 Secure Cookie（仅保留非 Secure Cookie）。
-	code, addPlain := env.apiJSON(http.MethodPost, "/api/v2/tasks", map[string]any{
-		"uris": []string{"https://origin.test:" + originPort + "/redir-downgrade"},
-		"out":  "plain.bin",
+	code, addPlain := env.apiJSON(http.MethodPost, "/api/v1/tasks", map[string]any{
+		"uris":    []string{"https://origin.test:" + originPort + "/redir-downgrade"},
+		"options": map[string]any{"out": "plain.bin"},
 	})
 	if code != http.StatusCreated {
 		t.Fatalf("add downgrade task = %d (%s)", code, string(addPlain))
 	}
 	tkPlain := mustDecodeJSONInto[api.TaskDTO](t, addPlain)
-	env.waitTaskState(tkPlain.GID, task.StateCompleted.String(), testPollTimeout)
+	env.waitTaskState(tkPlain.ID, task.StateCompleted.String(), testPollTimeout)
 	env.assertFileBytesEqual("plain.bin", payloadPlain)
 	gotPlainCookie, _ := plainCookieHeader.Load().(string)
 	if strings.Contains(gotPlainCookie, "file_tok") || strings.Contains(gotPlainCookie, "override_k") || strings.Contains(gotPlainCookie, "rt_only") {
@@ -238,55 +238,55 @@ func TestHTTPAuth_NetrcHTTPWebDAVAndFTPE2E(t *testing.T) {
 	}
 
 	// 1. HTTP 精确 machine 认证。
-	code, raw1 := env.apiJSON(http.MethodPost, "/api/v2/tasks", map[string]any{
-		"uris": []string{"https://origin.test:" + originPort + "/secret.bin"},
-		"out":  "http-netrc.bin",
+	code, raw1 := env.apiJSON(http.MethodPost, "/api/v1/tasks", map[string]any{
+		"uris":    []string{"https://origin.test:" + originPort + "/secret.bin"},
+		"options": map[string]any{"out": "http-netrc.bin"},
 	})
 	if code != http.StatusCreated {
 		t.Fatalf("add http netrc = %d (%s)", code, string(raw1))
 	}
-	env.waitTaskState(mustDecodeJSONInto[api.TaskDTO](t, raw1).GID, task.StateCompleted.String(), testPollTimeout)
+	env.waitTaskState(mustDecodeJSONInto[api.TaskDTO](t, raw1).ID, task.StateCompleted.String(), testPollTimeout)
 	env.assertFileBytesEqual("http-netrc.bin", httpPayload)
 
 	// 2. HTTP 跨源重定向禁止发送首跳凭证与 .netrc default。
-	code, raw2 := env.apiJSON(http.MethodPost, "/api/v2/tasks", map[string]any{
-		"uris": []string{"https://origin.test:" + originPort + "/redir-other"},
-		"out":  "http-cross-netrc.bin",
+	code, raw2 := env.apiJSON(http.MethodPost, "/api/v1/tasks", map[string]any{
+		"uris":    []string{"https://origin.test:" + originPort + "/redir-other"},
+		"options": map[string]any{"out": "http-cross-netrc.bin"},
 	})
 	if code != http.StatusCreated {
 		t.Fatalf("add http cross netrc = %d (%s)", code, string(raw2))
 	}
-	env.waitTaskState(mustDecodeJSONInto[api.TaskDTO](t, raw2).GID, task.StateCompleted.String(), testPollTimeout)
+	env.waitTaskState(mustDecodeJSONInto[api.TaskDTO](t, raw2).ID, task.StateCompleted.String(), testPollTimeout)
 	env.assertFileBytesEqual("http-cross-netrc.bin", crossPayload)
 	if gotAuth, _ := crossAuthHeader.Load().(string); gotAuth != "" {
 		t.Fatalf("cross-origin redirect leaked Authorization header (default netrc must be blocked): %q", gotAuth)
 	}
 
 	// 3. WebDAV 通过 .netrc 回退认证。
-	code, raw3 := env.apiJSON(http.MethodPost, "/api/v2/tasks", map[string]any{
-		"uris": []string{davSrv.WebDAVURL("/docs/dav.bin")},
-		"out":  "dav-netrc.bin",
+	code, raw3 := env.apiJSON(http.MethodPost, "/api/v1/tasks", map[string]any{
+		"uris":    []string{davSrv.WebDAVURL("/docs/dav.bin")},
+		"options": map[string]any{"out": "dav-netrc.bin"},
 	})
 	if code != http.StatusCreated {
 		t.Fatalf("add webdav netrc = %d (%s)", code, string(raw3))
 	}
-	env.waitTaskState(mustDecodeJSONInto[api.TaskDTO](t, raw3).GID, task.StateCompleted.String(), testPollTimeout)
+	env.waitTaskState(mustDecodeJSONInto[api.TaskDTO](t, raw3).ID, task.StateCompleted.String(), testPollTimeout)
 	env.assertFileBytesEqual("dav-netrc.bin", davPayload)
 
 	// 4. FTP 通过 .netrc 回退认证。
-	code, raw4 := env.apiJSON(http.MethodPost, "/api/v2/tasks", map[string]any{
-		"uris": []string{"ftp://" + ftpSrv.Addr() + "/pub/ftp.bin"},
-		"out":  "ftp-netrc.bin",
+	code, raw4 := env.apiJSON(http.MethodPost, "/api/v1/tasks", map[string]any{
+		"uris":    []string{"ftp://" + ftpSrv.Addr() + "/pub/ftp.bin"},
+		"options": map[string]any{"out": "ftp-netrc.bin"},
 	})
 	if code != http.StatusCreated {
 		t.Fatalf("add ftp netrc = %d (%s)", code, string(raw4))
 	}
-	env.waitTaskState(mustDecodeJSONInto[api.TaskDTO](t, raw4).GID, task.StateCompleted.String(), testPollTimeout)
+	env.waitTaskState(mustDecodeJSONInto[api.TaskDTO](t, raw4).ID, task.StateCompleted.String(), testPollTimeout)
 	env.assertFileBytesEqual("ftp-netrc.bin", ftpPayload)
 }
 
 // TestMetalink_V4V3RPCAndAPIChecksumAndSecurityE2E 验证 Metalink v4/v3 通过 aria2.addMetalink
-// 与 POST /api/v2/tasks/metalink 多镜像窃取、自动 SHA-256 校验（成功/失败）及 XXE/路径穿越安全拒绝。
+// 与 POST /api/v1/tasks/metalink 多镜像窃取、自动 SHA-256 校验（成功/失败）及 XXE/路径穿越安全拒绝。
 func TestMetalink_V4V3RPCAndAPIChecksumAndSecurityE2E(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
@@ -362,7 +362,7 @@ func TestMetalink_V4V3RPCAndAPIChecksumAndSecurityE2E(t *testing.T) {
 	env.assertFileBytesEqual("meta-a.bin", fileA)
 	env.assertFileBytesEqual("meta-b.bin", fileB)
 
-	// 2. Metalink v3 经 POST /api/v2/tasks/metalink（preference 倒序 + sha256 规范化）。
+	// 2. Metalink v3 经 POST /api/v1/tasks/metalink（preference 倒序 + sha256 规范化）。
 	metaV3 := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <metalink version="3.0" xmlns="http://www.metalinker.org/">
   <files>
@@ -377,17 +377,17 @@ func TestMetalink_V4V3RPCAndAPIChecksumAndSecurityE2E(t *testing.T) {
   </files>
 </metalink>`, len(fileV3), sha256Hex(fileV3), mirror2.URL, mirror1.URL)
 
-	code, v3Raw := env.apiJSON(http.MethodPost, "/api/v2/tasks/metalink", map[string]any{
+	code, v3Raw := env.apiJSON(http.MethodPost, "/api/v1/tasks/metalink", map[string]any{
 		"metalink_base64": base64.StdEncoding.EncodeToString([]byte(metaV3)),
 	})
 	if code != http.StatusCreated {
-		t.Fatalf("POST /api/v2/tasks/metalink v3 = %d (%s)", code, string(v3Raw))
+		t.Fatalf("POST /api/v1/tasks/metalink v3 = %d (%s)", code, string(v3Raw))
 	}
 	v3Resp := mustDecodeJSONInto[api.AddMetalinkResponse](t, v3Raw)
 	if len(v3Resp.Items) != 1 {
 		t.Fatalf("v3 items len = %d, want 1", len(v3Resp.Items))
 	}
-	env.waitTaskState(v3Resp.Items[0].GID, task.StateCompleted.String(), testPollTimeout)
+	env.waitTaskState(v3Resp.Items[0].ID, task.StateCompleted.String(), testPollTimeout)
 	env.assertFileBytesEqual("meta-v3.bin", fileV3)
 
 	// 3. 校验失败应自动进入 StateError。
@@ -398,25 +398,25 @@ func TestMetalink_V4V3RPCAndAPIChecksumAndSecurityE2E(t *testing.T) {
     <url priority="1">%s/b.bin</url>
   </file>
 </metalink>`, strings.Repeat("0", 64), mirror1.URL)
-	code, badRaw := env.apiJSON(http.MethodPost, "/api/v2/tasks/metalink", map[string]any{
+	code, badRaw := env.apiJSON(http.MethodPost, "/api/v1/tasks/metalink", map[string]any{
 		"metalink_base64": base64.StdEncoding.EncodeToString([]byte(badHashV4)),
 	})
 	if code != http.StatusCreated {
 		t.Fatalf("add bad-hash metalink = %d (%s)", code, string(badRaw))
 	}
 	badItem := mustDecodeJSONInto[api.AddMetalinkResponse](t, badRaw).Items[0]
-	env.waitTaskState(badItem.GID, task.StateError.String(), testPollTimeout)
+	env.waitTaskState(badItem.ID, task.StateError.String(), testPollTimeout)
 
 	// 4. XXE 与路径穿越必须 fail-closed 拒收。
 	xxe := `<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY x "boom">]><metalink xmlns="urn:ietf:params:xml:ns:metalink"></metalink>`
-	code, _ = env.apiJSON(http.MethodPost, "/api/v2/tasks/metalink", map[string]any{
+	code, _ = env.apiJSON(http.MethodPost, "/api/v1/tasks/metalink", map[string]any{
 		"metalink_base64": base64.StdEncoding.EncodeToString([]byte(xxe)),
 	})
 	if code < 400 || code >= 500 {
 		t.Fatalf("XXE metalink HTTP %d, want 4xx", code)
 	}
 	traversal := fmt.Sprintf(`<?xml version="1.0"?><metalink xmlns="urn:ietf:params:xml:ns:metalink"><file name="../escape.bin"><url>%s/b.bin</url></file></metalink>`, mirror1.URL)
-	code, _ = env.apiJSON(http.MethodPost, "/api/v2/tasks/metalink", map[string]any{
+	code, _ = env.apiJSON(http.MethodPost, "/api/v1/tasks/metalink", map[string]any{
 		"metalink_base64": base64.StdEncoding.EncodeToString([]byte(traversal)),
 	})
 	if code < 400 || code >= 500 {
@@ -485,13 +485,13 @@ func TestHLS_MultiTrackWebVTTSelectFileAndChecksumE2E(t *testing.T) {
 	defer env.close()
 
 	// 1. 全量多轨下载经 Finalizer 原子交付到 TargetDir。
-	code, raw1 := env.apiJSON(http.MethodPost, "/api/v2/tasks", map[string]any{
+	code, raw1 := env.apiJSON(http.MethodPost, "/api/v1/tasks", map[string]any{
 		"uris": []string{srv.URL + "/hls/show.m3u8"},
 	})
 	if code != http.StatusCreated {
 		t.Fatalf("add hls multi-track = %d (%s)", code, string(raw1))
 	}
-	tk1 := env.waitTaskState(mustDecodeJSONInto[api.TaskDTO](t, raw1).GID, task.StateCompleted.String(), testPollTimeout)
+	tk1 := env.waitTaskState(mustDecodeJSONInto[api.TaskDTO](t, raw1).ID, task.StateCompleted.String(), testPollTimeout)
 	if len(tk1.Files) != 3 {
 		t.Fatalf("expected 3 resolved HLS files, got %+v", tk1.Files)
 	}
@@ -499,17 +499,19 @@ func TestHLS_MultiTrackWebVTTSelectFileAndChecksumE2E(t *testing.T) {
 	env.assertFileBytesEqual("show/audio-en.m4a", wantAudio)
 	env.assertFileBytesEqual("show/sub-zh-CN.vtt", []byte(wantSub))
 
-	// 2. select-file="1,3" 过滤音轨。
+	// 2. 0-based select_file="0,2" 过滤音轨（0=video, 1=audio, 2=subtitles）。
 	audioHits.Store(0)
-	code, raw2 := env.apiJSON(http.MethodPost, "/api/v2/tasks", map[string]any{
-		"uris":        []string{srv.URL + "/hls/show.m3u8?sel=1"},
-		"out":         "show-sel",
-		"select_file": "1,3",
+	code, raw2 := env.apiJSON(http.MethodPost, "/api/v1/tasks", map[string]any{
+		"uris": []string{srv.URL + "/hls/show.m3u8?sel=1"},
+		"options": map[string]any{
+			"out":         "show-sel",
+			"select_file": "0,2",
+		},
 	})
 	if code != http.StatusCreated {
 		t.Fatalf("add hls select-file = %d (%s)", code, string(raw2))
 	}
-	env.waitTaskState(mustDecodeJSONInto[api.TaskDTO](t, raw2).GID, task.StateCompleted.String(), testPollTimeout)
+	env.waitTaskState(mustDecodeJSONInto[api.TaskDTO](t, raw2).ID, task.StateCompleted.String(), testPollTimeout)
 	if audioHits.Load() != 0 {
 		t.Fatalf("unselected audio track fetched %d times, want 0", audioHits.Load())
 	}
@@ -518,19 +520,21 @@ func TestHLS_MultiTrackWebVTTSelectFileAndChecksumE2E(t *testing.T) {
 	env.assertFileNotExists("show-sel/audio-en.m4a")
 
 	// 3. 多轨携带 checksum 必须 fail-closed 失败。
-	code, raw3 := env.apiJSON(http.MethodPost, "/api/v2/tasks", map[string]any{
-		"uris":     []string{srv.URL + "/hls/show.m3u8?cs=1"},
-		"out":      "show-cs",
-		"checksum": "sha-256=" + strings.Repeat("a", 64),
+	code, raw3 := env.apiJSON(http.MethodPost, "/api/v1/tasks", map[string]any{
+		"uris": []string{srv.URL + "/hls/show.m3u8?cs=1"},
+		"options": map[string]any{
+			"out":      "show-cs",
+			"checksum": "sha-256=" + strings.Repeat("a", 64),
+		},
 	})
 	if code != http.StatusCreated {
 		t.Fatalf("add hls checksum = %d (%s)", code, string(raw3))
 	}
-	env.waitTaskState(mustDecodeJSONInto[api.TaskDTO](t, raw3).GID, task.StateError.String(), testPollTimeout)
+	env.waitTaskState(mustDecodeJSONInto[api.TaskDTO](t, raw3).ID, task.StateError.String(), testPollTimeout)
 }
 
 // TestHLS_LiveSlidingWindowFinishLimitsAndResumeE2E 验证 HLS 直播滑动窗口推进、乱序有序写入、
-// POST /api/v2/tasks/{gid}/finish 优雅交付、LiveMaxBytes 上限交付与暂停后 Continue 续录。
+// POST /api/v1/tasks/{id}/finish 优雅交付、LiveMaxBytes 上限交付与暂停后 Continue 续录。
 func TestHLS_LiveSlidingWindowFinishLimitsAndResumeE2E(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
@@ -595,30 +599,29 @@ func TestHLS_LiveSlidingWindowFinishLimitsAndResumeE2E(t *testing.T) {
 	})
 	defer env.close()
 
-	// 1. 滑动窗口推进 + 重叠分片去重 + 乱序有序写入 + POST /api/v2/tasks/{gid}/finish 优雅交付。
-	code, raw1 := env.apiJSON(http.MethodPost, "/api/v2/tasks", map[string]any{
-		"uris":  []string{srv.URL + "/live/fin.m3u8"},
-		"out":   "live-finish.ts",
-		"split": 4,
+	// 1. 滑动窗口推进 + 重叠分片去重 + 乱序有序写入 + POST /api/v1/tasks/{id}/finish 优雅交付。
+	code, raw1 := env.apiJSON(http.MethodPost, "/api/v1/tasks", map[string]any{
+		"uris":    []string{srv.URL + "/live/fin.m3u8"},
+		"options": map[string]any{"out": "live-finish.ts", "split": 4},
 	})
 	if code != http.StatusCreated {
 		t.Fatalf("add live finish = %d (%s)", code, string(raw1))
 	}
-	gid1 := mustDecodeJSONInto[api.TaskDTO](t, raw1).GID
+	id1 := mustDecodeJSONInto[api.TaskDTO](t, raw1).ID
 	// 等待滑动窗口推进至第 2 轮并落盘 s0 + s1 + s2。
-	env.waitCompletedBytesAtLeast(gid1, int64(len(s0)+len(s1)+len(s2)), testPollTimeout)
+	env.waitCompletedBytesAtLeast(id1, int64(len(s0)+len(s1)+len(s2)), testPollTimeout)
 
-	finCode, finRaw := env.apiJSON(http.MethodPost, "/api/v2/tasks/"+gid1+"/finish", nil)
+	finCode, finRaw := env.apiJSON(http.MethodPost, "/api/v1/tasks/"+id1+"/finish", nil)
 	if finCode != http.StatusOK {
-		t.Fatalf("POST /api/v2/tasks/%s/finish = %d (%s)", gid1, finCode, string(finRaw))
+		t.Fatalf("POST /api/v1/tasks/%s/finish = %d (%s)", id1, finCode, string(finRaw))
 	}
-	env.waitTaskState(gid1, task.StateCompleted.String(), testPollTimeout)
+	env.waitTaskState(id1, task.StateCompleted.String(), testPollTimeout)
 	if finS1Hits.Load() != 1 {
 		t.Fatalf("overlapping window segment s1 fetched %d times, want 1", finS1Hits.Load())
 	}
 	env.assertFileBytesEqual("live-finish.ts", append(append(append([]byte(nil), s0...), s1...), s2...))
 	// 已完成任务再次调用 /finish 必须返回 409 Conflict。
-	againCode, _ := env.apiJSON(http.MethodPost, "/api/v2/tasks/"+gid1+"/finish", nil)
+	againCode, _ := env.apiJSON(http.MethodPost, "/api/v1/tasks/"+id1+"/finish", nil)
 	if againCode != http.StatusConflict {
 		t.Fatalf("finish on completed task = %d, want 409", againCode)
 	}
@@ -629,44 +632,42 @@ func TestHLS_LiveSlidingWindowFinishLimitsAndResumeE2E(t *testing.T) {
 	if err := env.hlsEng.SetStreamingPolicy(limitPolicy); err != nil {
 		t.Fatalf("SetStreamingPolicy: %v", err)
 	}
-	code, raw2 := env.apiJSON(http.MethodPost, "/api/v2/tasks", map[string]any{
-		"uris":  []string{srv.URL + "/live/limit.m3u8"},
-		"out":   "live-limit.ts",
-		"split": 1,
+	code, raw2 := env.apiJSON(http.MethodPost, "/api/v1/tasks", map[string]any{
+		"uris":    []string{srv.URL + "/live/limit.m3u8"},
+		"options": map[string]any{"out": "live-limit.ts", "split": 1},
 	})
 	if code != http.StatusCreated {
 		t.Fatalf("add live limit = %d (%s)", code, string(raw2))
 	}
-	env.waitTaskState(mustDecodeJSONInto[api.TaskDTO](t, raw2).GID, task.StateCompleted.String(), testPollTimeout)
+	env.waitTaskState(mustDecodeJSONInto[api.TaskDTO](t, raw2).ID, task.StateCompleted.String(), testPollTimeout)
 	env.assertFileBytesEqual("live-limit.ts", s2)
 
 	// 3. 恢复默认策略后验证暂停 + Continue 续录不重下旧分片。
 	if err := env.hlsEng.SetStreamingPolicy(hls.DefaultStreamingPolicy()); err != nil {
 		t.Fatalf("SetStreamingPolicy reset: %v", err)
 	}
-	code, raw3 := env.apiJSON(http.MethodPost, "/api/v2/tasks", map[string]any{
+	code, raw3 := env.apiJSON(http.MethodPost, "/api/v1/tasks", map[string]any{
 		"uris":    []string{srv.URL + "/live/resume.m3u8"},
-		"out":     "live-resume.ts",
-		"options": map[string]any{"continue": true},
+		"options": map[string]any{"out": "live-resume.ts", "continue": true},
 	})
 	if code != http.StatusCreated {
 		t.Fatalf("add live resume = %d (%s)", code, string(raw3))
 	}
-	gid3 := mustDecodeJSONInto[api.TaskDTO](t, raw3).GID
-	env.waitCompletedBytesAtLeast(gid3, int64(len(s0)+len(s1)), testPollTimeout)
+	id3 := mustDecodeJSONInto[api.TaskDTO](t, raw3).ID
+	env.waitCompletedBytesAtLeast(id3, int64(len(s0)+len(s1)), testPollTimeout)
 
-	pCode, pRaw := env.apiJSON(http.MethodPost, "/api/v2/tasks/"+gid3+"/pause", nil)
+	pCode, pRaw := env.apiJSON(http.MethodPost, "/api/v1/tasks/"+id3+"/pause", nil)
 	if pCode != http.StatusOK {
 		t.Fatalf("pause live = %d (%s)", pCode, string(pRaw))
 	}
-	env.waitTaskState(gid3, task.StatePaused.String(), testPollTimeout)
+	env.waitTaskState(id3, task.StatePaused.String(), testPollTimeout)
 
 	resumePhase.Store(2)
-	rCode, rRaw := env.apiJSON(http.MethodPost, "/api/v2/tasks/"+gid3+"/resume", nil)
+	rCode, rRaw := env.apiJSON(http.MethodPost, "/api/v1/tasks/"+id3+"/resume", nil)
 	if rCode != http.StatusOK {
 		t.Fatalf("resume live = %d (%s)", rCode, string(rRaw))
 	}
-	env.waitTaskState(gid3, task.StateCompleted.String(), testPollTimeout)
+	env.waitTaskState(id3, task.StateCompleted.String(), testPollTimeout)
 	if resumeS0Hits.Load() != 1 {
 		t.Fatalf("resumed live task re-fetched r0.ts %d times, want 1", resumeS0Hits.Load())
 	}
@@ -804,13 +805,13 @@ func TestDASH_StaticVODMultiTrackAndFailClosedE2E(t *testing.T) {
 	defer env.close()
 
 	// 验证多轨 SegmentTemplate。
-	code, rawMulti := env.apiJSON(http.MethodPost, "/api/v2/tasks", map[string]any{
+	code, rawMulti := env.apiJSON(http.MethodPost, "/api/v1/tasks", map[string]any{
 		"uris": []string{srv.URL + "/dash/multi.mpd"},
 	})
 	if code != http.StatusCreated {
 		t.Fatalf("add dash multi = %d (%s)", code, string(rawMulti))
 	}
-	tkMulti := env.waitTaskState(mustDecodeJSONInto[api.TaskDTO](t, rawMulti).GID, task.StateCompleted.String(), testPollTimeout)
+	tkMulti := env.waitTaskState(mustDecodeJSONInto[api.TaskDTO](t, rawMulti).ID, task.StateCompleted.String(), testPollTimeout)
 	if tkMulti.Protocol != task.ProtocolDASH.String() || len(tkMulti.Files) != 3 {
 		t.Fatalf("unexpected dash multi task: proto=%q files=%+v", tkMulti.Protocol, tkMulti.Files)
 	}
@@ -828,25 +829,25 @@ func TestDASH_StaticVODMultiTrackAndFailClosedE2E(t *testing.T) {
 		{srv.URL + "/dash/list.mpd", "list-out.mp4", listBlob},
 		{"dash+" + srv.URL + "/dash/base.mpd", "base-out.mp4", baseBlob},
 	} {
-		c, r := env.apiJSON(http.MethodPost, "/api/v2/tasks", map[string]any{
-			"uris": []string{tc.uri},
-			"out":  tc.out,
+		c, r := env.apiJSON(http.MethodPost, "/api/v1/tasks", map[string]any{
+			"uris":    []string{tc.uri},
+			"options": map[string]any{"out": tc.out},
 		})
 		if c != http.StatusCreated {
 			t.Fatalf("add dash %s = %d (%s)", tc.uri, c, string(r))
 		}
-		env.waitTaskState(mustDecodeJSONInto[api.TaskDTO](t, r).GID, task.StateCompleted.String(), testPollTimeout)
+		env.waitTaskState(mustDecodeJSONInto[api.TaskDTO](t, r).ID, task.StateCompleted.String(), testPollTimeout)
 		env.assertFileBytesEqual(tc.out, tc.want)
 	}
 
 	// 验证 DRM 与 dynamic MPD 均 fail-closed 失败转 StateError。
 	for _, badPath := range []string{"/dash/drm.mpd", "/dash/dynamic.mpd"} {
-		c, r := env.apiJSON(http.MethodPost, "/api/v2/tasks", map[string]any{
+		c, r := env.apiJSON(http.MethodPost, "/api/v1/tasks", map[string]any{
 			"uris": []string{srv.URL + badPath},
 		})
 		if c != http.StatusCreated {
 			t.Fatalf("add bad dash %s = %d (%s)", badPath, c, string(r))
 		}
-		env.waitTaskState(mustDecodeJSONInto[api.TaskDTO](t, r).GID, task.StateError.String(), testPollTimeout)
+		env.waitTaskState(mustDecodeJSONInto[api.TaskDTO](t, r).ID, task.StateError.String(), testPollTimeout)
 	}
 }

@@ -10,10 +10,8 @@ import (
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
-	"maps"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -28,10 +26,10 @@ import (
 	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/domain/pathalg"
 	"github.com/wentf9/kakera/core/domain/task"
-	"github.com/wentf9/kakera/core/engine"
 	"github.com/wentf9/kakera/core/osfs"
 	"github.com/wentf9/kakera/core/ports"
 	"github.com/wentf9/kakera/internal/entry/aria2rpc"
+	"github.com/wentf9/kakera/internal/entry/compat"
 	"github.com/wentf9/kakera/internal/host/sys"
 	"go.uber.org/goleak"
 )
@@ -88,7 +86,7 @@ func buildRichMultiFileTorrent(
 			"path":   bPath,
 		})
 		taskFiles = append(taskFiles, task.TaskFile{
-			Index:    i + 1,
+			Index:    i,
 			RelPath:  dest,
 			Length:   int64(len(f.data)),
 			Selected: true,
@@ -618,9 +616,30 @@ func TestAriaNgHighValue_DynamicEnabledFeaturesAndReadOnlyGlobalOptions(t *testi
 		"no-proxy":             "localhost,127.0.0.1",
 		"log-level":            "info",
 	}
+	readOnlyDottedKeys := []string{
+		"bt.listen_port",
+		"bt.enable_dht",
+		"bt.enable_pex",
+		"bt.enable_lpd",
+		"bt.peer_id_prefix",
+		"bt.user_agent",
+		"proxy.no_proxy",
+		"log.level",
+	}
 	env := newConformanceEnv(t, envOptions{
-		secret:                testRPCSecret,
-		readOnlyGlobalOptions: allEight,
+		secret: testRPCSecret,
+		initialConfig: &compat.GlobalConfigSnapshot{
+			BTEnabled:      true,
+			BTListenPort:   26881,
+			BTEnableDHT:    true,
+			BTEnablePEX:    true,
+			BTEnableLPD:    false,
+			BTPeerIDPrefix: "-KK0100-",
+			BTUserAgent:    "Kakera/0.1.0",
+			NoProxy:        []string{"localhost", "127.0.0.1"},
+			LogLevel:       "info",
+		},
+		readOnlyConfigKeys: readOnlyDottedKeys,
 	})
 	defer env.close()
 
@@ -635,24 +654,9 @@ func TestAriaNgHighValue_DynamicEnabledFeaturesAndReadOnlyGlobalOptions(t *testi
 	topts := callRPC[map[string]string](env, "ro-task", "aria2.getOption", gid)
 	for k := range allEight {
 		if _, leaked := topts[k]; leaked {
-			t.Errorf("getOption(gid) leaked read-only global key %q=%q", k, topts[k])
+			t.Errorf("getOption(gid) leaked global-only key %q=%q", k, topts[k])
 		}
 	}
-
-	t.Run("reject_invalid_readonly_global_options_config", func(t *testing.T) {
-		for _, bad := range []map[string]string{
-			{"metalink-language": "en"},
-			{"rpc-secret": "should-fail"},
-			{"split": "8"},
-		} {
-			if _, err := aria2rpc.NewServer(aria2rpc.Config{
-				Engine:                env.eng,
-				ReadOnlyGlobalOptions: bad,
-			}); !errors.Is(err, aria2rpc.ErrInvalidConfig) {
-				t.Errorf("NewServer(ReadOnlyGlobalOptions=%v) err = %v, want ErrInvalidConfig", bad, err)
-			}
-		}
-	})
 
 	assertReadOnlyRuntime3PlaneContract(t, env, gid, allEight)
 
@@ -667,14 +671,10 @@ func TestAriaNgHighValue_DynamicEnabledFeaturesAndReadOnlyGlobalOptions(t *testi
 	})
 	defer reopened.close()
 
-	reopenedGlobal := callRPC[map[string]string](reopened, "ro-reopen-glob", "aria2.getGlobalOption")
 	reopenedTask := callRPC[map[string]string](reopened, "ro-reopen-task", "aria2.getOption", gid)
-	for _, k := range option.ReadOnlyRuntimeKeys() {
-		if v, exists := reopenedGlobal[k]; exists {
-			t.Errorf("read-only key %q=%q leaked into SQLite persisted getGlobalOption", k, v)
-		}
+	for k := range allEight {
 		if v, exists := reopenedTask[k]; exists {
-			t.Errorf("read-only key %q=%q leaked into reopened getOption(gid)", k, v)
+			t.Errorf("global-only key %q=%q leaked into reopened getOption(gid)", k, v)
 		}
 	}
 }
@@ -697,8 +697,7 @@ func assertReadOnlyRuntime3PlaneContract(
 		"peer-id-prefix":       "-MU9999-",
 	}
 	sampleURL := env.fileSrv.url("/ro/reject.bin")
-	for _, k := range option.ReadOnlyRuntimeKeys() {
-		mutVal := mutations[k]
+	for k, mutVal := range mutations {
 		if e := callAriaNgRPCExpect400(t, env, "ro-chgglob-"+k, "aria2.changeGlobalOption", map[string]any{k: mutVal}); e.Code != aria2rpc.CodeAria2InvalidOption {
 			t.Errorf("changeGlobalOption(%s) code = %d, want %d (%+v)", k, e.Code, aria2rpc.CodeAria2InvalidOption, e)
 		}
@@ -714,13 +713,16 @@ func assertReadOnlyRuntime3PlaneContract(
 		assertMixedMutableAndReadOnlyAtomicFail(t, env, gid, allEight)
 	})
 
-	t.Run("plane3_passthrough_preserves_plane2", func(t *testing.T) {
-		if ok := callRPC[string](env, "ro-plane3", "aria2.changeGlobalOption", map[string]any{"enable-mmap": "true"}); ok != "OK" {
-			t.Fatalf("Plane 3 changeGlobalOption(enable-mmap) = %q, want OK", ok)
+	t.Run("harmless_ariang_ui_key_ignored_without_persisting", func(t *testing.T) {
+		if ok := callRPC[string](env, "ro-harmless", "aria2.changeGlobalOption", map[string]any{"enable-mmap": "true"}); ok != "OK" {
+			t.Fatalf("harmless changeGlobalOption(enable-mmap) = %q, want OK", ok)
 		}
-		plane3Global := callRPC[map[string]string](env, "ro-plane3-get", "aria2.getGlobalOption")
-		if plane3Global["enable-mmap"] != "true" || plane3Global["log-level"] != allEight["log-level"] {
-			t.Fatalf("Plane 3 echo mismatch: enable-mmap=%q log-level=%q", plane3Global["enable-mmap"], plane3Global["log-level"])
+		afterHarmless := callRPC[map[string]string](env, "ro-harmless-get", "aria2.getGlobalOption")
+		if _, persisted := afterHarmless["enable-mmap"]; persisted {
+			t.Fatalf("harmless key enable-mmap must not persist in getGlobalOption: %+v", afterHarmless)
+		}
+		if afterHarmless["log-level"] != allEight["log-level"] {
+			t.Fatalf("log-level mutated = %q, want %q", afterHarmless["log-level"], allEight["log-level"])
 		}
 	})
 }
@@ -746,14 +748,14 @@ func assertMixedMutableAndReadOnlyAtomicFail(
 	}
 	for k, wantVal := range allEight {
 		if afterGlobal[k] != wantVal {
-			t.Errorf("getGlobalOption[%q] = %q after rejected mutations, want true YAML %q", k, afterGlobal[k], wantVal)
+			t.Errorf("getGlobalOption[%q] = %q after rejected mutations, want %q", k, afterGlobal[k], wantVal)
 		}
 	}
 
 	afterTask := callRPC[map[string]string](env, "ro-after-task", "aria2.getOption", gid)
-	for _, k := range option.ReadOnlyRuntimeKeys() {
+	for k := range allEight {
 		if v, leaked := afterTask[k]; leaked {
-			t.Errorf("getOption(gid) leaked read-only key %q=%q after rejected mutations", k, v)
+			t.Errorf("getOption(gid) leaked global-only key %q=%q after rejected mutations", k, v)
 		}
 	}
 }
@@ -1638,7 +1640,7 @@ func buildSingleFileConformanceTorrent(
 		metaBlob: blob,
 		meta:     meta,
 		files: []task.TaskFile{{
-			Index:    1,
+			Index:    0,
 			RelPath:  dest,
 			Length:   int64(len(data)),
 			Selected: true,
@@ -1668,127 +1670,65 @@ func assertSingleFilePathSuffix(t *testing.T, env *conformanceEnv, gid, wantSuff
 	}
 }
 
-type memRuntimeOptionsStore struct {
-	mu            sync.Mutex
-	values        map[string]string
-	locked        map[string]bool
-	applyCalls    int
-	rollbackCalls int
-}
-
-var _ aria2rpc.RuntimeOptionsStore = (*memRuntimeOptionsStore)(nil)
-
-func newMemRuntimeOptionsStore(initial map[string]string, locked ...string) *memRuntimeOptionsStore {
-	l := make(map[string]bool, len(locked))
-	for _, k := range locked {
-		l[k] = true
-	}
-	v := maps.Clone(initial)
-	if v == nil {
-		v = make(map[string]string)
-	}
-	return &memRuntimeOptionsStore{values: v, locked: l}
-}
-
-func (s *memRuntimeOptionsStore) GetRuntimeOptions() map[string]string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return maps.Clone(s.values)
-}
-
-func (s *memRuntimeOptionsStore) ValidateAndApplyRuntimeOptions(
-	_ context.Context,
-	patch aria2rpc.RuntimeOptionPatch,
-	hasSecret bool,
-) (func(context.Context), error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.applyCalls++
-
-	next := maps.Clone(s.values)
-	for k, strVal := range patch.FormatMap() {
-		if s.locked[k] {
-			return nil, fmt.Errorf("%w: %s is locked by env or cli", engine.ErrInvalidOption, k)
-		}
-		if !hasSecret && isPrivilegedAria2RuntimeKey(k) {
-			return nil, fmt.Errorf("%w: %s requires rpc secret", engine.ErrInvalidOption, k)
-		}
-		if strVal == "" && isOmitWhenEmptyAria2RuntimeKey(k) {
-			delete(next, k)
-		} else {
-			next[k] = strVal
-		}
-	}
-	prev := maps.Clone(s.values)
-	s.values = next
-	var once sync.Once
-	return func(context.Context) {
-		once.Do(func() {
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			s.rollbackCalls++
-			s.values = prev
-		})
-	}, nil
-}
-
-func (s *memRuntimeOptionsStore) counts() (apply, rollback int) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.applyCalls, s.rollbackCalls
-}
-
 func isPrivilegedAria2RuntimeKey(k string) bool {
 	return k == "log" || strings.HasPrefix(k, "on-download-") || k == "on-bt-download-complete"
 }
 
-func isOmitWhenEmptyAria2RuntimeKey(k string) bool {
-	return k == "log" || k == "no-proxy" || k == "async-dns-server" ||
-		strings.HasPrefix(k, "on-download-") || k == "on-bt-download-complete"
-}
-
 func all18Aria2RuntimeKeys() []string {
-	keys := aria2rpc.RuntimeOptionKeys()
-	return keys[:]
+	return []string{
+		"log-level",
+		"log",
+		"no-proxy",
+		"disk-cache",
+		"async-dns-server",
+		"disable-ipv6",
+		"listen-port",
+		"enable-dht",
+		"enable-peer-exchange",
+		"bt-enable-lpd",
+		"peer-id-prefix",
+		"peer-agent",
+		"on-download-start",
+		"on-download-pause",
+		"on-download-stop",
+		"on-download-complete",
+		"on-download-error",
+		"on-bt-download-complete",
+	}
 }
 
 func TestAriaNgHighValue_RuntimeOptions18KeyContract(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	ctx := context.Background()
-	store := newMemRuntimeOptionsStore(map[string]string{
-		"log-level":    "warn",
-		"disk-cache":   "67108864",
-		"disable-ipv6": "false",
-	}, "no-proxy")
-
+	diskBuf, err := option.NewByteSize(64 << 20)
+	if err != nil {
+		t.Fatalf("NewByteSize: %v", err)
+	}
 	env := newConformanceEnv(t, envOptions{
-		secret:              testRPCSecret,
-		disableBT:           true,
-		runtimeOptionsStore: store,
+		secret:    testRPCSecret,
+		disableBT: true,
+		initialConfig: &compat.GlobalConfigSnapshot{
+			LogLevel:         "warn",
+			DiskBufferBudget: diskBuf,
+			DisableIPv6:      false,
+		},
+		lockedConfigKeys: []string{"proxy.no_proxy"},
 	})
 	defer env.close()
 
-	assertConformance18KeyReadWriteAndSQLiteIsolation(t, ctx, env, store)
-	assertConformanceRuntimeOptionsTaskRejectionAndTransports(t, ctx, env, store)
-	assertConformanceRuntimeOptionsMixedBatchAndValidation(t, env, store)
-	assertConformanceRuntimeOptionsStalePassthroughStripping(t, ctx)
-	assertConformanceRuntimeOptionsS1AndNilStore(t)
+	assertConformance18KeyReadWrite(t, env)
+	assertConformanceRuntimeOptionsTaskRejectionAndTransports(t, ctx, env)
+	assertConformanceRuntimeOptionsMixedBatchAndValidation(t, env)
+	assertConformanceRuntimeOptionsS1AndNilBridge(t)
 }
 
-func assertConformance18KeyReadWriteAndSQLiteIsolation(
-	t *testing.T,
-	ctx context.Context,
-	env *conformanceEnv,
-	store *memRuntimeOptionsStore,
-) {
+func assertConformance18KeyReadWrite(t *testing.T, env *conformanceEnv) {
 	t.Helper()
-	if e := callRPCExpectError(env, "rt-lock", "aria2.changeGlobalOption", map[string]any{"no-proxy": "localhost"}); e.Code != aria2rpc.CodeAria2InvalidOption {
-		t.Fatalf("locked no-proxy code = %d, want %d", e.Code, aria2rpc.CodeAria2InvalidOption)
+	if e := callRPCExpectError(env, "rt-lock", "aria2.changeGlobalOption", map[string]any{"no-proxy": "localhost"}); e.Code != aria2rpc.CodeAria2IllegalState {
+		t.Fatalf("locked no-proxy code = %d, want %d", e.Code, aria2rpc.CodeAria2IllegalState)
 	}
-	store.mu.Lock()
-	delete(store.locked, "no-proxy")
-	store.mu.Unlock()
+	env.cfgBridge.unlockKey("proxy.no_proxy")
 
 	patch18 := map[string]any{
 		"log-level":               "notice",
@@ -1849,21 +1789,12 @@ func assertConformance18KeyReadWriteAndSQLiteIsolation(
 	if v, ok := gopts2["log"]; ok {
 		t.Fatalf("cleared log still present: %q", v)
 	}
-
-	gLayer, err := env.store.GetGlobalOptions(ctx)
-	if err != nil {
-		t.Fatalf("store.GetGlobalOptions: %v", err)
-	}
-	if !gLayer.IsEmpty() {
-		t.Fatalf("global_options unexpectedly populated by runtime-only writes: %+v", gLayer)
-	}
 }
 
 func assertConformanceRuntimeOptionsTaskRejectionAndTransports(
 	t *testing.T,
 	ctx context.Context,
 	env *conformanceEnv,
-	store *memRuntimeOptionsStore,
 ) {
 	t.Helper()
 	gid := callRPC[string](env, "rt-base-add", "aria2.addUri", []string{env.fileSrv.url("/rt/base.bin")}, map[string]any{"pause": "true"})
@@ -1873,7 +1804,7 @@ func assertConformanceRuntimeOptionsTaskRejectionAndTransports(
 	}
 	built := buildSingleFileConformanceTorrent(t, env.sfs, seedDir, "rt.bin", 16384, "http://127.0.0.1:1/announce", makeDeterministicPayload(0x11, 16384))
 	torB64 := base64.StdEncoding.EncodeToString(built.metaBlob)
-	applyBefore, _ := store.counts()
+	applyBefore := env.cfgBridge.applyCount()
 
 	for _, k := range all18Aria2RuntimeKeys() {
 		if e := callRPCExpectError(env, "rt-au-"+k, "aria2.addUri", []string{env.fileSrv.url("/rt/x.bin")}, map[string]any{k: "v"}); e.Code != aria2rpc.CodeAria2InvalidOption {
@@ -1886,8 +1817,8 @@ func assertConformanceRuntimeOptionsTaskRejectionAndTransports(
 			t.Errorf("changeOption(%s) code = %d, want %d", k, e.Code, aria2rpc.CodeAria2InvalidOption)
 		}
 	}
-	if applyAfter, _ := store.counts(); applyAfter != applyBefore {
-		t.Fatalf("rejected task RPCs invoked store %d times", applyAfter-applyBefore)
+	if applyAfter := env.cfgBridge.applyCount(); applyAfter != applyBefore {
+		t.Fatalf("rejected task RPCs invoked config bridge %d times", applyAfter-applyBefore)
 	}
 
 	mcCode, _, mcBody := env.postJSON(map[string]any{
@@ -1936,15 +1867,11 @@ func assertConformanceRuntimeOptionsTaskRejectionAndTransports(
 	}
 }
 
-func assertConformanceRuntimeOptionsMixedBatchAndValidation(
-	t *testing.T,
-	env *conformanceEnv,
-	store *memRuntimeOptionsStore,
-) {
+func assertConformanceRuntimeOptionsMixedBatchAndValidation(t *testing.T, env *conformanceEnv) {
 	t.Helper()
 	beforeSplit := callRPC[map[string]string](env, "rt-sp0", "aria2.getGlobalOption")["split"]
 	beforeLog := callRPC[map[string]string](env, "rt-lg0", "aria2.getGlobalOption")["log-level"]
-	applyBefore, rbBefore := store.counts()
+	applyBefore := env.cfgBridge.applyCount()
 
 	badCases := []map[string]any{
 		{"split": "12", "log-level": "bad"},
@@ -1959,8 +1886,8 @@ func assertConformanceRuntimeOptionsMixedBatchAndValidation(
 			t.Errorf("bad case %v code = %d, want %d", p, e.Code, aria2rpc.CodeAria2InvalidOption)
 		}
 	}
-	if applyAfter, rbAfter := store.counts(); applyAfter != applyBefore || rbAfter != rbBefore {
-		t.Fatalf("invalid cases touched store: apply=%d->%d rb=%d->%d", applyBefore, applyAfter, rbBefore, rbAfter)
+	if applyAfter := env.cfgBridge.applyCount(); applyAfter != applyBefore {
+		t.Fatalf("invalid cases touched config bridge: apply=%d->%d", applyBefore, applyAfter)
 	}
 	afterBad := callRPC[map[string]string](env, "rt-after-bad", "aria2.getGlobalOption")
 	if afterBad["split"] != beforeSplit || afterBad["log-level"] != beforeLog {
@@ -1974,104 +1901,23 @@ func assertConformanceRuntimeOptionsMixedBatchAndValidation(
 	if relErr.Code != aria2rpc.CodeAria2InvalidPath {
 		t.Fatalf("relative dir mixed patch code = %d, want %d (%+v)", relErr.Code, aria2rpc.CodeAria2InvalidPath, relErr)
 	}
-	if _, rbAfter := store.counts(); rbAfter != rbBefore+1 {
-		t.Fatalf("rollback count = %d, want %d", rbAfter, rbBefore+1)
-	}
 	if got := callRPC[map[string]string](env, "rt-after-rb", "aria2.getGlobalOption")["log-level"]; got != beforeLog {
-		t.Fatalf("log-level after rollback = %q, want %q", got, beforeLog)
+		t.Fatalf("log-level after failed mixed patch = %q, want %q", got, beforeLog)
 	}
 }
 
-func assertConformanceRuntimeOptionsStalePassthroughStripping(t *testing.T, ctx context.Context) {
-	t.Helper()
-	new10 := map[string]any{
-		"log":                     "/stale/log",
-		"disk-cache":              "1234",
-		"async-dns-server":        "9.9.9.9",
-		"disable-ipv6":            "true",
-		"on-download-start":       "/stale/s.sh",
-		"on-download-pause":       "/stale/p.sh",
-		"on-download-stop":        "/stale/t.sh",
-		"on-download-complete":    "/stale/c.sh",
-		"on-download-error":       "/stale/e.sh",
-		"on-bt-download-complete": "/stale/b.sh",
-		"enable-mmap":             "true",
-	}
-
-	nilEnv := newConformanceEnv(t, envOptions{secret: testRPCSecret, disableBT: true})
-	if ok := callRPC[string](nilEnv, "st-g", "aria2.changeGlobalOption", new10); ok != "OK" {
-		nilEnv.close()
-		t.Fatalf("seed global passthrough = %q", ok)
-	}
-	taskOpts := maps.Clone(new10)
-	taskOpts["pause"] = "true"
-	gid := callRPC[string](nilEnv, "st-t", "aria2.addUri", []string{nilEnv.fileSrv.url("/st/a.bin")}, taskOpts)
-	for _, ro := range option.ReadOnlyRuntimeKeys() {
-		err := nilEnv.store.SaveGlobalOptions(ctx, option.GlobalOptionLayer{
-			LegacyPassthrough: map[string]string{ro: "stale"},
-		}, time.Now())
-		if err == nil {
-			nilEnv.close()
-			t.Fatalf("SaveGlobalOptions unexpectedly accepted read-only key %q", ro)
-		}
-	}
-	stateDir, downloadDir := nilEnv.stateDir, nilEnv.downloadDir
-	nilEnv.close()
-
-	mounted := newConformanceEnv(t, envOptions{
-		secret:              testRPCSecret,
-		disableBT:           true,
-		reuseStateDir:       stateDir,
-		reuseDownloadDir:    downloadDir,
-		runtimeOptionsStore: newMemRuntimeOptionsStore(nil),
-	})
-	defer mounted.close()
-
-	gopts := callRPC[map[string]string](mounted, "st-getg", "aria2.getGlobalOption")
-	topts := callRPC[map[string]string](mounted, "st-gett", "aria2.getOption", gid)
-	for _, k := range all18Aria2RuntimeKeys() {
-		if v, ok := gopts[k]; ok {
-			t.Errorf("getGlobalOption leaked stale key %q=%q", k, v)
-		}
-		if v, ok := topts[k]; ok {
-			t.Errorf("getOption leaked stale key %q=%q", k, v)
-		}
-	}
-	if gopts["enable-mmap"] != "true" || topts["enable-mmap"] != "true" {
-		t.Fatalf("legitimate passthrough enable-mmap lost: global=%q task=%q", gopts["enable-mmap"], topts["enable-mmap"])
-	}
-
-	roStale := map[string]string{"enable-mmap": "true"}
-	for _, ro := range option.ReadOnlyRuntimeKeys() {
-		roStale[ro] = "stale-" + ro
-	}
-	mappedGlobal := aria2rpc.MapGlobalOptionsSnapshotToAria2(engine.GlobalOptionsSnapshot{
-		Defaults: option.EffectiveTaskOptions{LegacyPassthrough: roStale},
-	})
-	mappedTask := aria2rpc.MapEffectiveTaskOptionsToAria2(option.EffectiveTaskOptions{LegacyPassthrough: roStale})
-	for _, ro := range option.ReadOnlyRuntimeKeys() {
-		if v, ok := mappedGlobal[ro]; ok {
-			t.Errorf("MapGlobalOptionsSnapshotToAria2 leaked %q=%q", ro, v)
-		}
-		if v, ok := mappedTask[ro]; ok {
-			t.Errorf("MapEffectiveTaskOptionsToAria2 leaked %q=%q", ro, v)
-		}
-	}
-}
-
-func assertConformanceRuntimeOptionsS1AndNilStore(t *testing.T) {
+func assertConformanceRuntimeOptionsS1AndNilBridge(t *testing.T) {
 	t.Helper()
 	t.Run("unauthenticated_rejects_privileged_runtime_keys", func(t *testing.T) {
-		store := newMemRuntimeOptionsStore(nil)
-		noSecEnv := newConformanceEnv(t, envOptions{disableBT: true, runtimeOptionsStore: store})
+		noSecEnv := newConformanceEnv(t, envOptions{disableBT: true})
 		defer noSecEnv.close()
 
 		for _, k := range all18Aria2RuntimeKeys() {
 			if !isPrivilegedAria2RuntimeKey(k) {
 				continue
 			}
-			if e := callRPCExpectError(noSecEnv, "s1-"+k, "aria2.changeGlobalOption", map[string]any{k: "/tmp/x"}); e.Code != aria2rpc.CodeAria2InvalidOption {
-				t.Errorf("unauthed %s code = %d, want %d", k, e.Code, aria2rpc.CodeAria2InvalidOption)
+			if e := callRPCExpectError(noSecEnv, "s1-"+k, "aria2.changeGlobalOption", map[string]any{k: "/tmp/x"}); e.Code != aria2rpc.CodeAria2Unauthorized {
+				t.Errorf("unauthed %s code = %d, want %d", k, e.Code, aria2rpc.CodeAria2Unauthorized)
 			}
 		}
 		if ok := callRPC[string](noSecEnv, "s1-ok", "aria2.changeGlobalOption", map[string]any{"log-level": "debug"}); ok != "OK" {
@@ -2079,16 +1925,17 @@ func assertConformanceRuntimeOptionsS1AndNilStore(t *testing.T) {
 		}
 	})
 
-	t.Run("nil_store_retains_readonly_code28", func(t *testing.T) {
+	t.Run("nil_global_config_bridge_fails_closed_code7", func(t *testing.T) {
 		nilEnv := newConformanceEnv(t, envOptions{
-			disableBT:             true,
-			readOnlyGlobalOptions: map[string]string{"log-level": "info"},
+			disableBT:           true,
+			disableGlobalConfig: true,
 		})
 		defer nilEnv.close()
-		for _, ro := range option.ReadOnlyRuntimeKeys() {
-			if e := callRPCExpectError(nilEnv, "nil-ro-"+ro, "aria2.changeGlobalOption", map[string]any{ro: "x"}); e.Code != aria2rpc.CodeAria2InvalidOption {
-				t.Errorf("nil-store read-only %s code = %d, want %d", ro, e.Code, aria2rpc.CodeAria2InvalidOption)
-			}
+		if e := callRPCExpectError(nilEnv, "nil-get", "aria2.getGlobalOption"); e.Code != aria2rpc.CodeAria2EngineClosed {
+			t.Fatalf("nil-bridge getGlobalOption code = %d, want %d", e.Code, aria2rpc.CodeAria2EngineClosed)
+		}
+		if e := callRPCExpectError(nilEnv, "nil-chg", "aria2.changeGlobalOption", map[string]any{"log-level": "info"}); e.Code != aria2rpc.CodeAria2EngineClosed {
+			t.Fatalf("nil-bridge changeGlobalOption code = %d, want %d", e.Code, aria2rpc.CodeAria2EngineClosed)
 		}
 	})
 }

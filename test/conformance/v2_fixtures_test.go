@@ -440,7 +440,7 @@ type v2SSEEnvelope struct {
 	Seq      uint64 `json:"seq"`
 	At       string `json:"at"`
 	Type     string `json:"type"`
-	GID      string `json:"gid,omitempty"`
+	TaskID   string `json:"task_id,omitempty"`
 	Protocol string `json:"protocol,omitempty"`
 	From     string `json:"from,omitempty"`
 	To       string `json:"to,omitempty"`
@@ -468,7 +468,7 @@ func openV2SSEClient(t *testing.T, env *v2ConformanceEnv, token string) *v2SSECl
 	tr := &http.Transport{}
 	client := &http.Client{Transport: tr}
 
-	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, env.httpSrv.URL+"/api/v2/events", nil)
+	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, env.httpSrv.URL+"/api/v1/events", nil)
 	if err != nil {
 		cancel()
 		t.Fatalf("NewRequest(SSE): %v", err)
@@ -480,7 +480,7 @@ func openV2SSEClient(t *testing.T, env *v2ConformanceEnv, token string) *v2SSECl
 	if err != nil {
 		cancel()
 		tr.CloseIdleConnections()
-		t.Fatalf("GET /api/v2/events: %v", err)
+		t.Fatalf("GET /api/v1/events: %v", err)
 	}
 	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
 		raw, _ := io.ReadAll(resp.Body)
@@ -569,7 +569,7 @@ func buildSSEFrame(eventName, rawData string) v2SSEFrame {
 	return frame
 }
 
-func (c *v2SSEClient) waitForTypes(timeout time.Duration, gid string, required []string) []v2SSEFrame {
+func (c *v2SSEClient) waitForTypes(timeout time.Duration, taskID string, required []string) []v2SSEFrame {
 	c.t.Helper()
 	want := make(map[string]bool, len(required))
 	for _, k := range required {
@@ -586,13 +586,13 @@ func (c *v2SSEClient) waitForTypes(timeout time.Duration, gid string, required [
 		select {
 		case frame := <-c.events:
 			seen = append(seen, frame)
-			if frame.Envelope.GID == gid {
+			if frame.Envelope.TaskID == taskID {
 				if _, tracked := want[frame.Event]; tracked && frame.Envelope.Type == frame.Event {
 					want[frame.Event] = true
 				}
 			}
 		case <-timer.C:
-			c.t.Fatalf("timed out waiting for SSE events %v for gid %s; status=%v seen=%d", required, gid, want, len(seen))
+			c.t.Fatalf("timed out waiting for SSE events %v for task %s; status=%v seen=%d", required, taskID, want, len(seen))
 		}
 	}
 }

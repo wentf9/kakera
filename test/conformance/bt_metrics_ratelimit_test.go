@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/wentf9/kakera/core/osfs"
+	"github.com/wentf9/kakera/internal/entry/aria2rpc"
 	"github.com/wentf9/kakera/internal/host/sys"
 	"go.uber.org/goleak"
 )
@@ -135,9 +136,9 @@ func callV2RPC[T any](t *testing.T, env *v2ConformanceEnv, id, method string, pa
 	if err != nil {
 		t.Fatalf("marshal rpc %s: %v", method, err)
 	}
-	status, _, raw := env.apiRequest(http.MethodPost, "/jsonrpc", reqBody, "")
+	status, _, raw := env.apiRequest(http.MethodPost, aria2rpc.DefaultPathPrefix+"/jsonrpc", reqBody, "")
 	if status != http.StatusOK {
-		t.Fatalf("POST /jsonrpc %s status = %d body=%s", method, status, string(raw))
+		t.Fatalf("POST %s/jsonrpc %s status = %d body=%s", aria2rpc.DefaultPathPrefix, method, status, string(raw))
 	}
 	var envResp struct {
 		Result T `json:"result"`

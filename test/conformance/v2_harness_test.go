@@ -3,6 +3,7 @@ package conformance
 import (
 	"bytes"
 	"context"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
@@ -22,6 +23,8 @@ import (
 	"github.com/wentf9/kakera/core/ports"
 	"github.com/wentf9/kakera/internal/entry/api"
 	"github.com/wentf9/kakera/internal/entry/aria2rpc"
+	"github.com/wentf9/kakera/internal/entry/compat"
+	"github.com/wentf9/kakera/internal/entry/httpserver"
 	"github.com/wentf9/kakera/internal/host/disk"
 	"github.com/wentf9/kakera/internal/host/engine/bt"
 	"github.com/wentf9/kakera/internal/host/engine/extproto"
@@ -55,11 +58,14 @@ type v2EnvOptions struct {
 	s3                *v2S3Setup
 }
 
-type ruleProxyStoreAdapter struct {
-	router *sys.RuleProxyRouter
+type v2RuntimeConfigStoreAdapter struct {
+	router    *sys.RuleProxyRouter
+	hasSecret bool
 }
 
-func (a *ruleProxyStoreAdapter) ListRules() []api.ProxyRuleDTO {
+var _ api.RuntimeConfigStore = (*v2RuntimeConfigStoreAdapter)(nil)
+
+func (a *v2RuntimeConfigStoreAdapter) listRules() []api.ProxyRuleDTO {
 	specs := a.router.Rules()
 	out := make([]api.ProxyRuleDTO, 0, len(specs))
 	for _, spec := range specs {
@@ -78,20 +84,77 @@ func (a *ruleProxyStoreAdapter) ListRules() []api.ProxyRuleDTO {
 	return out
 }
 
-func (a *ruleProxyStoreAdapter) ReplaceRules(_ context.Context, dtos []api.ProxyRuleDTO) error {
-	err := a.router.UpdateRules(func(current []sys.ProxyRule) ([]sys.ProxyRule, error) {
-		return buildHarnessProxyRules(current, dtos)
-	})
-	if err != nil {
-		if errors.Is(err, sys.ErrRouterClosed) {
-			return fmt.Errorf("%w: %w", api.ErrHandlerClosed, err)
-		}
-		if errors.Is(err, api.ErrBadRequest) {
-			return err
-		}
-		return fmt.Errorf("%w: %w", api.ErrBadRequest, err)
+func (a *v2RuntimeConfigStoreAdapter) snapshot() api.RuntimeConfigSnapshotDTO {
+	return api.RuntimeConfigSnapshotDTO{
+		Values: api.RuntimeConfigDTO{
+			Proxy: api.ProxyConfigDTO{
+				Rules: a.listRules(),
+			},
+		},
+		Sources:          map[string]string{"proxy.rules": "default"},
+		DBOverrides:      []string{},
+		RuntimeOverrides: []string{},
+		PendingFields:    []string{},
+		HasSecret:        a.hasSecret,
 	}
-	return nil
+}
+
+func (a *v2RuntimeConfigStoreAdapter) GetConfig(_ context.Context) (api.RuntimeConfigSnapshotDTO, error) {
+	return a.snapshot(), nil
+}
+
+func (a *v2RuntimeConfigStoreAdapter) PatchConfig(
+	_ context.Context,
+	patch map[string]jsontext.Value,
+	_ bool,
+	_ bool,
+) (api.RuntimeConfigMutationDTO, func(), error) {
+	applied := make([]string, 0, len(patch))
+	for k, raw := range patch {
+		if k != "proxy.rules" {
+			return api.RuntimeConfigMutationDTO{}, nil, fmt.Errorf("%w: unsupported config key %q", api.ErrBadRequest, k)
+		}
+		var dtos []api.ProxyRuleDTO
+		if err := jsonv2.Unmarshal(raw, &dtos); err != nil {
+			return api.RuntimeConfigMutationDTO{}, nil, fmt.Errorf("%w: decode proxy.rules: %w", api.ErrBadRequest, err)
+		}
+		err := a.router.UpdateRules(func(current []sys.ProxyRule) ([]sys.ProxyRule, error) {
+			return buildHarnessProxyRules(current, dtos)
+		})
+		if err != nil {
+			if errors.Is(err, sys.ErrRouterClosed) {
+				return api.RuntimeConfigMutationDTO{}, nil, fmt.Errorf("%w: %w", api.ErrHandlerClosed, err)
+			}
+			return api.RuntimeConfigMutationDTO{}, nil, fmt.Errorf("%w: %w", api.ErrBadRequest, err)
+		}
+		applied = append(applied, k)
+	}
+	return api.RuntimeConfigMutationDTO{
+		Result: api.ReloadResultDTO{
+			Reloaded:          true,
+			Applied:           applied,
+			DeferredUntilIdle: []string{},
+			RequiresRestart:   []string{},
+		},
+		Snapshot: a.snapshot(),
+	}, nil, nil
+}
+
+func (a *v2RuntimeConfigStoreAdapter) ResetConfig(
+	_ context.Context,
+	_ []string,
+	_ string,
+	_ bool,
+) (api.RuntimeConfigMutationDTO, func(), error) {
+	return api.RuntimeConfigMutationDTO{}, nil, fmt.Errorf("%w: reset not configured in conformance harness", api.ErrBadRequest)
+}
+
+func (a *v2RuntimeConfigStoreAdapter) ReloadConfig(
+	_ context.Context,
+	_ bool,
+	_ bool,
+) (api.ReloadResultDTO, func(), error) {
+	return api.ReloadResultDTO{Unchanged: true}, nil, nil
 }
 
 func buildHarnessProxyRules(current []sys.ProxyRule, dtos []api.ProxyRuleDTO) ([]sys.ProxyRule, error) {
@@ -242,8 +305,10 @@ type v2ConformanceEnv struct {
 	store       *sqlite.Store
 	drivers     *v2ProtocolDrivers
 	eng         *engine.Engine
+	cfgBridge   *testGlobalConfigBridge
 	apiHandler  *api.Handler
-	rpcSrv      *aria2rpc.Server
+	rpcHandler  *aria2rpc.Handler
+	gwSrv       *httpserver.Server
 	httpSrv     *httptest.Server
 	fileSrv     *fileServerFixture
 	transport   *http.Transport
@@ -263,9 +328,13 @@ func newV2ConformanceEnv(t *testing.T, opts v2EnvOptions) *v2ConformanceEnv {
 
 	drivers := buildV2Drivers(t, sfs, clk, opts)
 	eng := startV2Engine(t, ctx, sfs, store, clk, ent, downloadDir, drivers)
-	apiHandler, rpcSrv := startV2Servers(t, eng, drivers, opts)
+	cfgBridge := newTestGlobalConfigBridge(t, eng, sfs, compat.GlobalConfigSnapshot{
+		Dir:       downloadDir.Raw(),
+		BTEnabled: true,
+	}, nil, nil)
+	apiHandler, rpcHandler, gwSrv := startV2Servers(t, eng, cfgBridge, drivers, opts)
 
-	httpSrv := httptest.NewServer(rpcSrv.Handler())
+	httpSrv := httptest.NewServer(gwSrv.Handler())
 	fileSrv := newFileServerFixture()
 	tr := &http.Transport{}
 	return &v2ConformanceEnv{
@@ -276,8 +345,10 @@ func newV2ConformanceEnv(t *testing.T, opts v2EnvOptions) *v2ConformanceEnv {
 		store:       store,
 		drivers:     drivers,
 		eng:         eng,
+		cfgBridge:   cfgBridge,
 		apiHandler:  apiHandler,
-		rpcSrv:      rpcSrv,
+		rpcHandler:  rpcHandler,
+		gwSrv:       gwSrv,
 		httpSrv:     httpSrv,
 		fileSrv:     fileSrv,
 		transport:   tr,
@@ -453,45 +524,65 @@ func startV2Engine(
 func startV2Servers(
 	t *testing.T,
 	eng *engine.Engine,
+	cfgBridge compat.GlobalConfigBridge,
 	drivers *v2ProtocolDrivers,
 	opts v2EnvOptions,
-) (*api.Handler, *aria2rpc.Server) {
+) (*api.Handler, *aria2rpc.Handler, *httpserver.Server) {
 	t.Helper()
 	var apiSec, rpcSec secret.Box
 	if opts.secret != "" {
 		apiSec = secret.New(opts.secret)
 		rpcSec = secret.New(opts.secret)
 	}
+	logger := slog.New(slog.DiscardHandler)
 	apiHandler, err := api.NewHandler(api.Config{
 		Engine:               eng,
 		Secret:               apiSec,
-		ProxyRuleStore:       &ruleProxyStoreAdapter{router: drivers.ruleRouter},
+		RuntimeConfigStore:   &v2RuntimeConfigStoreAdapter{router: drivers.ruleRouter, hasSecret: apiSec.IsValid()},
 		DiskMetricsFunc:      diskMetricsBridge(drivers.sinkFactory),
 		EnableMetrics:        true,
 		MetricsRequireAuth:   apiSec.IsValid(),
 		EnablePprof:          opts.enablePprof,
 		CORSAllowOrigin:      aria2rpc.DefaultCORSAllowOrigin,
 		BuildVersion:         testV2BuildVersion,
-		Logger:               slog.New(slog.DiscardHandler),
+		Logger:               logger,
 		SSEKeepaliveInterval: algebraic.FromStdDuration(2 * time.Second),
 	})
 	if err != nil {
 		t.Fatalf("api.NewHandler: %v", err)
 	}
 
-	rpcSrv, err := aria2rpc.NewServer(aria2rpc.Config{
+	rpcHandler, err := aria2rpc.NewHandler(aria2rpc.Config{
 		Engine:          eng,
-		Secret:          rpcSec,
+		GlobalConfig:    cfgBridge,
+		Credentials:     compat.Credentials{Password: rpcSec},
 		CORSAllowOrigin: aria2rpc.DefaultCORSAllowOrigin,
 		BuildVersion:    testBuildVersion,
-		Logger:          slog.New(slog.DiscardHandler),
-		NativeAPI:       apiHandler,
+		Logger:          logger,
 	})
 	if err != nil {
 		_ = apiHandler.Shutdown(context.Background())
-		t.Fatalf("aria2rpc.NewServer: %v", err)
+		t.Fatalf("aria2rpc.NewHandler: %v", err)
 	}
-	return apiHandler, rpcSrv
+
+	gwSrv, err := httpserver.NewServer(httpserver.Config{
+		CORSAllowOrigin: aria2rpc.DefaultCORSAllowOrigin,
+		NativeAPI:       apiHandler,
+		EnableMetrics:   true,
+		EnablePprof:     opts.enablePprof,
+		Logger:          logger,
+		CompatMounts: []httpserver.CompatMount{{
+			Name:    "aria2",
+			Prefix:  aria2rpc.DefaultPathPrefix,
+			Handler: rpcHandler,
+		}},
+	})
+	if err != nil {
+		_ = rpcHandler.Shutdown(context.Background())
+		_ = apiHandler.Shutdown(context.Background())
+		t.Fatalf("httpserver.NewServer: %v", err)
+	}
+	return apiHandler, rpcHandler, gwSrv
 }
 
 func (e *v2ConformanceEnv) close() {
@@ -507,8 +598,11 @@ func (e *v2ConformanceEnv) close() {
 	if err := e.apiHandler.Shutdown(ctx); err != nil {
 		e.t.Errorf("apiHandler.Shutdown: %v", err)
 	}
-	if err := e.rpcSrv.Shutdown(ctx); err != nil {
-		e.t.Errorf("rpcSrv.Shutdown: %v", err)
+	if err := e.rpcHandler.Shutdown(ctx); err != nil {
+		e.t.Errorf("rpcHandler.Shutdown: %v", err)
+	}
+	if err := e.gwSrv.Shutdown(ctx); err != nil {
+		e.t.Errorf("gwSrv.Shutdown: %v", err)
 	}
 	e.httpSrv.Close()
 	if err := e.eng.Close(ctx); err != nil {
@@ -564,15 +658,15 @@ func (e *v2ConformanceEnv) apiJSON(method, path string, payload any, token strin
 
 func (e *v2ConformanceEnv) rpcPostRaw(body string) (int, http.Header, []byte) {
 	e.t.Helper()
-	return e.apiRequest(http.MethodPost, "/jsonrpc", []byte(body), "")
+	return e.apiRequest(http.MethodPost, aria2rpc.DefaultPathPrefix+"/jsonrpc", []byte(body), "")
 }
 
 func (e *v2ConformanceEnv) rpcPostJSON(payload any) (int, http.Header, []byte) {
 	e.t.Helper()
-	return e.apiJSON(http.MethodPost, "/jsonrpc", payload, "")
+	return e.apiJSON(http.MethodPost, aria2rpc.DefaultPathPrefix+"/jsonrpc", payload, "")
 }
 
-func (e *v2ConformanceEnv) waitV2TaskState(gid, wantState string, timeout time.Duration) api.TaskDTO {
+func (e *v2ConformanceEnv) waitV2TaskState(taskID, wantState string, timeout time.Duration) api.TaskDTO {
 	e.t.Helper()
 	deadline := time.Now().Add(timeout)
 	ticker := time.NewTicker(testPollInterval)
@@ -580,9 +674,9 @@ func (e *v2ConformanceEnv) waitV2TaskState(gid, wantState string, timeout time.D
 
 	var last api.TaskDTO
 	for {
-		code, _, raw := e.apiRequest(http.MethodGet, "/api/v2/tasks/"+gid, nil, e.secret)
+		code, _, raw := e.apiRequest(http.MethodGet, "/api/v1/tasks/"+taskID, nil, e.secret)
 		if code != http.StatusOK {
-			e.t.Fatalf("GET /api/v2/tasks/%s = %d: %s", gid, code, string(raw))
+			e.t.Fatalf("GET /api/v1/tasks/%s = %d: %s", taskID, code, string(raw))
 		}
 		if err := jsonv2.Unmarshal(raw, &last); err != nil {
 			e.t.Fatalf("unmarshal TaskDTO: %v (raw=%s)", err, string(raw))
@@ -591,10 +685,10 @@ func (e *v2ConformanceEnv) waitV2TaskState(gid, wantState string, timeout time.D
 			return last
 		}
 		if last.State == "error" && wantState != "error" {
-			e.t.Fatalf("task %s entered error state while waiting for %q: code=%d msg=%q", gid, wantState, last.ErrorCode, last.ErrorMessage)
+			e.t.Fatalf("task %s entered error state while waiting for %q: kind=%s msg=%q", taskID, wantState, last.ErrorKind, last.ErrorMessage)
 		}
 		if time.Now().After(deadline) {
-			e.t.Fatalf("timed out waiting for task %s state=%q; last=%+v", gid, wantState, last)
+			e.t.Fatalf("timed out waiting for task %s state=%q; last=%+v", taskID, wantState, last)
 		}
 		<-ticker.C
 	}
@@ -643,6 +737,4 @@ func mustDecodeJSONInto[T any](t *testing.T, raw []byte) T {
 	return out
 }
 
-func strPtr(s string) *string       { return &s }
-func intPtr(n int) *int             { return &n }
 func slicePtr(s []string) *[]string { return &s }

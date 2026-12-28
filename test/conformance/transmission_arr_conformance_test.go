@@ -33,6 +33,7 @@ import (
 	"github.com/wentf9/kakera/internal/entry/api"
 	"github.com/wentf9/kakera/internal/entry/aria2rpc"
 	"github.com/wentf9/kakera/internal/entry/compat"
+	"github.com/wentf9/kakera/internal/entry/httpserver"
 	"github.com/wentf9/kakera/internal/entry/transmission"
 	"github.com/wentf9/kakera/internal/host/engine/bt"
 	hosthttp "github.com/wentf9/kakera/internal/host/engine/http"
@@ -42,9 +43,10 @@ import (
 )
 
 const (
-	trTestUser     = "arr"
-	trTestPass     = "tr-dedicated-pass-42"
-	trTestWebUIStr = "Kakera-webui-ok"
+	trDefaultPrefix = "/compat/transmission"
+	trTestUser      = "arr"
+	trTestPass      = "tr-dedicated-pass-42"
+	trTestWebUIStr  = "Kakera-webui-ok"
 )
 
 type trConformanceEnv struct {
@@ -56,9 +58,10 @@ type trConformanceEnv struct {
 	fetcher     *hosthttp.Fetcher
 	btEng       *bt.Engine
 	eng         *engine.Engine
+	cfgBridge   *testGlobalConfigBridge
 	apiHandler  *api.Handler
 	trHandler   *transmission.Handler
-	rpcSrv      *aria2rpc.Server
+	gwSrv       *httpserver.Server
 	httpSrv     *httptest.Server
 	fileSrv     *fileServerFixture
 	transport   *http.Transport
@@ -158,9 +161,13 @@ func newTRConformanceEnv(t *testing.T) *trConformanceEnv {
 	stateDir, downloadDir, tempDir := prepareEnvDirsWithOpts(t, sfs, envOptions{})
 	store := openEnvStore(t, ctx, sfs, stateDir)
 	eng, fetcher, btEng := startEnvEngine(t, ctx, sfs, store, downloadDir, tempDir, envOptions{})
-	apiHandler, trHandler, rpcSrv := startTREnvServers(t, sfs, eng, fetcher, btEng)
+	cfgBridge := newTestGlobalConfigBridge(t, eng, sfs, compat.GlobalConfigSnapshot{
+		Dir:       downloadDir.Raw(),
+		BTEnabled: true,
+	}, nil, nil)
+	apiHandler, trHandler, gwSrv := startTREnvServers(t, sfs, eng, cfgBridge, fetcher, btEng)
 
-	httpSrv := httptest.NewServer(rpcSrv.Handler())
+	httpSrv := httptest.NewServer(gwSrv.Handler())
 	fileSrv := newFileServerFixture()
 	tr := &http.Transport{}
 	return &trConformanceEnv{
@@ -172,9 +179,10 @@ func newTRConformanceEnv(t *testing.T) *trConformanceEnv {
 		fetcher:     fetcher,
 		btEng:       btEng,
 		eng:         eng,
+		cfgBridge:   cfgBridge,
 		apiHandler:  apiHandler,
 		trHandler:   trHandler,
-		rpcSrv:      rpcSrv,
+		gwSrv:       gwSrv,
 		httpSrv:     httpSrv,
 		fileSrv:     fileSrv,
 		transport:   tr,
@@ -186,9 +194,10 @@ func startTREnvServers(
 	t *testing.T,
 	sfs *osfs.ScopedFS,
 	eng *engine.Engine,
+	cfgBridge compat.GlobalConfigBridge,
 	fetcher *hosthttp.Fetcher,
 	btEng *bt.Engine,
-) (*api.Handler, *transmission.Handler, *aria2rpc.Server) {
+) (*api.Handler, *transmission.Handler, *httpserver.Server) {
 	t.Helper()
 	logger := slog.New(slog.DiscardHandler)
 	apiHandler, err := api.NewHandler(api.Config{
@@ -202,11 +211,11 @@ func startTREnvServers(
 		t.Fatalf("api.NewHandler: %v", err)
 	}
 	trHandler, err := transmission.NewHandler(transmission.Config{
-		Engine: eng,
+		Engine:       eng,
+		GlobalConfig: cfgBridge,
 		Credentials: compat.Credentials{
-			Username:       trTestUser,
-			Password:       secret.New(trTestPass),
-			FallbackSecret: secret.New(testRPCSecret),
+			Username: trTestUser,
+			Password: secret.New(trTestPass),
 		},
 		CORSAllowOrigin: aria2rpc.DefaultCORSAllowOrigin,
 		BuildVersion:    transmission.DefaultBuildVersion,
@@ -243,22 +252,23 @@ func startTREnvServers(
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(trTestWebUIStr))
 	})
-	rpcSrv, err := aria2rpc.NewServer(aria2rpc.Config{
-		Engine:          eng,
-		Secret:          secret.New(testRPCSecret),
+	gwSrv, err := httpserver.NewServer(httpserver.Config{
 		CORSAllowOrigin: aria2rpc.DefaultCORSAllowOrigin,
-		BuildVersion:    testBuildVersion,
 		Logger:          logger,
 		NativeAPI:       apiHandler,
 		WebUI:           webUIStub,
-		Compat:          &aria2rpc.CompatMount{Transmission: trHandler},
+		CompatMounts: []httpserver.CompatMount{{
+			Name:    "transmission",
+			Prefix:  trDefaultPrefix,
+			Handler: trHandler,
+		}},
 	})
 	if err != nil {
 		_ = trHandler.Shutdown(context.Background())
 		_ = apiHandler.Shutdown(context.Background())
-		t.Fatalf("aria2rpc.NewServer: %v", err)
+		t.Fatalf("httpserver.NewServer: %v", err)
 	}
-	return apiHandler, trHandler, rpcSrv
+	return apiHandler, trHandler, gwSrv
 }
 
 func (e *trConformanceEnv) close() {
@@ -277,8 +287,8 @@ func (e *trConformanceEnv) close() {
 	if err := e.apiHandler.Shutdown(ctx); err != nil {
 		e.t.Errorf("apiHandler.Shutdown: %v", err)
 	}
-	if err := e.rpcSrv.Shutdown(ctx); err != nil {
-		e.t.Errorf("rpcSrv.Shutdown: %v", err)
+	if err := e.gwSrv.Shutdown(ctx); err != nil {
+		e.t.Errorf("gwSrv.Shutdown: %v", err)
 	}
 	e.httpSrv.Close()
 	if err := e.eng.Close(ctx); err != nil {
@@ -302,7 +312,7 @@ func (e *trConformanceEnv) newClient() *trRPCClient {
 	return &trRPCClient{
 		t:        e.t,
 		baseURL:  e.httpSrv.URL,
-		endpoint: "/transmission/rpc",
+		endpoint: trDefaultPrefix + "/rpc",
 		client:   e.httpClient,
 		user:     trTestUser,
 		pass:     trTestPass,
@@ -404,17 +414,18 @@ func TestTransmissionArrConformance_AuthCSRFMountingAndSession(t *testing.T) {
 	defer env.close()
 
 	client := env.newClient()
-	assertTRAuthCSRFAndFallback(t, env, client)
+	assertTRAuthCSRFAndRotation(t, env, client)
 	assertTRCustomPrefixMount(t, env, client)
 	assertTRSessionAndFreeSpace(t, env, client)
 }
 
-func assertTRAuthCSRFAndFallback(t *testing.T, env *trConformanceEnv, client *trRPCClient) {
+func assertTRAuthCSRFAndRotation(t *testing.T, env *trConformanceEnv, client *trRPCClient) {
 	t.Helper()
+	const defaultRPC = trDefaultPrefix + "/rpc"
 	reqBody := []byte(`{"method":"session-get","tag":42}`)
 
 	// Unauthenticated request -> 401 without leaking X-Transmission-Session-Id.
-	code, hdr, _ := client.doRaw(http.MethodPost, "/transmission/rpc", "", "", "", reqBody)
+	code, hdr, _ := client.doRaw(http.MethodPost, defaultRPC, "", "", "", reqBody)
 	if code != http.StatusUnauthorized || hdr.Get(transmission.SessionIDHeader) != "" {
 		t.Fatalf("unauth POST = (%d, sid=%q), want (401, empty)", code, hdr.Get(transmission.SessionIDHeader))
 	}
@@ -422,36 +433,38 @@ func assertTRAuthCSRFAndFallback(t *testing.T, env *trConformanceEnv, client *tr
 		t.Fatalf("WWW-Authenticate = %q, want Basic realm Transmission", authHdr)
 	}
 
-	// Wrong password -> 401 without leaking X-Transmission-Session-Id.
-	code, hdr, _ = client.doRaw(http.MethodPost, "/transmission/rpc", trTestUser, "wrong-pass", "", reqBody)
-	if code != http.StatusUnauthorized || hdr.Get(transmission.SessionIDHeader) != "" {
-		t.Fatalf("wrong-pass POST = (%d, sid=%q), want (401, empty)", code, hdr.Get(transmission.SessionIDHeader))
+	// Wrong password and server.secret -> 401 without leaking X-Transmission-Session-Id (independent credentials).
+	for _, badPass := range []string{"wrong-pass", testRPCSecret} {
+		code, hdr, _ = client.doRaw(http.MethodPost, defaultRPC, trTestUser, badPass, "", reqBody)
+		if code != http.StatusUnauthorized || hdr.Get(transmission.SessionIDHeader) != "" {
+			t.Fatalf("bad-pass POST = (%d, sid=%q), want (401, empty)", code, hdr.Get(transmission.SessionIDHeader))
+		}
 	}
 
 	// CORS OPTIONS preflight exposes X-Transmission-Session-Id.
-	code, hdr, _ = client.doRaw(http.MethodOptions, "/transmission/rpc", "", "", "", nil)
+	code, hdr, _ = client.doRaw(http.MethodOptions, defaultRPC, "", "", "", nil)
 	if code != http.StatusNoContent || !strings.Contains(hdr.Get("Access-Control-Expose-Headers"), transmission.SessionIDHeader) {
 		t.Fatalf("OPTIONS = (%d, expose=%q), want (204, expose %s)", code, hdr.Get("Access-Control-Expose-Headers"), transmission.SessionIDHeader)
 	}
 
-	// *arr TransmissionProxy.AuthenticateClient sends GET /transmission/rpc to obtain 409 + X-Transmission-Session-Id.
-	code, hdr, _ = client.doRaw(http.MethodGet, "/transmission/rpc", "", "", "", nil)
+	// *arr TransmissionProxy.AuthenticateClient sends GET <prefix>/rpc to obtain 409 + X-Transmission-Session-Id.
+	code, hdr, _ = client.doRaw(http.MethodGet, defaultRPC, "", "", "", nil)
 	if code != http.StatusUnauthorized || hdr.Get(transmission.SessionIDHeader) != "" {
 		t.Fatalf("unauth GET = (%d, sid=%q), want (401, empty)", code, hdr.Get(transmission.SessionIDHeader))
 	}
-	code, hdr, _ = client.doRaw(http.MethodGet, "/transmission/rpc", trTestUser, trTestPass, "", nil)
+	code, hdr, _ = client.doRaw(http.MethodGet, defaultRPC, trTestUser, trTestPass, "", nil)
 	getSID := hdr.Get(transmission.SessionIDHeader)
 	if code != http.StatusConflict || !isLowerHex(getSID, 48) {
 		t.Fatalf("auth GET handshake = (%d, sid=%q), want (409, 48-char lower hex)", code, getSID)
 	}
-	code, hdr, _ = client.doRaw(http.MethodGet, "/transmission/rpc", trTestUser, trTestPass, getSID, nil)
+	code, hdr, _ = client.doRaw(http.MethodGet, defaultRPC, trTestUser, trTestPass, getSID, nil)
 	if code != http.StatusMethodNotAllowed || hdr.Get("Allow") != "POST, OPTIONS" || hdr.Get(transmission.SessionIDHeader) != "" {
 		t.Fatalf("auth GET with valid sid = (%d, allow=%q, sid=%q), want (405, POST, OPTIONS, empty)",
 			code, hdr.Get("Allow"), hdr.Get(transmission.SessionIDHeader))
 	}
 
 	// Valid dedicated password without CSRF token -> 409 with 48-char hex session ID.
-	code, hdr, _ = client.doRaw(http.MethodPost, "/transmission/rpc", trTestUser, trTestPass, "", reqBody)
+	code, hdr, _ = client.doRaw(http.MethodPost, defaultRPC, trTestUser, trTestPass, "", reqBody)
 	sid := hdr.Get(transmission.SessionIDHeader)
 	if code != http.StatusConflict || sid != getSID || !isLowerHex(sid, 48) {
 		t.Fatalf("first auth POST = (%d, sid=%q), want (409, %q)", code, sid, getSID)
@@ -460,32 +473,31 @@ func assertTRAuthCSRFAndFallback(t *testing.T, env *trConformanceEnv, client *tr
 		t.Fatalf("409 Access-Control-Expose-Headers = %q, want %s", hdr.Get("Access-Control-Expose-Headers"), transmission.SessionIDHeader)
 	}
 
-	// Retry with session ID succeeds on both /transmission/rpc and /transmission/rpc/.
+	// Retry with session ID succeeds on both /compat/transmission/rpc and /compat/transmission/rpc/.
 	client.sessionID = sid
 	_, _ = client.callSuccess("session-get", nil)
-	client.endpoint = "/transmission/rpc/"
+	client.endpoint = defaultRPC + "/"
 	_, _ = client.callSuccess("session-get", nil)
-	client.endpoint = "/transmission/rpc"
+	client.endpoint = defaultRPC
 
-	// Switch to server.rpc_secret fallback (empty dedicated Password) via UpdateRuntime.
-	var emptySecret secret.Box
+	// Rotate dedicated Transmission password via UpdateRuntime.
+	const rotatedPass = "tr-rotated-pass-99"
 	if err := env.trHandler.UpdateRuntime(transmission.RuntimeUpdate{
 		Credentials: compat.Credentials{
-			Username:       trTestUser,
-			Password:       emptySecret,
-			FallbackSecret: secret.New(testRPCSecret),
+			Username: trTestUser,
+			Password: secret.New(rotatedPass),
 		},
 		CORSAllowOrigin: aria2rpc.DefaultCORSAllowOrigin,
 	}); err != nil {
-		t.Fatalf("UpdateRuntime(fallback): %v", err)
+		t.Fatalf("UpdateRuntime(rotate): %v", err)
 	}
 
-	// Old dedicated password now rejected with 401; fallback secret triggers 409 rotation + auto-retry.
-	code, hdr, _ = client.doRaw(http.MethodPost, "/transmission/rpc", trTestUser, trTestPass, sid, reqBody)
+	// Old dedicated password now rejected with 401; rotated password triggers 409 session rotation + auto-retry.
+	code, hdr, _ = client.doRaw(http.MethodPost, defaultRPC, trTestUser, trTestPass, sid, reqBody)
 	if code != http.StatusUnauthorized || hdr.Get(transmission.SessionIDHeader) != "" {
-		t.Fatalf("old dedicated pass after fallback switch = (%d, sid=%q), want (401, empty)", code, hdr.Get(transmission.SessionIDHeader))
+		t.Fatalf("old dedicated pass after rotation = (%d, sid=%q), want (401, empty)", code, hdr.Get(transmission.SessionIDHeader))
 	}
-	client.pass = testRPCSecret
+	client.pass = rotatedPass
 	_, _ = client.callSuccess("session-get", nil)
 	if client.sessionID == sid || !isLowerHex(client.sessionID, 48) {
 		t.Fatalf("session ID after credential rotation = %q (old=%q), want new 48-char hex", client.sessionID, sid)
@@ -494,40 +506,43 @@ func assertTRAuthCSRFAndFallback(t *testing.T, env *trConformanceEnv, client *tr
 
 func assertTRCustomPrefixMount(t *testing.T, env *trConformanceEnv, client *trRPCClient) {
 	t.Helper()
-	env.rpcSrv.SetCompat(&aria2rpc.CompatMount{
-		TransmissionPrefix: "/tr",
-		Transmission:       env.trHandler,
-	})
+	if err := env.gwSrv.UpdateCompatMounts([]httpserver.CompatMount{{
+		Name:    "transmission",
+		Prefix:  "/tr",
+		Handler: env.trHandler,
+	}}); err != nil {
+		t.Fatalf("UpdateCompatMounts(/tr): %v", err)
+	}
 
-	// Custom prefix serves both /tr/transmission/rpc and /tr/transmission/rpc/ (including *arr GET 409 handshake).
-	code, hdr, _ := client.doRaw(http.MethodGet, "/tr/transmission/rpc", client.user, client.pass, "", nil)
+	// Custom prefix serves single-segment /tr/rpc and /tr/rpc/ (including *arr GET 409 handshake).
+	code, hdr, _ := client.doRaw(http.MethodGet, "/tr/rpc", client.user, client.pass, "", nil)
 	if code != http.StatusConflict || hdr.Get(transmission.SessionIDHeader) != client.sessionID {
 		t.Fatalf("prefixed GET handshake = (%d, sid=%q), want (409, %q)", code, hdr.Get(transmission.SessionIDHeader), client.sessionID)
 	}
-	client.endpoint = "/tr/transmission/rpc"
+	client.endpoint = "/tr/rpc"
 	_, _ = client.callSuccess("session-get", nil)
-	client.endpoint = "/tr/transmission/rpc/"
+	client.endpoint = "/tr/rpc/"
 	_, _ = client.callSuccess("session-get", nil)
 
-	// Unprefixed /transmission/rpc now falls through to WebUI instead of Transmission RPC.
+	// Old default prefix now falls through to WebUI instead of Transmission RPC.
 	var body []byte
-	code, hdr, body = client.doRaw(http.MethodPost, "/transmission/rpc", "", "", "", []byte(`{"method":"session-get"}`))
+	code, hdr, body = client.doRaw(http.MethodPost, trDefaultPrefix+"/rpc", "", "", "", []byte(`{"method":"session-get"}`))
 	if code != http.StatusOK || string(body) != trTestWebUIStr || hdr.Get(transmission.SessionIDHeader) != "" {
-		t.Fatalf("unprefixed POST after /tr mount = (%d, %q, sid=%q), want WebUI fallback", code, string(body), hdr.Get(transmission.SessionIDHeader))
+		t.Fatalf("old prefix POST after /tr mount = (%d, %q, sid=%q), want WebUI fallback", code, string(body), hdr.Get(transmission.SessionIDHeader))
 	}
 
-	// Native /api/v2/health and / WebUI remain clean and healthy.
-	code, _, body = client.doRaw(http.MethodGet, "/api/v2/health", "", "", "", nil)
+	// Native /api/v1/health and / WebUI remain clean and healthy.
+	code, _, body = client.doRaw(http.MethodGet, "/api/v1/health", "", "", "", nil)
 	if code != http.StatusOK {
-		t.Fatalf("GET /api/v2/health = %d (%s), want 200", code, string(body))
+		t.Fatalf("GET /api/v1/health = %d (%s), want 200", code, string(body))
 	}
 	code, _, body = client.doRaw(http.MethodGet, "/", "", "", "", nil)
 	if code != http.StatusOK || string(body) != trTestWebUIStr {
 		t.Fatalf("GET / WebUI = (%d, %q), want (200, %q)", code, string(body), trTestWebUIStr)
 	}
 
-	// Keep endpoint at /tr/transmission/rpc for subsequent checks.
-	client.endpoint = "/tr/transmission/rpc"
+	// Keep endpoint at /tr/rpc for subsequent checks.
+	client.endpoint = "/tr/rpc"
 }
 
 func assertTRSessionAndFreeSpace(t *testing.T, env *trConformanceEnv, client *trRPCClient) {
@@ -572,16 +587,16 @@ func assertTRSessionAndFreeSpace(t *testing.T, env *trConformanceEnv, client *tr
 	if decodeField[bool](t, sessArgs, "idle-seeding-limit-enabled") {
 		t.Fatalf("idle-seeding-limit-enabled = true, want false (#77 contract)")
 	}
-	snap, err := env.eng.Options().GetEffectiveGlobalOptions(context.Background())
+	snap, err := env.eng.RuntimeConfig().GlobalOptions(context.Background())
 	if err != nil {
-		t.Fatalf("GetEffectiveGlobalOptions: %v", err)
+		t.Fatalf("RuntimeConfig.GlobalOptions: %v", err)
 	}
-	if snap.Global.MaxOverallDownloadLimit.BytesPerSec() != 250_000 || snap.Global.MaxOverallUploadLimit.BytesPerSec() != 125_000 {
+	if snap.Options.MaxOverallDownloadLimit.BytesPerSec() != 250_000 || snap.Options.MaxOverallUploadLimit.BytesPerSec() != 125_000 {
 		t.Fatalf("engine speed limits = (%d, %d), want (250000, 125000)",
-			snap.Global.MaxOverallDownloadLimit.BytesPerSec(), snap.Global.MaxOverallUploadLimit.BytesPerSec())
+			snap.Options.MaxOverallDownloadLimit.BytesPerSec(), snap.Options.MaxOverallUploadLimit.BytesPerSec())
 	}
-	if snap.Defaults.SeedTime.IsSome() {
-		t.Fatalf("Defaults.SeedTime unexpectedly set to Some(%v) when idle-seeding-limit-enabled=false", snap.Defaults.SeedTime)
+	if !snap.Options.SeedTime.IsUnlimited() {
+		t.Fatalf("Options.SeedTime = %v, want unlimited when idle-seeding-limit-enabled=false", snap.Options.SeedTime)
 	}
 
 	// Disable speed limits via session-set and verify reset to unlimited.
@@ -764,12 +779,35 @@ func assertTRTorrentSetMutations(t *testing.T, env *trConformanceEnv, client *tr
 		t.Fatalf("updated fileStats = %+v", after.FileStats)
 	}
 
-	// Verify #77 SeedTime safety: seedIdleMode 0 and 2 with seedIdleLimit=0 must NOT write SeedTime=Some(0).
-	_, _ = client.callSuccess("torrent-set", map[string]any{"ids": []any{httpSum.ID}, "seedIdleMode": 0, "seedIdleLimit": 0})
+	assertTRTorrentSetSeedTime3State(t, env, client, httpSum)
+}
+
+func assertTRTorrentSetSeedTime3State(t *testing.T, env *trConformanceEnv, client *trRPCClient, httpSum trAddSummary) {
+	t.Helper()
+	// Verify 3-state SeedTime contract:
+	// seedIdleMode=2 sets SeedTimeUnlimited (reads back mode=2); seedIdleMode=0 clears override to None (reads back mode=0).
 	_, _ = client.callSuccess("torrent-set", map[string]any{"ids": []any{httpSum.ID}, "seedIdleMode": 2, "seedIdleLimit": 0})
+	httpUnlimited, _ := mustTRTorrentGetOne(t, client, []any{httpSum.ID}, []string{"id", "seedIdleMode", "seedIdleLimit"})
+	if httpUnlimited.SeedIdleMode != 2 {
+		t.Fatalf("httpSum seedIdleMode(unlimited) = %d, want 2", httpUnlimited.SeedIdleMode)
+	}
+	tasksUnlimited, err := compat.ListBTTasks(context.Background(), env.eng.Tasks())
+	if err != nil {
+		t.Fatalf("ListBTTasks(unlimited): %v", err)
+	}
+	for _, btTask := range tasksUnlimited {
+		if compat.TaskHash(btTask) == httpSum.HashString {
+			st, ok := btTask.Options.SeedTime.Get()
+			if !ok || !st.IsUnlimited() {
+				t.Fatalf("httpSum(mode=2) Options.SeedTime = %v, want Some(unlimited)", btTask.Options.SeedTime)
+			}
+		}
+	}
+
+	_, _ = client.callSuccess("torrent-set", map[string]any{"ids": []any{httpSum.ID}, "seedIdleMode": 0, "seedIdleLimit": 0})
 	httpGot, _ := mustTRTorrentGetOne(t, client, []any{httpSum.ID}, []string{"id", "seedIdleMode", "seedIdleLimit"})
 	if httpGot.SeedIdleMode != 0 {
-		t.Fatalf("httpSum seedIdleMode = %d, want 0 (#77 contract)", httpGot.SeedIdleMode)
+		t.Fatalf("httpSum seedIdleMode(inherit) = %d, want 0", httpGot.SeedIdleMode)
 	}
 	tasks, err := compat.ListBTTasks(context.Background(), env.eng.Tasks())
 	if err != nil {
@@ -777,7 +815,7 @@ func assertTRTorrentSetMutations(t *testing.T, env *trConformanceEnv, client *tr
 	}
 	for _, btTask := range tasks {
 		if compat.TaskHash(btTask) == httpSum.HashString && btTask.Options.SeedTime.IsSome() {
-			t.Fatalf("httpSum Options.SeedTime unexpectedly set to Some(%v)", btTask.Options.SeedTime)
+			t.Fatalf("httpSum(mode=0) Options.SeedTime unexpectedly set to Some(%v)", btTask.Options.SeedTime)
 		}
 	}
 }
@@ -895,7 +933,7 @@ func addAndWaitHTTPCompleted(t *testing.T, env *trConformanceEnv, rawURL string)
 	ticker := time.NewTicker(testPollInterval)
 	defer ticker.Stop()
 	for {
-		cur, gErr := env.eng.Tasks().Get(ctx, added.GID)
+		cur, gErr := env.eng.Tasks().Get(ctx, added.ID)
 		if gErr != nil {
 			t.Fatalf("Tasks.Get(http): %v", gErr)
 		}
@@ -1444,15 +1482,9 @@ func startTRLoopbackSeeder(
 	if err != nil {
 		t.Fatalf("bt.NewEngine(seeder): %v", err)
 	}
-	gid, err := task.GIDFromTaskID(task.TaskID(9101))
-	if err != nil {
-		_ = seederEng.Close()
-		t.Fatalf("GIDFromTaskID: %v", err)
-	}
 	now := time.Now().UTC()
 	seedTask := &task.Task{
 		ID:              task.TaskID(9101),
-		GID:             gid,
 		Protocol:        task.ProtocolBitTorrent,
 		State:           task.StateSeeding,
 		FinalizingPhase: task.FinalizingPhaseNone,
@@ -1465,16 +1497,15 @@ func startTRLoopbackSeeder(
 		UpdatedAt:       now,
 		CompletedAt:     algebraic.Some(now),
 	}
-	opts, err := option.ResolveEffectiveOptions(
-		option.TaskOptionLayer{SeedRatio: algebraic.Some(100.0)},
-		option.TaskOptionLayer{},
-		option.GlobalOptionLayer{},
-		option.GlobalOptionLayer{},
-		option.GlobalOptionLayer{},
+	opts, err := option.Resolve(
+		option.TaskOptions{SeedRatio: algebraic.Some(100.0)},
+		option.CategoryOptions{},
+		option.DomainOptions{},
+		option.DefaultGlobalOptions(),
 	)
 	if err != nil {
 		_ = seederEng.Close()
-		t.Fatalf("ResolveEffectiveOptions(seeder): %v", err)
+		t.Fatalf("option.Resolve(seeder): %v", err)
 	}
 	sess, err := seederEng.Start(context.Background(), seedTask, opts, noopBTSessionCallbacks{})
 	if err != nil {

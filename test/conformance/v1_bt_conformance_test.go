@@ -371,7 +371,7 @@ func buildConformanceTorrent(
 			"path":   []any{f.name},
 		})
 		taskFiles = append(taskFiles, task.TaskFile{
-			Index:    i + 1,
+			Index:    i,
 			RelPath:  dest,
 			Length:   int64(len(f.data)),
 			Selected: true,
@@ -437,10 +437,10 @@ type noopBTSessionCallbacks struct{}
 func (noopBTSessionCallbacks) OnMetadataResolved(context.Context, ports.ResolvedMetadata) error {
 	return nil
 }
-func (noopBTSessionCallbacks) OnProgress(task.TaskProgress)   {}
-func (noopBTSessionCallbacks) OnStateHint(task.TaskStateKind) {}
-func (noopBTSessionCallbacks) OnCompleted()                   {}
-func (noopBTSessionCallbacks) OnError(int, error)             {}
+func (noopBTSessionCallbacks) OnProgress(task.TaskProgress, task.TaskLiveMetrics) {}
+func (noopBTSessionCallbacks) OnStateHint(task.TaskStateKind)                     {}
+func (noopBTSessionCallbacks) OnCompleted()                                       {}
+func (noopBTSessionCallbacks) OnError(task.ErrorKind, error)                      {}
 
 func startLoopbackBTSeeder(
 	t *testing.T,
@@ -479,15 +479,9 @@ func startLoopbackBTSeederWithPrefix(
 		t.Fatalf("bt.NewEngine(seeder): %v", err)
 	}
 
-	gid, err := task.GIDFromTaskID(task.TaskID(9001))
-	if err != nil {
-		_ = seederEng.Close()
-		t.Fatalf("GIDFromTaskID: %v", err)
-	}
 	now := time.Now().UTC()
 	seedTask := &task.Task{
 		ID:              task.TaskID(9001),
-		GID:             gid,
 		Protocol:        task.ProtocolBitTorrent,
 		State:           task.StateSeeding,
 		FinalizingPhase: task.FinalizingPhaseNone,
@@ -500,16 +494,15 @@ func startLoopbackBTSeederWithPrefix(
 		UpdatedAt:       now,
 		CompletedAt:     algebraic.Some(now),
 	}
-	opts, err := option.ResolveEffectiveOptions(
-		option.TaskOptionLayer{SeedRatio: algebraic.Some(100.0)},
-		option.TaskOptionLayer{},
-		option.GlobalOptionLayer{},
-		option.GlobalOptionLayer{},
-		option.GlobalOptionLayer{},
+	opts, err := option.Resolve(
+		option.TaskOptions{SeedRatio: algebraic.Some(100.0)},
+		option.CategoryOptions{},
+		option.DomainOptions{},
+		option.DefaultGlobalOptions(),
 	)
 	if err != nil {
 		_ = seederEng.Close()
-		t.Fatalf("ResolveEffectiveOptions(seeder): %v", err)
+		t.Fatalf("option.Resolve(seeder): %v", err)
 	}
 
 	sess, err := seederEng.Start(context.Background(), seedTask, opts, noopBTSessionCallbacks{})

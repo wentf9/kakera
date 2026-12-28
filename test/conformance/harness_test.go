@@ -7,12 +7,14 @@ import (
 	"encoding/hex"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,6 +29,8 @@ import (
 	"github.com/wentf9/kakera/core/osfs"
 	"github.com/wentf9/kakera/core/ports"
 	"github.com/wentf9/kakera/internal/entry/aria2rpc"
+	"github.com/wentf9/kakera/internal/entry/compat"
+	"github.com/wentf9/kakera/internal/entry/httpserver"
 	"github.com/wentf9/kakera/internal/host/disk"
 	"github.com/wentf9/kakera/internal/host/engine/bt"
 	hosthttp "github.com/wentf9/kakera/internal/host/engine/http"
@@ -46,13 +50,17 @@ type envOptions struct {
 	corsAllowOrigin        string
 	maxConcurrentDownloads int
 	progressFlushInterval  time.Duration
+	allowShutdown          bool
 	onShutdown             func(force bool)
 	useTempDir             bool
 	disableBT              bool
 	extraEngines           []ports.ProtocolEngine
 	disableIPv6            bool
-	readOnlyGlobalOptions  map[string]string
-	runtimeOptionsStore    aria2rpc.RuntimeOptionsStore
+	disableGlobalConfig    bool
+	globalConfig           compat.GlobalConfigBridge
+	initialConfig          *compat.GlobalConfigSnapshot
+	lockedConfigKeys       []string
+	readOnlyConfigKeys     []string
 	customFS               ports.ScopedRootFS
 	reuseStateDir          pathalg.LocalDir
 	reuseDownloadDir       pathalg.LocalDir
@@ -360,7 +368,9 @@ type conformanceEnv struct {
 	fetcher     *hosthttp.Fetcher
 	btEng       *bt.Engine
 	eng         *engine.Engine
-	rpcSrv      *aria2rpc.Server
+	cfgBridge   *testGlobalConfigBridge
+	rpcHandler  *aria2rpc.Handler
+	gwSrv       *httpserver.Server
 	httpSrv     *httptest.Server
 	fileSrv     *fileServerFixture
 	transport   *http.Transport
@@ -377,9 +387,10 @@ func newConformanceEnv(t *testing.T, opts envOptions) *conformanceEnv {
 	stateDir, downloadDir, tempDir := prepareEnvDirsWithOpts(t, sfs, opts)
 	store := openEnvStore(t, ctx, sfs, stateDir)
 	eng, fetcher, btEng := startEnvEngine(t, ctx, sfs, store, downloadDir, tempDir, opts)
-	rpcSrv, logBuf := startEnvRPCServer(t, eng, opts)
+	cfgBridge, bridgeIface := buildEnvGlobalConfigBridge(t, eng, sfs, downloadDir, tempDir, opts)
+	rpcHandler, gwSrv, logBuf := startEnvRPCServer(t, eng, bridgeIface, opts)
 
-	httpSrv := httptest.NewServer(rpcSrv.Handler())
+	httpSrv := httptest.NewServer(gwSrv.Handler())
 	fileSrv := newFileServerFixture()
 	tr := &http.Transport{}
 	return &conformanceEnv{
@@ -392,7 +403,9 @@ func newConformanceEnv(t *testing.T, opts envOptions) *conformanceEnv {
 		fetcher:     fetcher,
 		btEng:       btEng,
 		eng:         eng,
-		rpcSrv:      rpcSrv,
+		cfgBridge:   cfgBridge,
+		rpcHandler:  rpcHandler,
+		gwSrv:       gwSrv,
 		httpSrv:     httpSrv,
 		fileSrv:     fileSrv,
 		transport:   tr,
@@ -487,9 +500,9 @@ func startEnvEngine(
 		t.Fatalf("hosthttp.NewFetcher: %v", err)
 	}
 	btEng, extraEngines := buildEnvExtraEngines(t, sfs, clk, store, fetcher, opts)
-	var yamlLayer option.GlobalOptionLayer
+	globalOpts := option.DefaultGlobalOptions()
 	if opts.maxConcurrentDownloads > 0 {
-		yamlLayer.MaxConcurrentDownloads = algebraic.Some(opts.maxConcurrentDownloads)
+		globalOpts.MaxConcurrentDownloads = opts.maxConcurrentDownloads
 	}
 	flushInterval := opts.progressFlushInterval
 	if flushInterval == 0 {
@@ -505,7 +518,7 @@ func startEnvEngine(
 		RangeFetcher:          fetcher,
 		DiskSinkFactory:       sinkFactory,
 		ExtraEngines:          extraEngines,
-		StaticLayers:          engine.StaticLayers{YAML: yamlLayer},
+		GlobalOptions:         algebraic.Some(globalOpts),
 		ProgressFlushInterval: flushInterval,
 		RangeStealConfig: engine.RangeStealConfig{
 			ProgressInterval: 25 * time.Millisecond,
@@ -567,7 +580,47 @@ func buildEnvExtraEngines(
 	return btEng, extra
 }
 
-func startEnvRPCServer(t *testing.T, eng *engine.Engine, opts envOptions) (*aria2rpc.Server, *lockedBuffer) {
+func buildEnvGlobalConfigBridge(
+	t *testing.T,
+	eng *engine.Engine,
+	sfs *osfs.ScopedFS,
+	downloadDir pathalg.LocalDir,
+	tempDir algebraic.Option[pathalg.LocalDir],
+	opts envOptions,
+) (*testGlobalConfigBridge, compat.GlobalConfigBridge) {
+	t.Helper()
+	if opts.disableGlobalConfig {
+		return nil, nil
+	}
+	if opts.globalConfig != nil {
+		b, _ := opts.globalConfig.(*testGlobalConfigBridge)
+		return b, opts.globalConfig
+	}
+	var snap compat.GlobalConfigSnapshot
+	if opts.initialConfig != nil {
+		snap = opts.initialConfig.Clone()
+	} else {
+		snap = compat.GlobalConfigSnapshot{
+			DisableIPv6: opts.disableIPv6,
+			BTEnabled:   !opts.disableBT,
+		}
+	}
+	snap.Dir = downloadDir.Raw()
+	if td, ok := tempDir.Get(); ok {
+		snap.TempDir = td.Raw()
+	} else if opts.initialConfig == nil {
+		snap.TempDir = ""
+	}
+	bridge := newTestGlobalConfigBridge(t, eng, sfs, snap, opts.lockedConfigKeys, opts.readOnlyConfigKeys)
+	return bridge, bridge
+}
+
+func startEnvRPCServer(
+	t *testing.T,
+	eng *engine.Engine,
+	globalCfg compat.GlobalConfigBridge,
+	opts envOptions,
+) (*aria2rpc.Handler, *httpserver.Server, *lockedBuffer) {
 	t.Helper()
 	logBuf := &lockedBuffer{}
 	logger := slog.New(slog.NewTextHandler(logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
@@ -579,21 +632,34 @@ func startEnvRPCServer(t *testing.T, eng *engine.Engine, opts envOptions) (*aria
 	if corsOrigin == "" {
 		corsOrigin = aria2rpc.DefaultCORSAllowOrigin
 	}
-	srv, err := aria2rpc.NewServer(aria2rpc.Config{
-		Engine:                eng,
-		Secret:                sec,
-		CORSAllowOrigin:       corsOrigin,
-		BuildVersion:          testBuildVersion,
-		Logger:                logger,
-		OnShutdown:            opts.onShutdown,
-		DisableIPv6:           opts.disableIPv6,
-		ReadOnlyGlobalOptions: opts.readOnlyGlobalOptions,
-		RuntimeOptionsStore:   opts.runtimeOptionsStore,
+	rpcHandler, err := aria2rpc.NewHandler(aria2rpc.Config{
+		Engine:          eng,
+		GlobalConfig:    globalCfg,
+		Credentials:     compat.Credentials{Password: sec},
+		CORSAllowOrigin: corsOrigin,
+		BuildVersion:    testBuildVersion,
+		Logger:          logger,
+		AllowShutdown:   opts.allowShutdown,
+		OnShutdown:      opts.onShutdown,
+		DisableIPv6:     opts.disableIPv6,
 	})
 	if err != nil {
-		t.Fatalf("aria2rpc.NewServer: %v", err)
+		t.Fatalf("aria2rpc.NewHandler: %v", err)
 	}
-	return srv, logBuf
+	gwSrv, err := httpserver.NewServer(httpserver.Config{
+		CORSAllowOrigin: corsOrigin,
+		Logger:          logger,
+		CompatMounts: []httpserver.CompatMount{{
+			Name:    "aria2",
+			Prefix:  aria2rpc.DefaultPathPrefix,
+			Handler: rpcHandler,
+		}},
+	})
+	if err != nil {
+		_ = rpcHandler.Shutdown(context.Background())
+		t.Fatalf("httpserver.NewServer: %v", err)
+	}
+	return rpcHandler, gwSrv, logBuf
 }
 
 func (e *conformanceEnv) close() {
@@ -606,8 +672,11 @@ func (e *conformanceEnv) close() {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := e.rpcSrv.Shutdown(ctx); err != nil {
+	if err := e.rpcHandler.Shutdown(ctx); err != nil {
 		e.t.Errorf("aria2rpc.Shutdown: %v", err)
+	}
+	if err := e.gwSrv.Shutdown(ctx); err != nil {
+		e.t.Errorf("httpserver.Shutdown: %v", err)
 	}
 	e.httpSrv.Close()
 	if err := e.eng.Close(ctx); err != nil {
@@ -628,11 +697,11 @@ func (e *conformanceEnv) close() {
 }
 
 func (e *conformanceEnv) rpcURL() string {
-	return e.httpSrv.URL + "/jsonrpc"
+	return e.httpSrv.URL + aria2rpc.DefaultPathPrefix + "/jsonrpc"
 }
 
 func (e *conformanceEnv) wsURL() string {
-	return "ws" + strings.TrimPrefix(e.httpSrv.URL, "http") + "/jsonrpc"
+	return "ws" + strings.TrimPrefix(e.httpSrv.URL, "http") + aria2rpc.DefaultPathPrefix + "/jsonrpc"
 }
 
 func (e *conformanceEnv) healthzURL() string {
@@ -812,4 +881,389 @@ func unwrapMulticallItem[T any](t *testing.T, raw jsontext.Value) T {
 		t.Fatalf("expected 1-element multicall array, got len=%d (%s)", len(arr), string(raw))
 	}
 	return arr[0]
+}
+
+// testGlobalConfigBridge implements compat.GlobalConfigBridge for conformance harnesses,
+// enforcing locked/read-only/privileged checks and atomic Engine GlobalOptions synchronization.
+type testGlobalConfigBridge struct {
+	mu         sync.Mutex
+	eng        *engine.Engine
+	sfs        *osfs.ScopedFS
+	snap       compat.GlobalConfigSnapshot
+	locked     map[string]bool
+	readOnly   map[string]bool
+	applyCalls int
+	closed     bool
+}
+
+var _ compat.GlobalConfigBridge = (*testGlobalConfigBridge)(nil)
+
+func newTestGlobalConfigBridge(
+	t *testing.T,
+	eng *engine.Engine,
+	sfs *osfs.ScopedFS,
+	initial compat.GlobalConfigSnapshot,
+	lockedKeys, readOnlyKeys []string,
+) *testGlobalConfigBridge {
+	t.Helper()
+	snap := initial.Clone()
+	if eng != nil {
+		engSnap, err := eng.RuntimeConfig().GlobalOptions(context.Background())
+		if err != nil {
+			t.Fatalf("RuntimeConfig.GlobalOptions: %v", err)
+		}
+		snap.Download = engSnap.Options.Clone()
+		if snap.Dir == "" {
+			snap.Dir = engSnap.DefaultTargetDir.Raw()
+		}
+		if snap.TempDir == "" {
+			if td, ok := engSnap.DefaultTempDir.Get(); ok {
+				snap.TempDir = td.Raw()
+			}
+		}
+	}
+	locked := make(map[string]bool, len(lockedKeys))
+	for _, k := range lockedKeys {
+		locked[k] = true
+	}
+	ro := make(map[string]bool, len(readOnlyKeys))
+	for _, k := range readOnlyKeys {
+		ro[k] = true
+	}
+	return &testGlobalConfigBridge{
+		eng:      eng,
+		sfs:      sfs,
+		snap:     snap,
+		locked:   locked,
+		readOnly: ro,
+	}
+}
+
+func (b *testGlobalConfigBridge) unlockKey(key string) {
+	b.mu.Lock()
+	delete(b.locked, key)
+	b.mu.Unlock()
+}
+
+func (b *testGlobalConfigBridge) applyCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.applyCalls
+}
+
+func (b *testGlobalConfigBridge) Snapshot(ctx context.Context) (compat.GlobalConfigSnapshot, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return compat.GlobalConfigSnapshot{}, ctx.Err()
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return compat.GlobalConfigSnapshot{}, compat.ErrConfigBridgeClosed
+	}
+	out := b.snap.Clone()
+	if b.eng != nil {
+		engSnap, err := b.eng.RuntimeConfig().GlobalOptions(ctx)
+		if err != nil {
+			if errors.Is(err, engine.ErrEngineClosed) {
+				return compat.GlobalConfigSnapshot{}, compat.ErrConfigBridgeClosed
+			}
+			return compat.GlobalConfigSnapshot{}, err
+		}
+		out.Download = engSnap.Options.Clone()
+		out.Dir = engSnap.DefaultTargetDir.Raw()
+		if td, ok := engSnap.DefaultTempDir.Get(); ok {
+			out.TempDir = td.Raw()
+		} else {
+			out.TempDir = ""
+		}
+	}
+	return out, nil
+}
+
+func (b *testGlobalConfigBridge) ApplyPatch(
+	ctx context.Context,
+	patch compat.GlobalConfigPatch,
+	_ bool,
+	callerAuthenticated bool,
+) error {
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return compat.ErrConfigBridgeClosed
+	}
+	if patch.IsEmpty() {
+		return nil
+	}
+	b.applyCalls++
+
+	nextSnap := b.snap.Clone()
+	engSnap, err := b.loadEngineSnapshotLocked(ctx, &nextSnap)
+	if err != nil {
+		return err
+	}
+	engDirty, err := b.stagePatchLocked(&nextSnap, &engSnap, patch, callerAuthenticated)
+	if err != nil {
+		return err
+	}
+	if err := nextSnap.Download.Validate(); err != nil {
+		return fmt.Errorf("%w: %w", compat.ErrConfigInvalid, err)
+	}
+	if engDirty && b.eng != nil {
+		engSnap.Options = nextSnap.Download.Clone()
+		if err := b.eng.RuntimeConfig().ApplyGlobalOptions(ctx, engSnap); err != nil {
+			if errors.Is(err, engine.ErrEngineClosed) {
+				return compat.ErrConfigBridgeClosed
+			}
+			return fmt.Errorf("%w: %w", compat.ErrConfigInvalid, err)
+		}
+	}
+	b.snap = nextSnap
+	return nil
+}
+
+func (b *testGlobalConfigBridge) loadEngineSnapshotLocked(
+	ctx context.Context,
+	nextSnap *compat.GlobalConfigSnapshot,
+) (engine.GlobalRuntimeSnapshot, error) {
+	if b.eng == nil {
+		return engine.GlobalRuntimeSnapshot{}, nil
+	}
+	engSnap, err := b.eng.RuntimeConfig().GlobalOptions(ctx)
+	if err != nil {
+		if errors.Is(err, engine.ErrEngineClosed) {
+			return engine.GlobalRuntimeSnapshot{}, compat.ErrConfigBridgeClosed
+		}
+		return engine.GlobalRuntimeSnapshot{}, err
+	}
+	nextSnap.Download = engSnap.Options.Clone()
+	return engSnap, nil
+}
+
+func (b *testGlobalConfigBridge) stagePatchLocked(
+	nextSnap *compat.GlobalConfigSnapshot,
+	engSnap *engine.GlobalRuntimeSnapshot,
+	patch compat.GlobalConfigPatch,
+	callerAuthenticated bool,
+) (bool, error) {
+	engDirty := false
+	for _, k := range patch.Keys() {
+		if err := b.checkKeyWritePolicyLocked(k, callerAuthenticated); err != nil {
+			return false, err
+		}
+		raw, _ := patch.Get(k)
+		dirty, err := applyTestBridgeKey(nextSnap, engSnap, b.sfs, k, raw)
+		if err != nil {
+			return false, err
+		}
+		if dirty {
+			engDirty = true
+		}
+	}
+	return engDirty, nil
+}
+
+func (b *testGlobalConfigBridge) checkKeyWritePolicyLocked(k string, callerAuthenticated bool) error {
+	if b.locked[k] {
+		return fmt.Errorf("%w: %s is locked", compat.ErrConfigLocked, k)
+	}
+	if b.readOnly[k] {
+		return fmt.Errorf("%w: %s is read-only", compat.ErrConfigReadOnly, k)
+	}
+	if !callerAuthenticated && isPrivilegedTestBridgeKey(k) {
+		return fmt.Errorf("%w: %s requires authentication", compat.ErrConfigForbidden, k)
+	}
+	return nil
+}
+
+func isPrivilegedTestBridgeKey(k string) bool {
+	return k == "log.file" || strings.HasPrefix(k, "hooks.")
+}
+
+func applyTestBridgeKey(
+	snap *compat.GlobalConfigSnapshot,
+	engSnap *engine.GlobalRuntimeSnapshot,
+	sfs *osfs.ScopedFS,
+	k string,
+	raw jsontext.Value,
+) (bool, error) {
+	if matched, err := applyTestBridgeDownloadTransferKey(&snap.Download, k, raw); matched || err != nil {
+		return matched, err
+	}
+	if matched, err := applyTestBridgeDownloadBehaviorKey(&snap.Download, k, raw); matched || err != nil {
+		return matched, err
+	}
+	if matched, dirty, err := applyTestBridgeStorageNetKey(snap, engSnap, sfs, k, raw); matched || err != nil {
+		return dirty, err
+	}
+	if matched, err := applyTestBridgeBTHookKey(snap, k, raw); matched || err != nil {
+		return false, err
+	}
+	return false, fmt.Errorf("%w: unknown config key %q", compat.ErrConfigInvalid, k)
+}
+
+func unmarshalBridgeVal[T any](k string, raw jsontext.Value, dst *T) error {
+	if err := jsonv2.Unmarshal(raw, dst); err != nil {
+		return fmt.Errorf("%w: decode %s: %w", compat.ErrConfigInvalid, k, err)
+	}
+	return nil
+}
+
+func applyTestBridgeDownloadTransferKey(dl *option.GlobalOptions, k string, raw jsontext.Value) (bool, error) {
+	switch k {
+	case "download.max_overall_download_limit":
+		return true, unmarshalBridgeVal(k, raw, &dl.MaxOverallDownloadLimit)
+	case "download.max_overall_upload_limit":
+		return true, unmarshalBridgeVal(k, raw, &dl.MaxOverallUploadLimit)
+	case "download.max_concurrent_downloads":
+		return true, unmarshalBridgeVal(k, raw, &dl.MaxConcurrentDownloads)
+	case "download.max_connection_per_server":
+		return true, unmarshalBridgeVal(k, raw, &dl.MaxConnectionPerServer)
+	case "download.split":
+		return true, unmarshalBridgeVal(k, raw, &dl.Split)
+	case "download.min_split_size":
+		return true, unmarshalBridgeVal(k, raw, &dl.MinSplitSize)
+	case "download.max_download_limit":
+		return true, unmarshalBridgeVal(k, raw, &dl.MaxDownloadLimit)
+	case "download.max_upload_limit":
+		return true, unmarshalBridgeVal(k, raw, &dl.MaxUploadLimit)
+	case "download.lowest_speed_limit":
+		return true, unmarshalBridgeVal(k, raw, &dl.LowestSpeedLimit)
+	case "download.max_tries":
+		return true, unmarshalBridgeVal(k, raw, &dl.MaxTries)
+	case "download.retry_wait":
+		return true, unmarshalBridgeVal(k, raw, &dl.RetryWait)
+	case "download.timeout":
+		return true, unmarshalBridgeVal(k, raw, &dl.Timeout)
+	case "download.connect_timeout":
+		return true, unmarshalBridgeVal(k, raw, &dl.ConnectTimeout)
+	default:
+		return false, nil
+	}
+}
+
+func applyTestBridgeDownloadBehaviorKey(dl *option.GlobalOptions, k string, raw jsontext.Value) (bool, error) {
+	switch k {
+	case "download.header":
+		var hdrs []string
+		if err := unmarshalBridgeVal(k, raw, &hdrs); err != nil {
+			return true, err
+		}
+		dl.Header = slices.Clone(hdrs)
+		return true, nil
+	case "download.user_agent":
+		return true, unmarshalBridgeVal(k, raw, &dl.UserAgent)
+	case "download.referer":
+		return true, unmarshalBridgeVal(k, raw, &dl.Referer)
+	case "download.seed_ratio":
+		return true, unmarshalBridgeVal(k, raw, &dl.SeedRatio)
+	case "download.seed_time":
+		return true, unmarshalBridgeVal(k, raw, &dl.SeedTime)
+	case "download.auto_file_renaming":
+		return true, unmarshalBridgeVal(k, raw, &dl.AutoFileRenaming)
+	case "download.allow_overwrite":
+		return true, unmarshalBridgeVal(k, raw, &dl.AllowOverwrite)
+	case "download.continue":
+		return true, unmarshalBridgeVal(k, raw, &dl.Continue)
+	case "download.check_certificate":
+		return true, unmarshalBridgeVal(k, raw, &dl.CheckCertificate)
+	case "download.bt_sequential":
+		return true, unmarshalBridgeVal(k, raw, &dl.SequentialDownload)
+	default:
+		return false, nil
+	}
+}
+
+func applyTestBridgeStorageNetKey(
+	snap *compat.GlobalConfigSnapshot,
+	engSnap *engine.GlobalRuntimeSnapshot,
+	sfs *osfs.ScopedFS,
+	k string,
+	raw jsontext.Value,
+) (matched, engDirty bool, err error) {
+	switch k {
+	case "storage.dir":
+		var s string
+		if err := unmarshalBridgeVal(k, raw, &s); err != nil {
+			return true, false, err
+		}
+		parsed, err := pathalg.ParseLocalDirFor(s, sfs.LocalPathFlavor())
+		if err != nil {
+			return true, false, fmt.Errorf("%w: %w", compat.ErrConfigInvalidPath, err)
+		}
+		snap.Dir = parsed.Raw()
+		engSnap.DefaultTargetDir = parsed
+		return true, true, nil
+	case "storage.temp_dir":
+		var s string
+		if err := unmarshalBridgeVal(k, raw, &s); err != nil {
+			return true, false, err
+		}
+		if s == "" {
+			snap.TempDir = ""
+			engSnap.DefaultTempDir = algebraic.None[pathalg.LocalDir]()
+			return true, true, nil
+		}
+		parsed, err := pathalg.ParseLocalDirFor(s, sfs.LocalPathFlavor())
+		if err != nil {
+			return true, false, fmt.Errorf("%w: %w", compat.ErrConfigInvalidPath, err)
+		}
+		snap.TempDir = parsed.Raw()
+		engSnap.DefaultTempDir = algebraic.Some(parsed)
+		return true, true, nil
+	case "storage.disk_buffer_budget":
+		return true, false, unmarshalBridgeVal(k, raw, &snap.DiskBufferBudget)
+	case "proxy.all_proxy":
+		return true, false, unmarshalBridgeVal(k, raw, &snap.AllProxy)
+	case "proxy.no_proxy":
+		return true, false, unmarshalBridgeVal(k, raw, &snap.NoProxy)
+	case "log.level":
+		return true, false, unmarshalBridgeVal(k, raw, &snap.LogLevel)
+	case "log.file":
+		return true, false, unmarshalBridgeVal(k, raw, &snap.LogFile)
+	case "network.dns_servers":
+		return true, false, unmarshalBridgeVal(k, raw, &snap.DNSServers)
+	case "network.ip_preference":
+		var pref string
+		if err := unmarshalBridgeVal(k, raw, &pref); err != nil {
+			return true, false, err
+		}
+		snap.DisableIPv6 = pref == "ipv4_only"
+		return true, false, nil
+	default:
+		return false, false, nil
+	}
+}
+
+func applyTestBridgeBTHookKey(snap *compat.GlobalConfigSnapshot, k string, raw jsontext.Value) (bool, error) {
+	switch k {
+	case "bt.listen_port":
+		return true, unmarshalBridgeVal(k, raw, &snap.BTListenPort)
+	case "bt.enable_dht":
+		return true, unmarshalBridgeVal(k, raw, &snap.BTEnableDHT)
+	case "bt.enable_pex":
+		return true, unmarshalBridgeVal(k, raw, &snap.BTEnablePEX)
+	case "bt.enable_lpd":
+		return true, unmarshalBridgeVal(k, raw, &snap.BTEnableLPD)
+	case "bt.peer_id_prefix":
+		return true, unmarshalBridgeVal(k, raw, &snap.BTPeerIDPrefix)
+	case "bt.user_agent":
+		return true, unmarshalBridgeVal(k, raw, &snap.BTUserAgent)
+	case "hooks.on_download_start":
+		return true, unmarshalBridgeVal(k, raw, &snap.OnDownloadStart)
+	case "hooks.on_download_pause":
+		return true, unmarshalBridgeVal(k, raw, &snap.OnDownloadPause)
+	case "hooks.on_download_stop":
+		return true, unmarshalBridgeVal(k, raw, &snap.OnDownloadStop)
+	case "hooks.on_download_complete":
+		return true, unmarshalBridgeVal(k, raw, &snap.OnDownloadComplete)
+	case "hooks.on_download_error":
+		return true, unmarshalBridgeVal(k, raw, &snap.OnDownloadError)
+	case "hooks.on_bt_download_complete":
+		return true, unmarshalBridgeVal(k, raw, &snap.OnBTDownloadComplete)
+	default:
+		return false, nil
+	}
 }

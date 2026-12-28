@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wentf9/kakera/core/domain/algebraic"
+	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/ports"
 	"github.com/wentf9/kakera/internal/entry/api"
 	"github.com/wentf9/kakera/internal/entry/aria2rpc"
@@ -28,8 +30,8 @@ func TestV2_NativeRESTAPIAndSSEAndMetrics(t *testing.T) {
 	defer env.close()
 
 	verifyV2AuthAndPprofDisabled(t, env)
-	alphaGID := verifyV2SSEAndTaskFilter(t, env)
-	verifyV2DetailChunksPeersAndClient(t, env, alphaGID, 128<<10)
+	alphaID := verifyV2SSEAndTaskFilter(t, env)
+	verifyV2DetailChunksPeersAndClient(t, env, alphaID, 128<<10)
 	verifyV2HotSwapURLAndHeaders(t, env)
 	verifyV2PrometheusMetrics(t, env)
 	verifyV2ProxyRulesLiveUpdateAndRedaction(t, env)
@@ -38,21 +40,43 @@ func TestV2_NativeRESTAPIAndSSEAndMetrics(t *testing.T) {
 
 func verifyV2AuthAndPprofDisabled(t *testing.T, env *v2ConformanceEnv) {
 	t.Helper()
-	code, _, body := env.apiRequest(http.MethodGet, "/api/v2/health", nil, "")
+	code, _, body := env.apiRequest(http.MethodGet, "/api/v1/health", nil, "")
 	if code != http.StatusOK {
-		t.Fatalf("GET /api/v2/health without auth = %d (%s), want 200", code, string(body))
+		t.Fatalf("GET /api/v1/health without auth = %d (%s), want 200", code, string(body))
 	}
 	health := mustDecodeJSONInto[api.StatusResponse](t, body)
 	if health.Status != "ok" {
 		t.Fatalf("health status = %q, want ok", health.Status)
 	}
 
-	for _, path := range []string{"/api/v2/tasks", "/api/v2/events", "/metrics", "/api/v2/proxy/rules"} {
+	for _, path := range []string{"/api/v1/tasks", "/api/v1/events", "/metrics", "/api/v1/config"} {
 		if c, _, b := env.apiRequest(http.MethodGet, path, nil, ""); c != http.StatusUnauthorized {
 			t.Fatalf("unauthed GET %s = %d (%s), want 401", path, c, string(b))
 		}
 		if c, _, b := env.apiRequest(http.MethodGet, path, nil, "wrong-bearer-token"); c != http.StatusUnauthorized {
 			t.Fatalf("wrong-token GET %s = %d (%s), want 401", path, c, string(b))
+		}
+	}
+
+	// Bearer-only enforcement: legacy X-Kakera-Token header must be rejected with 401.
+	xTokReq, err := http.NewRequestWithContext(context.Background(), http.MethodGet, env.httpSrv.URL+"/api/v1/tasks", nil)
+	if err != nil {
+		t.Fatalf("NewRequest(X-Kakera-Token): %v", err)
+	}
+	xTokReq.Header.Set("X-Kakera-Token", env.secret)
+	xTokResp, err := env.httpClient.Do(xTokReq)
+	if err != nil {
+		t.Fatalf("GET /api/v1/tasks with X-Kakera-Token: %v", err)
+	}
+	_ = xTokResp.Body.Close()
+	if xTokResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("X-Kakera-Token GET /api/v1/tasks = %d, want 401", xTokResp.StatusCode)
+	}
+
+	// Removed legacy routes must return 404.
+	for _, removedPath := range []string{"/api/v2/health", "/api/v2/tasks", "/api/v1/options", "/api/v1/proxy/rules"} {
+		if c, _, b := env.apiRequest(http.MethodGet, removedPath, nil, env.secret); c != http.StatusNotFound {
+			t.Fatalf("removed route GET %s = %d (%s), want 404", removedPath, c, string(b))
 		}
 	}
 
@@ -70,129 +94,134 @@ func verifyV2SSEAndTaskFilter(t *testing.T, env *v2ConformanceEnv) string {
 
 	alphaPayload := makeDeterministicPayload(0xa1, 128<<10)
 	alphaURL := env.fileSrv.addStatic("/v2/alpha-target.bin", alphaPayload, "")
-	code, _, raw := env.apiJSON(http.MethodPost, "/api/v2/tasks", api.AddTaskRequest{
-		URIs: []string{alphaURL},
-		Out:  strPtr("v2-alpha-target.bin"),
+	code, _, raw := env.apiJSON(http.MethodPost, "/api/v1/tasks", api.AddTaskRequest{
+		URIs:    []string{alphaURL},
+		Options: option.TaskOptions{Out: algebraic.Some("v2-alpha-target.bin")},
 	}, env.secret)
 	if code != http.StatusCreated {
-		t.Fatalf("POST /api/v2/tasks(alpha) = %d: %s", code, string(raw))
+		t.Fatalf("POST /api/v1/tasks(alpha) = %d: %s", code, string(raw))
 	}
 	alphaTask := mustDecodeJSONInto[api.TaskDTO](t, raw)
-	if alphaTask.GID == "" || alphaTask.Protocol != "http" {
+	if alphaTask.ID == "" || alphaTask.Protocol != "http" {
 		t.Fatalf("unexpected alpha TaskDTO: %+v", alphaTask)
 	}
 
-	sse.waitForTypes(testPollTimeout, alphaTask.GID, []string{
+	sse.waitForTypes(testPollTimeout, alphaTask.ID, []string{
 		"task_added",
 		"task_state_changed",
 		"task_completed",
 	})
-	env.waitV2TaskState(alphaTask.GID, "completed", testPollTimeout)
+	env.waitV2TaskState(alphaTask.ID, "completed", testPollTimeout)
 	if _, h := env.readDownloadedFile("v2-alpha-target.bin"); h != sha256Hex(alphaPayload) {
 		t.Fatalf("v2-alpha-target.bin SHA-256 = %s, want %s", h, sha256Hex(alphaPayload))
 	}
 
 	betaPayload := makeDeterministicPayload(0xa2, 64<<10)
 	betaURL := env.fileSrv.addStatic("/v2/beta-other.bin", betaPayload, "")
-	code, _, raw = env.apiJSON(http.MethodPost, "/api/v2/tasks", api.AddTaskRequest{
-		URIs: []string{betaURL},
-		Out:  strPtr("v2-beta-other.bin"),
+	code, _, raw = env.apiJSON(http.MethodPost, "/api/v1/tasks", api.AddTaskRequest{
+		URIs:    []string{betaURL},
+		Options: option.TaskOptions{Out: algebraic.Some("v2-beta-other.bin")},
 	}, env.secret)
 	if code != http.StatusCreated {
-		t.Fatalf("POST /api/v2/tasks(beta) = %d: %s", code, string(raw))
+		t.Fatalf("POST /api/v1/tasks(beta) = %d: %s", code, string(raw))
 	}
 	betaTask := mustDecodeJSONInto[api.TaskDTO](t, raw)
-	env.waitV2TaskState(betaTask.GID, "completed", testPollTimeout)
+	env.waitV2TaskState(betaTask.ID, "completed", testPollTimeout)
 
 	pausedPayload := makeDeterministicPayload(0xa3, 256<<10)
 	pausedURL, pausedGate := env.fileSrv.addGated("/v2/alpha-paused.bin", pausedPayload, 32<<10)
-	code, _, raw = env.apiJSON(http.MethodPost, "/api/v2/tasks", api.AddTaskRequest{
-		URIs:    []string{pausedURL},
-		Out:     strPtr("v2-alpha-paused.bin"),
-		Split:   intPtr(1),
-		Options: map[string]any{"max-connection-per-server": 1},
+	code, _, raw = env.apiJSON(http.MethodPost, "/api/v1/tasks", api.AddTaskRequest{
+		URIs: []string{pausedURL},
+		Options: option.TaskOptions{
+			Out:                    algebraic.Some("v2-alpha-paused.bin"),
+			Split:                  algebraic.Some(1),
+			MaxConnectionPerServer: algebraic.Some(1),
+		},
 	}, env.secret)
 	if code != http.StatusCreated {
-		t.Fatalf("POST /api/v2/tasks(paused) = %d: %s", code, string(raw))
+		t.Fatalf("POST /api/v1/tasks(paused) = %d: %s", code, string(raw))
 	}
 	pausedTask := mustDecodeJSONInto[api.TaskDTO](t, raw)
 	pausedGate.waitPrefix(t, testPollTimeout)
-	if c, _, b := env.apiRequest(http.MethodPost, "/api/v2/tasks/"+pausedTask.GID+"/pause", nil, env.secret); c != http.StatusOK {
+	if c, _, b := env.apiRequest(http.MethodPost, "/api/v1/tasks/"+pausedTask.ID+"/pause", nil, env.secret); c != http.StatusOK {
 		t.Fatalf("POST pause = %d: %s", c, string(b))
 	}
-	env.waitV2TaskState(pausedTask.GID, "paused", testPollTimeout)
+	env.waitV2TaskState(pausedTask.ID, "paused", testPollTimeout)
 
-	assertFilteredTaskList(t, env, "/api/v2/tasks?q=v2-alpha&protocol=http&state=completed", 1, alphaTask.GID)
-	assertFilteredTaskList(t, env, "/api/v2/tasks?q=v2-alpha&protocol=http&state=paused", 1, pausedTask.GID)
-	assertFilteredTaskList(t, env, "/api/v2/tasks?q=v2-alpha&protocol=bt&state=completed", 0, "")
+	assertFilteredTaskList(t, env, "/api/v1/tasks?q=v2-alpha&protocol=http&state=completed", 1, alphaTask.ID)
+	assertFilteredTaskList(t, env, "/api/v1/tasks?q=v2-alpha&protocol=http&state=paused", 1, pausedTask.ID)
+	assertFilteredTaskList(t, env, "/api/v1/tasks?q=v2-alpha&protocol=bt&state=completed", 0, "")
 
 	pausedGate.release()
-	if c, _, b := env.apiRequest(http.MethodDelete, "/api/v2/tasks/"+pausedTask.GID+"?force=true", nil, env.secret); c != http.StatusOK {
+	if c, _, b := env.apiRequest(http.MethodDelete, "/api/v1/tasks/"+pausedTask.ID+"?force=true", nil, env.secret); c != http.StatusOK {
 		t.Fatalf("DELETE paused task = %d: %s", c, string(b))
 	}
-	env.waitV2TaskState(pausedTask.GID, "removed", testPollTimeout)
-	return alphaTask.GID
+	env.waitV2TaskState(pausedTask.ID, "removed", testPollTimeout)
+	return alphaTask.ID
 }
 
-func verifyV2DetailChunksPeersAndClient(t *testing.T, env *v2ConformanceEnv, completedGID string, wantLen int64) {
+func verifyV2DetailChunksPeersAndClient(t *testing.T, env *v2ConformanceEnv, completedID string, wantLen int64) {
 	t.Helper()
-	verifyV2DetailChunksAndPeersHTTP(t, env, completedGID, wantLen)
-	verifyV2DetailAPIClientRoundTrip(t, env, completedGID, wantLen)
+	verifyV2DetailChunksAndPeersHTTP(t, env, completedID, wantLen)
+	verifyV2DetailAPIClientRoundTrip(t, env, completedID, wantLen)
 }
 
-func verifyV2DetailChunksAndPeersHTTP(t *testing.T, env *v2ConformanceEnv, completedGID string, wantLen int64) {
+func verifyV2DetailChunksAndPeersHTTP(t *testing.T, env *v2ConformanceEnv, completedID string, wantLen int64) {
 	t.Helper()
 
-	verCode, _, verRaw := env.apiRequest(http.MethodGet, "/api/v2/version", nil, env.secret)
+	verCode, _, verRaw := env.apiRequest(http.MethodGet, "/api/v1/version", nil, env.secret)
 	if verCode != http.StatusOK {
-		t.Fatalf("GET /api/v2/version = %d: %s", verCode, string(verRaw))
+		t.Fatalf("GET /api/v1/version = %d: %s", verCode, string(verRaw))
 	}
 	ver := mustDecodeJSONInto[api.VersionResponse](t, verRaw)
 	for _, feat := range []string{"peers", "bitfield"} {
 		if !slices.Contains(ver.Features, feat) {
-			t.Fatalf("GET /api/v2/version features %v missing %q", ver.Features, feat)
+			t.Fatalf("GET /api/v1/version features %v missing %q", ver.Features, feat)
 		}
 	}
 
-	if c, _, b := env.apiRequest(http.MethodGet, "/api/v2/tasks/"+completedGID+"/peers", nil, ""); c != http.StatusUnauthorized {
+	if c, _, b := env.apiRequest(http.MethodGet, "/api/v1/tasks/"+completedID+"/peers", nil, ""); c != http.StatusUnauthorized {
 		t.Fatalf("unauthed GET /peers = %d (%s), want 401", c, string(b))
 	}
-	if c, _, b := env.apiRequest(http.MethodGet, "/api/v2/tasks/not-a-gid/peers", nil, env.secret); c != http.StatusBadRequest {
-		t.Fatalf("invalid gid GET /peers = %d (%s), want 400", c, string(b))
+	if c, _, b := env.apiRequest(http.MethodGet, "/api/v1/tasks/not-a-id/peers", nil, env.secret); c != http.StatusBadRequest {
+		t.Fatalf("invalid task id GET /peers = %d (%s), want 400", c, string(b))
 	}
-	if c, _, b := env.apiRequest(http.MethodGet, "/api/v2/tasks/ffffffffffffffff/peers", nil, env.secret); c != http.StatusNotFound {
-		t.Fatalf("missing gid GET /peers = %d (%s), want 404", c, string(b))
+	if c, _, b := env.apiRequest(http.MethodGet, "/api/v1/tasks/ffffffffffffffff/peers", nil, env.secret); c != http.StatusBadRequest {
+		t.Fatalf("high-bit task id GET /peers = %d (%s), want 400", c, string(b))
+	}
+	if c, _, b := env.apiRequest(http.MethodGet, "/api/v1/tasks/7fffffffffffffff/peers", nil, env.secret); c != http.StatusNotFound {
+		t.Fatalf("missing valid task id GET /peers = %d (%s), want 404", c, string(b))
 	}
 
-	detCode, _, detRaw := env.apiRequest(http.MethodGet, "/api/v2/tasks/"+completedGID, nil, env.secret)
+	detCode, _, detRaw := env.apiRequest(http.MethodGet, "/api/v1/tasks/"+completedID, nil, env.secret)
 	if detCode != http.StatusOK {
-		t.Fatalf("GET /api/v2/tasks/%s = %d: %s", completedGID, detCode, string(detRaw))
+		t.Fatalf("GET /api/v1/tasks/%s = %d: %s", completedID, detCode, string(detRaw))
 	}
 	det := mustDecodeJSONInto[api.TaskDTO](t, detRaw)
-	if det.Bitfield != "80" || det.PieceLength != 1<<20 || det.NumPieces != 1 {
-		t.Fatalf("detail bitfield geometry = (%q, %d, %d), want (\"80\", %d, 1)", det.Bitfield, det.PieceLength, det.NumPieces, 1<<20)
+	if det.Progress.Bitfield != "80" || det.Progress.PieceLength != 1<<20 || det.Progress.NumPieces != 1 {
+		t.Fatalf("detail bitfield geometry = (%q, %d, %d), want (\"80\", %d, 1)", det.Progress.Bitfield, det.Progress.PieceLength, det.Progress.NumPieces, 1<<20)
 	}
-	if len(det.Segments) != 1 || det.Segments[0] != (api.TaskSegmentDTO{Start: 0, End: wantLen}) {
-		t.Fatalf("detail segments = %+v, want [{0 %d}]", det.Segments, wantLen)
+	if len(det.Progress.Segments) != 1 || det.Progress.Segments[0] != (api.TaskSegmentDTO{Start: 0, End: wantLen}) {
+		t.Fatalf("detail segments = %+v, want [{0 %d}]", det.Progress.Segments, wantLen)
 	}
 
-	listCode, _, listRaw := env.apiRequest(http.MethodGet, "/api/v2/tasks?state=completed,error,removed", nil, env.secret)
+	listCode, _, listRaw := env.apiRequest(http.MethodGet, "/api/v1/tasks?state=completed,error,removed", nil, env.secret)
 	if listCode != http.StatusOK {
-		t.Fatalf("GET /api/v2/tasks(stopped tab) = %d: %s", listCode, string(listRaw))
+		t.Fatalf("GET /api/v1/tasks(stopped tab) = %d: %s", listCode, string(listRaw))
 	}
 	for _, omitted := range []string{`"bitfield"`, `"piece_length"`, `"num_pieces"`, `"segments"`} {
 		if strings.Contains(string(listRaw), omitted) {
-			t.Fatalf("GET /api/v2/tasks list must omit %s: %s", omitted, string(listRaw))
+			t.Fatalf("GET /api/v1/tasks list must omit %s: %s", omitted, string(listRaw))
 		}
 	}
 
-	peersCode, _, peersRaw := env.apiRequest(http.MethodGet, "/api/v2/tasks/"+completedGID+"/peers", nil, env.secret)
+	peersCode, _, peersRaw := env.apiRequest(http.MethodGet, "/api/v1/tasks/"+completedID+"/peers", nil, env.secret)
 	if peersCode != http.StatusOK || !strings.Contains(string(peersRaw), `"peers":[]`) {
 		t.Fatalf("GET /peers = (%d, %s), want 200 with empty JSON array", peersCode, string(peersRaw))
 	}
 }
 
-func verifyV2DetailAPIClientRoundTrip(t *testing.T, env *v2ConformanceEnv, completedGID string, wantLen int64) {
+func verifyV2DetailAPIClientRoundTrip(t *testing.T, env *v2ConformanceEnv, completedID string, wantLen int64) {
 	t.Helper()
 
 	client, err := cli.NewAPIClient(cli.APIClientConfig{
@@ -205,19 +234,19 @@ func verifyV2DetailAPIClientRoundTrip(t *testing.T, env *v2ConformanceEnv, compl
 	}
 	defer client.Close()
 
-	cliTask, err := client.GetTask(context.Background(), completedGID)
+	cliTask, err := client.GetTask(context.Background(), completedID)
 	if err != nil {
 		t.Fatalf("APIClient.GetTask: %v", err)
 	}
-	if cliTask.Bitfield != "80" || cliTask.PieceLength != 1<<20 || cliTask.NumPieces != 1 ||
-		len(cliTask.Segments) != 1 || cliTask.Segments[0] != (cli.TaskSegmentDTO{Start: 0, End: wantLen}) {
+	if cliTask.Progress.Bitfield != "80" || cliTask.Progress.PieceLength != 1<<20 || cliTask.Progress.NumPieces != 1 ||
+		len(cliTask.Progress.Segments) != 1 || cliTask.Progress.Segments[0] != (cli.TaskSegmentDTO{Start: 0, End: wantLen}) {
 		t.Fatalf("APIClient.GetTask detail mismatch: %+v", cliTask)
 	}
-	cliPeers, err := client.GetTaskPeers(context.Background(), completedGID)
+	cliPeers, err := client.GetTaskPeers(context.Background(), completedID)
 	if err != nil {
 		t.Fatalf("APIClient.GetTaskPeers: %v", err)
 	}
-	if cliPeers.GID != completedGID || cliPeers.Peers == nil || len(cliPeers.Peers) != 0 {
+	if cliPeers.TaskID != completedID || cliPeers.Peers == nil || len(cliPeers.Peers) != 0 {
 		t.Fatalf("APIClient.GetTaskPeers = %+v, want empty non-nil peers", cliPeers)
 	}
 	stoppedList, err := client.ListTasks(context.Background(), cli.ListTasksFilter{
@@ -232,7 +261,7 @@ func verifyV2DetailAPIClientRoundTrip(t *testing.T, env *v2ConformanceEnv, compl
 	}
 }
 
-func assertFilteredTaskList(t *testing.T, env *v2ConformanceEnv, path string, wantTotal int, wantGID string) {
+func assertFilteredTaskList(t *testing.T, env *v2ConformanceEnv, path string, wantTotal int, wantID string) {
 	t.Helper()
 	code, _, raw := env.apiRequest(http.MethodGet, path, nil, env.secret)
 	if code != http.StatusOK {
@@ -242,8 +271,8 @@ func assertFilteredTaskList(t *testing.T, env *v2ConformanceEnv, path string, wa
 	if list.Total != wantTotal || len(list.Items) != wantTotal {
 		t.Fatalf("GET %s = (total=%d, items=%d), want %d (raw=%s)", path, list.Total, len(list.Items), wantTotal, string(raw))
 	}
-	if wantGID != "" && list.Items[0].GID != wantGID {
-		t.Fatalf("GET %s item[0].GID = %q, want %q", path, list.Items[0].GID, wantGID)
+	if wantID != "" && list.Items[0].ID != wantID {
+		t.Fatalf("GET %s item[0].ID = %q, want %q", path, list.Items[0].ID, wantID)
 	}
 }
 
@@ -260,32 +289,34 @@ func verifyV2HotSwapURLAndHeaders(t *testing.T, env *v2ConformanceEnv) {
 	defer freshSrv.close()
 	freshURL := freshSrv.url(freshPath)
 
-	code, _, raw := env.apiJSON(http.MethodPost, "/api/v2/tasks", api.AddTaskRequest{
-		URIs:    []string{stalledURL},
-		Out:     strPtr("v2-hotswap.bin"),
-		Split:   intPtr(1),
-		Options: map[string]any{"max-connection-per-server": 1},
+	code, _, raw := env.apiJSON(http.MethodPost, "/api/v1/tasks", api.AddTaskRequest{
+		URIs: []string{stalledURL},
+		Options: option.TaskOptions{
+			Out:                    algebraic.Some("v2-hotswap.bin"),
+			Split:                  algebraic.Some(1),
+			MaxConnectionPerServer: algebraic.Some(1),
+		},
 	}, env.secret)
 	if code != http.StatusCreated {
-		t.Fatalf("POST /api/v2/tasks(hotswap) = %d: %s", code, string(raw))
+		t.Fatalf("POST /api/v1/tasks(hotswap) = %d: %s", code, string(raw))
 	}
 	created := mustDecodeJSONInto[api.TaskDTO](t, raw)
 	stalledGate.waitPrefix(t, testPollTimeout)
-	env.waitV2TaskState(created.GID, "active", testPollTimeout)
+	env.waitV2TaskState(created.ID, "active", testPollTimeout)
 
-	hsCode, _, hsRaw := env.apiJSON(http.MethodPost, "/api/v2/tasks/"+created.GID+"/hotswap", api.HotSwapRequest{
-		URIs:    []string{freshURL},
-		Headers: slicePtr([]string{headerName + ": " + headerValue}),
+	hsCode, _, hsRaw := env.apiJSON(http.MethodPost, "/api/v1/tasks/"+created.ID+"/hotswap", api.HotSwapRequest{
+		URIs:   []string{freshURL},
+		Header: slicePtr([]string{headerName + ": " + headerValue}),
 	}, env.secret)
 	if hsCode != http.StatusOK {
-		t.Fatalf("POST /api/v2/tasks/%s/hotswap = %d: %s", created.GID, hsCode, string(hsRaw))
+		t.Fatalf("POST /api/v1/tasks/%s/hotswap = %d: %s", created.ID, hsCode, string(hsRaw))
 	}
 	swapped := mustDecodeJSONInto[api.TaskDTO](t, hsRaw)
 	if !slices.Equal(swapped.URIs, []string{freshURL}) {
 		t.Fatalf("hotswap returned URIs = %v, want [%s]", swapped.URIs, freshURL)
 	}
 
-	env.waitV2TaskState(created.GID, "completed", testPollTimeout)
+	env.waitV2TaskState(created.ID, "completed", testPollTimeout)
 	stalledGate.release()
 
 	if freshSrv.authedHits.Load() < 1 || freshSrv.unauthHits.Load() != 0 {
@@ -352,54 +383,59 @@ func parsePrometheusMetricInt(t *testing.T, body, name string) int64 {
 
 func verifyV2ProxyRulesLiveUpdateAndRedaction(t *testing.T, env *v2ConformanceEnv) {
 	t.Helper()
-	code, _, initRaw := env.apiRequest(http.MethodGet, "/api/v2/proxy/rules", nil, env.secret)
+	code, _, initRaw := env.apiRequest(http.MethodGet, "/api/v1/config", nil, env.secret)
 	if code != http.StatusOK {
-		t.Fatalf("GET /api/v2/proxy/rules(initial) = %d: %s", code, string(initRaw))
+		t.Fatalf("GET /api/v1/config(initial) = %d: %s", code, string(initRaw))
 	}
 	if strings.Contains(string(initRaw), "InitSecretPass42") {
-		t.Fatalf("GET /api/v2/proxy/rules leaked initial proxy password: %s", string(initRaw))
+		t.Fatalf("GET /api/v1/config leaked initial proxy password: %s", string(initRaw))
 	}
-	initResp := mustDecodeJSONInto[api.ProxyRulesResponse](t, initRaw)
-	if len(initResp.Rules) != 2 || !strings.Contains(initResp.Rules[1].ProxyURL, "[REDACTED]") {
-		t.Fatalf("initial proxy rules unexpected: %+v", initResp.Rules)
+	initSnap := mustDecodeJSONInto[api.RuntimeConfigSnapshotDTO](t, initRaw)
+	if len(initSnap.Values.Proxy.Rules) != 2 || !strings.Contains(initSnap.Values.Proxy.Rules[1].ProxyURL, "[REDACTED]") {
+		t.Fatalf("initial proxy rules unexpected: %+v", initSnap.Values.Proxy.Rules)
 	}
 
 	const (
 		httpProxySecret  = "TopSecretHTTPProxyPass99"
 		socksProxySecret = "TopSecretSocksProxyPass88"
 	)
-	updatedPayload := api.ProxyRulesResponse{
-		Rules: []api.ProxyRuleDTO{
-			{Kind: "cidr", Pattern: "127.0.0.0/8", Action: "direct"},
-			{Kind: "domain_suffix", Pattern: "corp.internal", Action: "proxy", ProxyURL: "http://bob:" + httpProxySecret + "@127.0.0.1:7890"},
-			{Kind: "keyword", Pattern: "mirror-gw", Action: "proxy", ProxyURL: "socks5://carol:" + socksProxySecret + "@127.0.0.1:1080"},
-			{Kind: "default", Action: "direct"},
-		},
+	updatedRules := []api.ProxyRuleDTO{
+		{Kind: "cidr", Pattern: "127.0.0.0/8", Action: "direct"},
+		{Kind: "domain_suffix", Pattern: "corp.internal", Action: "proxy", ProxyURL: "http://bob:" + httpProxySecret + "@127.0.0.1:7890"},
+		{Kind: "keyword", Pattern: "mirror-gw", Action: "proxy", ProxyURL: "socks5://carol:" + socksProxySecret + "@127.0.0.1:1080"},
+		{Kind: "default", Action: "direct"},
 	}
-	putCode, _, putRaw := env.apiJSON(http.MethodPut, "/api/v2/proxy/rules", updatedPayload, env.secret)
-	if putCode != http.StatusOK {
-		t.Fatalf("PUT /api/v2/proxy/rules = %d: %s", putCode, string(putRaw))
+	rulesJSON, err := jsonv2.Marshal(updatedRules)
+	if err != nil {
+		t.Fatalf("marshal updatedRules: %v", err)
 	}
-	if strings.Contains(string(putRaw), httpProxySecret) || strings.Contains(string(putRaw), socksProxySecret) {
-		t.Fatalf("PUT /api/v2/proxy/rules leaked proxy secret: %s", string(putRaw))
+	patchCode, _, patchRaw := env.apiJSON(http.MethodPatch, "/api/v1/config", api.PatchConfigRequest{
+		Patch: map[string]jsontext.Value{"proxy.rules": jsontext.Value(rulesJSON)},
+	}, env.secret)
+	if patchCode != http.StatusOK {
+		t.Fatalf("PATCH /api/v1/config(proxy.rules) = %d: %s", patchCode, string(patchRaw))
+	}
+	if strings.Contains(string(patchRaw), httpProxySecret) || strings.Contains(string(patchRaw), socksProxySecret) {
+		t.Fatalf("PATCH /api/v1/config leaked proxy secret: %s", string(patchRaw))
 	}
 
-	getCode, _, getRaw := env.apiRequest(http.MethodGet, "/api/v2/proxy/rules", nil, env.secret)
+	getCode, _, getRaw := env.apiRequest(http.MethodGet, "/api/v1/config", nil, env.secret)
 	if getCode != http.StatusOK {
-		t.Fatalf("GET /api/v2/proxy/rules(updated) = %d: %s", getCode, string(getRaw))
+		t.Fatalf("GET /api/v1/config(updated) = %d: %s", getCode, string(getRaw))
 	}
 	if strings.Contains(string(getRaw), httpProxySecret) || strings.Contains(string(getRaw), socksProxySecret) {
-		t.Fatalf("GET /api/v2/proxy/rules leaked updated proxy secret: %s", string(getRaw))
+		t.Fatalf("GET /api/v1/config leaked updated proxy secret: %s", string(getRaw))
 	}
-	got := mustDecodeJSONInto[api.ProxyRulesResponse](t, getRaw)
-	if len(got.Rules) != 4 {
-		t.Fatalf("GET /api/v2/proxy/rules len = %d, want 4 (%+v)", len(got.Rules), got.Rules)
+	gotSnap := mustDecodeJSONInto[api.RuntimeConfigSnapshotDTO](t, getRaw)
+	gotRules := gotSnap.Values.Proxy.Rules
+	if len(gotRules) != 4 {
+		t.Fatalf("GET /api/v1/config proxy.rules len = %d, want 4 (%+v)", len(gotRules), gotRules)
 	}
-	if got.Rules[1].Pattern != "corp.internal" || !strings.Contains(got.Rules[1].ProxyURL, "[REDACTED]") {
-		t.Fatalf("updated rule[1] unexpected: %+v", got.Rules[1])
+	if gotRules[1].Pattern != "corp.internal" || !strings.Contains(gotRules[1].ProxyURL, "[REDACTED]") {
+		t.Fatalf("updated rule[1] unexpected: %+v", gotRules[1])
 	}
-	if got.Rules[2].Pattern != "mirror-gw" || !strings.Contains(got.Rules[2].ProxyURL, "[REDACTED]") {
-		t.Fatalf("updated rule[2] unexpected: %+v", got.Rules[2])
+	if gotRules[2].Pattern != "mirror-gw" || !strings.Contains(gotRules[2].ProxyURL, "[REDACTED]") {
+		t.Fatalf("updated rule[2] unexpected: %+v", gotRules[2])
 	}
 
 	ctx := context.Background()
@@ -485,10 +521,10 @@ func verifyAria2RPCBackwardCompatCoexistence(t *testing.T, env *v2ConformanceEnv
 	if addEnv.Error != nil {
 		t.Fatalf("Aria2 Explorer addUri RPC error: %+v", addEnv.Error)
 	}
-	rpcGID := mustDecodeJSONInto[string](t, addEnv.Result)
-	v2View := env.waitV2TaskState(rpcGID, "completed", testPollTimeout)
-	if v2View.Name != "v2-coexist-explorer.bin" || v2View.Protocol != "http" {
-		t.Fatalf("Native API v2 view of Aria2 RPC task unexpected: %+v", v2View)
+	rpcTaskID := mustDecodeJSONInto[string](t, addEnv.Result)
+	v1View := env.waitV2TaskState(rpcTaskID, "completed", testPollTimeout)
+	if v1View.Name != "v2-coexist-explorer.bin" || v1View.Protocol != "http" {
+		t.Fatalf("Native API v1 view of Aria2 RPC task unexpected: %+v", v1View)
 	}
 	if _, h := env.readDownloadedFile("v2-coexist-explorer.bin"); h != sha256Hex(rpcPayload) {
 		t.Fatalf("v2-coexist-explorer.bin SHA-256 = %s, want %s", h, sha256Hex(rpcPayload))
@@ -511,22 +547,24 @@ func TestV2_HLSAES128EndToEndThroughNativeAPI(t *testing.T) {
 	})
 	defer env.close()
 
-	code, _, raw := env.apiJSON(http.MethodPost, "/api/v2/tasks", api.AddTaskRequest{
-		URIs:    []string{hlsSrv.hlsPlusURL()},
-		Out:     strPtr("v2-hls-aes128.ts"),
-		Headers: slicePtr([]string{hlsAuthHeader + ": " + hlsAuthValue}),
-		Split:   intPtr(3),
+	code, _, raw := env.apiJSON(http.MethodPost, "/api/v1/tasks", api.AddTaskRequest{
+		URIs: []string{hlsSrv.hlsPlusURL()},
+		Options: option.TaskOptions{
+			Out:    algebraic.Some("v2-hls-aes128.ts"),
+			Header: algebraic.Some([]string{hlsAuthHeader + ": " + hlsAuthValue}),
+			Split:  algebraic.Some(3),
+		},
 	}, env.secret)
 	if code != http.StatusCreated {
-		t.Fatalf("POST /api/v2/tasks(hls+http) = %d: %s", code, string(raw))
+		t.Fatalf("POST /api/v1/tasks(hls+http) = %d: %s", code, string(raw))
 	}
 	created := mustDecodeJSONInto[api.TaskDTO](t, raw)
-	if created.GID == "" || created.Protocol != "hls" {
+	if created.ID == "" || created.Protocol != "hls" {
 		t.Fatalf("created HLS TaskDTO = %+v, want protocol=hls", created)
 	}
 
-	done := env.waitV2TaskState(created.GID, "completed", testPollTimeout)
-	if done.Protocol != "hls" || done.TotalLength != int64(len(hlsSrv.expectedPayload)) || done.CompletedLength != done.TotalLength {
+	done := env.waitV2TaskState(created.ID, "completed", testPollTimeout)
+	if done.Protocol != "hls" || done.Progress.TotalLength != int64(len(hlsSrv.expectedPayload)) || done.Progress.CompletedLength != done.Progress.TotalLength {
 		t.Fatalf("completed HLS TaskDTO = %+v, want len=%d", done, len(hlsSrv.expectedPayload))
 	}
 	if hlsSrv.missingHeaderHits.Load() != 0 {
@@ -538,21 +576,23 @@ func TestV2_HLSAES128EndToEndThroughNativeAPI(t *testing.T) {
 	if _, h := env.readDownloadedFile("v2-hls-aes128.ts"); h != hlsSrv.expectedSHA256 {
 		t.Fatalf("v2-hls-aes128.ts SHA-256 = %s, want %s", h, hlsSrv.expectedSHA256)
 	}
-	assertFilteredTaskList(t, env, "/api/v2/tasks?protocol=hls&state=completed", 1, created.GID)
+	assertFilteredTaskList(t, env, "/api/v1/tasks?protocol=hls&state=completed", 1, created.ID)
 
-	autoCode, _, autoRaw := env.apiJSON(http.MethodPost, "/api/v2/tasks", api.AddTaskRequest{
-		URIs:    []string{hlsSrv.srv.URL + "/hls/master.m3u8"},
-		Out:     strPtr("v2-hls-autoroute.ts"),
-		Headers: slicePtr([]string{hlsAuthHeader + ": " + hlsAuthValue}),
+	autoCode, _, autoRaw := env.apiJSON(http.MethodPost, "/api/v1/tasks", api.AddTaskRequest{
+		URIs: []string{hlsSrv.srv.URL + "/hls/master.m3u8"},
+		Options: option.TaskOptions{
+			Out:    algebraic.Some("v2-hls-autoroute.ts"),
+			Header: algebraic.Some([]string{hlsAuthHeader + ": " + hlsAuthValue}),
+		},
 	}, env.secret)
 	if autoCode != http.StatusCreated {
-		t.Fatalf("POST /api/v2/tasks(auto m3u8) = %d: %s", autoCode, string(autoRaw))
+		t.Fatalf("POST /api/v1/tasks(auto m3u8) = %d: %s", autoCode, string(autoRaw))
 	}
 	autoCreated := mustDecodeJSONInto[api.TaskDTO](t, autoRaw)
 	if autoCreated.Protocol != "hls" {
 		t.Fatalf("plain .m3u8 routed to protocol=%q, want hls", autoCreated.Protocol)
 	}
-	env.waitV2TaskState(autoCreated.GID, "completed", testPollTimeout)
+	env.waitV2TaskState(autoCreated.ID, "completed", testPollTimeout)
 	if _, h := env.readDownloadedFile("v2-hls-autoroute.ts"); h != hlsSrv.expectedSHA256 {
 		t.Fatalf("v2-hls-autoroute.ts SHA-256 = %s, want %s", h, hlsSrv.expectedSHA256)
 	}
@@ -598,36 +638,36 @@ func TestV2_ExtProtoS3AndWebDAVEndToEndThroughNativeAPI(t *testing.T) {
 	})
 	defer env.close()
 
-	wdCode, _, wdRaw := env.apiJSON(http.MethodPost, "/api/v2/tasks", api.AddTaskRequest{
-		URIs: []string{"webdav://" + webdavSrv.hostPort() + "/dav/report-v2.bin"},
-		Out:  strPtr("v2-webdav-report.bin"),
+	wdCode, _, wdRaw := env.apiJSON(http.MethodPost, "/api/v1/tasks", api.AddTaskRequest{
+		URIs:    []string{"webdav://" + webdavSrv.hostPort() + "/dav/report-v2.bin"},
+		Options: option.TaskOptions{Out: algebraic.Some("v2-webdav-report.bin")},
 	}, env.secret)
 	if wdCode != http.StatusCreated {
-		t.Fatalf("POST /api/v2/tasks(webdav) = %d: %s", wdCode, string(wdRaw))
+		t.Fatalf("POST /api/v1/tasks(webdav) = %d: %s", wdCode, string(wdRaw))
 	}
 	wdTask := mustDecodeJSONInto[api.TaskDTO](t, wdRaw)
-	if wdTask.GID == "" || wdTask.Protocol != "webdav" {
+	if wdTask.ID == "" || wdTask.Protocol != "webdav" {
 		t.Fatalf("created WebDAV TaskDTO = %+v, want protocol=webdav", wdTask)
 	}
 
-	s3Code, _, s3Raw := env.apiJSON(http.MethodPost, "/api/v2/tasks", api.AddTaskRequest{
-		URIs: []string{"s3://v2-bucket/releases/artifact.bin"},
-		Out:  strPtr("v2-s3-artifact.bin"),
+	s3Code, _, s3Raw := env.apiJSON(http.MethodPost, "/api/v1/tasks", api.AddTaskRequest{
+		URIs:    []string{"s3://v2-bucket/releases/artifact.bin"},
+		Options: option.TaskOptions{Out: algebraic.Some("v2-s3-artifact.bin")},
 	}, env.secret)
 	if s3Code != http.StatusCreated {
-		t.Fatalf("POST /api/v2/tasks(s3) = %d: %s", s3Code, string(s3Raw))
+		t.Fatalf("POST /api/v1/tasks(s3) = %d: %s", s3Code, string(s3Raw))
 	}
 	s3Task := mustDecodeJSONInto[api.TaskDTO](t, s3Raw)
-	if s3Task.GID == "" || s3Task.Protocol != "s3" {
+	if s3Task.ID == "" || s3Task.Protocol != "s3" {
 		t.Fatalf("created S3 TaskDTO = %+v, want protocol=s3", s3Task)
 	}
 
-	wdDone := env.waitV2TaskState(wdTask.GID, "completed", testPollTimeout)
-	s3Done := env.waitV2TaskState(s3Task.GID, "completed", testPollTimeout)
-	if wdDone.TotalLength != int64(len(webdavPayload)) || wdDone.CompletedLength != wdDone.TotalLength {
+	wdDone := env.waitV2TaskState(wdTask.ID, "completed", testPollTimeout)
+	s3Done := env.waitV2TaskState(s3Task.ID, "completed", testPollTimeout)
+	if wdDone.Progress.TotalLength != int64(len(webdavPayload)) || wdDone.Progress.CompletedLength != wdDone.Progress.TotalLength {
 		t.Fatalf("completed WebDAV TaskDTO = %+v, want len=%d", wdDone, len(webdavPayload))
 	}
-	if s3Done.TotalLength != int64(len(s3Payload)) || s3Done.CompletedLength != s3Done.TotalLength {
+	if s3Done.Progress.TotalLength != int64(len(s3Payload)) || s3Done.Progress.CompletedLength != s3Done.Progress.TotalLength {
 		t.Fatalf("completed S3 TaskDTO = %+v, want len=%d", s3Done, len(s3Payload))
 	}
 
@@ -647,19 +687,19 @@ func TestV2_ExtProtoS3AndWebDAVEndToEndThroughNativeAPI(t *testing.T) {
 		t.Fatalf("v2-s3-artifact.bin SHA-256 = %s, want %s", h, sha256Hex(s3Payload))
 	}
 
-	assertFilteredTaskList(t, env, "/api/v2/tasks?protocol=webdav&state=completed", 1, wdTask.GID)
-	assertFilteredTaskList(t, env, "/api/v2/tasks?protocol=s3&state=completed", 1, s3Task.GID)
+	assertFilteredTaskList(t, env, "/api/v1/tasks?protocol=webdav&state=completed", 1, wdTask.ID)
+	assertFilteredTaskList(t, env, "/api/v1/tasks?protocol=s3&state=completed", 1, s3Task.ID)
 
-	s3DetCode, _, s3DetRaw := env.apiRequest(http.MethodGet, "/api/v2/tasks/"+s3Task.GID, nil, env.secret)
+	s3DetCode, _, s3DetRaw := env.apiRequest(http.MethodGet, "/api/v1/tasks/"+s3Task.ID, nil, env.secret)
 	if s3DetCode != http.StatusOK {
-		t.Fatalf("GET /api/v2/tasks/%s = %d: %s", s3Task.GID, s3DetCode, string(s3DetRaw))
+		t.Fatalf("GET /api/v1/tasks/%s = %d: %s", s3Task.ID, s3DetCode, string(s3DetRaw))
 	}
 	s3Det := mustDecodeJSONInto[api.TaskDTO](t, s3DetRaw)
-	if s3Det.Bitfield != "80" || s3Det.PieceLength != 1<<20 || s3Det.NumPieces != 1 {
-		t.Fatalf("S3 detail bitfield geometry = (%q, %d, %d), want (\"80\", %d, 1)", s3Det.Bitfield, s3Det.PieceLength, s3Det.NumPieces, 1<<20)
+	if s3Det.Progress.Bitfield != "80" || s3Det.Progress.PieceLength != 1<<20 || s3Det.Progress.NumPieces != 1 {
+		t.Fatalf("S3 detail bitfield geometry = (%q, %d, %d), want (\"80\", %d, 1)", s3Det.Progress.Bitfield, s3Det.Progress.PieceLength, s3Det.Progress.NumPieces, 1<<20)
 	}
-	if len(s3Det.Segments) != 1 || s3Det.Segments[0] != (api.TaskSegmentDTO{Start: 0, End: int64(len(s3Payload))}) {
-		t.Fatalf("S3 detail segments = %+v, want [{0 %d}]", s3Det.Segments, len(s3Payload))
+	if len(s3Det.Progress.Segments) != 1 || s3Det.Progress.Segments[0] != (api.TaskSegmentDTO{Start: 0, End: int64(len(s3Payload))}) {
+		t.Fatalf("S3 detail segments = %+v, want [{0 %d}]", s3Det.Progress.Segments, len(s3Payload))
 	}
 }
 
@@ -670,15 +710,15 @@ func TestV2_CategoriesAndTagsLifecycle(t *testing.T) {
 	defer env.close()
 
 	verifyV2TaxonomyVersionAndCategoryCreate(t, env)
-	movieGID, plainGID := verifyV2TaxonomyTaskDownloadAndOptions(t, env)
-	verifyV2TaxonomyPatchTagsFilterAndCascades(t, env, movieGID, plainGID)
+	movieID, plainID := verifyV2TaxonomyTaskDownloadAndOptions(t, env)
+	verifyV2TaxonomyPatchTagsFilterAndCascades(t, env, movieID, plainID)
 }
 
 func verifyV2TaxonomyVersionAndCategoryCreate(t *testing.T, env *v2ConformanceEnv) {
 	t.Helper()
-	code, _, raw := env.apiRequest(http.MethodGet, "/api/v2/version", nil, env.secret)
+	code, _, raw := env.apiRequest(http.MethodGet, "/api/v1/version", nil, env.secret)
 	if code != http.StatusOK {
-		t.Fatalf("GET /api/v2/version = %d: %s", code, string(raw))
+		t.Fatalf("GET /api/v1/version = %d: %s", code, string(raw))
 	}
 	ver := mustDecodeJSONInto[api.VersionResponse](t, raw)
 	if !slices.Contains(ver.Features, "categories") || !slices.Contains(ver.Features, "tags") {
@@ -686,37 +726,38 @@ func verifyV2TaxonomyVersionAndCategoryCreate(t *testing.T, env *v2ConformanceEn
 	}
 
 	createPayload := map[string]any{
-		"name":               "movies/4k",
-		"save_dir":           "movies/4k",
-		"max_download_limit": "5M",
-		"seed_ratio":         0.0,
-		"bt_sequential":      false,
+		"name": "movies/4k",
 		"options": map[string]any{
-			"header":    []string{"Authorization: Bearer TopSecretCatHeader99"},
-			"all-proxy": "http://u:TopSecretCatProxy88@127.0.0.1:8080",
-			"referer":   "https://ref.example/item?token=TopSecretRef77",
+			"dir":                "movies/4k",
+			"max_download_limit": "5M",
+			"seed_ratio":         0.0,
+			"bt_sequential":      false,
+			"header":             []string{"Authorization: Bearer TopSecretCatHeader99"},
+			"proxy_override":     "http://u:TopSecretCatProxy88@127.0.0.1:8080",
+			"referer":            "https://ref.example/item?token=TopSecretRef77",
 		},
 	}
-	cCode, _, cRaw := env.apiJSON(http.MethodPost, "/api/v2/categories", createPayload, env.secret)
+	cCode, _, cRaw := env.apiJSON(http.MethodPost, "/api/v1/categories", createPayload, env.secret)
 	if cCode != http.StatusCreated {
-		t.Fatalf("POST /api/v2/categories = %d: %s", cCode, string(cRaw))
+		t.Fatalf("POST /api/v1/categories = %d: %s", cCode, string(cRaw))
 	}
 	for _, s := range []string{"TopSecretCatHeader99", "TopSecretCatProxy88", "TopSecretRef77"} {
 		if strings.Contains(string(cRaw), s) {
-			t.Fatalf("POST /api/v2/categories leaked credential %q in %s", s, string(cRaw))
+			t.Fatalf("POST /api/v1/categories leaked credential %q in %s", s, string(cRaw))
 		}
 	}
 	catDTO := mustDecodeJSONInto[api.CategoryDTO](t, cRaw)
-	if catDTO.Name != "movies/4k" || catDTO.SaveDir == nil || *catDTO.SaveDir != "movies/4k" ||
-		catDTO.MaxDownloadLimit == nil || *catDTO.MaxDownloadLimit != "5242880" ||
-		catDTO.SeedRatio == nil || *catDTO.SeedRatio != 0.0 ||
-		catDTO.BTSequential == nil || *catDTO.BTSequential {
+	if catDTO.Name != "movies/4k" ||
+		catDTO.Options.Dir.OrElse("") != "movies/4k" ||
+		catDTO.Options.MaxDownloadLimit.OrElse(option.UnlimitedByteRate()).BytesPerSec() != 5<<20 ||
+		!catDTO.Options.SeedRatio.IsSome() || catDTO.Options.SeedRatio.OrElse(-1) != 0.0 ||
+		!catDTO.Options.SequentialDownload.IsSome() || catDTO.Options.SequentialDownload.OrElse(true) {
 		t.Fatalf("created CategoryDTO = %+v", catDTO)
 	}
 
-	dupCode, _, dupRaw := env.apiJSON(http.MethodPost, "/api/v2/categories", map[string]any{"name": "movies/4k"}, env.secret)
+	dupCode, _, dupRaw := env.apiJSON(http.MethodPost, "/api/v1/categories", map[string]any{"name": "movies/4k"}, env.secret)
 	if dupCode != http.StatusConflict {
-		t.Fatalf("duplicate POST /api/v2/categories = %d: %s, want 409", dupCode, string(dupRaw))
+		t.Fatalf("duplicate POST /api/v1/categories = %d: %s, want 409", dupCode, string(dupRaw))
 	}
 	dupErr := mustDecodeJSONInto[api.APIError](t, dupRaw)
 	if dupErr.Code != api.CodeCategoryExists {
@@ -724,26 +765,26 @@ func verifyV2TaxonomyVersionAndCategoryCreate(t *testing.T, env *v2ConformanceEn
 	}
 }
 
-func verifyV2TaxonomyTaskDownloadAndOptions(t *testing.T, env *v2ConformanceEnv) (movieGID, plainGID string) {
+func verifyV2TaxonomyTaskDownloadAndOptions(t *testing.T, env *v2ConformanceEnv) (movieID, plainID string) {
 	t.Helper()
 	moviePayload := makeDeterministicPayload(0xc1, 64<<10)
 	movieURL := env.fileSrv.addStatic("/v2/tax-movie.bin", moviePayload, "")
-	pCode, _, pRaw := env.apiJSON(http.MethodPatch, "/api/v2/categories/movies/4k", map[string]any{
-		"options": map[string]any{"all-proxy": nil},
+	pCode, _, pRaw := env.apiJSON(http.MethodPatch, "/api/v1/categories/movies/4k", map[string]any{
+		"options": map[string]any{"proxy_override": nil},
 	}, env.secret)
 	if pCode != http.StatusOK {
 		t.Fatalf("PATCH clear proxy = %d: %s", pCode, string(pRaw))
 	}
 
 	catName := "movies/4k"
-	addCode, _, addRaw := env.apiJSON(http.MethodPost, "/api/v2/tasks", api.AddTaskRequest{
+	addCode, _, addRaw := env.apiJSON(http.MethodPost, "/api/v1/tasks", api.AddTaskRequest{
 		URIs:     []string{movieURL},
 		Category: &catName,
 		Tags:     []string{"pt", "4k", "pt"},
-		Out:      strPtr("tax-movie.bin"),
+		Options:  option.TaskOptions{Out: algebraic.Some("tax-movie.bin")},
 	}, env.secret)
 	if addCode != http.StatusCreated {
-		t.Fatalf("POST /api/v2/tasks(movies/4k) = %d: %s", addCode, string(addRaw))
+		t.Fatalf("POST /api/v1/tasks(movies/4k) = %d: %s", addCode, string(addRaw))
 	}
 	movieTask := mustDecodeJSONInto[api.TaskDTO](t, addRaw)
 	if movieTask.Category != "movies/4k" || !slices.Equal(movieTask.Tags, []string{"4k", "pt"}) {
@@ -752,58 +793,60 @@ func verifyV2TaxonomyTaskDownloadAndOptions(t *testing.T, env *v2ConformanceEnv)
 	if !strings.HasSuffix(strings.ReplaceAll(movieTask.Dir, `\`, "/"), "/movies/4k") {
 		t.Fatalf("movieTask.Dir = %q, want suffix /movies/4k", movieTask.Dir)
 	}
-	env.waitV2TaskState(movieTask.GID, "completed", testPollTimeout)
+	env.waitV2TaskState(movieTask.ID, "completed", testPollTimeout)
 	if _, h := env.readDownloadedFile("movies/4k/tax-movie.bin"); h != sha256Hex(moviePayload) {
 		t.Fatalf("movies/4k/tax-movie.bin SHA-256 = %s, want %s", h, sha256Hex(moviePayload))
 	}
 
-	optCode, _, optRaw := env.apiRequest(http.MethodGet, "/api/v2/tasks/"+movieTask.GID+"/options", nil, env.secret)
+	optCode, _, optRaw := env.apiRequest(http.MethodGet, "/api/v1/tasks/"+movieTask.ID+"/options", nil, env.secret)
 	if optCode != http.StatusOK {
 		t.Fatalf("GET task options = %d: %s", optCode, string(optRaw))
 	}
-	var opts map[string]any
-	if err := jsonv2.Unmarshal(optRaw, &opts); err != nil {
-		t.Fatal(err)
-	}
-	if opts["max-download-limit"] != "5242880" || opts["seed-ratio"] != float64(0) || opts["bt-sequential"] != false {
-		t.Fatalf("effective task options did not inherit category layer: %+v", opts)
+	optsResp := mustDecodeJSONInto[api.TaskOptionsResponse](t, optRaw)
+	if optsResp.Effective.MaxDownloadLimit.BytesPerSec() != 5<<20 || optsResp.Effective.SeedRatio != 0 || optsResp.Effective.SequentialDownload {
+		t.Fatalf("effective task options did not inherit category layer: %+v", optsResp.Effective)
 	}
 
 	plainPayload := makeDeterministicPayload(0xc2, 16<<10)
 	plainURL := env.fileSrv.addStatic("/v2/tax-plain.bin", plainPayload, "")
-	pAddCode, _, pAddRaw := env.apiJSON(http.MethodPost, "/api/v2/tasks", api.AddTaskRequest{
-		URIs: []string{plainURL},
-		Out:  strPtr("tax-plain.bin"),
+	pAddCode, _, pAddRaw := env.apiJSON(http.MethodPost, "/api/v1/tasks", api.AddTaskRequest{
+		URIs:    []string{plainURL},
+		Options: option.TaskOptions{Out: algebraic.Some("tax-plain.bin")},
 	}, env.secret)
 	if pAddCode != http.StatusCreated {
-		t.Fatalf("POST /api/v2/tasks(plain) = %d: %s", pAddCode, string(pAddRaw))
+		t.Fatalf("POST /api/v1/tasks(plain) = %d: %s", pAddCode, string(pAddRaw))
 	}
 	plainTask := mustDecodeJSONInto[api.TaskDTO](t, pAddRaw)
-	env.waitV2TaskState(plainTask.GID, "completed", testPollTimeout)
-	return movieTask.GID, plainTask.GID
+	env.waitV2TaskState(plainTask.ID, "completed", testPollTimeout)
+	return movieTask.ID, plainTask.ID
 }
 
-func verifyV2TaxonomyPatchTagsFilterAndCascades(t *testing.T, env *v2ConformanceEnv, movieGID, plainGID string) {
+func verifyV2TaxonomyPatchTagsFilterAndCascades(t *testing.T, env *v2ConformanceEnv, movieID, plainID string) {
 	t.Helper()
-	pCode, _, pRaw := env.apiJSON(http.MethodPatch, "/api/v2/categories/movies%2F4k", map[string]any{
-		"max_download_limit": 0,
-		"clear_keys":         []string{"seed_ratio"},
+	pCode, _, pRaw := env.apiJSON(http.MethodPatch, "/api/v1/categories/movies%2F4k", map[string]any{
+		"options": map[string]any{
+			"max_download_limit": "0",
+			"seed_ratio":         nil,
+		},
 	}, env.secret)
 	if pCode != http.StatusOK {
-		t.Fatalf("PATCH /api/v2/categories/movies%%2F4k = %d: %s", pCode, string(pRaw))
+		t.Fatalf("PATCH /api/v1/categories/movies%%2F4k = %d: %s", pCode, string(pRaw))
 	}
 	patched := mustDecodeJSONInto[api.CategoryDTO](t, pRaw)
-	if patched.MaxDownloadLimit == nil || *patched.MaxDownloadLimit != "0" || patched.SeedRatio != nil || patched.TaskCount != 1 {
+	if !patched.Options.MaxDownloadLimit.IsSome() ||
+		patched.Options.MaxDownloadLimit.OrElse(option.UnlimitedByteRate()).BytesPerSec() != 0 ||
+		patched.Options.SeedRatio.IsSome() ||
+		patched.TaskCount != 1 {
 		t.Fatalf("patched CategoryDTO = %+v", patched)
 	}
 
-	if c, _, b := env.apiJSON(http.MethodPost, "/api/v2/tags", map[string]any{"tags": []string{"hdr", "4k"}}, env.secret); c != http.StatusCreated {
-		t.Fatalf("POST /api/v2/tags = %d: %s", c, string(b))
+	if c, _, b := env.apiJSON(http.MethodPost, "/api/v1/tags", map[string]any{"tags": []string{"hdr", "4k"}}, env.secret); c != http.StatusCreated {
+		t.Fatalf("POST /api/v1/tags = %d: %s", c, string(b))
 	}
-	if c, _, b := env.apiJSON(http.MethodPost, "/api/v2/tasks/"+movieGID+"/tags", map[string]any{"tags": []string{"hdr"}}, env.secret); c != http.StatusOK {
+	if c, _, b := env.apiJSON(http.MethodPost, "/api/v1/tasks/"+movieID+"/tags", map[string]any{"tags": []string{"hdr"}}, env.secret); c != http.StatusOK {
 		t.Fatalf("POST task tags = %d: %s", c, string(b))
 	}
-	rmCode, _, rmRaw := env.apiRequest(http.MethodDelete, "/api/v2/tasks/"+movieGID+"/tags/pt", nil, env.secret)
+	rmCode, _, rmRaw := env.apiRequest(http.MethodDelete, "/api/v1/tasks/"+movieID+"/tags/pt", nil, env.secret)
 	if rmCode != http.StatusOK {
 		t.Fatalf("DELETE task tag pt = %d: %s", rmCode, string(rmRaw))
 	}
@@ -812,26 +855,26 @@ func verifyV2TaxonomyPatchTagsFilterAndCascades(t *testing.T, env *v2Conformance
 		t.Fatalf("movieTask tags after add/remove = %v, want [4k hdr]", afterRm.Tags)
 	}
 
-	assertFilteredTaskList(t, env, "/api/v2/tasks?category=movies/4k", 1, movieGID)
-	assertFilteredTaskList(t, env, "/api/v2/tasks?category=", 1, plainGID)
-	assertFilteredTaskList(t, env, "/api/v2/tasks?uncategorized=true", 1, plainGID)
-	assertFilteredTaskList(t, env, "/api/v2/tasks?tag=4k,hdr", 1, movieGID)
-	assertFilteredTaskList(t, env, "/api/v2/tasks?untagged=true", 1, plainGID)
-	assertFilteredTaskList(t, env, "/api/v2/tasks?q=MOVIES/4K", 1, movieGID)
-	assertFilteredTaskList(t, env, "/api/v2/tasks?q=HDR", 1, movieGID)
+	assertFilteredTaskList(t, env, "/api/v1/tasks?category=movies/4k", 1, movieID)
+	assertFilteredTaskList(t, env, "/api/v1/tasks?category=", 1, plainID)
+	assertFilteredTaskList(t, env, "/api/v1/tasks?uncategorized=true", 1, plainID)
+	assertFilteredTaskList(t, env, "/api/v1/tasks?tag=4k,hdr", 1, movieID)
+	assertFilteredTaskList(t, env, "/api/v1/tasks?untagged=true", 1, plainID)
+	assertFilteredTaskList(t, env, "/api/v1/tasks?q=MOVIES/4K", 1, movieID)
+	assertFilteredTaskList(t, env, "/api/v1/tasks?q=HDR", 1, movieID)
 
-	delTagCode, _, delTagRaw := env.apiRequest(http.MethodDelete, "/api/v2/tags/hdr", nil, env.secret)
+	delTagCode, _, delTagRaw := env.apiRequest(http.MethodDelete, "/api/v1/tags/hdr", nil, env.secret)
 	delTagResp := mustDecodeJSONInto[api.DeleteTaxonomyResponse](t, delTagRaw)
 	if delTagCode != http.StatusOK || delTagResp.AffectedTasks != 1 {
-		t.Fatalf("DELETE /api/v2/tags/hdr = %d %s", delTagCode, string(delTagRaw))
+		t.Fatalf("DELETE /api/v1/tags/hdr = %d %s", delTagCode, string(delTagRaw))
 	}
 
-	delCatCode, _, delCatRaw := env.apiRequest(http.MethodDelete, "/api/v2/categories/movies/4k", nil, env.secret)
+	delCatCode, _, delCatRaw := env.apiRequest(http.MethodDelete, "/api/v1/categories/movies/4k", nil, env.secret)
 	delCatResp := mustDecodeJSONInto[api.DeleteTaxonomyResponse](t, delCatRaw)
 	if delCatCode != http.StatusOK || delCatResp.AffectedTasks != 1 {
-		t.Fatalf("DELETE /api/v2/categories/movies/4k = %d %s", delCatCode, string(delCatRaw))
+		t.Fatalf("DELETE /api/v1/categories/movies/4k = %d %s", delCatCode, string(delCatRaw))
 	}
-	getCode, _, getRaw := env.apiRequest(http.MethodGet, "/api/v2/tasks/"+movieGID, nil, env.secret)
+	getCode, _, getRaw := env.apiRequest(http.MethodGet, "/api/v1/tasks/"+movieID, nil, env.secret)
 	if getCode != http.StatusOK {
 		t.Fatalf("GET movieTask after cascades = %d: %s", getCode, string(getRaw))
 	}

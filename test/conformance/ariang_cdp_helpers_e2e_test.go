@@ -92,11 +92,12 @@ type cdpRecordedRequest struct {
 }
 
 type ariaNgSeedOptions struct {
-	Protocol   string
-	HTTPMethod string
-	RPCHost    string
-	RPCPort    string
-	Secret     string
+	Protocol     string
+	HTTPMethod   string
+	RPCHost      string
+	RPCPort      string
+	RPCInterface string
+	Secret       string
 }
 
 func findChromeBinary(t *testing.T) string {
@@ -607,6 +608,10 @@ func (s *ariaNgBrowserSession) seedAriaNgOptionsOnNextLoad(opts ariaNgSeedOption
 	if method == "" {
 		method = "POST"
 	}
+	rpcInterface := opts.RPCInterface
+	if rpcInterface == "" {
+		rpcInterface = "compat/aria2/jsonrpc"
+	}
 	encodedSecret := ""
 	if opts.Secret != "" {
 		encodedSecret = base64.StdEncoding.EncodeToString([]byte(opts.Secret))
@@ -617,7 +622,7 @@ func (s *ariaNgBrowserSession) seedAriaNgOptionsOnNextLoad(opts ariaNgSeedOption
 		"httpMethod":                  method,
 		"rpcHost":                     opts.RPCHost,
 		"rpcPort":                     opts.RPCPort,
-		"rpcInterface":                "jsonrpc",
+		"rpcInterface":                rpcInterface,
 		"secret":                      encodedSecret,
 		"globalStatRefreshInterval":   300,
 		"downloadTaskRefreshInterval": 300,

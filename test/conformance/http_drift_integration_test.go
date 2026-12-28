@@ -89,7 +89,7 @@ func newDriftTestEngine(t *testing.T, ctx context.Context, tmpDir string) *engin
 	return eng
 }
 
-func waitDriftTerminalEvent(t *testing.T, ctx context.Context, sub *events.SystemSubscription, gid task.GID) events.Event {
+func waitDriftTerminalEvent(t *testing.T, ctx context.Context, sub *events.SystemSubscription, id task.TaskID) events.Event {
 	t.Helper()
 	for {
 		ev, ok, err := sub.Next(ctx)
@@ -99,7 +99,7 @@ func waitDriftTerminalEvent(t *testing.T, ctx context.Context, sub *events.Syste
 		if !ok {
 			t.Fatal("event subscription closed before task terminated")
 		}
-		if ev.GID() != gid {
+		if ev.TaskID() != id {
 			continue
 		}
 		if ev.Kind() == events.EventKindTaskCompleted || ev.Kind() == events.EventKindTaskErrored {
@@ -160,7 +160,7 @@ func testIntegrationRS15TotalDrift(t *testing.T, v1Size, splitAt, v2Size int) {
 
 	added, err := eng.Tasks().AddURI(ctx, engine.AddURIRequest{
 		URIs: []string{srv.URL + "/drift.bin"},
-		Options: option.TaskOptionLayer{
+		Options: option.TaskOptions{
 			Out:                    algebraic.Some("drift.bin"),
 			Split:                  algebraic.Some(1),
 			MaxConnectionPerServer: algebraic.Some(1),
@@ -172,14 +172,14 @@ func testIntegrationRS15TotalDrift(t *testing.T, v1Size, splitAt, v2Size int) {
 		t.Fatalf("AddURI: %v", err)
 	}
 
-	terminal := waitDriftTerminalEvent(t, ctx, sub, added.GID)
+	terminal := waitDriftTerminalEvent(t, ctx, sub, added.ID)
 	errored, ok := terminal.(*events.TaskErrored)
 	if !ok {
 		t.Fatalf("terminal event = %T (%v), want *events.TaskErrored", terminal, terminal.Kind())
 	}
-	if errored.Code() != 22 || !strings.Contains(errored.Message(), ports.ErrSourceChanged.Error()) {
-		t.Fatalf("TaskErrored = (code=%d, msg=%q), want code=22 containing %q",
-			errored.Code(), errored.Message(), ports.ErrSourceChanged.Error())
+	if errored.ErrorKind() != task.ErrorSourceChanged || !strings.Contains(errored.Message(), ports.ErrSourceChanged.Error()) {
+		t.Fatalf("TaskErrored = (kind=%s, msg=%q), want kind=%s containing %q",
+			errored.ErrorKind(), errored.Message(), task.ErrorSourceChanged, ports.ErrSourceChanged.Error())
 	}
 	if calls := getCalls.Load(); calls != 2 {
 		t.Fatalf("GET calls = %d, want 2 (must abort immediately on ErrSourceChanged without retrying)", calls)

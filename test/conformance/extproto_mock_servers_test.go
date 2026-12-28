@@ -1482,34 +1482,34 @@ func (h *extE2EHarness) restart() {
 	h.start()
 }
 
-func (h *extE2EHarness) waitState(t *testing.T, gid task.GID, want task.TaskStateKind, timeout time.Duration) *task.Task {
+func (h *extE2EHarness) waitState(t *testing.T, id task.TaskID, want task.TaskStateKind, timeout time.Duration) *task.Task {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	var last *task.Task
 	for time.Now().Before(deadline) {
-		tk, err := h.eng.Tasks().Get(context.Background(), gid)
+		tk, err := h.eng.Tasks().Get(context.Background(), id)
 		if err == nil {
 			last = tk
 			if tk.State == want {
 				return tk
 			}
 			if tk.State.IsTerminal() && tk.State != want {
-				t.Fatalf("task %s reached terminal state %s (errCode=%d msg=%q), want %s",
-					gid, tk.State, tk.ErrorCode, tk.ErrorMessage, want)
+				t.Fatalf("task %s reached terminal state %s (errKind=%s msg=%q), want %s",
+					id, tk.State, tk.ErrorKind, tk.ErrorMessage, want)
 			}
 		}
 		time.Sleep(testPollInterval)
 	}
-	t.Fatalf("timed out waiting for task %s state %s; last=%+v", gid, want, last)
+	t.Fatalf("timed out waiting for task %s state %s; last=%+v", id, want, last)
 	return nil
 }
 
-func (h *extE2EHarness) waitCondition(t *testing.T, gid task.GID, desc string, timeout time.Duration, pred func(*task.Task) bool) *task.Task {
+func (h *extE2EHarness) waitCondition(t *testing.T, id task.TaskID, desc string, timeout time.Duration, pred func(*task.Task) bool) *task.Task {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	var last *task.Task
 	for time.Now().Before(deadline) {
-		tk, err := h.eng.Tasks().Get(context.Background(), gid)
+		tk, err := h.eng.Tasks().Get(context.Background(), id)
 		if err == nil {
 			last = tk
 			if pred(tk) {
@@ -1518,7 +1518,7 @@ func (h *extE2EHarness) waitCondition(t *testing.T, gid task.GID, desc string, t
 		}
 		time.Sleep(testPollInterval)
 	}
-	t.Fatalf("timed out waiting for task %s (%s); last=%+v", gid, desc, last)
+	t.Fatalf("timed out waiting for task %s (%s); last=%+v", id, desc, last)
 	return nil
 }
 
@@ -1576,7 +1576,7 @@ func (h *extE2EHarness) assertFileSHA256(t *testing.T, dir pathalg.LocalDir, rel
 
 type extE2EStateRecorder struct {
 	mu          sync.Mutex
-	transitions map[task.GID][]task.TaskStateKind
+	transitions map[task.TaskID][]task.TaskStateKind
 	sub         *events.SystemSubscription
 	nursery     *conc.Nursery
 }
@@ -1593,7 +1593,7 @@ func startExtE2EStateRecorder(t *testing.T, eng *engine.Engine) *extE2EStateReco
 		t.Fatalf("NewNursery(stateRecorder): %v", err)
 	}
 	rec := &extE2EStateRecorder{
-		transitions: make(map[task.GID][]task.TaskStateKind),
+		transitions: make(map[task.TaskID][]task.TaskStateKind),
 		sub:         sub,
 		nursery:     nursery,
 	}
@@ -1605,7 +1605,7 @@ func startExtE2EStateRecorder(t *testing.T, eng *engine.Engine) *extE2EStateReco
 			}
 			if sc, isSC := ev.(*events.TaskStateChanged); isSC {
 				rec.mu.Lock()
-				rec.transitions[sc.GID()] = append(rec.transitions[sc.GID()], sc.To())
+				rec.transitions[sc.TaskID()] = append(rec.transitions[sc.TaskID()], sc.To())
 				rec.mu.Unlock()
 			}
 		}
@@ -1622,12 +1622,12 @@ func (r *extE2EStateRecorder) close() {
 	_ = r.nursery.Close()
 }
 
-func (r *extE2EStateRecorder) assertSubsequence(t *testing.T, gid task.GID, want []task.TaskStateKind, timeout time.Duration) {
+func (r *extE2EStateRecorder) assertSubsequence(t *testing.T, id task.TaskID, want []task.TaskStateKind, timeout time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		r.mu.Lock()
-		got := slices.Clone(r.transitions[gid])
+		got := slices.Clone(r.transitions[id])
 		r.mu.Unlock()
 		if hasStateSubsequence(got, want) {
 			return
@@ -1635,9 +1635,9 @@ func (r *extE2EStateRecorder) assertSubsequence(t *testing.T, gid task.GID, want
 		time.Sleep(10 * time.Millisecond)
 	}
 	r.mu.Lock()
-	got := slices.Clone(r.transitions[gid])
+	got := slices.Clone(r.transitions[id])
 	r.mu.Unlock()
-	t.Fatalf("task %s state transitions %v missing required subsequence %v", gid, got, want)
+	t.Fatalf("task %s state transitions %v missing required subsequence %v", id, got, want)
 }
 
 func hasStateSubsequence(got, want []task.TaskStateKind) bool {

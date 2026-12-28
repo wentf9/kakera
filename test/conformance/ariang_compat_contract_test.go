@@ -25,6 +25,8 @@ import (
 	"github.com/wentf9/kakera/core/domain/secret"
 	"github.com/wentf9/kakera/core/osfs"
 	"github.com/wentf9/kakera/internal/entry/aria2rpc"
+	"github.com/wentf9/kakera/internal/entry/compat"
+	"github.com/wentf9/kakera/internal/entry/httpserver"
 	"github.com/wentf9/kakera/internal/entry/webui"
 	"go.uber.org/goleak"
 )
@@ -152,24 +154,38 @@ func newCustomAria2HTTPServer(
 	rpcSecret string,
 	corsOrigin string,
 	webUI http.Handler,
-) (*aria2rpc.Server, *httptest.Server, func()) {
+) (*httpserver.Server, *httptest.Server, func()) {
 	t.Helper()
 	var sec secret.Box
 	if rpcSecret != "" {
 		sec = secret.New(rpcSecret)
 	}
-	srv, err := aria2rpc.NewServer(aria2rpc.Config{
+	rpcHandler, err := aria2rpc.NewHandler(aria2rpc.Config{
 		Engine:          env.eng,
-		Secret:          sec,
+		GlobalConfig:    env.cfgBridge,
+		Credentials:     compat.Credentials{Password: sec},
 		CORSAllowOrigin: corsOrigin,
 		BuildVersion:    testBuildVersion,
 		Logger:          slog.New(slog.DiscardHandler),
-		WebUI:           webUI,
 	})
 	if err != nil {
-		t.Fatalf("aria2rpc.NewServer(custom): %v", err)
+		t.Fatalf("aria2rpc.NewHandler(custom): %v", err)
 	}
-	ts := httptest.NewServer(srv.Handler())
+	gwSrv, err := httpserver.NewServer(httpserver.Config{
+		CORSAllowOrigin: corsOrigin,
+		WebUI:           webUI,
+		Logger:          slog.New(slog.DiscardHandler),
+		CompatMounts: []httpserver.CompatMount{{
+			Name:    "aria2",
+			Prefix:  aria2rpc.DefaultPathPrefix,
+			Handler: rpcHandler,
+		}},
+	})
+	if err != nil {
+		_ = rpcHandler.Shutdown(context.Background())
+		t.Fatalf("httpserver.NewServer(custom): %v", err)
+	}
+	ts := httptest.NewServer(gwSrv.Handler())
 	closed := false
 	cleanup := func() {
 		if closed {
@@ -178,11 +194,12 @@ func newCustomAria2HTTPServer(
 		closed = true
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_ = srv.Shutdown(ctx)
+		_ = rpcHandler.Shutdown(ctx)
+		_ = gwSrv.Shutdown(ctx)
 		ts.Close()
 	}
 	t.Cleanup(cleanup)
-	return srv, ts, cleanup
+	return gwSrv, ts, cleanup
 }
 
 func postExpectHTTP400RPCError(t *testing.T, env *conformanceEnv, body string) rpcEnvelope {
@@ -365,7 +382,10 @@ func TestAriaNgCompat_HTTPStatusCodesAuthAndOmittedParams(t *testing.T) {
 		t.Fatalf("unknown method code = %d, want %d", e.Code, aria2rpc.CodeMethodNotFound)
 	}
 	if e := callAriaNgRPCExpect400(t, env, "unk-gid", "aria2.tellStatus", "deadbeefdeadbeef"); e.Code != aria2rpc.CodeAria2NotFound {
-		t.Fatalf("unknown GID code = %d, want %d", e.Code, aria2rpc.CodeAria2NotFound)
+		t.Fatalf("high-bit unknown GID code = %d, want %d", e.Code, aria2rpc.CodeAria2NotFound)
+	}
+	if e := callAriaNgRPCExpect400(t, env, "zero-gid", "aria2.tellStatus", "0000000000000000"); e.Code != aria2rpc.CodeAria2InvalidOption {
+		t.Fatalf("all-zero GID code = %d, want %d", e.Code, aria2rpc.CodeAria2InvalidOption)
 	}
 
 	t.Run("notification_204_and_batch_multicall_200", func(t *testing.T) {
@@ -410,7 +430,7 @@ func assertNoSecretAcceptsOmittedParams(t *testing.T, env *conformanceEnv) {
 	t.Helper()
 	_, noAuthTS, closeNoAuth := newCustomAria2HTTPServer(t, env, "", aria2rpc.DefaultCORSAllowOrigin, nil)
 	defer closeNoAuth()
-	noAuthReq, err := http.NewRequestWithContext(context.Background(), http.MethodPost, noAuthTS.URL+"/jsonrpc",
+	noAuthReq, err := http.NewRequestWithContext(context.Background(), http.MethodPost, noAuthTS.URL+aria2rpc.DefaultPathPrefix+"/jsonrpc",
 		strings.NewReader(`{"jsonrpc":"2.0","id":"open-1","method":"aria2.getGlobalStat"}`))
 	if err != nil {
 		t.Fatalf("NewRequest(noAuth): %v", err)
@@ -435,7 +455,7 @@ func TestAriaNgCompat_CORSAndWebSocketOriginPolicies(t *testing.T) {
 	t.Run("Wildcard", func(t *testing.T) {
 		_, ts, closeCustom := newCustomAria2HTTPServer(t, env, testRPCSecret, "*", nil)
 		defer closeCustom()
-		hdr := sendCORSPreflight(t, env.httpClient, ts.URL+"/jsonrpc", "null")
+		hdr := sendCORSPreflight(t, env.httpClient, ts.URL+aria2rpc.DefaultPathPrefix+"/jsonrpc", "null")
 		if hdr.Get("Access-Control-Allow-Origin") != "*" {
 			t.Fatalf("wildcard ACAO = %q, want *", hdr.Get("Access-Control-Allow-Origin"))
 		}
@@ -451,7 +471,7 @@ func TestAriaNgCompat_CORSAndWebSocketOriginPolicies(t *testing.T) {
 		const allowed = "https://ariang.example:8443"
 		_, ts, closeCustom := newCustomAria2HTTPServer(t, env, testRPCSecret, allowed, nil)
 		defer closeCustom()
-		hdr := sendCORSPreflight(t, env.httpClient, ts.URL+"/jsonrpc", allowed)
+		hdr := sendCORSPreflight(t, env.httpClient, ts.URL+aria2rpc.DefaultPathPrefix+"/jsonrpc", allowed)
 		if hdr.Get("Access-Control-Allow-Origin") != allowed {
 			t.Fatalf("explicit ACAO = %q, want %q", hdr.Get("Access-Control-Allow-Origin"), allowed)
 		}
@@ -464,7 +484,7 @@ func TestAriaNgCompat_CORSAndWebSocketOriginPolicies(t *testing.T) {
 	t.Run("FailClosedEmpty", func(t *testing.T) {
 		_, ts, closeCustom := newCustomAria2HTTPServer(t, env, testRPCSecret, "", nil)
 		defer closeCustom()
-		hdr := sendCORSPreflight(t, env.httpClient, ts.URL+"/jsonrpc", "https://evil.example")
+		hdr := sendCORSPreflight(t, env.httpClient, ts.URL+aria2rpc.DefaultPathPrefix+"/jsonrpc", "https://evil.example")
 		if hdr.Get("Access-Control-Allow-Origin") != "" {
 			t.Fatalf("fail-closed ACAO = %q, want empty", hdr.Get("Access-Control-Allow-Origin"))
 		}
@@ -496,7 +516,7 @@ func sendCORSPreflight(t *testing.T, client *http.Client, targetURL, origin stri
 
 func assertWSDialResult(t *testing.T, client *http.Client, baseHTTPURL, origin string, wantSuccess bool) {
 	t.Helper()
-	wsTarget := "ws" + strings.TrimPrefix(baseHTTPURL, "http") + "/jsonrpc"
+	wsTarget := "ws" + strings.TrimPrefix(baseHTTPURL, "http") + aria2rpc.DefaultPathPrefix + "/jsonrpc"
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	hdr := http.Header{}
@@ -1055,10 +1075,13 @@ func assertGetOptionRedactsTaskCredentials(t *testing.T, env *conformanceEnv, sa
 func assertOmitUnconfiguredLegacyAndUploadLimit(t *testing.T, env *conformanceEnv) {
 	t.Helper()
 	gopts := callRPC[map[string]string](env, "gopt-omit", "aria2.getGlobalOption")
-	for _, omitted := range []string{"bt-enable-lpd", "metalink-language", "rpc-secret"} {
+	for _, omitted := range []string{"metalink-language", "rpc-secret"} {
 		if _, exists := gopts[omitted]; exists {
 			t.Errorf("getGlobalOption unexpectedly included %q", omitted)
 		}
+	}
+	if gopts["bt-enable-lpd"] != "false" {
+		t.Fatalf("getGlobalOption[bt-enable-lpd] = %q, want \"false\"", gopts["bt-enable-lpd"])
 	}
 	if gopts["max-overall-upload-limit"] != "0" || gopts["max-upload-limit"] != "0" {
 		t.Fatalf("default upload limits mismatch: overall=%q task=%q", gopts["max-overall-upload-limit"], gopts["max-upload-limit"])
