@@ -274,7 +274,11 @@ func runReverseExclusivityCheck(t *testing.T, ctx context.Context, name string, 
 	if err != nil {
 		t.Fatalf("first OpenExclusive: %v", err)
 	}
-	t.Cleanup(func() { _ = ex1.Close() })
+	t.Cleanup(func() {
+		if closeErr := ex1.Close(); closeErr != nil {
+			t.Errorf("cleanup first ExclusiveStore.Close (%s): %v", name, closeErr)
+		}
+	})
 
 	assertOpenExclusiveLocked(t, ctx, cfg, "second ExclusiveStore ("+name+")")
 
@@ -283,11 +287,17 @@ func runReverseExclusivityCheck(t *testing.T, ctx context.Context, name string, 
 	if err != nil {
 		t.Fatalf("sql.Open external probe: %v", err)
 	}
-	defer func() { _ = rawDB.Close() }()
 	var ver int
 	probeErr := rawDB.QueryRowContext(ctx, "PRAGMA user_version").Scan(&ver)
+	closeProbeErr := rawDB.Close()
 	if !isSQLiteBusyOrLockedErr(probeErr) {
 		t.Fatalf("external probe err = %v, want SQLITE_BUSY/SQLITE_LOCKED while ExclusiveStore is open", probeErr)
+	}
+	if closeProbeErr != nil {
+		t.Fatalf("close external probe (%s): %v", name, closeProbeErr)
+	}
+	if err := ex1.Close(); err != nil {
+		t.Fatalf("first ExclusiveStore.Close (%s): %v", name, err)
 	}
 }
 
@@ -367,7 +377,11 @@ func TestExclusiveStoreRoundTripAndReopen(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenExclusive: %v", err)
 	}
-	t.Cleanup(func() { _ = ex.Close() })
+	t.Cleanup(func() {
+		if closeErr := ex.Close(); closeErr != nil {
+			t.Errorf("cleanup ExclusiveStore.Close: %v", closeErr)
+		}
+	})
 	if !ex.IsValid() {
 		t.Fatal("OpenExclusive returned invalid ExclusiveStore")
 	}
@@ -468,6 +482,99 @@ func verifyExclusiveCloseAndReopen(t *testing.T, ctx context.Context, dirPath st
 	gotMaxID, err := reopened.MaxTaskID(ctx)
 	if err != nil || gotMaxID != 25 {
 		t.Fatalf("reopened MaxTaskID = (%d, %v), want (25, nil)", gotMaxID, err)
+	}
+}
+
+func TestExclusiveStoreFreshDBCreateWriteCloseAndReopenNormal(t *testing.T) {
+	withLeakCheck(t)
+	ctx := context.Background()
+	dirPath := filepath.Join(t.TempDir(), "fresh-state")
+	cfg := exclusiveTestConfig(t, dirPath)
+
+	ex, err := OpenExclusive(ctx, cfg)
+	if err != nil {
+		t.Fatalf("OpenExclusive on fresh dir: %v", err)
+	}
+	t.Cleanup(func() {
+		if closeErr := ex.Close(); closeErr != nil {
+			t.Errorf("cleanup ExclusiveStore.Close: %v", closeErr)
+		}
+	})
+	if !ex.IsValid() {
+		t.Fatal("OpenExclusive returned invalid ExclusiveStore")
+	}
+
+	created := makeHostTask(t, 42, task.StatePaused, 1)
+	if err := ex.CreateTask(ctx, created); err != nil {
+		t.Fatalf("ExclusiveStore.CreateTask: %v", err)
+	}
+	if err := ex.Close(); err != nil {
+		t.Fatalf("ExclusiveStore.Close on fresh DB: %v", err)
+	}
+	if ex.IsValid() {
+		t.Fatal("ExclusiveStore.IsValid() after Close = true, want false")
+	}
+
+	assertDBFilePerm0600(t, dirPath)
+
+	st, err := Open(ctx, cfg)
+	if err != nil {
+		t.Fatalf("normal Open after fresh ExclusiveStore.Close: %v", err)
+	}
+	defer func() {
+		if closeErr := st.Close(); closeErr != nil {
+			t.Errorf("reopened Store.Close: %v", closeErr)
+		}
+	}()
+
+	got, err := st.GetTask(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("reopened GetTask(%d): %v", created.ID, err)
+	}
+	if got.ID != created.ID || got.State != created.State || len(got.URIs) != 1 || got.URIs[0] != created.URIs[0] {
+		t.Fatalf("reopened task mismatch: got (id=%d state=%v uris=%v), want (id=%d state=%v uris=%v)",
+			got.ID, got.State, got.URIs, created.ID, created.State, created.URIs)
+	}
+
+	followUp := makeHostTask(t, 43, task.StateActive, 2)
+	if err := st.CreateTask(ctx, followUp); err != nil {
+		t.Fatalf("reopened Store.CreateTask: %v", err)
+	}
+	tasks, err := st.ListTasks(ctx, ports.TaskQuery{Order: ports.TaskOrderQueueAsc})
+	if err != nil {
+		t.Fatalf("reopened ListTasks: %v", err)
+	}
+	if len(tasks) != 2 || tasks[0].ID != created.ID || tasks[1].ID != followUp.ID {
+		t.Fatalf("reopened ListTasks = %d tasks, want IDs [%d, %d]", len(tasks), created.ID, followUp.ID)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("reopened Store.Close: %v", err)
+	}
+}
+
+func assertDBFilePerm0600(t *testing.T, dirPath string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		return
+	}
+	info, err := os.Stat(filepath.Join(dirPath, DefaultDBName))
+	if err != nil {
+		t.Fatalf("stat db after Close: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("db perm after Close = %04o, want 0600", perm)
+	}
+	for _, suffix := range []string{"-wal", "-shm"} {
+		sidecarInfo, sidecarErr := os.Stat(filepath.Join(dirPath, DefaultDBName+suffix))
+		if errors.Is(sidecarErr, os.ErrNotExist) {
+			continue
+		}
+		if sidecarErr != nil {
+			t.Fatalf("stat %s sidecar after Close: %v", suffix, sidecarErr)
+		}
+		if perm := sidecarInfo.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("%s sidecar perm after Close = %04o, want 0600", suffix, perm)
+		}
 	}
 }
 

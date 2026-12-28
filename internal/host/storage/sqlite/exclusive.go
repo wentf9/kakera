@@ -268,19 +268,30 @@ func acquireExclusiveLockImmediate(ctx context.Context, db *sql.DB) error {
 // executes a real pager read transaction (SELECT COUNT(*) FROM sqlite_master,
 // since a constant SELECT 1 does not touch the pager) so the exclusive lock is
 // downgraded cleanly before closing the handle.
+//
+// On a brand-new database opened directly with locking_mode=EXCLUSIVE and
+// journal_mode=WAL (no pre-existing -shm file), SQLite enters WAL
+// Exclusive-Mode where PRAGMA locking_mode = NORMAL is a documented no-op
+// returning "exclusive" until the connection closes. In that state we return
+// nil so the immediately following db.Close() cleanly closes WAL and releases
+// all locks. Any other returned mode fails closed.
 func releaseExclusiveLockingMode(ctx context.Context, db *sql.DB) error {
 	var mode string
 	if err := db.QueryRowContext(ctx, "PRAGMA locking_mode = NORMAL").Scan(&mode); err != nil {
 		return fmt.Errorf("sqlite: reset locking_mode=NORMAL: %w", err)
 	}
-	if !strings.EqualFold(mode, "normal") {
-		return fmt.Errorf("sqlite: expected locking_mode=normal on close, got %q", mode)
+	switch strings.ToLower(mode) {
+	case "normal":
+		var count int
+		if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM sqlite_master").Scan(&count); err != nil {
+			return fmt.Errorf("sqlite: release exclusive lock probe: %w", err)
+		}
+		return nil
+	case "exclusive":
+		return nil
+	default:
+		return fmt.Errorf("sqlite: expected locking_mode=normal or exclusive on close, got %q", mode)
 	}
-	var count int
-	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM sqlite_master").Scan(&count); err != nil {
-		return fmt.Errorf("sqlite: release exclusive lock probe: %w", err)
-	}
-	return nil
 }
 
 func tightenDatabaseFilesOwnerOnly(nc normalizedConfig) error {
