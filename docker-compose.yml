@@ -1,17 +1,19 @@
 # Kakera Docker Compose deployment template.
 #
 # Quick start:
-#   KAKERA_RPC_SECRET="change-me" docker compose up -d --build
+#   KAKERA_SECRET="change-me" docker compose up -d --build
 #
-# WebUI / JSON-RPC / API v2:
+# WebUI / Native REST & SSE API v1 (/api/v1/*):
 #   http://127.0.0.1:6800/
+#   Optional compat adapters (/compat/aria2/jsonrpc, /compat/qbittorrent/api/v2/*,
+#   /compat/transmission/rpc) are disabled by default.
 #
 # Notes:
 # - Dockerfile runs as distroless non-root UID/GID 65532:65532 with no shell/curl.
 #   Named volumes inherit 65532:65532 ownership automatically; if you switch to host
 #   bind mounts, chown the host directories to 65532:65532 first.
 # - Because distroless has no shell or curl, probe http://<host>:6800/healthz (or
-#   /api/v2/health) from your reverse proxy, orchestrator, or monitoring system.
+#   /api/v1/health) from your reverse proxy, orchestrator, or monitoring system.
 
 services:
   kakera:
@@ -31,18 +33,30 @@ services:
     tmpfs:
       - /tmp:size=64m,noexec,nosuid
     ports:
-      # Bind RPC/WebUI/API to loopback by default; set KAKERA_BIND_ADDR=0.0.0.0
-      # only together with a strong KAKERA_RPC_SECRET or a reverse proxy.
-      - "${KAKERA_BIND_ADDR:-127.0.0.1}:${KAKERA_PORT:-6800}:6800/tcp"
+      # Publish WebUI/API on host loopback by default (container binds --listen-addr 0.0.0.0).
+      # Set KAKERA_HOST_ADDR=0.0.0.0 only together with a strong KAKERA_SECRET or a TLS reverse proxy.
+      - "${KAKERA_HOST_ADDR:-127.0.0.1}:${KAKERA_PORT:-6800}:6800/tcp"
       # BitTorrent listen port (TCP + UDP for uTP/DHT).
       - "${KAKERA_BT_PORT:-26881}:26881/tcp"
       - "${KAKERA_BT_PORT:-26881}:26881/udp"
     environment:
-      KAKERA_RPC_SECRET: "${KAKERA_RPC_SECRET:-}"
+      KAKERA_SECRET: "${KAKERA_SECRET:-}"
       KAKERA_LOG_LEVEL: "${KAKERA_LOG_LEVEL:-info}"
       KAKERA_LOG_FORMAT: "${KAKERA_LOG_FORMAT:-json}"
       KAKERA_WEB_UI: "${KAKERA_WEB_UI:-true}"
       KAKERA_MAX_CONCURRENT_DOWNLOADS: "${KAKERA_MAX_CONCURRENT_DOWNLOADS:-5}"
+      # Optional compat adapters (disabled by default).
+      # Fail-closed security: because the container binds --listen-addr 0.0.0.0 (non-loopback),
+      # enabling ANY compat adapter requires its own non-empty secret/password below
+      # (never falls back to KAKERA_SECRET), or startup fails with config.ErrInvalidConfig.
+      # KAKERA_COMPAT_ARIA2_ENABLED: "true"
+      # KAKERA_COMPAT_ARIA2_SECRET: "${KAKERA_COMPAT_ARIA2_SECRET:-}"
+      # KAKERA_COMPAT_QBITTORRENT_ENABLED: "true"
+      # KAKERA_COMPAT_QBITTORRENT_USERNAME: "admin"
+      # KAKERA_COMPAT_QBITTORRENT_PASSWORD: "${KAKERA_COMPAT_QBITTORRENT_PASSWORD:-}"
+      # KAKERA_COMPAT_TRANSMISSION_ENABLED: "true"
+      # KAKERA_COMPAT_TRANSMISSION_USERNAME: "admin"
+      # KAKERA_COMPAT_TRANSMISSION_PASSWORD: "${KAKERA_COMPAT_TRANSMISSION_PASSWORD:-}"
     volumes:
       - kakera_downloads:/downloads
       - kakera_state:/state
@@ -55,7 +69,7 @@ services:
     #   - serve
     #   - --config
     #   - /etc/kakera/kakera.yaml
-    #   - --rpc-listen-addr
+    #   - --listen-addr
     #   - 0.0.0.0
     #   - --dir
     #   - /downloads

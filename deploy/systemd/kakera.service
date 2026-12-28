@@ -8,7 +8,9 @@
 #   sudo install -d -o kakera -g kakera -m 0700 /var/lib/kakera/state
 #   sudo install -o kakera -g kakera -m 0640 ./kakera.yaml /etc/kakera/kakera.yaml
 #   # Optional secrets file (mode 0600, owned by kakera):
-#   #   echo 'KAKERA_RPC_SECRET=change-me' | sudo tee /etc/kakera/kakera.env >/dev/null
+#   #   echo 'KAKERA_SECRET=change-me' | sudo tee /etc/kakera/kakera.env >/dev/null
+#   #   # If enabling compat plugins on non-loopback listen_addr, also set independent
+#   #   # KAKERA_COMPAT_ARIA2_SECRET / KAKERA_COMPAT_QBITTORRENT_PASSWORD / KAKERA_COMPAT_TRANSMISSION_PASSWORD.
 #   #   sudo chown kakera:kakera /etc/kakera/kakera.env && sudo chmod 0600 /etc/kakera/kakera.env
 #   sudo install -Dm644 ./deploy/systemd/kakera.service /etc/systemd/system/kakera.service
 #   sudo systemctl daemon-reload

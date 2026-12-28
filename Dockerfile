@@ -39,7 +39,7 @@ RUN set -eu; \
 FROM gcr.io/distroless/static-debian12:nonroot
 
 LABEL org.opencontainers.image.title="Kakera" \
-      org.opencontainers.image.description="Pure-Go high-concurrency Aria2-compatible download engine" \
+      org.opencontainers.image.description="Pure-Go high-concurrency download engine with native API v1, built-in WebUI, and optional Aria2/qBittorrent/Transmission compat adapters" \
       org.opencontainers.image.source="https://github.com/wentf9/kakera"
 
 COPY --from=builder /out/kakera /kakera
@@ -50,4 +50,4 @@ EXPOSE 6800/tcp 26881/tcp 26881/udp
 VOLUME ["/downloads", "/state"]
 
 ENTRYPOINT ["/kakera"]
-CMD ["serve", "--rpc-listen-addr", "0.0.0.0", "--dir", "/downloads", "--state-dir", "/state"]
+CMD ["serve", "--listen-addr", "0.0.0.0", "--dir", "/downloads", "--state-dir", "/state"]

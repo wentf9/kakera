@@ -4,7 +4,7 @@
 #   kakera serve --config ./kakera.yaml
 #
 # Configuration precedence (highest to lowest):
-#   CLI flags > KAKERA_* env vars > SQLite runtime sparse layer > kakera.yaml > built-in defaults
+#   Temporary runtime overrides > CLI flags > KAKERA_* env vars > SQLite persistent overrides > kakera.yaml > built-in defaults
 #
 # Reload YAML configuration without restarting:
 #   kill -HUP <pid>   (or POST /api/v1/config/reload)
@@ -155,7 +155,8 @@ bt:
 webui:
   # Serve the embedded WebUI at / on the main listener.
   enabled: true
-  # Optional external static WebUI directory (e.g. AriaNg); empty uses built-in WebUI.
+  # Optional external static WebUI directory (e.g. custom static SPA, or AriaNg with compat.aria2 enabled);
+  # empty uses the built-in WebUI.
   # dir: "/var/www/ariang"
 
 api:
@@ -259,7 +260,9 @@ extproto:
   # sftp:
   #   known_hosts_file: "/etc/kakera/known_hosts"
   #   username: ""
+  #   password: ""
   #   private_key_file: "/etc/kakera/id_ed25519"
+  #   passphrase: ""
 
 download:
   # Global default download options (overridable per category, domain, or task).
@@ -272,7 +275,10 @@ download:
   max_upload_limit: "0"
   max_overall_upload_limit: "0"
   lowest_speed_limit: "0"
+  # header:
+  #   - "X-Custom-Header: value"
   user_agent: "Kakera/0.1.0"
+  # referer: "https://example.com/"
   seed_ratio: 1.0
   # seed_time: "unlimited"
   max_tries: 5
