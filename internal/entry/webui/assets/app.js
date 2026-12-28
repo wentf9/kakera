@@ -879,7 +879,7 @@
       dom.statWaiting.textContent = String(Number(gs.num_waiting) || 0);
     }
     if (dom.statStopped) {
-      dom.statStopped.textContent = String(Number(gs.num_stopped_total || gs.num_stopped) || 0);
+      dom.statStopped.textContent = String(Number(gs.num_stopped) || 0);
     }
     if (dom.statConnections) {
       const conns = Number.isFinite(Number(gs.active_connections))
@@ -1485,14 +1485,26 @@
     const i18n = globalThis.kakeraI18n;
     if (!dom.localeSelect || !i18n) return;
 
-    function populateLocales() {
-      const locales = typeof i18n.getLocales === "function" ? i18n.getLocales() : [];
-      const active = typeof i18n.getLocale === "function" ? i18n.getLocale() : "en";
-      state.locale = active || "en";
-      if (locales.length > 0) {
+    function resolveLocaleCode(candidate) {
+      const code = candidate && typeof candidate === "object" ? candidate.code : candidate;
+      const fromI18n = typeof i18n.getLocale === "function" ? i18n.getLocale() : "en";
+      const fallbackCode = fromI18n && typeof fromI18n === "object" ? fromI18n.code : fromI18n;
+      return String(code || fallbackCode || "en");
+    }
+
+    function populateLocales(nextLocale) {
+      const locales =
+        typeof i18n.getAvailableLocales === "function"
+          ? i18n.getAvailableLocales()
+          : typeof i18n.getLocales === "function"
+            ? i18n.getLocales()
+            : [];
+      state.locale = resolveLocaleCode(nextLocale);
+      if (Array.isArray(locales) && locales.length > 0) {
         const frag = document.createDocumentFragment();
         for (let i = 0; i < locales.length; i++) {
           const loc = locales[i];
+          if (!loc || !loc.code) continue;
           const opt = document.createElement("option");
           opt.value = loc.code;
           opt.textContent = loc.nativeName || loc.name || loc.code;
@@ -1503,7 +1515,9 @@
         }
         dom.localeSelect.replaceChildren(frag);
       }
-      dom.localeSelect.value = state.locale;
+      if (dom.localeSelect) {
+        dom.localeSelect.value = state.locale;
+      }
     }
 
     dom.localeSelect.addEventListener("change", async () => {
@@ -1515,8 +1529,12 @@
 
     if (typeof i18n.onChange === "function") {
       i18n.onChange((nextLocale) => {
-        state.locale = nextLocale || "en";
-        populateLocales();
+        const code = nextLocale && typeof nextLocale === "object" ? nextLocale.code : nextLocale;
+        state.locale = String(code || (typeof i18n.getLocale === "function" ? i18n.getLocale() : "en") || "en");
+        populateLocales(state.locale);
+        if (dom.localeSelect) {
+          dom.localeSelect.value = state.locale;
+        }
         if (typeof i18n.applyDOM === "function") {
           i18n.applyDOM(document);
         }

@@ -987,7 +987,7 @@
     } else {
       const numActive = parseNum(gs.num_active);
       const numWaiting = parseNum(gs.num_waiting);
-      const numStopped = parseNum(gs.num_stopped_total !== undefined ? gs.num_stopped_total : gs.num_stopped);
+      const numStopped = parseNum(gs.num_stopped !== undefined && gs.num_stopped !== null ? gs.num_stopped : gs.num_stopped_total);
       totalTasks = numActive + numWaiting + numStopped;
       entries = [
         { key: "active", label: t("diag.bucketActive", null, "Active"), count: numActive },

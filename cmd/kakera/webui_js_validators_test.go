@@ -943,6 +943,11 @@ func TestWebUI_RuntimeBugfixesRegressionNode(t *testing.T) {
 	runWebUINodeHarness(t, runtimeBugfixesRegressionNodeHarness)
 }
 
+func TestWebUI_RealI18nAndStoppedCountRegressionNode(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	runWebUINodeHarness(t, realI18nAndStoppedCountRegressionNodeHarness)
+}
+
 func runWebUINodeHarness(t *testing.T, script string) {
 	t.Helper()
 	nodePath, err := exec.LookPath("node")
@@ -2303,6 +2308,415 @@ async function main() {
   const optErrEn = collectText(findNode(addMount, (n) => n.classList && n.classList.contains("alert")));
   assert.ok(optErrEn.includes("Invalid value for proxy_override"), "expected en outer invalidOption error after locale switch, got: " + optErrEn);
   assert.ok(optErrEn.includes("Invalid proxy override"), "expected en inner validator error after locale switch, got: " + optErrEn);
+}
+
+main().then(() => process.exit(0)).catch((err) => { console.error(err); process.exit(1); });
+`
+
+const realI18nAndStoppedCountRegressionNodeHarness = `
+"use strict";
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const assetsDir = process.argv[2];
+
+function makeFakeNode(tag) {
+  const attrs = new Map();
+  const classSet = new Set();
+  const upperTag = String(tag || "DIV").toUpperCase();
+  const node = {
+    tagName: upperTag,
+    nodeType: 1,
+    id: "",
+    type: "",
+    name: "",
+    value: "",
+    placeholder: "",
+    title: "",
+    selected: false,
+    checked: false,
+    disabled: false,
+    hidden: false,
+    open: false,
+    textContent: "",
+    style: {},
+    children: [],
+    parentNode: null,
+    listeners: {},
+    get className() { return Array.from(classSet).join(" "); },
+    set className(v) {
+      classSet.clear();
+      for (const tok of String(v || "").split(/\s+/)) if (tok) classSet.add(tok);
+    },
+    classList: {
+      add(...xs) { for (const x of xs) if (x) classSet.add(x); },
+      remove(...xs) { for (const x of xs) classSet.delete(x); },
+      toggle(x, force) {
+        if (force === undefined) { if (classSet.has(x)) classSet.delete(x); else classSet.add(x); return classSet.has(x); }
+        if (force) classSet.add(x); else classSet.delete(x);
+        return Boolean(force);
+      },
+      contains(x) { return classSet.has(x); },
+    },
+    setAttribute(k, v) {
+      attrs.set(k, String(v));
+      if (k === "id") node.id = String(v);
+      if (k === "class") node.className = String(v);
+      if (k === "placeholder") node.placeholder = String(v);
+      if (k === "title") node.title = String(v);
+    },
+    getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+    removeAttribute(k) { attrs.delete(k); },
+    appendChild(ch) {
+      if (!ch) return ch;
+      if (ch.nodeType === 11 && Array.isArray(ch.children)) {
+        for (const sub of ch.children.slice()) node.appendChild(sub);
+        return ch;
+      }
+      ch.parentNode = node;
+      node.children.push(ch);
+      return ch;
+    },
+    append(...items) { for (const it of items) node.appendChild(it); },
+    replaceChildren(...items) {
+      for (const old of node.children) old.parentNode = null;
+      node.children = [];
+      for (const it of items) node.appendChild(it);
+    },
+    removeChild(ch) {
+      const i = node.children.indexOf(ch);
+      if (i >= 0) {
+        node.children.splice(i, 1);
+        ch.parentNode = null;
+      }
+    },
+    addEventListener(ev, fn) { if (!node.listeners[ev]) node.listeners[ev] = []; node.listeners[ev].push(fn); },
+    dispatch(ev, evtObj) {
+      const list = node.listeners[ev] || [];
+      const event = evtObj || { preventDefault() {}, stopPropagation() {} };
+      const results = [];
+      for (const fn of list) results.push(fn(event));
+      return Promise.all(results);
+    },
+    focus() {},
+    querySelector(sel) { return findNode(node, (n) => matchesSelector(n, sel)); },
+    querySelectorAll(sel) {
+      const out = [];
+      walkNodes(node, (n) => { if (matchesSelector(n, sel)) out.push(n); });
+      return out;
+    },
+  };
+  return node;
+}
+
+function walkNodes(root, fn) {
+  if (!root) return;
+  fn(root);
+  for (const ch of root.children || []) walkNodes(ch, fn);
+}
+
+function findNode(root, pred) {
+  if (!root) return null;
+  if (pred(root)) return root;
+  for (const ch of root.children || []) {
+    const hit = findNode(ch, pred);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function matchesSelector(n, sel) {
+  if (!n || !sel) return false;
+  if (sel.startsWith("#")) return n.id === sel.slice(1);
+  if (sel.startsWith(".")) return n.classList && n.classList.contains(sel.slice(1));
+  if (sel.startsWith("[") && sel.endsWith("]")) {
+    const attrName = sel.slice(1, -1);
+    return n.getAttribute(attrName) !== null;
+  }
+  return n.tagName === sel.toUpperCase();
+}
+
+function collectText(root) {
+  if (!root) return "";
+  let s = root.textContent ? String(root.textContent) : "";
+  for (const ch of root.children || []) s += " " + collectText(ch);
+  return s;
+}
+
+async function main() {
+  const domById = new Map();
+  const rootTree = makeFakeNode("html");
+  rootTree.setAttribute("lang", "en");
+  rootTree.setAttribute("dir", "ltr");
+
+  for (const id of [
+    "view-tasks", "view-settings", "view-status", "nav-tasks", "nav-settings", "nav-status",
+    "version-badge", "transport-pill", "api-secret", "btn-save-secret", "btn-add-open",
+    "btn-refresh", "btn-poll", "btn-theme", "locale-select", "alert-banner",
+    "stat-dl-speed", "stat-ul-speed", "stat-dl-limit", "stat-ul-limit",
+    "stat-active", "stat-waiting", "stat-stopped", "stat-connections",
+    "api-endpoint-label", "features-label", "last-updated",
+    "confirm-dialog-mount", "auth-dialog-mount", "toast-container",
+  ]) {
+    const tag = id === "locale-select" ? "select" : "div";
+    const el = makeFakeNode(tag);
+    el.id = id;
+    domById.set(id, el);
+    rootTree.appendChild(el);
+  }
+
+  // Mirror static index.html fallback option inside #locale-select and a data-i18n label.
+  const localeSelect = domById.get("locale-select");
+  const initialOpt = makeFakeNode("option");
+  initialOpt.value = "en";
+  initialOpt.textContent = "English";
+  localeSelect.appendChild(initialOpt);
+
+  const addLabel = makeFakeNode("span");
+  addLabel.setAttribute("data-i18n", "topbar.addDownload");
+  addLabel.textContent = "+ Add Download";
+  domById.get("btn-add-open").appendChild(addLabel);
+
+  const sessionMap = new Map();
+  const localMap = new Map();
+  let sseOpts = null;
+  let statsPayload = {
+    download_speed: 0,
+    upload_speed: 0,
+    effective_download_limit: 0,
+    effective_upload_limit: 0,
+    active_connections: 0,
+    num_active: 1,
+    num_waiting: 2,
+    num_stopped: 0,
+    num_stopped_total: 4,
+    counts: {},
+  };
+
+  function Node() {}
+  function Element() {}
+  Element.prototype = Object.create(Node.prototype);
+
+  const ctx = {
+    console, TextEncoder, TextDecoder, URL, URLSearchParams, AbortController, Intl, Node, Element,
+    setTimeout, clearTimeout,
+    setInterval() { return 1; },
+    clearInterval() {},
+    Date, Math, Object, Array, Set, Map, JSON, Error, Number, String, Boolean, Promise,
+    navigator: { languages: ["en-US"], language: "en-US" },
+    location: { protocol: "http:", hostname: "127.0.0.1", port: "6800", host: "127.0.0.1:6800", pathname: "/", search: "", hash: "" },
+    history: { replaceState() {} },
+    sessionStorage: {
+      getItem: (k) => (sessionMap.has(k) ? sessionMap.get(k) : null),
+      setItem: (k, v) => sessionMap.set(k, String(v)),
+      removeItem: (k) => sessionMap.delete(k),
+    },
+    localStorage: {
+      getItem: (k) => (localMap.has(k) ? localMap.get(k) : null),
+      setItem: (k, v) => localMap.set(k, String(v)),
+      removeItem: (k) => localMap.delete(k),
+    },
+    window: { addEventListener() {} },
+    document: {
+      readyState: "complete",
+      hidden: false,
+      documentElement: rootTree,
+      createElement: makeFakeNode,
+      createDocumentFragment() {
+        return {
+          nodeType: 11,
+          children: [],
+          appendChild(c) { if (c) this.children.push(c); return c; },
+          append(...items) { for (const it of items) this.appendChild(it); },
+        };
+      },
+      getElementById(id) {
+        if (domById.has(id)) return domById.get(id);
+        return findNode(rootTree, (n) => n.id === id);
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        walkNodes(rootTree, (n) => { if (matchesSelector(n, sel)) out.push(n); });
+        return out;
+      },
+      addEventListener() {},
+    },
+    fetch: async (url) => {
+      if (typeof url === "string" && url.startsWith("/locales/") && url.endsWith(".json")) {
+        const diskPath = path.join(assetsDir, url.replace(/^\/+/, ""));
+        const raw = fs.readFileSync(diskPath, "utf8");
+        return { status: 200, ok: true, json: async () => JSON.parse(raw), text: async () => raw };
+      }
+      if (url === "/api/v1/health" || url === "/healthz") {
+        return {
+          status: 200,
+          ok: true,
+          headers: { get: (k) => (String(k).toLowerCase() === "content-type" ? "application/json" : "") },
+          json: async () => ({ status: "ok" }),
+          text: async () => JSON.stringify({ status: "ok" }),
+        };
+      }
+      if (url === "/api/v1/version") {
+        return { status: 200, ok: true, text: async () => JSON.stringify({ version: "v0.1.0", protocols: ["http", "bt"], features: ["sse"] }) };
+      }
+      if (url === "/api/v1/stats") {
+        return { status: 200, ok: true, text: async () => JSON.stringify(statsPayload) };
+      }
+      if (typeof url === "string" && url.startsWith("/api/v1/tasks")) {
+        return { status: 200, ok: true, text: async () => JSON.stringify({ total: 0, items: [] }) };
+      }
+      return { status: 404, ok: false, text: async () => JSON.stringify({ code: "not_found", message: "not found" }) };
+    },
+  };
+  ctx.globalThis = ctx;
+  ctx.kakeraSseClient = {
+    create(opts) {
+      sseOpts = opts;
+      return {
+        connect() { if (opts.onStateChange) opts.onStateChange("connected", { reconnects: 0, droppedTotal: 0 }); },
+        reconnectNow() { if (opts.onStateChange) opts.onStateChange("connected", { reconnects: 0, droppedTotal: 0 }); },
+        disconnect() { if (opts.onStateChange) opts.onStateChange("idle", { reconnects: 0, droppedTotal: 0 }); },
+        getStats() { return { reconnects: 0, droppedTotal: 0, lastEventAt: null, lastEventType: "" }; },
+      };
+    },
+  };
+
+  // Load REAL i18n.js + app.js + status.js (NO mocked getLocales or mocked onChange!).
+  for (const rel of [
+    "i18n.js",
+    "js/config-validators.js",
+    "js/api-client.js",
+    "app.js",
+    "js/status.js",
+  ]) {
+    vm.runInNewContext(fs.readFileSync(path.join(assetsDir, rel), "utf8"), ctx, { filename: rel });
+  }
+
+  // Wait for real i18n.init() + app.js boot() to settle.
+  await new Promise((r) => setTimeout(r, 60));
+
+  // Verify real i18n.js API shape (getAvailableLocales, NOT getLocales).
+  assert.equal(typeof ctx.kakeraI18n.getAvailableLocales, "function", "real i18n.js must export getAvailableLocales()");
+  assert.equal(ctx.kakeraI18n.getLocales, undefined, "test must use real i18n.js without mocked getLocales()");
+
+  // === Regression #1: #locale-select populated with all 4 real locales ===
+  assert.deepEqual(
+    localeSelect.children.map((o) => o.value),
+    ["en", "zh-CN", "zh-TW", "ja"],
+    "#locale-select must populate all 4 locales from real i18n.getAvailableLocales()"
+  );
+  assert.deepEqual(
+    localeSelect.children.map((o) => o.textContent),
+    ["English", "简体中文", "繁體中文", "日本語"]
+  );
+  assert.equal(localeSelect.value, "en");
+  assert.equal(typeof ctx.kakera.state.locale, "string");
+  assert.equal(ctx.kakera.state.locale, "en");
+
+  // === Regression #2: real i18n.onChange(LocaleInfo) sets string kakera.state.locale & syncs #locale-select ===
+  const seenModuleLocales = [];
+  ctx.kakera.register("localeSpy", {
+    onLocaleChange(loc) {
+      seenModuleLocales.push(loc);
+    },
+  });
+
+  localeSelect.value = "zh-CN";
+  await localeSelect.dispatch("change");
+  await new Promise((r) => setTimeout(r, 40));
+
+  assert.equal(typeof ctx.kakera.state.locale, "string", "kakera.state.locale must be a string, not LocaleInfo object");
+  assert.equal(ctx.kakera.state.locale, "zh-CN", "kakera.state.locale must be 'zh-CN', not [object Object]");
+  assert.notEqual(String(ctx.kakera.state.locale), "[object Object]");
+  assert.equal(localeSelect.value, "zh-CN", "#locale-select.value must remain synced to 'zh-CN'");
+  assert.equal(localeSelect.children.find((o) => o.value === "zh-CN").selected, true);
+  assert.equal(rootTree.getAttribute("lang"), "zh-CN");
+  assert.equal(addLabel.textContent, "+ 添加下载");
+  assert.equal(seenModuleLocales[seenModuleLocales.length - 1], "zh-CN");
+  assert.equal(localMap.get("kakera_locale"), "zh-CN");
+  const formattedTime = ctx.kakera.formatTimeOnly(Date.now());
+  assert.ok(formattedTime && !formattedTime.endsWith("Z"), "formatTimeOnly must format with valid string locale, got: " + formattedTime);
+
+  // Programmatic i18n.setLocale() must also update kakera.state.locale and sync #locale-select.value.
+  assert.equal(await ctx.kakeraI18n.setLocale("ja"), true);
+  assert.equal(ctx.kakera.state.locale, "ja");
+  assert.equal(localeSelect.value, "ja");
+  assert.equal(localeSelect.children.find((o) => o.value === "ja").selected, true);
+  assert.equal(rootTree.getAttribute("lang"), "ja");
+
+  assert.equal(await ctx.kakeraI18n.setLocale("zh-TW"), true);
+  assert.equal(ctx.kakera.state.locale, "zh-TW");
+  assert.equal(localeSelect.value, "zh-TW");
+  assert.equal(await ctx.kakeraI18n.setLocale("en"), true);
+
+  // === Regression #3a: app.js #stat-stopped reflects current num_stopped (0), not monotonic num_stopped_total (4) ===
+  assert.equal(domById.get("stat-active").textContent, "1");
+  assert.equal(domById.get("stat-waiting").textContent, "2");
+  assert.equal(domById.get("stat-stopped").textContent, "0", "#stat-stopped must display current num_stopped (0), not num_stopped_total (4)");
+
+  // Verify non-zero current num_stopped < num_stopped_total also renders num_stopped.
+  statsPayload = Object.assign({}, statsPayload, { num_stopped: 2, num_stopped_total: 7 });
+  await ctx.kakera.refreshAll(true);
+  assert.equal(domById.get("stat-stopped").textContent, "2");
+
+  // Verify SSE global_stat_updated after purge drops #stat-stopped back to 0 even with num_stopped_total = 7.
+  assert.ok(sseOpts && typeof sseOpts.onEvent === "function");
+  sseOpts.onEvent("global_stat_updated", {
+    stat: {
+      download_speed: 0,
+      upload_speed: 0,
+      effective_download_limit: 0,
+      effective_upload_limit: 0,
+      num_active: 1,
+      num_waiting: 2,
+      num_stopped: 0,
+      num_stopped_total: 7,
+    },
+  });
+  assert.equal(domById.get("stat-stopped").textContent, "0", "SSE global_stat_updated must set #stat-stopped to current num_stopped (0)");
+
+  // === Regression #3b: status.js 10-state fallback breakdown reflects num_stopped (0), not num_stopped_total (4) ===
+  statsPayload = Object.assign({}, statsPayload, { num_active: 1, num_waiting: 2, num_stopped: 0, num_stopped_total: 4, counts: {} });
+  await ctx.kakera.refreshAll(true);
+  ctx.kakera.navigate("status");
+  await new Promise((r) => setTimeout(r, 30));
+
+  const statusRoot = domById.get("view-status");
+  function getStatusStoppedText() {
+    const items = statusRoot.querySelectorAll(".state-bar-item");
+    for (const item of items) {
+      if (findNode(item, (n) => n.classList && n.classList.contains("state-bar-dot--stopped"))) {
+        const countEl = findNode(item, (n) => n.classList && n.classList.contains("state-bar-count"));
+        return countEl ? countEl.textContent.trim() : "";
+      }
+    }
+    return "";
+  }
+  function getStatusTotalTasksText() {
+    const cards = statusRoot.querySelectorAll(".metric-card");
+    for (const card of cards) {
+      if (collectText(card).includes("Total Tasks")) {
+        const val = findNode(card, (n) => n.classList && n.classList.contains("metric-value"));
+        return val ? val.textContent.trim() : "";
+      }
+    }
+    return "";
+  }
+
+  assert.equal(getStatusStoppedText(), "0 (0%)", "status.js stopped bucket must reflect num_stopped: 0, not num_stopped_total: 4");
+  assert.equal(getStatusTotalTasksText(), "3", "status.js total tasks must be 1 + 2 + 0 = 3, not 7");
+
+  // Also verify status.js displays num_stopped = 2 when num_stopped_total = 9.
+  statsPayload = Object.assign({}, statsPayload, { num_active: 1, num_waiting: 2, num_stopped: 2, num_stopped_total: 9, counts: {} });
+  await ctx.kakera.refreshAll(true);
+  assert.equal(getStatusStoppedText(), "2 (40%)", "status.js stopped bucket must reflect num_stopped: 2 (40% of 5)");
+  assert.equal(getStatusTotalTasksText(), "5", "status.js total tasks must be 1 + 2 + 2 = 5");
+
+  // And verify fallback to num_stopped_total only when num_stopped is undefined.
+  ctx.kakera.state.globalStat = { num_active: 0, num_waiting: 0, num_stopped_total: 4, counts: {} };
+  ctx.kakera.navigate("status");
+  assert.equal(getStatusStoppedText(), "4 (100%)", "status.js must fall back to num_stopped_total when num_stopped is undefined");
 }
 
 main().then(() => process.exit(0)).catch((err) => { console.error(err); process.exit(1); });
