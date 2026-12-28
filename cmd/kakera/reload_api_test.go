@@ -23,8 +23,12 @@ import (
 	"github.com/wentf9/kakera/core/engine"
 	"github.com/wentf9/kakera/core/osfs"
 	"github.com/wentf9/kakera/internal/entry/api"
+	"github.com/wentf9/kakera/internal/entry/aria2rpc"
 	"github.com/wentf9/kakera/internal/entry/cli"
+	"github.com/wentf9/kakera/internal/entry/compat"
 	"github.com/wentf9/kakera/internal/entry/httpserver"
+	"github.com/wentf9/kakera/internal/entry/qbittorrent"
+	"github.com/wentf9/kakera/internal/entry/transmission"
 	"github.com/wentf9/kakera/internal/host/config"
 	"github.com/wentf9/kakera/internal/host/engine/bt"
 	"github.com/wentf9/kakera/internal/host/engine/extproto"
@@ -822,26 +826,7 @@ func TestRuntimeConfigStore_LifecycleAndErrorMapping(t *testing.T) {
 	if status != http.StatusServiceUnavailable || code != api.CodeEngineClosed {
 		t.Errorf("ErrEngineClosed mapped to %d/%s", status, code)
 	}
-	for _, closedErr := range []error{
-		errReloaderClosed,
-		httpserver.ErrServerClosed,
-		httpserver.ErrServerInvalid,
-		sys.ErrSchedulerClosed,
-		sys.ErrRouterClosed,
-		sys.ErrInvalidDNSResolver,
-		bt.ErrEngineClosed,
-		bt.ErrInvalidEngine,
-		extproto.ErrEngineClosed,
-		extproto.ErrInvalidEngine,
-		hook.ErrDispatcherClosed,
-		hook.ErrInvalidDispatcher,
-	} {
-		mapped := mapRuntimeConfigError(closedErr)
-		st, c, _ := api.MapEngineError(mapped)
-		if st != http.StatusServiceUnavailable || c != api.CodeServiceUnavailable {
-			t.Errorf("%v mapped to %d/%s, want 503/%s", closedErr, st, c, api.CodeServiceUnavailable)
-		}
-	}
+	assertClosedRuntimeConfigErrorMapping(t)
 	for _, tc := range []struct {
 		err  error
 		want int
@@ -863,6 +848,45 @@ func TestRuntimeConfigStore_LifecycleAndErrorMapping(t *testing.T) {
 		}
 		if strings.Contains(msg, "user:pw") {
 			t.Errorf("fallback error leaked credentials: %s", msg)
+		}
+	}
+}
+
+func assertClosedRuntimeConfigErrorMapping(t *testing.T) {
+	t.Helper()
+	closedErrs := []error{
+		errReloaderClosed,
+		httpserver.ErrServerClosed,
+		httpserver.ErrServerInvalid,
+		api.ErrHandlerClosed,
+		api.ErrHandlerInvalid,
+		aria2rpc.ErrHandlerClosed,
+		aria2rpc.ErrHandlerInvalid,
+		qbittorrent.ErrHandlerClosed,
+		qbittorrent.ErrHandlerInvalid,
+		transmission.ErrHandlerClosed,
+		transmission.ErrHandlerInvalid,
+		sys.ErrSchedulerClosed,
+		sys.ErrRouterClosed,
+		sys.ErrInvalidDNSResolver,
+		bt.ErrEngineClosed,
+		bt.ErrInvalidEngine,
+		extproto.ErrEngineClosed,
+		extproto.ErrInvalidEngine,
+		hook.ErrDispatcherClosed,
+		hook.ErrInvalidDispatcher,
+	}
+	for _, closedErr := range closedErrs {
+		for _, candidate := range []error{closedErr, fmt.Errorf("wrapped: %w", closedErr)} {
+			mapped := mapRuntimeConfigError(candidate)
+			st, c, _ := api.MapEngineError(mapped)
+			if st != http.StatusServiceUnavailable || c != api.CodeServiceUnavailable {
+				t.Errorf("%v mapped to %d/%s, want 503/%s", candidate, st, c, api.CodeServiceUnavailable)
+			}
+			compatMapped := mapCompatConfigError(candidate)
+			if !errors.Is(compatMapped, compat.ErrConfigBridgeClosed) {
+				t.Errorf("mapCompatConfigError(%v) = %v, want compat.ErrConfigBridgeClosed", candidate, compatMapped)
+			}
 		}
 	}
 }

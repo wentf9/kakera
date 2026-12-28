@@ -950,3 +950,106 @@ func TestTaskDTOPreservesInfoHashAndCompletedAtJSON(t *testing.T) {
 		t.Fatalf("empty info_hash/completed_at should be omitted: %s", emptyJSON)
 	}
 }
+
+func TestNormalizeAPIURL_NativeAPIV1SuffixAndBoundaries(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "origin_plain", in: "http://127.0.0.1:6800", want: "http://127.0.0.1:6800"},
+		{name: "origin_trailing_slash", in: "http://127.0.0.1:6800/", want: "http://127.0.0.1:6800"},
+		{name: "origin_with_native_suffix", in: "http://127.0.0.1:6800/kakera/api/v1", want: "http://127.0.0.1:6800"},
+		{name: "origin_with_native_suffix_slash", in: "http://127.0.0.1:6800/kakera/api/v1/", want: "http://127.0.0.1:6800"},
+		{name: "origin_with_native_suffix_multi_slash", in: "http://127.0.0.1:6800/kakera/api/v1///", want: "http://127.0.0.1:6800"},
+		{name: "proxy_with_native_suffix", in: "https://host.example/proxy/kakera/api/v1", want: "https://host.example/proxy"},
+		{name: "proxy_with_native_suffix_slash", in: "https://host.example/proxy/kakera/api/v1/", want: "https://host.example/proxy"},
+		{name: "proxy_encoded_slash_with_native_suffix", in: "https://host.example/a%2Fb/kakera/api/v1/", want: "https://host.example/a%2Fb"},
+		{name: "proxy_preserved", in: "https://host.example/proxy", want: "https://host.example/proxy"},
+		{name: "proxy_slash_preserved", in: "https://host.example/proxy/", want: "https://host.example/proxy"},
+		{name: "v10_not_stripped", in: "https://host.example/kakera/api/v10", want: "https://host.example/kakera/api/v10"},
+		{name: "extra_segment_not_stripped", in: "https://host.example/kakera/api/v1/extra", want: "https://host.example/kakera/api/v1/extra"},
+		{name: "non_segment_prefix_not_stripped", in: "https://host.example/notkakera/api/v1", want: "https://host.example/notkakera/api/v1"},
+		{name: "host_named_kakera_not_corrupted", in: "http://kakera/api/v1", want: "http://kakera/api/v1"},
+		{name: "case_mismatch_not_stripped", in: "https://host.example/KAKERA/api/v1", want: "https://host.example/KAKERA/api/v1"},
+		{name: "encoded_kakera_not_stripped", in: "https://host.example/%6bakera/api/v1", want: "https://host.example/%6bakera/api/v1"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assertNormalizedAPIURL(t, tc.in, tc.want)
+		})
+	}
+
+	assertNormalizedAPIURLRequests(t)
+	for _, usage := range []string{cli.FormatAddUsage("kakera"), cli.FormatImportSessionUsage("kakera")} {
+		if !strings.Contains(usage, "/kakera/api/v1") {
+			t.Errorf("usage missing /kakera/api/v1 auto-append clarification:\n%s", usage)
+		}
+	}
+}
+
+func assertNormalizedAPIURL(t *testing.T, in, want string) {
+	t.Helper()
+	parsed, err := cli.ParseArgs([]string{"ls", "--api-url", in})
+	if err != nil {
+		t.Fatalf("ParseArgs(--api-url %q): %v", in, err)
+	}
+	assertOptionEqual(t, "LS.Client.APIURL", parsed.LS.Client.APIURL, want)
+
+	resolved, err := (cli.ClientFlags{}).ResolveAPIURL(func(k string) (string, bool) {
+		if k == cli.EnvAPIURL {
+			return in, true
+		}
+		return "", false
+	})
+	if err != nil {
+		t.Fatalf("ResolveAPIURL(%q): %v", in, err)
+	}
+	if resolved != want {
+		t.Fatalf("ResolveAPIURL(%q) = %q, want %q", in, resolved, want)
+	}
+
+	client, err := cli.NewAPIClient(cli.APIClientConfig{BaseURL: in})
+	if err != nil {
+		t.Fatalf("NewAPIClient(%q): %v", in, err)
+	}
+	defer client.Close()
+	if got := client.RedactedBaseURL(); got != want {
+		t.Fatalf("RedactedBaseURL(%q) = %q, want %q", in, got, want)
+	}
+}
+
+func assertNormalizedAPIURLRequests(t *testing.T) {
+	t.Helper()
+	var gotPaths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPaths = append(gotPaths, r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"download_speed":0,"upload_speed":0,"counts":{}}`))
+	}))
+	defer srv.Close()
+
+	for _, tc := range []struct {
+		baseURL  string
+		wantPath string
+	}{
+		{baseURL: srv.URL + "/kakera/api/v1", wantPath: "/kakera/api/v1/stats"},
+		{baseURL: srv.URL + "/kakera/api/v1/", wantPath: "/kakera/api/v1/stats"},
+		{baseURL: srv.URL + "/proxy/kakera/api/v1/", wantPath: "/proxy/kakera/api/v1/stats"},
+	} {
+		client, err := cli.NewAPIClient(cli.APIClientConfig{BaseURL: tc.baseURL, HTTPClient: srv.Client()})
+		if err != nil {
+			t.Fatalf("NewAPIClient(%q): %v", tc.baseURL, err)
+		}
+		if _, err := client.GetStats(context.Background()); err != nil {
+			client.Close()
+			t.Fatalf("GetStats(%q): %v", tc.baseURL, err)
+		}
+		client.Close()
+		if got := gotPaths[len(gotPaths)-1]; got != tc.wantPath {
+			t.Fatalf("request path for BaseURL %q = %q, want %q", tc.baseURL, got, tc.wantPath)
+		}
+	}
+}

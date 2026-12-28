@@ -422,6 +422,175 @@ func TestGatewayRouter_CompatMountsAndSwap(t *testing.T) {
 	assertJSONErrorCode(t, wUnprefixedBypass, http.StatusNotFound, codeNotFound)
 }
 
+func TestGatewayRouter_CompatPrefixedRedirectRewritingAndFlusher(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	qbMux := http.NewServeMux()
+	qbMux.HandleFunc("GET /api/v2/app/version", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("v4.6.7"))
+	})
+	qbMux.HandleFunc("POST /api/v2/torrents/add", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("Ok."))
+	})
+	qbMux.HandleFunc("GET /api/v2/redirect/moved", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/api/v2/app/version", http.StatusMovedPermanently)
+	})
+	qbMux.HandleFunc("GET /api/v2/redirect/protocol-relative", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "//evil.example/steal", http.StatusFound)
+	})
+	qbMux.HandleFunc("GET /api/v2/redirect/absolute", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://other.example/ok", http.StatusFound)
+	})
+	qbMux.HandleFunc("GET /api/v2/redirect/relative", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", "sub/path")
+		w.WriteHeader(http.StatusFound)
+	})
+	qbMux.HandleFunc("GET /api/v2/flush", func(w http.ResponseWriter, _ *http.Request) {
+		fl, ok := w.(http.Flusher)
+		if !ok {
+			http.Error(w, "missing http.Flusher", http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("part1:"))
+		fl.Flush()
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			http.Error(w, "ResponseController.Flush failed: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write([]byte("part2"))
+	})
+
+	router, err := newGatewayRouter(RuntimeUpdate{CORSAllowOrigin: "*"}, nil, nil, []CompatMount{
+		{Name: "qbittorrent", Prefix: "/qb", IntrinsicRoute: "/api/v2", Handler: qbMux},
+	})
+	if err != nil {
+		t.Fatalf("newGatewayRouter: %v", err)
+	}
+
+	redirectCases := []struct {
+		name       string
+		method     string
+		target     string
+		wantStatus int
+		wantLoc    string
+	}{
+		{
+			name:       "prefixed_get_double_slash_preserves_prefix",
+			method:     http.MethodGet,
+			target:     "/qb/api/v2//app/version",
+			wantStatus: http.StatusTemporaryRedirect,
+			wantLoc:    "/qb/api/v2/app/version",
+		},
+		{
+			name:       "prefixed_get_dot_segment_preserves_prefix_and_query",
+			method:     http.MethodGet,
+			target:     "/qb/api/v2/./app/version?foo=1",
+			wantStatus: http.StatusTemporaryRedirect,
+			wantLoc:    "/qb/api/v2/app/version?foo=1",
+		},
+		{
+			name:       "prefixed_get_301_preserves_prefix",
+			method:     http.MethodGet,
+			target:     "/qb/api/v2/redirect/moved",
+			wantStatus: http.StatusMovedPermanently,
+			wantLoc:    "/qb/api/v2/app/version",
+		},
+		{
+			name:       "prefixed_post_dot_segment_preserves_prefix_and_query",
+			method:     http.MethodPost,
+			target:     "/qb/api/v2/./torrents/add?paused=true",
+			wantStatus: http.StatusTemporaryRedirect,
+			wantLoc:    "/qb/api/v2/torrents/add?paused=true",
+		},
+		{
+			name:       "prefixed_post_double_slash_preserves_prefix",
+			method:     http.MethodPost,
+			target:     "/qb/api/v2//torrents/add",
+			wantStatus: http.StatusTemporaryRedirect,
+			wantLoc:    "/qb/api/v2/torrents/add",
+		},
+		{
+			name:       "protocol_relative_location_not_rewritten",
+			method:     http.MethodGet,
+			target:     "/qb/api/v2/redirect/protocol-relative",
+			wantStatus: http.StatusFound,
+			wantLoc:    "//evil.example/steal",
+		},
+		{
+			name:       "absolute_url_location_not_rewritten",
+			method:     http.MethodGet,
+			target:     "/qb/api/v2/redirect/absolute",
+			wantStatus: http.StatusFound,
+			wantLoc:    "https://other.example/ok",
+		},
+		{
+			name:       "non_root_relative_location_not_rewritten",
+			method:     http.MethodGet,
+			target:     "/qb/api/v2/redirect/relative",
+			wantStatus: http.StatusFound,
+			wantLoc:    "sub/path",
+		},
+	}
+	for _, tc := range redirectCases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(tc.method, tc.target, nil))
+			if w.Code != tc.wantStatus || w.Header().Get("Location") != tc.wantLoc {
+				t.Fatalf("%s %s = (%d, Location=%q), want (%d, Location=%q)",
+					tc.method, tc.target, w.Code, w.Header().Get("Location"), tc.wantStatus, tc.wantLoc)
+			}
+		})
+	}
+
+	// Verify Flusher and http.ResponseController.Flush() remain intact on prefixed compat mounts.
+	wFlush := httptest.NewRecorder()
+	router.ServeHTTP(wFlush, httptest.NewRequest(http.MethodGet, "/qb/api/v2/flush", nil))
+	if wFlush.Code != http.StatusOK || wFlush.Body.String() != "part1:part2" || !wFlush.Flushed {
+		t.Fatalf("prefixed flush = (%d, %q, flushed=%v), want (200, \"part1:part2\", true)",
+			wFlush.Code, wFlush.Body.String(), wFlush.Flushed)
+	}
+
+	// Prefix equal to intrinsic route still prepends external prefix cleanly.
+	if err := router.updateCompatMounts([]CompatMount{
+		{Name: "qbittorrent", Prefix: "/api/v2", IntrinsicRoute: "/api/v2", Handler: qbMux},
+	}); err != nil {
+		t.Fatalf("updateCompatMounts(/api/v2): %v", err)
+	}
+	wSamePrefix := httptest.NewRecorder()
+	router.ServeHTTP(wSamePrefix, httptest.NewRequest(http.MethodGet, "/api/v2/api/v2//app/version", nil))
+	if wSamePrefix.Code != http.StatusTemporaryRedirect || wSamePrefix.Header().Get("Location") != "/api/v2/api/v2/app/version" {
+		t.Fatalf("same-as-intrinsic prefix redirect = (%d, Location=%q), want (307, /api/v2/api/v2/app/version)",
+			wSamePrefix.Code, wSamePrefix.Header().Get("Location"))
+	}
+
+	// Unprefixed mount ("") leaves Location intact without wrapping or double-prefixing.
+	if err := router.updateCompatMounts([]CompatMount{
+		{Name: "qbittorrent", Prefix: "", IntrinsicRoute: "/api/v2", Handler: qbMux},
+	}); err != nil {
+		t.Fatalf("updateCompatMounts(unprefixed): %v", err)
+	}
+	for _, tc := range []struct {
+		method     string
+		target     string
+		wantStatus int
+		wantLoc    string
+	}{
+		{http.MethodGet, "/api/v2//app/version", http.StatusTemporaryRedirect, "/api/v2/app/version"},
+		{http.MethodGet, "/api/v2/redirect/moved", http.StatusMovedPermanently, "/api/v2/app/version"},
+		{http.MethodPost, "/api/v2/./torrents/add?paused=true", http.StatusTemporaryRedirect, "/api/v2/torrents/add?paused=true"},
+	} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(tc.method, tc.target, nil))
+		if w.Code != tc.wantStatus || w.Header().Get("Location") != tc.wantLoc {
+			t.Fatalf("unprefixed %s %s = (%d, Location=%q), want (%d, Location=%q)",
+				tc.method, tc.target, w.Code, w.Header().Get("Location"), tc.wantStatus, tc.wantLoc)
+		}
+	}
+}
+
 func TestGatewayRouter_CORSAndOptionsPassthrough(t *testing.T) {
 	defer goleak.VerifyNone(t)
 

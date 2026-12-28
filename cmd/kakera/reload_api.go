@@ -22,6 +22,8 @@ import (
 	"github.com/wentf9/kakera/internal/entry/api"
 	"github.com/wentf9/kakera/internal/entry/aria2rpc"
 	"github.com/wentf9/kakera/internal/entry/httpserver"
+	"github.com/wentf9/kakera/internal/entry/qbittorrent"
+	"github.com/wentf9/kakera/internal/entry/transmission"
 	"github.com/wentf9/kakera/internal/host/automation"
 	"github.com/wentf9/kakera/internal/host/config"
 	"github.com/wentf9/kakera/internal/host/engine/bt"
@@ -735,8 +737,14 @@ func isRuntimeConfigClosedError(err error) bool {
 	return errors.Is(err, errReloaderClosed) ||
 		errors.Is(err, httpserver.ErrServerClosed) ||
 		errors.Is(err, httpserver.ErrServerInvalid) ||
+		errors.Is(err, api.ErrHandlerClosed) ||
+		errors.Is(err, api.ErrHandlerInvalid) ||
 		errors.Is(err, aria2rpc.ErrHandlerClosed) ||
 		errors.Is(err, aria2rpc.ErrHandlerInvalid) ||
+		errors.Is(err, qbittorrent.ErrHandlerClosed) ||
+		errors.Is(err, qbittorrent.ErrHandlerInvalid) ||
+		errors.Is(err, transmission.ErrHandlerClosed) ||
+		errors.Is(err, transmission.ErrHandlerInvalid) ||
 		errors.Is(err, sys.ErrSchedulerClosed) ||
 		errors.Is(err, sys.ErrRouterClosed) ||
 		errors.Is(err, sys.ErrInvalidDNSResolver) ||

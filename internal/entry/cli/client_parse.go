@@ -17,10 +17,11 @@ import (
 )
 
 const (
-	DefaultAPIURL     = "http://127.0.0.1:6800"
-	DefaultAPITimeout = 15 * time.Second
-	DefaultTUIRefresh = time.Second
-	DefaultListLimit  = 50
+	DefaultAPIURL         = "http://127.0.0.1:6800"
+	DefaultAPITimeout     = 15 * time.Second
+	DefaultTUIRefresh     = time.Second
+	DefaultListLimit      = 50
+	nativeAPIV1PathSuffix = "/kakera/api/v1"
 
 	EnvAPIURL = "KAKERA_API_URL"
 	EnvSecret = "KAKERA_SECRET"
@@ -174,7 +175,7 @@ func (d *clientDeferredErrs) first() error {
 
 func registerClientFlags(fs *flag.FlagSet, c *ClientFlags, deferred *clientDeferredErrs) {
 	c.Color = termstyle.ColorModeAuto
-	fs.Var(&optAPIURLFlag{dst: &c.APIURL, deferredErr: &deferred.urlErr}, "api-url", "Native API v1 base URL")
+	fs.Var(&optAPIURLFlag{dst: &c.APIURL, deferredErr: &deferred.urlErr}, "api-url", "Kakera server base URL (/kakera/api/v1 appended automatically)")
 	tokVal := &clientTokenFlagValue{dst: &c.Token, deferredErr: &deferred.tokenErr}
 	fs.Var(tokVal, "token", "API authentication bearer token")
 	fs.Var(tokVal, "secret", "alias for --token")
@@ -520,7 +521,30 @@ func normalizeAPIURL(raw string) (string, error) {
 	if parsed.RawQuery != "" || parsed.Fragment != "" {
 		return "", fmt.Errorf("%w: --api-url must not include query parameters or fragments", ErrInvalidFlag)
 	}
+	stripTrailingNativeAPIV1Path(parsed)
 	return strings.TrimRight(parsed.String(), "/"), nil
+}
+
+func stripTrailingNativeAPIV1Path(u *url.URL) {
+	trimmedPath := strings.TrimRight(u.Path, "/")
+	beforePath, ok := strings.CutSuffix(trimmedPath, nativeAPIV1PathSuffix)
+	if !ok {
+		return
+	}
+	if u.RawPath != "" {
+		trimmedRaw := strings.TrimRight(u.RawPath, "/")
+		beforeRaw, rawOK := strings.CutSuffix(trimmedRaw, nativeAPIV1PathSuffix)
+		if !rawOK {
+			return
+		}
+		cleanRaw := strings.TrimRight(beforeRaw, "/")
+		if slashDiff := len(beforeRaw) - len(cleanRaw); slashDiff <= len(beforePath) {
+			u.RawPath = cleanRaw
+			u.Path = beforePath[:len(beforePath)-slashDiff]
+		}
+		return
+	}
+	u.Path = strings.TrimRight(beforePath, "/")
 }
 
 type optAPIURLFlag struct {

@@ -282,21 +282,25 @@ func (r *configReloader) commitEntryReloadLocked(
 	if err := r.applyAPIRuntimeUpdateLocked(staged.apiTransition, prev, next, httpUpdated); err != nil {
 		return nil, false, err
 	}
+	prevCompat := r.compat.deps
 	retiredCompat, compatErr := r.applyCompatTransitionsLocked(&staged.compat, prev, next)
 	if compatErr != nil {
 		r.rollbackHTTPAndAPIRuntimeLocked(staged.apiTransition, prev, httpUpdated)
 		return nil, false, compatErr
 	}
 	oldAPI := r.commitAPISwapLocked(staged)
+	if !clearingAuth {
+		if boundAddr, drainOld, err = commitPreparedListener(staged.prepared); err != nil {
+			r.rollbackAPISwapLocked(staged, oldAPI)
+			r.rollbackCompatTransitionsLocked(&staged.compat, prev, prevCompat)
+			r.rollbackHTTPAndAPIRuntimeLocked(staged.apiTransition, prev, httpUpdated)
+			return nil, false, err
+		}
+	}
 	if staged.swapWebUI && r.uiHandler != nil {
 		r.uiHandler.Swap(staged.nextUI, staged.nextUICloser)
 		staged.nextUI = nil
 		staged.nextUICloser = nil
-	}
-	if !clearingAuth {
-		if boundAddr, drainOld, err = commitPreparedListener(staged.prepared); err != nil {
-			return nil, false, err
-		}
 	}
 
 	if staged.prepared != nil && boundAddr != "" {
@@ -484,15 +488,93 @@ func (r *configReloader) retireBTIfIdle(ctx context.Context) {
 	_ = btWrap.RetireIfIdle(retireCtx)
 }
 
+func (r *configReloader) rollbackAPISwapLocked(staged *stagedEntryReload, oldAPI *api.Handler) {
+	switch staged.apiTransition {
+	case apiReloadEnable:
+		r.httpServer.SetNativeAPI(nil)
+		staged.nextAPI = r.apiHandler
+		r.apiHandler = nil
+	case apiReloadDisable:
+		if oldAPI != nil {
+			r.removeRetiredAPILocked(oldAPI)
+			r.apiHandler = oldAPI
+			r.httpServer.SetNativeAPI(oldAPI)
+		}
+	}
+}
+
+func (r *configReloader) rollbackCompatTransitionsLocked(
+	staged *stagedCompatReload,
+	prev *config.Config,
+	prevDeps compatReloaderDeps,
+) {
+	switch staged.aria2Transition {
+	case apiReloadEnable:
+		staged.nextAria2 = r.compat.deps.aria2Handler
+		r.compat.deps.aria2Handler = nil
+	case apiReloadDisable:
+		if prevDeps.aria2Handler != nil {
+			r.removeRetiredCompatLocked(prevDeps.aria2Handler)
+			r.compat.deps.aria2Handler = prevDeps.aria2Handler
+		}
+	}
+	switch staged.qbTransition {
+	case apiReloadEnable:
+		staged.nextQB = r.compat.deps.qbHandler
+		r.compat.deps.qbHandler = nil
+	case apiReloadDisable:
+		if prevDeps.qbHandler != nil {
+			r.removeRetiredCompatLocked(prevDeps.qbHandler)
+			r.compat.deps.qbHandler = prevDeps.qbHandler
+		}
+	}
+	switch staged.trTransition {
+	case apiReloadEnable:
+		staged.nextTR = r.compat.deps.trHandler
+		r.compat.deps.trHandler = nil
+	case apiReloadDisable:
+		if prevDeps.trHandler != nil {
+			r.removeRetiredCompatLocked(prevDeps.trHandler)
+			r.compat.deps.trHandler = prevDeps.trHandler
+		}
+	}
+	r.rollbackCompatUpdatesLocked(staged, prev)
+	if staged.mountChanged {
+		_ = r.httpServer.UpdateCompatMounts(buildCompatMounts(
+			prev,
+			r.compat.deps.aria2Handler,
+			r.compat.deps.qbHandler,
+			r.compat.deps.trHandler,
+		))
+	}
+}
+
 // removeRetiredAPI avoids generic slices helpers because api.Handler holds secret.Box (secretguard).
 func (r *configReloader) removeRetiredAPI(target *api.Handler) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.removeRetiredAPILocked(target)
+}
+
+func (r *configReloader) removeRetiredAPILocked(target *api.Handler) {
 	for i, h := range r.retiredAPIs {
 		if h == target {
 			copy(r.retiredAPIs[i:], r.retiredAPIs[i+1:])
 			r.retiredAPIs[len(r.retiredAPIs)-1] = nil
 			r.retiredAPIs = r.retiredAPIs[:len(r.retiredAPIs)-1]
+			return
+		}
+	}
+}
+
+// removeRetiredCompatLocked avoids generic slices helpers because compat handlers hold secret.Box (secretguard).
+func (r *configReloader) removeRetiredCompatLocked(target compatShutdownHandler) {
+	for i, h := range r.compat.retired {
+		if h == target {
+			copy(r.compat.retired[i:], r.compat.retired[i+1:])
+			last := len(r.compat.retired) - 1
+			r.compat.retired[last] = nil
+			r.compat.retired = r.compat.retired[:last]
 			return
 		}
 	}

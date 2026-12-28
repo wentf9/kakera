@@ -156,7 +156,7 @@ func FormatTUIUsage(progName string) string {
 }
 
 func appendClientFlagsUsage(b *strings.Builder, cmd string) {
-	b.WriteString("      --api-url <url>        Native API v1 base URL (default http://127.0.0.1:6800, env KAKERA_API_URL)\n")
+	b.WriteString("      --api-url <url>        Kakera server base URL (/kakera/api/v1 appended automatically; default http://127.0.0.1:6800, env KAKERA_API_URL)\n")
 	b.WriteString("      --token <secret>       Bearer authentication token (alias --secret, env KAKERA_SECRET)\n")
 	b.WriteString("      --secret <secret>      Alias for --token\n")
 	b.WriteString("      --json                 Emit machine-readable JSON output\n")

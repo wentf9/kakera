@@ -879,3 +879,198 @@ func assertDroppedPostWriteAndNilReloaderShutdown(t *testing.T, ctx context.Cont
 		t.Fatalf("shutdownTrackedAPIHandlers nil initial: %v", err)
 	}
 }
+
+func TestEntryReload_ListenerCommitFailureRollsBackEntryState(t *testing.T) {
+	verifyNoGoroutineLeaks(t)
+	t.Run("disable-api-aria2-enable-qb-update-tr-and-webui", assertListenerCommitFailureRollbackDisableToEnable)
+	t.Run("enable-api-aria2-tr-disable-qb-and-enable-webui", assertListenerCommitFailureRollbackEnableToDisable)
+}
+
+func assertListenerCommitFailureRollbackDisableToEnable(t *testing.T) {
+	ctx := context.Background()
+	uiDir1 := writeTestWebUIDir(t, filepath.Join(t.TempDir(), "ui-prev"), "webui-rollback-prev")
+	uiDir2 := writeTestWebUIDir(t, filepath.Join(t.TempDir(), "ui-next"), "webui-rollback-next")
+	yamlBody := fmt.Sprintf(`
+server:
+  listen_addr: 127.0.0.1
+  listen_port: 0
+  secret: sec-prev
+  cors_allow_origin: "*"
+webui:
+  enabled: true
+  dir: %q
+api:
+  enabled: true
+  enable_metrics: true
+  enable_pprof: false
+compat:
+  aria2:
+    enabled: true
+    secret: aria2-prev
+  qbittorrent:
+    enabled: false
+    username: admin
+    password: qb-prev
+  transmission:
+    enabled: true
+    username: admin
+    password: tr-prev
+bt:
+  enabled: false
+`, uiDir1)
+	f := startEntryDaemon(t, yamlBody, nil, true)
+	r := f.daemon.reloader
+	base := "http://" + r.Snapshot().BoundAddr
+
+	r.mu.Lock()
+	origAPI := r.apiHandler
+	origAria2 := r.compat.deps.aria2Handler
+	origTR := r.compat.deps.trHandler
+	nextCfg := cloneConfig(r.active.Config)
+	nextCfg.Server.ListenPort = reserveEphemeralPort(t)
+	nextCfg.Server.CORSAllowOrigin = "https://rollback-next.example"
+	nextCfg.API.Enabled = false
+	nextCfg.WebUI.Dir = uiDir2
+	nextCfg.Compat.Aria2.Enabled = false
+	nextCfg.Compat.QBittorrent.Enabled = true
+	nextCfg.Compat.Transmission.PathPrefix = "/tr-next"
+	staged, err := r.prepareEntryReloadLocked(ctx, &nextCfg, false)
+	if err != nil {
+		r.mu.Unlock()
+		t.Fatalf("prepareEntryReloadLocked: %v", err)
+	}
+	if staged == nil || staged.prepared == nil {
+		r.mu.Unlock()
+		t.Fatalf("expected non-nil staged.prepared")
+	}
+	// Deterministically fail commitPreparedListener(!clearingAuth) while the live server stays running.
+	staged.prepared.Abort()
+	postWrite, tlsReloaded, commitErr := r.commitEntryReloadLocked(staged, &nextCfg)
+	gotAPI := r.apiHandler
+	gotAria2 := r.compat.deps.aria2Handler
+	gotQB := r.compat.deps.qbHandler
+	gotTR := r.compat.deps.trHandler
+	retiredAPIs := len(r.retiredAPIs)
+	retiredCompat := len(r.compat.retired)
+	r.mu.Unlock()
+
+	if commitErr == nil || postWrite != nil || tlsReloaded {
+		t.Fatalf("commitEntryReloadLocked = (postWrite=%v, tls=%v, err=%v), want (nil, false, non-nil err)",
+			postWrite != nil, tlsReloaded, commitErr)
+	}
+	if gotAPI != origAPI || gotAria2 != origAria2 || gotQB != nil || gotTR != origTR {
+		t.Fatalf("live handlers not rolled back: api=%v aria2=%v qb=%v tr=%v",
+			gotAPI == origAPI, gotAria2 == origAria2, gotQB == nil, gotTR == origTR)
+	}
+	if retiredAPIs != 0 || retiredCompat != 0 {
+		t.Fatalf("retired queues polluted after rollback: api=%d compat=%d", retiredAPIs, retiredCompat)
+	}
+
+	if st, _ := doV1HTTP(t, f.client, http.MethodGet, base+"/kakera/api/v1/version", "sec-prev", ""); st != http.StatusOK {
+		t.Fatalf("native API broken after rollback: status=%d, want 200", st)
+	}
+	if st, _, body := doEntryHTTP(t, f.client, http.MethodGet, base+"/", nil, ""); st != http.StatusOK || !strings.Contains(body, "webui-rollback-prev") {
+		t.Fatalf("WebUI not preserved after rollback: (%d, %q)", st, body)
+	}
+	if code, out := callEntryJSONRPC(t, f.client, base, "aria2.getVersion", "token:aria2-prev"); code != http.StatusOK || out["error"] != nil {
+		t.Fatalf("aria2 broken after rollback: (%d, %v)", code, out)
+	}
+	if st, _, body := doEntryHTTP(t, f.client, http.MethodPost, base+"/api/v2/auth/login", nil, ""); st == http.StatusOK || strings.TrimSpace(body) == "Ok." {
+		t.Fatalf("qBittorrent leaked onto gateway after rollback: (%d, %q)", st, body)
+	}
+	if st, _, _ := trHandshakeAndCall(t, f.client, base+"/transmission/rpc", "admin", "tr-prev", "", "session-get", nil); st != http.StatusConflict {
+		t.Fatalf("transmission old mount broken after rollback: status=%d, want 409", st)
+	}
+	if st, _, _ := trHandshakeAndCall(t, f.client, base+"/tr-next/transmission/rpc", "admin", "tr-prev", "", "session-get", nil); st == http.StatusConflict || st == http.StatusOK {
+		t.Fatalf("transmission next mount leaked after rollback: status=%d", st)
+	}
+	if _, hdr, _ := doEntryHTTP(t, f.client, http.MethodGet, base+"/healthz", nil, ""); hdr.Get("Access-Control-Allow-Origin") != "*" {
+		t.Fatalf("CORS not rolled back: ACAO=%q, want *", hdr.Get("Access-Control-Allow-Origin"))
+	}
+}
+
+func assertListenerCommitFailureRollbackEnableToDisable(t *testing.T) {
+	ctx := context.Background()
+	uiDirNext := writeTestWebUIDir(t, filepath.Join(t.TempDir(), "ui-next"), "webui-rollback-enabled")
+	yamlBody := `
+server:
+  listen_addr: 127.0.0.1
+  listen_port: 0
+  secret: sec-prev
+  cors_allow_origin: "*"
+webui:
+  enabled: false
+api:
+  enabled: false
+compat:
+  aria2:
+    enabled: false
+    secret: aria2-next
+  qbittorrent:
+    enabled: true
+    username: admin
+    password: qb-prev
+  transmission:
+    enabled: false
+    username: admin
+    password: tr-next
+bt:
+  enabled: false
+`
+	f := startEntryDaemon(t, yamlBody, nil, true)
+	r := f.daemon.reloader
+	base := "http://" + r.Snapshot().BoundAddr
+
+	r.mu.Lock()
+	origQB := r.compat.deps.qbHandler
+	nextCfg := cloneConfig(r.active.Config)
+	nextCfg.Server.ListenPort = reserveEphemeralPort(t)
+	nextCfg.API.Enabled = true
+	nextCfg.WebUI.Enabled = true
+	nextCfg.WebUI.Dir = uiDirNext
+	nextCfg.Compat.Aria2.Enabled = true
+	nextCfg.Compat.QBittorrent.Enabled = false
+	nextCfg.Compat.Transmission.Enabled = true
+	staged, err := r.prepareEntryReloadLocked(ctx, &nextCfg, false)
+	if err != nil {
+		r.mu.Unlock()
+		t.Fatalf("prepareEntryReloadLocked: %v", err)
+	}
+	staged.prepared.Abort()
+	postWrite, tlsReloaded, commitErr := r.commitEntryReloadLocked(staged, &nextCfg)
+	gotAPI := r.apiHandler
+	gotAria2 := r.compat.deps.aria2Handler
+	gotQB := r.compat.deps.qbHandler
+	gotTR := r.compat.deps.trHandler
+	retiredAPIs := len(r.retiredAPIs)
+	retiredCompat := len(r.compat.retired)
+	r.mu.Unlock()
+
+	if commitErr == nil || postWrite != nil || tlsReloaded {
+		t.Fatalf("commitEntryReloadLocked = (postWrite=%v, tls=%v, err=%v), want (nil, false, non-nil err)",
+			postWrite != nil, tlsReloaded, commitErr)
+	}
+	if gotAPI != nil || gotAria2 != nil || gotQB != origQB || gotTR != nil {
+		t.Fatalf("live handlers not rolled back: api=%v aria2=%v qb=%v tr=%v",
+			gotAPI == nil, gotAria2 == nil, gotQB == origQB, gotTR == nil)
+	}
+	if retiredAPIs != 0 || retiredCompat != 0 {
+		t.Fatalf("retired queues polluted after rollback: api=%d compat=%d", retiredAPIs, retiredCompat)
+	}
+
+	if st, _ := doV1HTTP(t, f.client, http.MethodGet, base+"/kakera/api/v1/version", "sec-prev", ""); st != http.StatusNotFound {
+		t.Fatalf("native API leaked after rollback: status=%d, want 404", st)
+	}
+	if st, _, _ := doEntryHTTP(t, f.client, http.MethodGet, base+"/", nil, ""); st != http.StatusNotFound {
+		t.Fatalf("WebUI leaked after rollback: status=%d, want 404", st)
+	}
+	if st, _, _ := doEntryHTTP(t, f.client, http.MethodPost, base+"/jsonrpc", nil, `{}`); st != http.StatusNotFound {
+		t.Fatalf("aria2 leaked after rollback: status=%d, want 404", st)
+	}
+	if st, _, _ := doEntryHTTP(t, f.client, http.MethodPost, base+"/transmission/rpc", nil, `{}`); st != http.StatusNotFound {
+		t.Fatalf("transmission leaked after rollback: status=%d, want 404", st)
+	}
+	if st, _, _ := doEntryHTTP(t, f.client, http.MethodGet, base+"/api/v2/app/version", nil, ""); st != http.StatusForbidden {
+		t.Fatalf("qBittorrent broken after rollback: status=%d, want 403", st)
+	}
+}

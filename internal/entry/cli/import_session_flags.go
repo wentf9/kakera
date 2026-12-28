@@ -79,7 +79,7 @@ func FormatImportSessionUsage(progName string) string {
 	b.WriteString("      --dry-run             Parse and validate session entries without importing\n")
 	b.WriteString("      --json                Emit machine-readable JSON summary output\n\n")
 	b.WriteString("Daemon Mode Flags (mutually exclusive with Offline Mode Flags):\n")
-	b.WriteString("      --api-url <url>       Native API v1 base URL (activates daemon mode)\n")
+	b.WriteString("      --api-url <url>       Kakera server base URL (/kakera/api/v1 appended automatically; activates daemon mode)\n")
 	b.WriteString("      --token <secret>      Bearer authentication token (alias --secret, env KAKERA_SECRET)\n")
 	b.WriteString("      --secret <secret>     Alias for --token\n")
 	b.WriteString("      --timeout <duration>  HTTP request timeout (default 15s)\n\n")
@@ -132,7 +132,7 @@ func registerImportSessionFlags(
 	fs.Var(inputFlag, "input", "path to aria2.session file")
 	fs.Var(inputFlag, "i", "shorthand for --input")
 
-	fs.Var(&optAPIURLFlag{dst: &f.APIURL, deferredErr: &deferred.urlErr}, "api-url", "Native API v1 base URL (activates daemon mode)")
+	fs.Var(&optAPIURLFlag{dst: &f.APIURL, deferredErr: &deferred.urlErr}, "api-url", "Kakera server base URL (/kakera/api/v1 appended automatically; activates daemon mode)")
 	tokVal := &clientTokenFlagValue{dst: &f.Token, deferredErr: &deferred.tokenErr}
 	fs.Var(tokVal, "token", "API authentication bearer token")
 	fs.Var(tokVal, "secret", "alias for --token")

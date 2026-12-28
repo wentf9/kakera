@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	jsonv2 "encoding/json/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wentf9/kakera/internal/entry/api"
+	"github.com/wentf9/kakera/internal/host/config"
 	"go.uber.org/goleak"
 )
 
@@ -270,12 +273,18 @@ for (const badPrefix of [
   const res = V.validateCompatPathPrefix(badPrefix);
   assert.equal(res.ok, false, "validateCompatPathPrefix must reject: " + badPrefix);
 }
+assert.equal(V.compatEffectivePrefix("aria2", ""), "/jsonrpc");
+assert.equal(V.compatEffectivePrefix("qbittorrent", ""), "/api/v2");
+assert.equal(V.compatEffectivePrefix("transmission", ""), "/transmission/rpc");
+assert.equal(V.compatEffectivePrefix("qbittorrent", "/qb"), "/qb");
 assert.equal(V.validateCompatPrefixesDisjoint({ aria2: "", qbittorrent: "", transmission: "" }).ok, true);
 assert.equal(V.validateCompatPrefixesDisjoint({ aria2: "", qbittorrent: "/qb", transmission: "" }).ok, true);
 assert.equal(V.validateCompatPrefixesDisjoint({ aria2: "/api/v1", qbittorrent: "", transmission: "" }).ok, true);
 assert.equal(V.validateCompatPrefixesDisjoint({ aria2: "/jsonrpc", qbittorrent: "/qb", transmission: "/tr" }).ok, true);
 assert.equal(V.validateCompatPrefixesDisjoint({ aria2: "", qbittorrent: "/jsonrpc", transmission: "" }).ok, false);
+assert.equal(V.validateCompatPrefixesDisjoint({ aria2: "", qbittorrent: "/JSONRPC", transmission: "" }).ok, false);
 assert.equal(V.validateCompatPrefixesDisjoint({ aria2: "/api", qbittorrent: "", transmission: "" }).ok, false);
+assert.equal(V.validateCompatPrefixesDisjoint({ aria2: "/api/v2/sub", qbittorrent: "", transmission: "" }).ok, false);
 assert.equal(V.validateCompatPrefixesDisjoint({ aria2: "/transmission", qbittorrent: "", transmission: "" }).ok, false);
 assert.equal(V.validateCompatPrefixesDisjoint({ aria2: "/rpc", qbittorrent: "/rpc/qb", transmission: "/tr" }).ok, false);
 assert.equal(V.validateCompatPrefixesDisjoint({ aria2: "/jsonrpc", qbittorrent: "/arr", transmission: "/arr" }).ok, false);
@@ -951,6 +960,54 @@ func TestWebUI_RuntimeBugfixesRegressionNode(t *testing.T) {
 func TestWebUI_RealI18nAndStoppedCountRegressionNode(t *testing.T) {
 	defer goleak.VerifyNone(t)
 	runWebUINodeHarness(t, realI18nAndStoppedCountRegressionNodeHarness)
+}
+
+func TestWebUI_CompatPrefixPartialSyntaxAndCollisionNode(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	nodePath, err := exec.LookPath("node")
+	if err != nil {
+		if strings.TrimSpace(os.Getenv("KAKERA_REQUIRE_NODE")) == "1" {
+			t.Fatalf("KAKERA_REQUIRE_NODE=1 but node was not found in PATH: %v", err)
+		}
+		t.Skip("node not installed; skipping JS VM runtime tests")
+	}
+	assetsDir, err := filepath.Abs(filepath.Join("..", "..", "internal", "entry", "webui", "assets"))
+	if err != nil {
+		t.Fatalf("resolve assets dir: %v", err)
+	}
+
+	schemaDTO, err := buildConfigSchemaDTO()
+	if err != nil {
+		t.Fatalf("buildConfigSchemaDTO(): %v", err)
+	}
+	baseSnap := api.RuntimeConfigSnapshotDTO{
+		Values:           buildRuntimeConfigDTO(config.DefaultConfig()),
+		Sources:          map[string]string{},
+		Schema:           schemaDTO,
+		DBOverrides:      []string{},
+		RuntimeOverrides: []string{},
+		PendingFields:    []string{},
+		BoundAddr:        "127.0.0.1:6800",
+		ConfigFile:       "/tmp/kakera.yaml",
+		HasSecret:        true,
+	}
+	snapJSON, err := jsonv2.Marshal(baseSnap)
+	if err != nil {
+		t.Fatalf("marshal base snapshot: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, nodePath, "-", assetsDir, string(snapJSON))
+	cmd.Stdin = strings.NewReader(compatPrefixPartialSyntaxAndCollisionNodeHarness)
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("node JS harness failed: %v\nstdout:\n%s\nstderr:\n%s", err, outBuf.String(), errBuf.String())
+	}
 }
 
 func runWebUINodeHarness(t *testing.T, script string) {
@@ -2722,6 +2779,448 @@ async function main() {
   ctx.kakera.state.globalStat = { num_active: 0, num_waiting: 0, num_stopped_total: 4, counts: {} };
   ctx.kakera.navigate("status");
   assert.equal(getStatusStoppedText(), "4 (100%)", "status.js must fall back to num_stopped_total when num_stopped is undefined");
+}
+
+main().then(() => process.exit(0)).catch((err) => { console.error(err); process.exit(1); });
+`
+
+const compatPrefixPartialSyntaxAndCollisionNodeHarness = `
+"use strict";
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const assetsDir = process.argv[2];
+const baseSnapshotJSON = process.argv[3];
+
+function matchesSelector(el, sel) {
+  if (!el || el.nodeType !== 1) return false;
+  sel = sel.trim();
+  const attrMatch = /^\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]$/.exec(sel);
+  if (attrMatch) {
+    const val = el.getAttribute(attrMatch[1]);
+    if (val === null) return false;
+    return attrMatch[2] === undefined ? true : val === attrMatch[2];
+  }
+  if (sel.startsWith(".")) return el.classList.contains(sel.slice(1));
+  if (sel.startsWith("#")) return el.id === sel.slice(1);
+  return el.tagName.toLowerCase() === sel.toLowerCase();
+}
+
+function matchesCompound(el, sel) {
+  const parts = sel.match(/([.#]?[a-zA-Z0-9_-]+|\[[a-zA-Z0-9_-]+(?:="[^"]*")?\])/g);
+  if (!parts || parts.length === 0) return false;
+  return parts.every((p) => matchesSelector(el, p));
+}
+
+function matchesChain(el, selectorList) {
+  const groups = selectorList.split(",").map((s) => s.trim()).filter(Boolean);
+  for (const g of groups) {
+    const tokens = g.split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) continue;
+    let cur = el;
+    let idx = tokens.length - 1;
+    if (!matchesCompound(cur, tokens[idx])) continue;
+    idx--;
+    while (idx >= 0 && cur.parentNode) {
+      cur = cur.parentNode;
+      if (matchesCompound(cur, tokens[idx])) idx--;
+    }
+    if (idx < 0) return true;
+  }
+  return false;
+}
+
+class FakeClassList {
+  constructor(el) { this._el = el; }
+  _parts() { return String(this._el.className || "").split(/\s+/).filter(Boolean); }
+  contains(c) { return this._parts().includes(c); }
+  add(...cs) {
+    const s = new Set(this._parts());
+    for (const c of cs) if (c) s.add(c);
+    this._el.className = Array.from(s).join(" ");
+  }
+  remove(...cs) {
+    const s = new Set(this._parts());
+    for (const c of cs) s.delete(c);
+    this._el.className = Array.from(s).join(" ");
+  }
+  toggle(c, force) {
+    const has = this.contains(c);
+    const next = force === undefined ? !has : Boolean(force);
+    if (next) this.add(c); else this.remove(c);
+    return next;
+  }
+}
+
+class FakeElement {
+  constructor(tagName) {
+    this.nodeType = 1;
+    this.tagName = String(tagName || "div").toUpperCase();
+    this.className = "";
+    this.classList = new FakeClassList(this);
+    this.children = [];
+    this.parentNode = null;
+    this._attrs = new Map();
+    this._listeners = new Map();
+    this._text = "";
+    this.value = "";
+    this.checked = false;
+    this.disabled = false;
+    this.type = "";
+    this.placeholder = "";
+    this.id = "";
+    this.title = "";
+    this.validity = { badInput: false };
+    this.selectionStart = 0;
+    this.selectionEnd = 0;
+  }
+  get textContent() {
+    if (this.children.length === 0) return this._text;
+    return this.children.map((c) => c.textContent).join("");
+  }
+  set textContent(v) {
+    this._text = String(v ?? "");
+    this.children = [];
+  }
+  setAttribute(k, v) {
+    const sv = String(v);
+    this._attrs.set(k, sv);
+    if (k === "id") this.id = sv;
+    if (k === "class") this.className = sv;
+  }
+  getAttribute(k) {
+    if (k === "id" && this.id) return this.id;
+    if (k === "class" && this.className) return this.className;
+    return this._attrs.has(k) ? this._attrs.get(k) : null;
+  }
+  removeAttribute(k) {
+    this._attrs.delete(k);
+    if (k === "id") this.id = "";
+  }
+  appendChild(child) {
+    if (!child) return child;
+    if (child.tagName === "FRAGMENT") {
+      for (const c of child.children.slice()) this.appendChild(c);
+      child.children = [];
+      return child;
+    }
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+  append(...nodes) {
+    for (const n of nodes) {
+      if (typeof n === "string") {
+        this.appendChild({ nodeType: 3, textContent: n, parentNode: this });
+      } else if (n) {
+        this.appendChild(n);
+      }
+    }
+  }
+  removeChild(child) {
+    const idx = this.children.indexOf(child);
+    if (idx !== -1) {
+      this.children.splice(idx, 1);
+      child.parentNode = null;
+    }
+    return child;
+  }
+  replaceChildren(...nodes) {
+    this.children = [];
+    this._text = "";
+    this.append(...nodes);
+  }
+  addEventListener(type, fn) {
+    if (!this._listeners.has(type)) this._listeners.set(type, []);
+    this._listeners.get(type).push(fn);
+  }
+  removeEventListener(type, fn) {
+    const arr = this._listeners.get(type);
+    if (!arr) return;
+    const idx = arr.indexOf(fn);
+    if (idx !== -1) arr.splice(idx, 1);
+  }
+  dispatchEvent(ev) {
+    ev.target = ev.target || this;
+    ev.currentTarget = this;
+    const arr = this._listeners.get(ev.type) || [];
+    for (const fn of arr.slice()) fn(ev);
+    return !ev.defaultPrevented;
+  }
+  click() {
+    if (this.disabled) return;
+    this.dispatchEvent({ type: "click", defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } });
+  }
+  focus() { doc.activeElement = this; }
+  setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; }
+  querySelectorAll(sel) {
+    const out = [];
+    const walk = (node) => {
+      for (const c of node.children || []) {
+        if (c.nodeType === 1) {
+          if (matchesChain(c, sel)) out.push(c);
+          walk(c);
+        }
+      }
+    };
+    walk(this);
+    return out;
+  }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+}
+
+const doc = {
+  activeElement: null,
+  createElement: (tag) => new FakeElement(tag),
+  createTextNode: (t) => ({ nodeType: 3, textContent: String(t), parentNode: null }),
+  createDocumentFragment: () => new FakeElement("fragment"),
+  getElementById: () => null,
+};
+
+const enCatalog = JSON.parse(fs.readFileSync(path.join(assetsDir, "locales", "en.json"), "utf8"));
+function lookupEn(key) {
+  let cur = enCatalog;
+  for (const part of String(key).split(".")) {
+    if (cur && typeof cur === "object" && Object.prototype.hasOwnProperty.call(cur, part)) {
+      cur = cur[part];
+    } else {
+      return undefined;
+    }
+  }
+  return cur;
+}
+function formatT(key, params, fallback) {
+  let entry = lookupEn(key);
+  if (entry && typeof entry === "object") {
+    entry = params && Number(params.count) === 1 && entry.one ? entry.one : entry.other;
+  }
+  let tpl = typeof entry === "string" ? entry : (fallback !== undefined ? fallback : key);
+  if (params && typeof params === "object") {
+    for (const [k, v] of Object.entries(params)) {
+      tpl = tpl.replaceAll("{" + k + "}", String(v));
+    }
+  }
+  return tpl;
+}
+
+const WANT_SYNTAX_ERR = formatT("cfg.err.invalidPathPrefix");
+const WANT_CTRL_ERR = formatT("cfg.err.controlChars");
+const WANT_COLLISION_ERR = formatT("cfg.err.compatPrefixCollision");
+assert.ok(WANT_SYNTAX_ERR && WANT_CTRL_ERR && WANT_COLLISION_ERR && WANT_SYNTAX_ERR !== WANT_COLLISION_ERR);
+
+async function flush() {
+  for (let i = 0; i < 4; i++) await new Promise((r) => setTimeout(r, 0));
+}
+
+async function mountPanel(initialPrefixes) {
+  const patchCalls = [];
+  const makeSnap = () => {
+    const snap = JSON.parse(baseSnapshotJSON);
+    snap.values.compat.aria2.path_prefix = initialPrefixes.aria2;
+    snap.values.compat.qbittorrent.path_prefix = initialPrefixes.qbittorrent;
+    snap.values.compat.transmission.path_prefix = initialPrefixes.transmission;
+    return snap;
+  };
+  let curSnap = makeSnap();
+
+  const sandbox = {
+    console, Date, Math, URL, TextEncoder, Intl, setTimeout, clearTimeout,
+    Element: FakeElement,
+    document: doc,
+    window: null,
+    location: { hash: "" },
+    kakera: {
+      bus: { on() {}, emit() {} },
+      state: { capabilities: { apiV1: true, hasRuntimeConfig: true, hasConfigReload: true } },
+      t: formatT,
+      showToast() {},
+      showError() {},
+      formatBytes: (n) => String(n) + " B",
+      formatErrorDetail: (err) => String(err && err.message ? err.message : ""),
+      confirm: async () => true,
+      refreshCapabilities() {},
+      register() {},
+      apiFetch: async (url, init) => {
+        if (init.method === "GET") return curSnap;
+        if (init.method === "PATCH") {
+          patchCalls.push(init.body.patch);
+          const next = JSON.parse(JSON.stringify(curSnap));
+          for (const [k, v] of Object.entries(init.body.patch || {})) {
+            if (k === "compat.aria2.path_prefix") next.values.compat.aria2.path_prefix = v;
+            if (k === "compat.qbittorrent.path_prefix") next.values.compat.qbittorrent.path_prefix = v;
+            if (k === "compat.transmission.path_prefix") next.values.compat.transmission.path_prefix = v;
+          }
+          curSnap = next;
+          return { result: { applied: Object.keys(init.body.patch || {}) }, snapshot: curSnap };
+        }
+        return {};
+      },
+    },
+  };
+  sandbox.globalThis = sandbox;
+  sandbox.window = sandbox;
+
+  const ctx = vm.createContext(sandbox);
+  for (const rel of ["config-validators.js", "task-options.js", "config-widgets.js", "config-panel.js"]) {
+    vm.runInContext(fs.readFileSync(path.join(assetsDir, "js", rel), "utf8"), ctx, { filename: rel });
+  }
+
+  let rendered = null;
+  const saveBar = doc.createElement("div");
+  const cfgMod = sandbox.kakeraConfigPanel.create({
+    kakera: sandbox.kakera,
+    isActive: () => true,
+    getActiveSection: () => "cfg-compat",
+    requestRender: () => {
+      rendered = cfgMod.renderSection("cfg-compat");
+      cfgMod.renderSaveBar(saveBar);
+    },
+    requestChromeRender: () => { cfgMod.renderSaveBar(saveBar); },
+    navigateSection: () => {},
+    refreshBTBans: () => {},
+    suppressRemoteChange: () => {},
+  });
+
+  await cfgMod.ensureLoaded(true);
+  await flush();
+  rendered = cfgMod.renderSection("cfg-compat");
+  cfgMod.renderSaveBar(saveBar);
+
+  const setInput = (key, val) => {
+    const inp = rendered.querySelector('[data-cfg-input="' + key + '"]');
+    assert.ok(inp, "missing input for " + key);
+    inp.value = val;
+    inp.dispatchEvent({ type: "input" });
+  };
+  const getFieldState = (key) => {
+    const card = rendered.querySelector('[data-cfg-key="' + key + '"]');
+    assert.ok(card, "missing card for " + key);
+    const inp = card.querySelector('[data-cfg-input="' + key + '"]');
+    assert.ok(inp, "missing input for " + key);
+    const errEl = card.querySelector(".opt-error");
+    const errText = errEl && !errEl.classList.contains("hidden") ? errEl.textContent : "";
+    assert.equal(card.classList.contains("is-invalid"), Boolean(errText), "card is-invalid mismatch for " + key);
+    assert.equal(inp.getAttribute("aria-invalid"), errText ? "true" : "false", "aria-invalid mismatch for " + key);
+    return errText;
+  };
+  const clickSave = async () => {
+    const btn = saveBar.querySelector('[data-cfg-action="save"]');
+    assert.ok(btn, "expected save button visible in save bar");
+    btn.click();
+    await flush();
+  };
+
+  return { setInput, getError: getFieldState, clickSave, patchCalls };
+}
+
+const ARIA2_KEY = "compat.aria2.path_prefix";
+const QB_KEY = "compat.qbittorrent.path_prefix";
+const TR_KEY = "compat.transmission.path_prefix";
+
+async function main() {
+  // 1. Default empty prefixes: aria2="bad", qbittorrent="" (untouched default -> /api/v2), transmission="/api/v2".
+  // aria2 must keep its syntax error AND qbittorrent + transmission must BOTH report the collision.
+  {
+    const p = await mountPanel({ aria2: "", qbittorrent: "", transmission: "" });
+    p.setInput(ARIA2_KEY, "bad");
+    p.setInput(TR_KEY, "/api/v2");
+    assert.equal(p.getError(ARIA2_KEY), WANT_SYNTAX_ERR, "aria2 must keep syntax error");
+    assert.equal(p.getError(QB_KEY), WANT_COLLISION_ERR, "qbittorrent (intrinsic /api/v2) must show collision error");
+    assert.equal(p.getError(TR_KEY), WANT_COLLISION_ERR, "transmission (/api/v2) must show collision error");
+    await p.clickSave();
+    assert.equal(p.patchCalls.length, 0, "save must stay blocked while syntax + collision errors exist");
+
+    // Fixing transmission clears the collision on BOTH qbittorrent and transmission, while aria2 keeps syntax error.
+    p.setInput(TR_KEY, "/tr");
+    assert.equal(p.getError(ARIA2_KEY), WANT_SYNTAX_ERR, "aria2 must still show syntax error");
+    assert.equal(p.getError(QB_KEY), "", "qbittorrent collision must clear once resolved");
+    assert.equal(p.getError(TR_KEY), "", "transmission collision must clear once resolved");
+    await p.clickSave();
+    assert.equal(p.patchCalls.length, 0, "save must remain blocked while aria2 syntax error persists");
+
+    // Fixing aria2 allows saving cleanly without including untouched qbittorrent in the PATCH.
+    p.setInput(ARIA2_KEY, "/a2");
+    assert.equal(p.getError(ARIA2_KEY), "");
+    assert.equal(p.getError(QB_KEY), "");
+    assert.equal(p.getError(TR_KEY), "");
+    await p.clickSave();
+    assert.equal(p.patchCalls.length, 1, "save should succeed once all errors are fixed");
+    assert.deepEqual(Object.assign({}, p.patchCalls[0]), {
+      [ARIA2_KEY]: "/a2",
+      [TR_KEY]: "/tr",
+    });
+  }
+
+  // 2. All 3 drafted from custom prefixes: aria2="bad", qbittorrent="" (drafted -> /api/v2), transmission="/api/v2".
+  {
+    const p = await mountPanel({ aria2: "/a2", qbittorrent: "/qb", transmission: "/tr" });
+    p.setInput(ARIA2_KEY, "bad");
+    p.setInput(QB_KEY, "");
+    p.setInput(TR_KEY, "/api/v2");
+    assert.equal(p.getError(ARIA2_KEY), WANT_SYNTAX_ERR);
+    assert.equal(p.getError(QB_KEY), WANT_COLLISION_ERR);
+    assert.equal(p.getError(TR_KEY), WANT_COLLISION_ERR);
+    await p.clickSave();
+    assert.equal(p.patchCalls.length, 0);
+  }
+
+  // 3. Explicit duplicate among the remaining 2 valid fields: aria2="bad\nctrl", qbittorrent="/dup", transmission="/dup".
+  {
+    const p = await mountPanel({ aria2: "", qbittorrent: "", transmission: "" });
+    p.setInput(ARIA2_KEY, "bad\nctrl");
+    p.setInput(QB_KEY, "/dup");
+    p.setInput(TR_KEY, "/dup");
+    assert.equal(p.getError(ARIA2_KEY), WANT_CTRL_ERR, "invalid field must preserve its exact error (controlChars)");
+    assert.equal(p.getError(QB_KEY), WANT_COLLISION_ERR);
+    assert.equal(p.getError(TR_KEY), WANT_COLLISION_ERR);
+    await p.clickSave();
+    assert.equal(p.patchCalls.length, 0);
+  }
+
+  // 4. Reserved prefix syntax error (canonical slash shape) on qbittorrent must NOT be overwritten,
+  // while case-insensitive child-subpath collision between aria2 ("") and transmission ("/JSONRPC/sub") IS reported.
+  {
+    const p = await mountPanel({ aria2: "", qbittorrent: "", transmission: "" });
+    p.setInput(QB_KEY, "/kakera");
+    p.setInput(TR_KEY, "/JSONRPC/sub");
+    assert.equal(p.getError(QB_KEY), WANT_SYNTAX_ERR, "reserved /kakera must keep syntax error");
+    assert.equal(p.getError(ARIA2_KEY), WANT_COLLISION_ERR, "aria2 (intrinsic /jsonrpc) must show collision");
+    assert.equal(p.getError(TR_KEY), WANT_COLLISION_ERR, "transmission (/JSONRPC/sub) must show collision");
+    await p.clickSave();
+    assert.equal(p.patchCalls.length, 0);
+  }
+
+  // 5. Syntax error on transmission while aria2 and qbittorrent collide explicitly.
+  {
+    const p = await mountPanel({ aria2: "", qbittorrent: "", transmission: "" });
+    p.setInput(ARIA2_KEY, "/dup");
+    p.setInput(QB_KEY, "/dup");
+    p.setInput(TR_KEY, "bad");
+    assert.equal(p.getError(ARIA2_KEY), WANT_COLLISION_ERR);
+    assert.equal(p.getError(QB_KEY), WANT_COLLISION_ERR);
+    assert.equal(p.getError(TR_KEY), WANT_SYNTAX_ERR);
+    await p.clickSave();
+    assert.equal(p.patchCalls.length, 0);
+  }
+
+  // 6. Valid non-colliding fields stay clean when 1 field has a syntax error, and 2 syntax errors leave the 3rd valid field clean.
+  {
+    const p = await mountPanel({ aria2: "", qbittorrent: "", transmission: "" });
+    p.setInput(ARIA2_KEY, "bad");
+    p.setInput(QB_KEY, "/qb");
+    p.setInput(TR_KEY, "/tr");
+    assert.equal(p.getError(ARIA2_KEY), WANT_SYNTAX_ERR);
+    assert.equal(p.getError(QB_KEY), "", "valid non-colliding qbittorrent must have no error");
+    assert.equal(p.getError(TR_KEY), "", "valid non-colliding transmission must have no error");
+
+    p.setInput(QB_KEY, "/kakera/sub");
+    assert.equal(p.getError(ARIA2_KEY), WANT_SYNTAX_ERR);
+    assert.equal(p.getError(QB_KEY), WANT_SYNTAX_ERR);
+    assert.equal(p.getError(TR_KEY), "", "single remaining valid field must have no collision error");
+    await p.clickSave();
+    assert.equal(p.patchCalls.length, 0);
+  }
 }
 
 main().then(() => process.exit(0)).catch((err) => { console.error(err); process.exit(1); });

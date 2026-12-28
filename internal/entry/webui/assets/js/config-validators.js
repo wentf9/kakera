@@ -609,6 +609,11 @@
     return la === lb || la.startsWith(lb + "/") || lb.startsWith(la + "/");
   }
 
+  function compatEffectivePrefix(adapter, rawPrefix) {
+    const str = rawPrefix === undefined || rawPrefix === null ? "" : String(rawPrefix);
+    return str || COMPAT_INTRINSIC_ROUTES[adapter] || "";
+  }
+
   function validateCompatPrefixesDisjoint(aria2PrefixOrObj, qbPrefix, trPrefix) {
     let a = aria2PrefixOrObj;
     let q = qbPrefix;
@@ -619,9 +624,9 @@
       tr = aria2PrefixOrObj.transmission;
     }
     const pairs = [
-      ["compat.aria2.path_prefix", String(a || "") || COMPAT_INTRINSIC_ROUTES.aria2],
-      ["compat.qbittorrent.path_prefix", String(q || "") || COMPAT_INTRINSIC_ROUTES.qbittorrent],
-      ["compat.transmission.path_prefix", String(tr || "") || COMPAT_INTRINSIC_ROUTES.transmission],
+      ["compat.aria2.path_prefix", compatEffectivePrefix("aria2", a)],
+      ["compat.qbittorrent.path_prefix", compatEffectivePrefix("qbittorrent", q)],
+      ["compat.transmission.path_prefix", compatEffectivePrefix("transmission", tr)],
     ];
     const collisions = [];
     for (let i = 0; i < pairs.length; i++) {
@@ -2092,7 +2097,9 @@
     validateProxyUrl,
     validateProxyOverride,
     validateSeedTime,
+    COMPAT_INTRINSIC_ROUTES,
     validateCompatPathPrefix,
+    compatEffectivePrefix,
     compatPrefixesOverlap,
     validateCompatPrefixesDisjoint,
     validateCompatUsername,

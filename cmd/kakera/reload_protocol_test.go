@@ -364,7 +364,11 @@ func TestProtocolReload_SFTPRotationWithoutConfigFile(t *testing.T) {
 	kh1 := mustGenerateEd25519KnownHostsLine(t, "db-sftp.example:22")
 	mustWriteFile(t, khPath, kh1)
 
-	f := startEntryDaemon(t, "", staticEnv{"KAKERA_SECRET": "sec"}, false)
+	f := startEntryDaemon(t, "", staticEnv{
+		config.EnvListenAddr: "127.0.0.1",
+		config.EnvListenPort: "0",
+		config.EnvSecret:     "sec",
+	}, false)
 	r := f.daemon.reloader
 	if r.cfgPath.IsSome() {
 		t.Fatal("expected cfgPath.IsNone()")

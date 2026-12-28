@@ -46,8 +46,10 @@ type validatableHandler interface {
 	IsValid() bool
 }
 
-// gatewayRouter handles lock-free HTTP routing with strict route isolation and
-// zero http.ResponseWriter wrapping (preserving http.Hijacker and http.Flusher).
+// gatewayRouter handles lock-free HTTP routing with strict route isolation,
+// zero http.ResponseWriter wrapping on WebSocket upgrades and unprefixed routes
+// (preserving http.Hijacker), and Unwrap/Flusher-preserving redirect Location
+// rewriting for prefix-stripped compatibility mounts.
 type gatewayRouter struct {
 	runtimeCfg   atomic.Pointer[runtimeConfig]
 	nativeAPI    atomic.Pointer[http.Handler]
@@ -300,10 +302,53 @@ func (g *gatewayRouter) serveCompatRoute(w http.ResponseWriter, r *http.Request,
 		r2.URL.Path = rest
 		r2.URL.RawPath = rawRest
 		applyDelegatedCORS(w, r, corsOrigin)
-		entry.handler.ServeHTTP(w, r2)
+		if isWebSocketUpgrade(r) {
+			entry.handler.ServeHTTP(w, r2)
+			return true
+		}
+		entry.handler.ServeHTTP(&prefixRedirectWriter{ResponseWriter: w, prefix: entry.matchPrefix}, r2)
 		return true
 	}
 	return false
+}
+
+type prefixRedirectWriter struct {
+	http.ResponseWriter
+	prefix      string
+	wroteHeader bool
+}
+
+func (w *prefixRedirectWriter) WriteHeader(code int) {
+	if !w.wroteHeader {
+		w.wroteHeader = true
+		if code >= http.StatusMultipleChoices && code < http.StatusBadRequest {
+			if loc := w.Header().Get("Location"); isRootRelativeLocation(loc) {
+				w.Header().Set("Location", w.prefix+loc)
+			}
+		}
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *prefixRedirectWriter) Write(p []byte) (int, error) {
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *prefixRedirectWriter) Flush() {
+	if fl, ok := w.ResponseWriter.(http.Flusher); ok {
+		fl.Flush()
+	}
+}
+
+func (w *prefixRedirectWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func isRootRelativeLocation(loc string) bool {
+	return strings.HasPrefix(loc, "/") && !strings.HasPrefix(loc, "//")
 }
 
 func applyDelegatedCORS(w http.ResponseWriter, r *http.Request, corsOrigin string) {

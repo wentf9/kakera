@@ -198,6 +198,8 @@ func run(args []string) error {
 	fs := flag.NewFlagSet("aria2c_compare", flag.ContinueOnError)
 	var cfg benchConfig
 	var scenariosCSV string
+	var selfTest bool
+	fs.BoolVar(&selfTest, "self-test", false, "run internal helper self-tests and exit")
 	fs.StringVar(&cfg.kakeraBin, "kakera", "./bin/kakera", "path to kakera binary")
 	fs.StringVar(&cfg.aria2cBin, "aria2c", "aria2c", "path to aria2c binary")
 	fs.IntVar(&cfg.runs, "runs", 5, "number of iterations for single-file throughput scenarios")
@@ -208,6 +210,13 @@ func run(args []string) error {
 	fs.StringVar(&cfg.workRoot, "workdir", "", "optional base directory for temporary benchmark files (defaults to os.TempDir)")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if selfTest {
+		if err := runSelfTest(); err != nil {
+			return err
+		}
+		fmt.Println("[bench] self-test PASS")
+		return nil
 	}
 	if cfg.runs < 1 || cfg.multitaskRun < 1 || cfg.crashRuns < 1 {
 		return errors.New("run counts must be >= 1")
@@ -584,10 +593,57 @@ func startKakeraOnPortWithEnv(bin, dlDir, stateDir string, extraEnv []string, ex
 		"--log-format", "json",
 	}
 	args = append(args, extraArgs...)
-	env := make([]string, 0, len(extraEnv)+1)
-	env = append(env, "KAKERA_COMPAT_ARIA2_ENABLED=true")
-	env = append(env, extraEnv...)
+	env := buildKakeraDaemonEnv(os.Environ(), extraEnv)
 	return startRPCDaemon("kakera", bin, addr, "/jsonrpc", env, args)
+}
+
+func buildKakeraDaemonEnv(baseEnv, extraEnv []string) []string {
+	out := make([]string, 0, len(baseEnv)+len(extraEnv)+2)
+	for _, entry := range baseEnv {
+		key, _, hasEq := strings.Cut(entry, "=")
+		if !hasEq || isKakeraEnvKey(key) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	for _, entry := range []string{
+		"KAKERA_COMPAT_ARIA2_ENABLED=true",
+		"KAKERA_COMPAT_ARIA2_PATH_PREFIX=",
+	} {
+		out = upsertEnvEntry(out, entry)
+	}
+	for _, entry := range extraEnv {
+		out = upsertEnvEntry(out, entry)
+	}
+	return out
+}
+
+func isKakeraEnvKey(key string) bool {
+	return len(key) >= len("KAKERA_") && strings.EqualFold(key[:len("KAKERA_")], "KAKERA_")
+}
+
+func upsertEnvEntry(env []string, entry string) []string {
+	key, _, hasEq := strings.Cut(entry, "=")
+	if !hasEq || key == "" {
+		return env
+	}
+	replaced := false
+	dst := env[:0]
+	for _, existing := range env {
+		existingKey, _, ok := strings.Cut(existing, "=")
+		if ok && strings.EqualFold(existingKey, key) {
+			if !replaced {
+				dst = append(dst, entry)
+				replaced = true
+			}
+			continue
+		}
+		dst = append(dst, existing)
+	}
+	if !replaced {
+		dst = append(dst, entry)
+	}
+	return dst
 }
 
 func startAria2cOnPort(bin, dlDir string, extraArgs ...string) (*daemonProc, error) {
@@ -612,10 +668,10 @@ func startAria2cOnPort(bin, dlDir string, extraArgs ...string) (*daemonProc, err
 	return startRPCDaemon("aria2c", bin, addr, "/jsonrpc", nil, args)
 }
 
-func startRPCDaemon(engine, bin, addr, rpcPath string, extraEnv, args []string) (*daemonProc, error) {
+func startRPCDaemon(engine, bin, addr, rpcPath string, env, args []string) (*daemonProc, error) {
 	cmd := exec.Command(bin, args...)
-	if len(extraEnv) > 0 {
-		cmd.Env = append(os.Environ(), extraEnv...)
+	if len(env) > 0 {
+		cmd.Env = env
 	}
 	d := &daemonProc{
 		engine:  engine,
@@ -1684,4 +1740,50 @@ func medianOrNaN(vals []float64) float64 {
 		return -1
 	}
 	return median(vals)
+}
+
+func runSelfTest() error {
+	base := []string{
+		"PATH=/usr/bin",
+		"HOME=/tmp/bench-home",
+		"KAKERA_COMPAT_ARIA2_ENABLED=false",
+		"KAKERA_COMPAT_ARIA2_PATH_PREFIX=/compat/aria2",
+		"KAKERA_COMPAT_ARIA2_SECRET=leaked-secret",
+		"KAKERA_COMPAT_QBITTORRENT_PATH_PREFIX=/jsonrpc",
+		"KAKERA_DISK_BUFFER_BUDGET=8M",
+		"kakera_tls_cert=/tmp/cert.pem",
+	}
+	got := buildKakeraDaemonEnv(base, []string{
+		"KAKERA_DISK_BUFFER_BUDGET=16M",
+		"KAKERA_COMPAT_ARIA2_ENABLED=true",
+		"PATH=/custom/bin",
+	})
+	want := map[string]string{
+		"PATH":                            "/custom/bin",
+		"HOME":                            "/tmp/bench-home",
+		"KAKERA_COMPAT_ARIA2_ENABLED":     "true",
+		"KAKERA_COMPAT_ARIA2_PATH_PREFIX": "",
+		"KAKERA_DISK_BUFFER_BUDGET":       "16M",
+	}
+	seen := make(map[string]string, len(got))
+	for _, entry := range got {
+		k, v, ok := strings.Cut(entry, "=")
+		if !ok {
+			return fmt.Errorf("self-test: malformed env entry %q", entry)
+		}
+		lk := strings.ToLower(k)
+		if _, dup := seen[lk]; dup {
+			return fmt.Errorf("self-test: duplicate env key %q in %v", k, got)
+		}
+		seen[lk] = v
+	}
+	if len(seen) != len(want) {
+		return fmt.Errorf("self-test: env len=%d (%v), want %d (%v)", len(seen), got, len(want), want)
+	}
+	for k, wv := range want {
+		if gv, ok := seen[strings.ToLower(k)]; !ok || gv != wv {
+			return fmt.Errorf("self-test: env[%s]=%q (present=%v), want %q", k, gv, ok, wv)
+		}
+	}
+	return nil
 }

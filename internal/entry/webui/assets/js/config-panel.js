@@ -656,30 +656,47 @@
         }
       }
 
-      // 2. All 3 compat prefixes must ALWAYS be pairwise disjoint (matches Go config.validateCompatConfig).
-      const ariaPreKey = "compat.aria2.path_prefix";
-      const qbPreKey = "compat.qbittorrent.path_prefix";
-      const trPreKey = "compat.transmission.path_prefix";
-      if (
-        (state.draftByKey.has(ariaPreKey) || state.draftByKey.has(qbPreKey) || state.draftByKey.has(trPreKey)) &&
-        !state.fieldErrorByKey.has(ariaPreKey) &&
-        !state.fieldErrorByKey.has(qbPreKey) &&
-        !state.fieldErrorByKey.has(trPreKey)
-      ) {
-        const res = V.validateCompatPrefixesDisjoint({
-          aria2: String(getMergedValue(ariaPreKey) ?? ""),
-          qbittorrent: String(getMergedValue(qbPreKey) ?? ""),
-          transmission: String(getMergedValue(trPreKey) ?? ""),
-        });
-        if (!res.ok) {
+      // 2. All syntactically valid compat prefixes must be pairwise disjoint
+      // (matches Go config.validateCompatConfig). Even when 1 of the 3 fields has
+      // a syntax error, the remaining 2 valid fields are still checked pairwise.
+      const prefixFields = [
+        { adapter: "aria2", key: "compat.aria2.path_prefix" },
+        { adapter: "qbittorrent", key: "compat.qbittorrent.path_prefix" },
+        { adapter: "transmission", key: "compat.transmission.path_prefix" },
+      ];
+      if (prefixFields.some((pf) => state.draftByKey.has(pf.key))) {
+        const validPrefixes = [];
+        for (const pf of prefixFields) {
+          if (state.fieldErrorByKey.has(pf.key)) continue;
+          const rawVal = String(getMergedValue(pf.key) ?? "");
+          if (!V.validateCompatPathPrefix(rawVal).ok) continue;
+          validPrefixes.push({
+            key: pf.key,
+            effective: V.compatEffectivePrefix(pf.adapter, rawVal),
+          });
+        }
+        const collisions = [];
+        for (let i = 0; i < validPrefixes.length; i++) {
+          for (let j = i + 1; j < validPrefixes.length; j++) {
+            if (V.compatPrefixesOverlap(validPrefixes[i].effective, validPrefixes[j].effective)) {
+              collisions.push([validPrefixes[i].key, validPrefixes[j].key]);
+            }
+          }
+        }
+        if (collisions.length > 0) {
           const err = V.makeErrDesc(
             i18nKey("cfg.err.compatPrefixCollision"),
             null,
-            "Compatibility adapter path prefixes must be pairwise disjoint."
+            "Compatibility adapter routes must be pairwise disjoint."
           );
-          for (const [ka, kb] of res.collisions) {
-            if (state.draftByKey.has(ka)) state.fieldErrorByKey.set(ka, err);
-            if (state.draftByKey.has(kb)) state.fieldErrorByKey.set(kb, err);
+          for (const [ka, kb] of collisions) {
+            const aDraft = state.draftByKey.has(ka);
+            const bDraft = state.draftByKey.has(kb);
+            if (!aDraft && !bDraft) continue;
+            if (aDraft) state.fieldErrorByKey.set(ka, err);
+            if (bDraft) state.fieldErrorByKey.set(kb, err);
+            if (!aDraft) state.fieldErrorByKey.set(ka, err);
+            if (!bDraft) state.fieldErrorByKey.set(kb, err);
           }
         }
       }
