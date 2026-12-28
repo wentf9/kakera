@@ -218,7 +218,7 @@ jobs:
 
       - name: Verify process and browser E2E (verify.go)
         env:
-          # Shared 2-vCPU GitHub hosted runner mitigation (Risk R8); binary <= 35 MiB and RSS limits remain strict.
+          # Shared 2-vCPU GitHub hosted runner mitigation (Risk R8); binary <= 40 MiB and RSS limits remain strict.
           KAKERA_E2E_MIN_THROUGHPUT_MBPS: '100'
         run: |
           set -euo pipefail

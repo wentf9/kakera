@@ -370,7 +370,7 @@ jobs:
           tags: ${{ steps.targets.outputs.tags }}
           labels: |
             org.opencontainers.image.title=Kakera
-            org.opencontainers.image.description=Pure-Go high-concurrency Aria2-compatible download engine
+            org.opencontainers.image.description=Pure-Go high-concurrency download engine with native API v1, built-in WebUI, and optional Aria2/qBittorrent/Transmission compat adapters
             org.opencontainers.image.version=${{ needs.build-release.outputs.tag }}
 
       - name: Build and push multi-arch container image

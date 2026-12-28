@@ -544,9 +544,14 @@ type daemonProc struct {
 	engine  string
 	cmd     *exec.Cmd
 	addr    string
+	rpcPath string
 	waitCh  chan error
 	stderr  syncBuffer
 	stopped atomic.Bool
+}
+
+func (d *daemonProc) rpcURL() string {
+	return "http://" + d.addr + d.rpcPath
 }
 
 func reserveLoopbackPort() (int, error) {
@@ -573,13 +578,16 @@ func startKakeraOnPortWithEnv(bin, dlDir, stateDir string, extraEnv []string, ex
 		"serve",
 		"--dir", dlDir,
 		"--state-dir", stateDir,
-		"--rpc-listen-addr", "127.0.0.1",
-		"--rpc-listen-port", strconv.Itoa(port),
+		"--listen-addr", "127.0.0.1",
+		"--listen-port", strconv.Itoa(port),
 		"--log-level", "warn",
 		"--log-format", "json",
 	}
 	args = append(args, extraArgs...)
-	return startRPCDaemon("kakera", bin, addr, extraEnv, args)
+	env := make([]string, 0, len(extraEnv)+1)
+	env = append(env, "KAKERA_COMPAT_ARIA2_ENABLED=true")
+	env = append(env, extraEnv...)
+	return startRPCDaemon("kakera", bin, addr, "/compat/aria2/jsonrpc", env, args)
 }
 
 func startAria2cOnPort(bin, dlDir string, extraArgs ...string) (*daemonProc, error) {
@@ -601,19 +609,20 @@ func startAria2cOnPort(bin, dlDir string, extraArgs ...string) (*daemonProc, err
 		"--quiet=true",
 	}
 	args = append(args, extraArgs...)
-	return startRPCDaemon("aria2c", bin, addr, nil, args)
+	return startRPCDaemon("aria2c", bin, addr, "/jsonrpc", nil, args)
 }
 
-func startRPCDaemon(engine, bin, addr string, extraEnv, args []string) (*daemonProc, error) {
+func startRPCDaemon(engine, bin, addr, rpcPath string, extraEnv, args []string) (*daemonProc, error) {
 	cmd := exec.Command(bin, args...)
 	if len(extraEnv) > 0 {
 		cmd.Env = append(os.Environ(), extraEnv...)
 	}
 	d := &daemonProc{
-		engine: engine,
-		cmd:    cmd,
-		addr:   addr,
-		waitCh: make(chan error, 1),
+		engine:  engine,
+		cmd:     cmd,
+		addr:    addr,
+		rpcPath: rpcPath,
+		waitCh:  make(chan error, 1),
 	}
 	cmd.Stdout = io.Discard
 	cmd.Stderr = &d.stderr
@@ -670,7 +679,7 @@ type rpcEnvelope struct {
 	Error   *rpcError       `json:"error"`
 }
 
-func callRPC(client *http.Client, addr, method string, params []any) (json.RawMessage, error) {
+func callRPC(client *http.Client, rpcURL, method string, params []any) (json.RawMessage, error) {
 	payload, err := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      "bench",
@@ -680,7 +689,7 @@ func callRPC(client *http.Client, addr, method string, params []any) (json.RawMe
 	if err != nil {
 		return nil, err
 	}
-	resp, err := client.Post("http://"+addr+"/jsonrpc", "application/json", bytes.NewReader(payload))
+	resp, err := client.Post(rpcURL, "application/json", bytes.NewReader(payload))
 	if err != nil {
 		return nil, err
 	}
@@ -710,7 +719,7 @@ func waitRPCReady(d *daemonProc, timeout time.Duration) error {
 			return fmt.Errorf("process exited early: %v", err)
 		default:
 		}
-		if _, err := callRPC(client, d.addr, "aria2.getVersion", []any{}); err == nil {
+		if _, err := callRPC(client, d.rpcURL(), "aria2.getVersion", []any{}); err == nil {
 			return nil
 		}
 		time.Sleep(25 * time.Millisecond)
@@ -718,8 +727,8 @@ func waitRPCReady(d *daemonProc, timeout time.Duration) error {
 	return errors.New("timed out waiting for JSON-RPC readiness")
 }
 
-func addURI(client *http.Client, addr, url string, opts map[string]any) (string, error) {
-	raw, err := callRPC(client, addr, "aria2.addUri", []any{[]string{url}, opts})
+func addURI(client *http.Client, rpcURL, url string, opts map[string]any) (string, error) {
+	raw, err := callRPC(client, rpcURL, "aria2.addUri", []any{[]string{url}, opts})
 	if err != nil {
 		return "", err
 	}
@@ -730,8 +739,8 @@ func addURI(client *http.Client, addr, url string, opts map[string]any) (string,
 	return gid, nil
 }
 
-func tellStatus(client *http.Client, addr, gid string) (map[string]any, error) {
-	raw, err := callRPC(client, addr, "aria2.tellStatus", []any{gid})
+func tellStatus(client *http.Client, rpcURL, gid string) (map[string]any, error) {
+	raw, err := callRPC(client, rpcURL, "aria2.tellStatus", []any{gid})
 	if err != nil {
 		return nil, err
 	}
@@ -742,10 +751,10 @@ func tellStatus(client *http.Client, addr, gid string) (map[string]any, error) {
 	return out, nil
 }
 
-func waitComplete(client *http.Client, addr, gid string, timeout time.Duration) (map[string]any, error) {
+func waitComplete(client *http.Client, rpcURL, gid string, timeout time.Duration) (map[string]any, error) {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		st, err := tellStatus(client, addr, gid)
+		st, err := tellStatus(client, rpcURL, gid)
 		if err != nil {
 			return nil, err
 		}
@@ -857,7 +866,7 @@ func runIdleSuite(cfg *benchConfig, report *benchReport) error {
 	cases := []spec{
 		{
 			engine: "kakera",
-			label:  "default (WebUI + API v2 + BT enabled, 64M buffer)",
+			label:  "default + compat.aria2 (WebUI + API v1 + BT, 64M buffer)",
 			start: func(root string) (*daemonProc, error) {
 				return startKakeraOnPort(cfg.kakeraBin, filepath.Join(root, "dl"), filepath.Join(root, "state"))
 			},
@@ -1017,14 +1026,14 @@ func runThroughputSuite(cfg *benchConfig, report *benchReport) error {
 
 			outName := fmt.Sprintf("out-%d.bin", i)
 			t0 := time.Now()
-			gid, err := addURI(client, d.addr, srv.URL+"/payload-512m.bin", map[string]any{
+			gid, err := addURI(client, d.rpcURL(), srv.URL+"/payload-512m.bin", map[string]any{
 				"out":                       outName,
 				"split":                     strconv.Itoa(c.connections),
 				"max-connection-per-server": strconv.Itoa(c.connections),
 				"min-split-size":            "2M",
 			})
 			if err == nil {
-				_, err = waitComplete(client, d.addr, gid, 120*time.Second)
+				_, err = waitComplete(client, d.rpcURL(), gid, 120*time.Second)
 			}
 			elapsed := time.Since(t0)
 			if m, mErr := readProcMem(d.PID()); mErr == nil {
@@ -1139,14 +1148,14 @@ func runStragglerSuite(cfg *benchConfig, report *benchReport) error {
 
 			outName := fmt.Sprintf("strag-%d.bin", i)
 			t0 := time.Now()
-			gid, err := addURI(client, d.addr, srv.URL+"/straggler-64m.bin", map[string]any{
+			gid, err := addURI(client, d.rpcURL(), srv.URL+"/straggler-64m.bin", map[string]any{
 				"out":                       outName,
 				"split":                     strconv.Itoa(conns),
 				"max-connection-per-server": strconv.Itoa(conns),
 				"min-split-size":            "1M",
 			})
 			if err == nil {
-				_, err = waitComplete(client, d.addr, gid, 90*time.Second)
+				_, err = waitComplete(client, d.rpcURL(), gid, 90*time.Second)
 			}
 			elapsed := time.Since(t0)
 			_ = d.StopGracefully()
@@ -1292,7 +1301,7 @@ func runMultiTaskSuite(cfg *benchConfig, report *benchReport) error {
 			t0 := time.Now()
 			gids := make([]string, taskCount)
 			for i := range taskCount {
-				gid, addErr := addURI(client, d.addr, srv.URL+fmt.Sprintf("/mt-%d.bin", i), map[string]any{
+				gid, addErr := addURI(client, d.rpcURL(), srv.URL+fmt.Sprintf("/mt-%d.bin", i), map[string]any{
 					"out":                       fmt.Sprintf("mt-%d-%d.bin", r, i),
 					"split":                     strconv.Itoa(connectionsEach),
 					"max-connection-per-server": strconv.Itoa(connectionsEach),
@@ -1306,7 +1315,7 @@ func runMultiTaskSuite(cfg *benchConfig, report *benchReport) error {
 			}
 			if err == nil {
 				for _, gid := range gids {
-					if _, wErr := waitComplete(client, d.addr, gid, 120*time.Second); wErr != nil {
+					if _, wErr := waitComplete(client, d.rpcURL(), gid, 120*time.Second); wErr != nil {
 						err = wErr
 						break
 					}
@@ -1464,7 +1473,7 @@ func runCrashSuite(cfg *benchConfig, report *benchReport) error {
 				return err
 			}
 
-			gid, err := addURI(client, d1.addr, srv.URL+"/crash-64m.bin", map[string]any{
+			gid, err := addURI(client, d1.rpcURL(), srv.URL+"/crash-64m.bin", map[string]any{
 				"out":                       "crash.bin",
 				"split":                     "8",
 				"max-connection-per-server": "8",
@@ -1476,7 +1485,7 @@ func runCrashSuite(cfg *benchConfig, report *benchReport) error {
 				return err
 			}
 
-			killedAt, err := waitForCrashPoint(client, d1.addr, gid, payloadBytes)
+			killedAt, err := waitForCrashPoint(client, d1.rpcURL(), gid, payloadBytes)
 			if err != nil {
 				d1.Kill()
 				_ = os.RemoveAll(root)
@@ -1517,7 +1526,7 @@ func runCrashSuite(cfg *benchConfig, report *benchReport) error {
 			var note string
 
 			if !c.findTaskAfterRestart {
-				_, wErr := waitComplete(client, d2.addr, gid, 60*time.Second)
+				_, wErr := waitComplete(client, d2.rpcURL(), gid, 60*time.Second)
 				recElapsed = time.Since(tRestart)
 				if wErr == nil {
 					autoRecovered = true
@@ -1525,14 +1534,14 @@ func runCrashSuite(cfg *benchConfig, report *benchReport) error {
 					note = wErr.Error()
 				}
 			} else {
-				recGID, found, fErr := findAnyTaskGID(client, d2.addr, 1500*time.Millisecond)
+				recGID, found, fErr := findAnyTaskGID(client, d2.rpcURL(), 1500*time.Millisecond)
 				if fErr != nil {
 					note = fErr.Error()
 				} else if !found {
 					note = "no task present in daemon queue after restart"
 					recElapsed = time.Since(tRestart)
 				} else {
-					_, wErr := waitComplete(client, d2.addr, recGID, 60*time.Second)
+					_, wErr := waitComplete(client, d2.rpcURL(), recGID, 60*time.Second)
 					recElapsed = time.Since(tRestart)
 					if wErr == nil {
 						autoRecovered = true
@@ -1606,11 +1615,11 @@ func runCrashSuite(cfg *benchConfig, report *benchReport) error {
 	return nil
 }
 
-func waitForCrashPoint(client *http.Client, addr, gid string, totalSize int64) (int64, error) {
+func waitForCrashPoint(client *http.Client, rpcURL, gid string, totalSize int64) (int64, error) {
 	started := time.Now()
 	deadline := started.Add(30 * time.Second)
 	for time.Now().Before(deadline) {
-		st, err := tellStatus(client, addr, gid)
+		st, err := tellStatus(client, rpcURL, gid)
 		if err != nil {
 			return 0, err
 		}
@@ -1628,7 +1637,7 @@ func waitForCrashPoint(client *http.Client, addr, gid string, totalSize int64) (
 	return 0, errors.New("timed out waiting for mid-download crash point")
 }
 
-func findAnyTaskGID(client *http.Client, addr string, wait time.Duration) (string, bool, error) {
+func findAnyTaskGID(client *http.Client, rpcURL string, wait time.Duration) (string, bool, error) {
 	deadline := time.Now().Add(wait)
 	for time.Now().Before(deadline) {
 		for _, method := range []string{"aria2.tellActive", "aria2.tellWaiting", "aria2.tellStopped"} {
@@ -1638,7 +1647,7 @@ func findAnyTaskGID(client *http.Client, addr string, wait time.Duration) (strin
 			} else {
 				params = []any{}
 			}
-			raw, err := callRPC(client, addr, method, params)
+			raw, err := callRPC(client, rpcURL, method, params)
 			if err != nil {
 				return "", false, err
 			}
