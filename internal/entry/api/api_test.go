@@ -717,6 +717,7 @@ func TestMapEngineError_All20SentinelsPrecedenceAndRedaction(t *testing.T) {
 		{"ErrIllegalState", engine.ErrIllegalState, http.StatusConflict, CodeIllegalState},
 		{"ErrNotInterruptible", engine.ErrNotInterruptible, http.StatusConflict, CodeNotInterruptible},
 		{"ErrInsufficientSpace", engine.ErrInsufficientSpace, http.StatusInsufficientStorage, CodeInsufficientSpace},
+		{"ErrPermissionDenied", engine.ErrPermissionDenied, http.StatusForbidden, CodePermissionDenied},
 		{"ErrChecksumMismatch", engine.ErrChecksumMismatch, http.StatusUnprocessableEntity, CodeChecksumMismatch},
 		{"ErrFileConflict", engine.ErrFileConflict, http.StatusConflict, CodeFileConflict},
 		{"ErrSourceChanged", engine.ErrSourceChanged, http.StatusPreconditionFailed, CodeSourceChanged},
@@ -726,8 +727,8 @@ func TestMapEngineError_All20SentinelsPrecedenceAndRedaction(t *testing.T) {
 		{"ErrUnsupportedProtocol", engine.ErrUnsupportedProtocol, http.StatusUnprocessableEntity, CodeUnsupportedProtocol},
 		{"ErrEngineClosed", engine.ErrEngineClosed, http.StatusServiceUnavailable, CodeEngineClosed},
 	}
-	if len(sentinels) != 20 {
-		t.Fatalf("expected 20 sentinels, got %d", len(sentinels))
+	if len(sentinels) != 21 {
+		t.Fatalf("expected 21 sentinels, got %d", len(sentinels))
 	}
 
 	seenCodes := make(map[string]string, len(sentinels))

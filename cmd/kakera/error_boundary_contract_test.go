@@ -92,6 +92,7 @@ func exportedEngineSentinelMap() map[string]error {
 		"ErrIllegalState":        engine.ErrIllegalState,
 		"ErrNotInterruptible":    engine.ErrNotInterruptible,
 		"ErrInsufficientSpace":   engine.ErrInsufficientSpace,
+		"ErrPermissionDenied":    engine.ErrPermissionDenied,
 		"ErrChecksumMismatch":    engine.ErrChecksumMismatch,
 		"ErrFileConflict":        engine.ErrFileConflict,
 		"ErrSourceChanged":       engine.ErrSourceChanged,

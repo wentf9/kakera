@@ -7,6 +7,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io/fs"
 	"slices"
 	"strings"
 	"testing"
@@ -159,6 +160,13 @@ func TestMapError_AllSentinelsAndPrecedence(t *testing.T) {
 		{name: "not interruptible", in: scheduler.ErrNotInterruptible, want: ErrNotInterruptible},
 		{name: "not interruptible precedence over illegal", in: fmt.Errorf("%w: %w", scheduler.ErrIllegalState, fsm.ErrNotInterruptible), want: ErrNotInterruptible},
 		{name: "insufficient space", in: ports.ErrInsufficientSpace, want: ErrInsufficientSpace},
+		{name: "permission denied sentinel", in: ErrPermissionDenied, want: ErrPermissionDenied},
+		{name: "permission denied fs", in: fs.ErrPermission, want: ErrPermissionDenied},
+		{name: "permission denied wrapped fs", in: fmt.Errorf("open /mnt/ro: %w", fs.ErrPermission), want: ErrPermissionDenied},
+		{name: "read-only ports", in: ports.ErrReadOnly, want: ErrPermissionDenied},
+		{name: "read-only wrapped ports", in: fmt.Errorf("mkdir /mnt/ro: %w", ports.ErrReadOnly), want: ErrPermissionDenied},
+		{name: "permission denied precedence over option", in: fmt.Errorf("%w: %w", ports.ErrInvalidArgument, fs.ErrPermission), want: ErrPermissionDenied},
+		{name: "engine closed overrides permission denied", in: errors.Join(ErrEngineClosed, ports.ErrReadOnly), want: ErrEngineClosed},
 		{name: "checksum mismatch", in: scheduler.ErrChecksumMismatch, want: ErrChecksumMismatch},
 		{name: "file conflict", in: scheduler.ErrFileConflict, want: ErrFileConflict},
 		{name: "source changed", in: ports.ErrSourceChanged, want: ErrSourceChanged},
@@ -229,6 +237,7 @@ func TestFrozenSentinelExportInventory(t *testing.T) {
 		"ErrLinkExpired",
 		"ErrNotFound",
 		"ErrNotInterruptible",
+		"ErrPermissionDenied",
 		"ErrRemoteFatal",
 		"ErrRemoteTransient",
 		"ErrSourceChanged",

@@ -39,6 +39,7 @@ func MapEngineError(err error) string {
 		{engine.ErrInvalidTaskID, "invalid task id"},
 		{engine.ErrNotInterruptible, "operation not interruptible"},
 		{engine.ErrInsufficientSpace, "insufficient disk space"},
+		{engine.ErrPermissionDenied, "permission denied"},
 		{engine.ErrChecksumMismatch, "checksum mismatch"},
 		{engine.ErrFileConflict, "destination file conflict"},
 		{engine.ErrSourceChanged, "remote source changed"},

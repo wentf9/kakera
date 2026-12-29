@@ -345,6 +345,7 @@ func assertLocationBackendErrors(t *testing.T, h *Handler, fb *fakeAPIBackend, v
 		{"illegal_state", engine.ErrIllegalState, http.StatusConflict, CodeIllegalState},
 		{"not_interruptible", engine.ErrNotInterruptible, http.StatusConflict, CodeNotInterruptible},
 		{"insufficient_space", engine.ErrInsufficientSpace, http.StatusInsufficientStorage, CodeInsufficientSpace},
+		{"permission_denied", engine.ErrPermissionDenied, http.StatusForbidden, CodePermissionDenied},
 		{"engine_closed", engine.ErrEngineClosed, http.StatusServiceUnavailable, CodeEngineClosed},
 	}
 	for _, tc := range backendErrCases {

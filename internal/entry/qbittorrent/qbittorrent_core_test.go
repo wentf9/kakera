@@ -119,6 +119,7 @@ func TestMapEngineError_All20SentinelsPrecedenceAndRedaction(t *testing.T) {
 		{"ErrInvalidTaskID", engine.ErrInvalidTaskID, http.StatusBadRequest, "invalid task id"},
 		{"ErrNotInterruptible", engine.ErrNotInterruptible, http.StatusConflict, "not interruptible"},
 		{"ErrInsufficientSpace", engine.ErrInsufficientSpace, http.StatusInsufficientStorage, "insufficient disk space"},
+		{"ErrPermissionDenied", engine.ErrPermissionDenied, http.StatusForbidden, "permission denied"},
 		{"ErrChecksumMismatch", engine.ErrChecksumMismatch, http.StatusUnprocessableEntity, "checksum mismatch"},
 		{"ErrFileConflict", engine.ErrFileConflict, http.StatusConflict, "destination file conflict"},
 		{"ErrSourceChanged", engine.ErrSourceChanged, http.StatusPreconditionFailed, "remote source changed"},

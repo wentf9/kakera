@@ -3,6 +3,7 @@ package engine
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 
 	"github.com/wentf9/kakera/core/domain/fsm"
 	"github.com/wentf9/kakera/core/domain/option"
@@ -30,6 +31,7 @@ var (
 	ErrIllegalState        = errors.New("engine: illegal state")
 	ErrNotInterruptible    = errors.New("engine: operation not interruptible")
 	ErrInsufficientSpace   = errors.New("engine: insufficient disk space")
+	ErrPermissionDenied    = errors.New("engine: permission denied")
 	ErrChecksumMismatch    = errors.New("engine: checksum mismatch")
 	ErrFileConflict        = errors.New("engine: destination file conflict")
 	ErrSourceChanged       = errors.New("engine: remote source changed")
@@ -102,6 +104,8 @@ func mapSpecificError(err error) (error, bool) {
 		return wrapSentinel(ErrChecksumMismatch, err), true
 	case errors.Is(err, ErrInsufficientSpace), errors.Is(err, scheduler.ErrInsufficientSpace), errors.Is(err, ports.ErrInsufficientSpace):
 		return wrapSentinel(ErrInsufficientSpace, err), true
+	case errors.Is(err, ErrPermissionDenied), errors.Is(err, ports.ErrReadOnly), errors.Is(err, fs.ErrPermission):
+		return wrapSentinel(ErrPermissionDenied, err), true
 	case errors.Is(err, ErrFileConflict), errors.Is(err, scheduler.ErrFileConflict), errors.Is(err, ports.ErrAlreadyExists):
 		return wrapSentinel(ErrFileConflict, err), true
 	default:

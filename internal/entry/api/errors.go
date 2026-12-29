@@ -20,6 +20,7 @@ const (
 	CodeInvalidTaskID       = "invalid_task_id"
 	CodeNotInterruptible    = "not_interruptible"
 	CodeInsufficientSpace   = "insufficient_space"
+	CodePermissionDenied    = "permission_denied"
 	CodeChecksumMismatch    = "checksum_mismatch"
 	CodeFileConflict        = "file_conflict"
 	CodeSourceChanged       = "source_changed"
@@ -88,6 +89,8 @@ func mapSpecificEngineSentinel(err error) (int, string, string, bool) {
 		return http.StatusConflict, CodeNotInterruptible, formatRedactedErr("operation not interruptible", err), true
 	case errors.Is(err, engine.ErrInsufficientSpace):
 		return http.StatusInsufficientStorage, CodeInsufficientSpace, formatRedactedErr("insufficient disk space", err), true
+	case errors.Is(err, engine.ErrPermissionDenied):
+		return http.StatusForbidden, CodePermissionDenied, formatRedactedErr("permission denied", err), true
 	case errors.Is(err, engine.ErrChecksumMismatch):
 		return http.StatusUnprocessableEntity, CodeChecksumMismatch, formatRedactedErr("checksum mismatch", err), true
 	case errors.Is(err, engine.ErrFileConflict):

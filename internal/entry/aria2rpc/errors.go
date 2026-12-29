@@ -39,6 +39,7 @@ const (
 	CodeAria2FileConflict      = 13
 	CodeAria2NotInterruptible  = 14
 	CodeAria2InvalidPath       = 16
+	CodeAria2FileIO            = 17
 	CodeAria2RemoteFatal       = 22
 	CodeAria2LinkExpired       = 24
 	CodeAria2InvalidURI        = 27
@@ -130,6 +131,8 @@ func mapSpecificEngineSentinel(err error) (int, string, bool) {
 		return CodeAria2NotInterruptible, formatRedactedErr("operation not interruptible", err), true
 	case errors.Is(err, engine.ErrInsufficientSpace):
 		return CodeAria2InsufficientSpace, formatRedactedErr("insufficient disk space", err), true
+	case errors.Is(err, engine.ErrPermissionDenied):
+		return CodeAria2FileIO, formatRedactedErr("permission denied", err), true
 	case errors.Is(err, engine.ErrChecksumMismatch):
 		return CodeAria2ChecksumMismatch, formatRedactedErr("checksum mismatch", err), true
 	case errors.Is(err, engine.ErrFileConflict):

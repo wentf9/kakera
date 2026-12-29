@@ -207,6 +207,7 @@ func TestMapEngineError_All20Sentinels(t *testing.T) {
 		"ErrIllegalState":        engine.ErrIllegalState,
 		"ErrNotInterruptible":    engine.ErrNotInterruptible,
 		"ErrInsufficientSpace":   engine.ErrInsufficientSpace,
+		"ErrPermissionDenied":    engine.ErrPermissionDenied,
 		"ErrChecksumMismatch":    engine.ErrChecksumMismatch,
 		"ErrFileConflict":        engine.ErrFileConflict,
 		"ErrSourceChanged":       engine.ErrSourceChanged,
@@ -216,8 +217,8 @@ func TestMapEngineError_All20Sentinels(t *testing.T) {
 		"ErrUnsupportedProtocol": engine.ErrUnsupportedProtocol,
 		"ErrEngineClosed":        engine.ErrEngineClosed,
 	}
-	if len(sentinels) != 20 {
-		t.Fatalf("expected 20 engine sentinels, got %d", len(sentinels))
+	if len(sentinels) != 21 {
+		t.Fatalf("expected 21 engine sentinels, got %d", len(sentinels))
 	}
 	seenPrefixes := make(map[string]string, len(sentinels))
 	for name, sentinel := range sentinels {

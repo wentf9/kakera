@@ -6,10 +6,14 @@ import (
 	"encoding/base64"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +21,7 @@ import (
 	"github.com/wentf9/kakera/core/domain/secret"
 	"github.com/wentf9/kakera/core/engine"
 	"github.com/wentf9/kakera/core/osfs"
+	"github.com/wentf9/kakera/core/ports"
 	"github.com/wentf9/kakera/internal/entry/aria2rpc"
 	"github.com/wentf9/kakera/internal/entry/qbittorrent"
 	"github.com/wentf9/kakera/internal/entry/transmission"
@@ -527,5 +532,74 @@ func TestCompatAdapterCallbacks_FetcherDiskSpaceBTInfoAndShutdown(t *testing.T) 
 	}
 	if err := shutdownTrackedCompatHandlers(context.Background(), &reloaderSlot{}, (*aria2rpc.Handler)(nil), (*qbittorrent.Handler)(nil), (*transmission.Handler)(nil)); err != nil {
 		t.Fatalf("shutdownTrackedCompatHandlers(nil) = %v", err)
+	}
+}
+
+func TestBuildCompatDiskSpaceFunc_ErrorMappings(t *testing.T) {
+	verifyNoGoroutineLeaks(t)
+
+	mappings := compatDiskSpaceErrMappings()
+	for _, tc := range []struct {
+		name string
+		in   error
+		want error
+	}{
+		{"path_escape", ports.ErrPathEscape, engine.ErrInvalidPath},
+		{"wrapped_path_escape", fmt.Errorf("stat symlink: %w", ports.ErrPathEscape), engine.ErrInvalidPath},
+		{"permission_denied", fs.ErrPermission, engine.ErrPermissionDenied},
+		{"wrapped_permission_denied", fmt.Errorf("open root: %w", fs.ErrPermission), engine.ErrPermissionDenied},
+		{"read_only", ports.ErrReadOnly, engine.ErrPermissionDenied},
+		{"wrapped_read_only", fmt.Errorf("ro mount: %w", ports.ErrReadOnly), engine.ErrPermissionDenied},
+		{"not_found", ports.ErrNotFound, engine.ErrNotFound},
+		{"invalid_arg", ports.ErrInvalidArgument, engine.ErrInvalidPath},
+		{"flavor_mismatch", ports.ErrFlavorMismatch, engine.ErrInvalidPath},
+		{"insufficient_space", ports.ErrInsufficientSpace, engine.ErrInsufficientSpace},
+	} {
+		got := mapSentinelError(tc.in, mappings)
+		if !errors.Is(got, tc.want) || !errors.Is(got, tc.in) {
+			t.Errorf("%s: mapSentinelError(%v) = %v, want errors.Is(_, %v) && errors.Is(_, %v)", tc.name, tc.in, got, tc.want, tc.in)
+		}
+	}
+
+	assertCompatDiskSpaceOSFS(t, buildCompatDiskSpaceFunc(osfs.NewScopedFS()), t.TempDir())
+}
+
+func assertCompatDiskSpaceOSFS(t *testing.T, diskFn func(context.Context, string) (uint64, error), root string) {
+	t.Helper()
+	filePath := filepath.Join(root, "notadir.bin")
+	if err := os.WriteFile(filePath, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := diskFn(context.Background(), filePath); !errors.Is(err, engine.ErrInvalidPath) {
+		t.Fatalf("diskFn(regular file) err = %v, want ErrInvalidPath", err)
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+
+	targetDir := filepath.Join(root, "real")
+	if err := os.MkdirAll(targetDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Join(root, "link")
+	if err := os.Symlink(targetDir, linkDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := diskFn(context.Background(), linkDir); !errors.Is(err, engine.ErrInvalidPath) || !errors.Is(err, ports.ErrPathEscape) {
+		t.Fatalf("diskFn(symlink) err = %v, want ErrInvalidPath + ports.ErrPathEscape", err)
+	}
+	if os.Geteuid() == 0 {
+		return
+	}
+	noPermDir := filepath.Join(root, "noperm")
+	if err := os.MkdirAll(noPermDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(noPermDir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(noPermDir, 0o700) })
+	if _, err := diskFn(context.Background(), noPermDir); !errors.Is(err, engine.ErrPermissionDenied) || !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("diskFn(0000 dir) err = %v, want ErrPermissionDenied + fs.ErrPermission", err)
 	}
 }

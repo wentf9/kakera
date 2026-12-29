@@ -39,6 +39,7 @@ func TestMapEngineError_All20SentinelsCompatAndPrecedence(t *testing.T) {
 		{"ErrIllegalState", engine.ErrIllegalState, CodeAria2IllegalState},
 		{"ErrNotInterruptible", engine.ErrNotInterruptible, CodeAria2NotInterruptible},
 		{"ErrInsufficientSpace", engine.ErrInsufficientSpace, CodeAria2InsufficientSpace},
+		{"ErrPermissionDenied", engine.ErrPermissionDenied, CodeAria2FileIO},
 		{"ErrChecksumMismatch", engine.ErrChecksumMismatch, CodeAria2ChecksumMismatch},
 		{"ErrFileConflict", engine.ErrFileConflict, CodeAria2FileConflict},
 		{"ErrSourceChanged", engine.ErrSourceChanged, CodeAria2SourceChanged},
@@ -47,8 +48,8 @@ func TestMapEngineError_All20SentinelsCompatAndPrecedence(t *testing.T) {
 		{"ErrRemoteTransient", engine.ErrRemoteTransient, CodeAria2NetworkProblem},
 		{"ErrUnsupportedProtocol", engine.ErrUnsupportedProtocol, CodeAria2InvalidURI},
 	}
-	if len(sentinels) != 20 {
-		t.Fatalf("expected 20 engine sentinels, got %d", len(sentinels))
+	if len(sentinels) != 21 {
+		t.Fatalf("expected 21 engine sentinels, got %d", len(sentinels))
 	}
 
 	fallbackCode, fallbackMsg := MapEngineError(errTestUnmapped())

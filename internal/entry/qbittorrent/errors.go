@@ -11,7 +11,7 @@ import (
 	"github.com/wentf9/kakera/internal/entry/compat"
 )
 
-// MapEngineError maps all 20 exported engine.Err* sentinels and local/context errors to HTTP status and redacted text.
+// MapEngineError maps all 21 exported engine.Err* sentinels and local/context errors to HTTP status and redacted text.
 func MapEngineError(err error) (int, string) {
 	if err == nil {
 		return 0, ""
@@ -32,6 +32,7 @@ func MapEngineError(err error) (int, string) {
 		{engine.ErrInvalidTaskID, http.StatusBadRequest, "invalid task id"},
 		{engine.ErrNotInterruptible, http.StatusConflict, "operation not interruptible"},
 		{engine.ErrInsufficientSpace, http.StatusInsufficientStorage, "insufficient disk space"},
+		{engine.ErrPermissionDenied, http.StatusForbidden, "permission denied"},
 		{engine.ErrChecksumMismatch, http.StatusUnprocessableEntity, "checksum mismatch"},
 		{engine.ErrFileConflict, http.StatusConflict, "destination file conflict"},
 		{engine.ErrSourceChanged, http.StatusPreconditionFailed, "remote source changed"},

@@ -3,13 +3,16 @@ package engine_test
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"testing"
 	"testing/synctest"
 
 	"go.uber.org/goleak"
 
+	"github.com/wentf9/kakera/core/domain/pathalg"
 	"github.com/wentf9/kakera/core/domain/task"
 	"github.com/wentf9/kakera/core/engine"
+	"github.com/wentf9/kakera/core/internal/sim"
 	"github.com/wentf9/kakera/core/ports"
 )
 
@@ -106,7 +109,8 @@ func TestTasksFacade_MoveLocation(t *testing.T) {
 			t.Fatalf("invalid path MoveLocation err = %v, want ErrInvalidPath", err)
 		}
 
-		assertMoveLocationResumeFlow(t, ctx, eng, added.ID)
+		assertMoveLocationResumeFlow(t, ctx, h, eng, added.ID)
+		assertMoveLocationPermissionErrors(t, ctx, h, eng, added.ID)
 
 		if err := eng.Close(ctx); err != nil {
 			t.Fatalf("Close: %v", err)
@@ -117,7 +121,7 @@ func TestTasksFacade_MoveLocation(t *testing.T) {
 	})
 }
 
-func assertMoveLocationResumeFlow(t *testing.T, ctx context.Context, eng *engine.Engine, id task.TaskID) {
+func assertMoveLocationResumeFlow(t *testing.T, ctx context.Context, h *testHarness, eng *engine.Engine, id task.TaskID) {
 	t.Helper()
 	moved, err := eng.Tasks().MoveLocation(ctx, id, engine.MoveLocationRequest{
 		Dir:       "/mnt/moved-isos",
@@ -133,20 +137,73 @@ func assertMoveLocationResumeFlow(t *testing.T, ctx context.Context, eng *engine
 		t.Fatalf("Options.Dir = (%q, %v), want /mnt/moved-isos", raw, ok)
 	}
 
-	// Resume: true atomically moves and resumes a paused task.
+	// MoveFiles: false on a non-existent dir fails ErrNotFound and must not create it.
+	missingDir, err := pathalg.ParseLocalDirFor("/mnt/missing-repoint", pathalg.LocalPathFlavorPOSIX)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.Tasks().MoveLocation(ctx, id, engine.MoveLocationRequest{
+		Dir:       missingDir.Raw(),
+		MoveFiles: false,
+		Resume:    true,
+	}); !errors.Is(err, engine.ErrNotFound) {
+		t.Fatalf("MoveLocation(MoveFiles=false, missing) err = %v, want ErrNotFound", err)
+	}
+	if err := h.fs.WithRoot(missingDir, func(ports.RootHandle) error { return nil }); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("MoveFiles=false created missingDir: %v", err)
+	}
+
+	// Pre-create target dir; Resume: true atomically moves and resumes a paused task.
+	resumedDir, err := pathalg.ParseLocalDirFor("/mnt/moved-and-resumed", pathalg.LocalPathFlavorPOSIX)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.fs.EnsureRoot(resumedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	resumed, err := eng.Tasks().MoveLocation(ctx, id, engine.MoveLocationRequest{
-		Dir:       "/mnt/moved-and-resumed",
+		Dir:       resumedDir.Raw(),
 		MoveFiles: false,
 		Resume:    true,
 	})
 	if err != nil {
 		t.Fatalf("MoveLocation(Resume=true): %v", err)
 	}
-	if resumed.TargetDir.Raw() != "/mnt/moved-and-resumed" {
-		t.Fatalf("resumed TargetDir = %q, want /mnt/moved-and-resumed", resumed.TargetDir.Raw())
+	if resumed.TargetDir.Raw() != resumedDir.Raw() {
+		t.Fatalf("resumed TargetDir = %q, want %q", resumed.TargetDir.Raw(), resumedDir.Raw())
 	}
 	if resumed.State == task.StatePaused {
 		t.Fatalf("expected Resume=true to transition out of paused, got %v", resumed.State)
+	}
+}
+
+func assertMoveLocationPermissionErrors(t *testing.T, ctx context.Context, h *testHarness, eng *engine.Engine, id task.TaskID) {
+	t.Helper()
+	if err := eng.Tasks().Pause(ctx, id, engine.PauseOptions{Force: true}); err != nil && !errors.Is(err, engine.ErrIllegalState) {
+		t.Fatalf("Pause: %v", err)
+	}
+	synctest.Wait()
+
+	h.fs.SetFaultHook(func(op sim.FSOp, _ pathalg.LocalDir, _ pathalg.LocalRootedDest) error {
+		if op == sim.FSOpEnsureRoot {
+			return ports.ErrReadOnly
+		}
+		if op == sim.FSOpWithRoot {
+			return fs.ErrPermission
+		}
+		return nil
+	})
+	defer h.fs.SetFaultHook(nil)
+
+	if _, err := eng.Tasks().MoveLocation(ctx, id, engine.MoveLocationRequest{
+		Dir: "/mnt/ro-fs", MoveFiles: true,
+	}); !errors.Is(err, engine.ErrPermissionDenied) || !errors.Is(err, ports.ErrReadOnly) {
+		t.Fatalf("MoveLocation(ErrReadOnly) err = %v, want ErrPermissionDenied + ErrReadOnly", err)
+	}
+	if _, err := eng.Tasks().MoveLocation(ctx, id, engine.MoveLocationRequest{
+		Dir: "/mnt/no-perm", MoveFiles: false,
+	}); !errors.Is(err, engine.ErrPermissionDenied) || !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("MoveLocation(ErrPermission) err = %v, want ErrPermissionDenied + fs.ErrPermission", err)
 	}
 }
 

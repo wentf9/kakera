@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"strings"
 	"time"
 
@@ -229,14 +230,23 @@ func buildCompatTorrentFetcher(fetcher *hosthttp.Fetcher) compat.TorrentURLFetch
 	}
 }
 
+func compatDiskSpaceErrMappings() []errSentinelMap {
+	return []errSentinelMap{
+		{ports.ErrNotFound, engine.ErrNotFound},
+		{ports.ErrPathEscape, engine.ErrInvalidPath},
+		{ports.ErrInvalidArgument, engine.ErrInvalidPath},
+		{ports.ErrFlavorMismatch, engine.ErrInvalidPath},
+		{ports.ErrInsufficientSpace, engine.ErrInsufficientSpace},
+		{ports.ErrReadOnly, engine.ErrPermissionDenied},
+		{fs.ErrPermission, engine.ErrPermissionDenied},
+	}
+}
+
 func buildCompatDiskSpaceFunc(sfs *osfs.ScopedFS) compat.DiskSpaceFunc {
 	if sfs == nil {
 		return nil
 	}
-	mappings := []errSentinelMap{
-		{ports.ErrNotFound, engine.ErrNotFound}, {ports.ErrInvalidArgument, engine.ErrInvalidPath},
-		{ports.ErrFlavorMismatch, engine.ErrInvalidPath}, {ports.ErrInsufficientSpace, engine.ErrInsufficientSpace},
-	}
+	mappings := compatDiskSpaceErrMappings()
 	return func(ctx context.Context, dir string) (uint64, error) {
 		if ctx != nil && ctx.Err() != nil {
 			return 0, ctx.Err()
