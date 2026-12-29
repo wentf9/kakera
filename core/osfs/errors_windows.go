@@ -22,6 +22,9 @@ func mapPlatformOSError(err error) error {
 		return wrapSentinel(ports.ErrInsufficientSpace, err)
 	case errors.Is(err, windows.ERROR_WRITE_PROTECT):
 		return wrapSentinel(ports.ErrReadOnly, err)
+	case errors.Is(err, windows.STATUS_FILE_IS_A_DIRECTORY),
+		errors.Is(err, windows.ERROR_DIRECTORY_NOT_SUPPORTED):
+		return wrapSentinel(ports.ErrInvalidArgument, err)
 	case errors.Is(err, windows.ERROR_FILE_NOT_FOUND),
 		errors.Is(err, windows.ERROR_PATH_NOT_FOUND),
 		errors.Is(err, windows.STATUS_OBJECT_NAME_NOT_FOUND),

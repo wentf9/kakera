@@ -19,6 +19,7 @@ import (
 	"github.com/anacrolix/torrent/metainfo"
 	"github.com/anacrolix/torrent/tracker"
 
+	"github.com/wentf9/kakera/core/conc"
 	"github.com/wentf9/kakera/core/domain/algebraic"
 	"github.com/wentf9/kakera/core/domain/fsm"
 	"github.com/wentf9/kakera/core/domain/option"
@@ -29,38 +30,83 @@ import (
 )
 
 type controllableTracker struct {
-	srv      *httptest.Server
-	mu       sync.Mutex
-	interval int32
-	complete int32
-	incomp   int32
-	peers    []byte
-	failMsg  string
-	hits     int
-	hitCh    chan int
+	srv         *httptest.Server
+	peerLn      []net.Listener
+	peerNursery *conc.Nursery
+	mu          sync.Mutex
+	interval    int32
+	complete    int32
+	incomp      int32
+	peers       []byte
+	failMsg     string
+	hits        int
+	hitCh       chan int
 }
 
 func newControllableTracker(t *testing.T) *controllableTracker {
 	t.Helper()
-	var compact [12]byte
-	copy(compact[0:4], net.IPv4(127, 0, 0, 2).To4())
-	binary.BigEndian.PutUint16(compact[4:6], 51413)
-	copy(compact[6:10], net.IPv4(127, 0, 0, 3).To4())
-	binary.BigEndian.PutUint16(compact[10:12], 51414)
-
-	ct := &controllableTracker{
-		interval: 1800,
-		complete: 7,
-		incomp:   3,
-		peers:    compact[:],
-		hitCh:    make(chan int, 32),
+	// Bind two ephemeral accept-and-close listeners on 127.0.0.1 instead of
+	// hardcoding 127.0.0.2/127.0.0.3: macOS lo0 only configures 127.0.0.1 by
+	// default (causing TCP connects to hang until dial timeout) and Windows
+	// delays SYN retries on closed ports, both of which leave torrent dialPool
+	// goroutines alive past Client.Close().
+	peerNursery, err := conc.NewNursery(context.Background())
+	if err != nil {
+		t.Fatalf("NewNursery: %v", err)
 	}
+	ct := &controllableTracker{
+		peerNursery: peerNursery,
+		interval:    1800,
+		complete:    7,
+		incomp:      3,
+		hitCh:       make(chan int, 32),
+	}
+	var compact [12]byte
+	for i := range 2 {
+		ln, lErr := (&net.ListenConfig{}).Listen(context.Background(), "tcp4", "127.0.0.1:0")
+		if lErr != nil {
+			ct.Close()
+			t.Fatalf("listen peer stub %d: %v", i, lErr)
+		}
+		tcpAddr, ok := ln.Addr().(*net.TCPAddr)
+		if !ok || tcpAddr.Port <= 0 || tcpAddr.Port > 65535 {
+			_ = ln.Close()
+			ct.Close()
+			t.Fatalf("unexpected peer stub addr %v", ln.Addr())
+		}
+		ct.peerLn = append(ct.peerLn, ln)
+		off := i * 6
+		copy(compact[off:off+4], net.IPv4(127, 0, 0, 1).To4())
+		binary.BigEndian.PutUint16(compact[off+4:off+6], uint16(tcpAddr.Port))
+		if gErr := ct.peerNursery.Go(func(context.Context) error {
+			for {
+				conn, aErr := ln.Accept()
+				if aErr != nil {
+					return nil
+				}
+				_ = conn.Close()
+			}
+		}); gErr != nil {
+			ct.Close()
+			t.Fatalf("spawn peer stub %d: %v", i, gErr)
+		}
+	}
+	ct.peers = compact[:]
 	ct.srv = httptest.NewServer(http.HandlerFunc(ct.serve))
 	return ct
 }
 
 func (ct *controllableTracker) Close() {
-	if ct != nil && ct.srv != nil {
+	if ct == nil {
+		return
+	}
+	for _, ln := range ct.peerLn {
+		_ = ln.Close()
+	}
+	if ct.peerNursery != nil {
+		_ = ct.peerNursery.Close()
+	}
+	if ct.srv != nil {
 		ct.srv.Close()
 	}
 }

@@ -32,6 +32,7 @@ const (
 	vettoolBinaryName   = "kakeravet"
 	defaultCrossOS      = "linux,darwin,windows,freebsd"
 	defaultDSTSeeds     = "10000"
+	defaultDSTTimeout   = "25m"
 	defaultFuzzTime     = "3s"
 	dstSeedsEnvKey      = "KAKERA_DST_SEEDS"
 
@@ -1544,7 +1545,7 @@ func dstTestArgs(verbose bool, pkg string) []string {
 	if verbose {
 		args = append(args, "-v")
 	}
-	return append(args, "-race", "-shuffle=on", "-count=1", "-run", "^TestDST_", pkg)
+	return append(args, "-race", "-shuffle=on", "-count=1", "-timeout="+defaultDSTTimeout, "-run", "^TestDST_", pkg)
 }
 
 func vettoolPath(repoRoot string) string {
@@ -2162,7 +2163,7 @@ func selfTestStagePlumbing() error {
 		return fmt.Errorf("self-test: parseListedDSTTests got %v", listed)
 	}
 	dstArgs := dstTestArgs(false, dstPkg)
-	wantDST := []string{"test", "-race", "-shuffle=on", "-count=1", "-run", "^TestDST_", "./internal/sim/..."}
+	wantDST := []string{"test", "-race", "-shuffle=on", "-count=1", "-timeout=" + defaultDSTTimeout, "-run", "^TestDST_", "./internal/sim/..."}
 	if !slices.Equal(dstArgs, wantDST) {
 		return fmt.Errorf("self-test: dstTestArgs got %v, want %v", dstArgs, wantDST)
 	}

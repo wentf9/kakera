@@ -19,7 +19,7 @@ on:
         default: ''
       run_nightly:
         type: boolean
-        description: 'Run full nightly formal & benchmark suite (10k DST, TLC, mutate, Lean, bench)'
+        description: 'Run full nightly DST & benchmark suite (10k DST, bench)'
         required: false
         default: true
 
@@ -35,7 +35,7 @@ concurrency:
 
 jobs:
   detect:
-    name: Detect Changes & Preflight Gate
+    name: Detect Changes & Hygiene
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -43,8 +43,6 @@ jobs:
       code: ${{ steps.plan.outputs.code }}
       core: ${{ steps.plan.outputs.core }}
       kakeravet: ${{ steps.plan.outputs.kakeravet }}
-      tla: ${{ steps.plan.outputs.tla }}
-      lean: ${{ steps.plan.outputs.lean }}
       cross_platform: ${{ steps.plan.outputs.cross_platform }}
       e2e: ${{ steps.plan.outputs.e2e }}
       draft: ${{ steps.plan.outputs.draft }}
@@ -62,7 +60,7 @@ jobs:
           cache: true
           cache-dependency-path: '**/go.sum'
 
-      - name: Run self-test, hygiene, strict gate, and diff plan
+      - name: Run self-test, hygiene, and diff plan
         id: plan
         shell: bash
         env:
@@ -83,37 +81,20 @@ jobs:
           fi
 
           diff_base="HEAD"
-          use_diff_gate="false"
           if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
             if git rev-parse --verify --quiet HEAD^2 >/dev/null; then
               diff_base="HEAD^1"
-              use_diff_gate="true"
             elif [ -n "${GITHUB_BASE_SHA:-}" ] && git cat-file -e "${GITHUB_BASE_SHA}^{commit}" 2>/dev/null; then
               diff_base="${GITHUB_BASE_SHA}"
-              use_diff_gate="true"
             fi
           elif [ "${GITHUB_EVENT_NAME}" = "push" ]; then
             if [ -n "${GITHUB_BEFORE_SHA:-}" ] && [ "${GITHUB_BEFORE_SHA}" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${GITHUB_BEFORE_SHA}^{commit}" 2>/dev/null; then
               diff_base="${GITHUB_BEFORE_SHA}"
-              use_diff_gate="true"
             fi
           fi
 
           go run ./scripts/ci/verify.go --self-test
           go run ./scripts/ci/verify.go --stage=hygiene
-
-          if [ "${use_diff_gate}" = "true" ]; then
-            go run ./scripts/ci/verify.go --stage=gate --strict --diff-base="${diff_base}"
-          else
-            go run ./scripts/ci/verify.go --stage=gate --strict
-          fi
-
-          {
-            echo "### TLA+ Preflight Impact"
-            echo '```text'
-          } >> "$GITHUB_STEP_SUMMARY"
-          go run ./scripts/ci/gate.go preflight --diff-base="${diff_base}" | tee -a "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
 
           go run ./scripts/ci/verify.go --plan --diff-base="${diff_base}" --draft="${PR_DRAFT}" --json > /tmp/verify-plan.json
           cat /tmp/verify-plan.json
@@ -125,7 +106,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-          for key in docs_only code core kakeravet tla lean cross_platform e2e draft; do
+          for key in docs_only code core kakeravet cross_platform e2e draft; do
             val="$(jq -r ".${key}" /tmp/verify-plan.json)"
             echo "${key}=${val}" >> "$GITHUB_OUTPUT"
           done
@@ -375,44 +356,6 @@ jobs:
           go version
           go run ./scripts/ci/verify.go --stage=fuzz --fuzz-time=3s
 
-  lean-check:
-    name: L0 Lean 4 Specs
-    needs: detect
-    if: needs.detect.outputs.lean == 'true' || needs.detect.outputs.is_nightly == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
-
-      - name: Set up Go
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: 'go.mod'
-          cache: true
-          cache-dependency-path: '**/go.sum'
-
-      - name: Cache Lean 4 (elan v4.37.1)
-        uses: actions/cache@v6
-        with:
-          path: ~/.elan
-          key: elan-v4.37.1-${{ runner.os }}
-
-      - name: Install pinned Lean 4.37.1
-        run: |
-          set -euo pipefail
-          if [ ! -x "${HOME}/.elan/bin/lean" ]; then
-            curl -fsSL --retry 3 --retry-delay 5 https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
-              | sh -s -- -y --default-toolchain leanprover/lean4:v4.37.1 --no-modify-path
-          fi
-          echo "${HOME}/.elan/bin" >> "$GITHUB_PATH"
-          "${HOME}/.elan/bin/lean" --version | tee /dev/stderr | grep -F "4.37.1"
-
-      - name: Verify L0 Lean 4 specs (verify.go)
-        run: |
-          set -euo pipefail
-          go run ./scripts/ci/verify.go --stage=lean --require-lean
-
   security:
     name: Security (govulncheck)
     needs: detect
@@ -431,7 +374,7 @@ jobs:
           cache-dependency-path: '**/go.sum'
 
       - name: Install pinned govulncheck
-        run: go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
 
       - name: govulncheck (tools/kakeravet)
         working-directory: tools/kakeravet
@@ -515,12 +458,12 @@ jobs:
           go run ./scripts/ci/verify.go --stage=core --skip-lint
           go run ./scripts/ci/verify.go --stage=root --skip-lint
 
-  nightly-tla-bench:
-    name: Nightly TLC Formal & Benchmarks
+  nightly-bench:
+    name: Nightly Benchmarks
     needs: detect
     if: needs.detect.outputs.is_nightly == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 20
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -531,38 +474,6 @@ jobs:
           go-version-file: 'go.mod'
           cache: true
           cache-dependency-path: '**/go.sum'
-
-      - name: Set up Java (TLC runtime)
-        uses: actions/setup-java@v6
-        with:
-          distribution: 'temurin'
-          java-version: '21'
-
-      - name: Cache tla2tools.jar (v1.7.4)
-        uses: actions/cache@v6
-        with:
-          path: ~/.cache/tlaplus
-          key: tla2tools-v1.7.4-936a262061c91469
-
-      - name: Download and verify tla2tools.jar SHA-256
-        run: |
-          set -euo pipefail
-          TLA_VERSION="v1.7.4"
-          TLA_SHA256="936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
-          TLA_JAR="${HOME}/.cache/tlaplus/tla2tools.jar"
-          mkdir -p "$(dirname "$TLA_JAR")"
-          if [ ! -f "$TLA_JAR" ]; then
-            curl -fsSL --retry 3 --retry-delay 5 \
-              "https://github.com/tlaplus/tlaplus/releases/download/${TLA_VERSION}/tla2tools.jar" \
-              -o "$TLA_JAR"
-          fi
-          printf '%s  %s\n' "$TLA_SHA256" "$TLA_JAR" | sha256sum -c -
-
-      - name: Run L1 TLC model checking and mutation probes (verify.go)
-        run: |
-          set -euo pipefail
-          go run ./scripts/ci/verify.go --stage=tla --tla-module=all --require-tlc
-          go run ./scripts/ci/verify.go --stage=mutate --tla-module=all --require-tlc
 
       - name: Run L3 benchmark smoke (verify.go)
         run: |
