@@ -618,7 +618,11 @@ func TestHandler_RSSFeedValidationAndErrors(t *testing.T) {
 		{"bad_tag", `{"name":"PT","url":"https://pt.example/rss","default_tags":["bad tag\n"]}`, ""},
 	}
 	for _, tc := range badCreates {
-		rec := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/rss/feeds", tc.body, nil)
+		var hdr map[string]string
+		if tc.body == "" {
+			hdr = map[string]string{"Content-Type": "application/json"}
+		}
+		rec := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/rss/feeds", tc.body, hdr)
 		assertAPIErrorResp(t, rec, http.StatusBadRequest, CodeBadRequest)
 		if tc.secret != "" && strings.Contains(rec.Body.String(), tc.secret) {
 			t.Errorf("create feed %s leaked secret %q in %s", tc.name, tc.secret, rec.Body.String())

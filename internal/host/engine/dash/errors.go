@@ -3,6 +3,7 @@ package dash
 import (
 	"context"
 	"errors"
+	"io/fs"
 
 	"github.com/wentf9/kakera/core/domain/pathalg"
 	"github.com/wentf9/kakera/core/domain/task"
@@ -64,6 +65,7 @@ func errorKindForDASH(err error) task.ErrorKind {
 		return task.ErrorNetwork
 	case errors.Is(err, ports.ErrPathEscape),
 		errors.Is(err, ports.ErrReadOnly),
+		errors.Is(err, fs.ErrPermission),
 		errors.Is(err, ports.ErrAlreadyExists),
 		errors.Is(err, ports.ErrSinkClosed):
 		return task.ErrorDiskIO

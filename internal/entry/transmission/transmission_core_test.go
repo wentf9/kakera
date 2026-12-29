@@ -188,7 +188,7 @@ func TestNewHandler_ValidationAndFailClosedZeroValue(t *testing.T) {
 	}
 }
 
-func TestMapEngineError_All20Sentinels(t *testing.T) {
+func TestMapEngineError_AllSentinels(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	if got := MapEngineError(nil); got != "" {

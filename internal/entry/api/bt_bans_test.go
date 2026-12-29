@@ -304,6 +304,7 @@ func TestHandler_PostBTBanValidationAndErrors(t *testing.T) {
 	}
 
 	nilBodyReq := httptest.NewRequest(http.MethodPost, "/kakera/api/v1/bt/bans", nil)
+	nilBodyReq.Header.Set("Content-Type", "application/json")
 	nilBodyRec := httptest.NewRecorder()
 	h.ServeHTTP(nilBodyRec, nilBodyReq)
 	if nilBodyRec.Code != http.StatusBadRequest {
@@ -330,7 +331,11 @@ func TestHandler_PostBTBanValidationAndErrors(t *testing.T) {
 		{"bad_ttl", `{"prefix":"203.0.113.5","ttl":"soon"}`},
 	}
 	for _, tc := range badBodies {
-		rec := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/bt/bans", tc.body, nil)
+		var hdr map[string]string
+		if tc.body == "" {
+			hdr = map[string]string{"Content-Type": "application/json"}
+		}
+		rec := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/bt/bans", tc.body, hdr)
 		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":"`+CodeBadRequest+`"`) {
 			t.Errorf("POST %s = (%d, %q), want 400 %s", tc.name, rec.Code, rec.Body.String(), CodeBadRequest)
 		}

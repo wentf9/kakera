@@ -578,8 +578,18 @@ func (f *fakeAPIBackend) MoveLocation(_ context.Context, id task.TaskID, req eng
 		return nil, fmt.Errorf("%w: %w", engine.ErrInvalidPath, err)
 	}
 	sameDir := t.TargetDir.IsValid() && t.TargetDir.Equal(dir)
-	if !sameDir && !req.AutoResume && (t.State == task.StateActive || t.State == task.StateResolving || t.State == task.StateSeeding) {
-		return nil, fmt.Errorf("%w: cannot move active task without auto-resume", engine.ErrIllegalState)
+	switch t.State {
+	case task.StateFinalizing:
+		return nil, fmt.Errorf("%w: cannot move location while finalizing", engine.ErrNotInterruptible)
+	case task.StateVerifying, task.StateRemoved:
+		return nil, fmt.Errorf("%w: cannot move location in state %s", engine.ErrIllegalState, t.State)
+	case task.StateActive, task.StateResolving, task.StateSeeding:
+		if !sameDir && !req.AutoResume {
+			return nil, fmt.Errorf("%w: cannot move active task without auto-resume", engine.ErrIllegalState)
+		}
+	case task.StatePaused, task.StateError, task.StatePending, task.StateCompleted:
+	default:
+		return nil, fmt.Errorf("%w: cannot move location in state %s", engine.ErrIllegalState, t.State)
 	}
 	t.TargetDir = dir
 	t.Options.Dir = algebraic.Some(dir.Raw())
@@ -696,7 +706,7 @@ func (f *fakeAPIBackend) setEnabledProtocols(protocols []task.Protocol) {
 	f.protocols = slices.Clone(protocols)
 }
 
-func TestMapEngineError_All20SentinelsPrecedenceAndRedaction(t *testing.T) {
+func TestMapEngineError_AllSentinelsPrecedenceAndRedaction(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	sentinels := []struct {
@@ -2137,5 +2147,151 @@ func TestHandler_MaintenanceMetrics(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("/metrics missing %q:\n%s", want, body)
 		}
+	}
+}
+
+func sendRawContentTypeReq(h http.Handler, method, path, body string, contentTypes ...string) *httptest.ResponseRecorder {
+	var rdr io.Reader
+	if body != "" {
+		rdr = strings.NewReader(body)
+	}
+	req := httptest.NewRequest(method, path, rdr)
+	for _, ct := range contentTypes {
+		req.Header.Add("Content-Type", ct)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func assertUnsupportedMediaTypeResp(t *testing.T, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	if rec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("status = %d, want 415 (body=%s)", rec.Code, rec.Body.String())
+	}
+	var ae APIError
+	mustDecodeJSON(t, rec.Body.Bytes(), &ae)
+	if ae.Code != CodeUnsupportedMediaType {
+		t.Fatalf("code = %q, want %q (body=%s)", ae.Code, CodeUnsupportedMediaType, rec.Body.String())
+	}
+}
+
+func assertRequiredJSONContentTypeCases(t *testing.T, h http.Handler, id string) {
+	t.Helper()
+	badRequiredCTs := []struct {
+		name string
+		cts  []string
+	}{
+		{"missing", nil},
+		{"blank", []string{"   "}},
+		{"text_plain", []string{"text/plain"}},
+		{"text_plain_utf8", []string{"text/plain; charset=UTF-8"}},
+		{"form_urlencoded", []string{"application/x-www-form-urlencoded"}},
+		{"multipart", []string{"multipart/form-data; boundary=abc"}},
+		{"malformed", []string{"application/json; =bad"}},
+		{"non_utf8_charset", []string{"application/json; charset=iso-8859-1"}},
+		{"duplicate_headers", []string{"application/json", "text/plain"}},
+	}
+	requiredRoutes := []struct {
+		name   string
+		method string
+		path   string
+		body   string
+	}{
+		{"add_task", http.MethodPost, "/kakera/api/v1/tasks", `{"uris":["https://example.com/a.bin"]}`},
+		{"move_location", http.MethodPost, "/kakera/api/v1/tasks/" + id + "/location", `{"dir":"/data/new"}`},
+		{"patch_config", http.MethodPatch, "/kakera/api/v1/config", `{"patch":{"log.level":"debug"}}`},
+		{"delete_tags_body", http.MethodDelete, "/kakera/api/v1/tasks/" + id + "/tags", `{"tags":["alpha"]}`},
+	}
+	for _, rt := range requiredRoutes {
+		for _, ctCase := range badRequiredCTs {
+			t.Run("required/"+rt.name+"/"+ctCase.name, func(t *testing.T) {
+				assertUnsupportedMediaTypeResp(t, sendRawContentTypeReq(h, rt.method, rt.path, rt.body, ctCase.cts...))
+			})
+		}
+	}
+	for _, validCT := range []string{"application/json", "application/json; charset=utf-8", "Application/JSON; Charset=UTF-8"} {
+		rec := sendRawContentTypeReq(h, http.MethodPost, "/kakera/api/v1/tasks/"+id+"/location", `{"dir":"/data/ok"}`, validCT)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST location with Content-Type=%q = (%d, %s), want 200", validCT, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func assertOptionalAndBodylessContentTypeCases(t *testing.T, h http.Handler, id string) {
+	t.Helper()
+	for _, optPath := range []string{"/kakera/api/v1/config/reload", "/kakera/api/v1/watch/scan", "/kakera/api/v1/rss/refresh"} {
+		if rec := sendRawContentTypeReq(h, http.MethodPost, optPath, ""); rec.Code != http.StatusOK {
+			t.Fatalf("POST %s empty no CT = (%d, %s), want 200", optPath, rec.Code, rec.Body.String())
+		}
+		if rec := sendRawContentTypeReq(h, http.MethodPost, optPath, "", "application/json"); rec.Code != http.StatusOK {
+			t.Fatalf("POST %s empty json CT = (%d, %s), want 200", optPath, rec.Code, rec.Body.String())
+		}
+		assertUnsupportedMediaTypeResp(t, sendRawContentTypeReq(h, http.MethodPost, optPath, "", "text/plain"))
+		assertUnsupportedMediaTypeResp(t, sendRawContentTypeReq(h, http.MethodPost, optPath, "", "application/x-www-form-urlencoded"))
+		assertUnsupportedMediaTypeResp(t, sendRawContentTypeReq(h, http.MethodPost, optPath, `{}`))
+		if rec := sendRawContentTypeReq(h, http.MethodPost, optPath, `{}`, "application/json; charset=utf-8"); rec.Code != http.StatusOK {
+			t.Fatalf("POST %s json body with CT = (%d, %s), want 200", optPath, rec.Code, rec.Body.String())
+		}
+	}
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/kakera/api/v1/tasks/" + id + "/pause"},
+		{http.MethodPost, "/kakera/api/v1/tasks/" + id + "/resume"},
+		{http.MethodPost, "/kakera/api/v1/tasks/purge-stopped"},
+		{http.MethodDelete, "/kakera/api/v1/tasks/" + id},
+	} {
+		assertUnsupportedMediaTypeResp(t, sendRawContentTypeReq(h, tc.method, tc.path, "", "application/x-www-form-urlencoded"))
+		assertUnsupportedMediaTypeResp(t, sendRawContentTypeReq(h, tc.method, tc.path, "", "text/plain"))
+		assertUnsupportedMediaTypeResp(t, sendRawContentTypeReq(h, tc.method, tc.path, "", "multipart/form-data; boundary=x"))
+	}
+	if rec := sendRawContentTypeReq(h, http.MethodPost, "/kakera/api/v1/tasks/"+id+"/pause", ""); rec.Code != http.StatusOK {
+		t.Fatalf("POST pause without CT = (%d, %s), want 200", rec.Code, rec.Body.String())
+	}
+	if rec := sendRawContentTypeReq(h, http.MethodPost, "/kakera/api/v1/tasks/"+id+"/resume", "", "application/json"); rec.Code != http.StatusOK {
+		t.Fatalf("POST resume with json CT = (%d, %s), want 200", rec.Code, rec.Body.String())
+	}
+}
+
+func TestHandler_MutationContentTypeGuard(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	fb := newFakeAPIBackend(t)
+	h, err := newHandlerWithBackend(Config{
+		RuntimeConfigStore: &stubRuntimeConfigStore{},
+		AutomationStore:    &fakeAutomationStore{},
+		EnablePprof:        true,
+	}, fb)
+	if err != nil {
+		t.Fatalf("newHandlerWithBackend: %v", err)
+	}
+	defer func() { _ = h.Shutdown(context.Background()) }()
+
+	tk, err := fb.AddURI(context.Background(), engine.AddURIRequest{
+		URIs: []string{"https://example.com/file.bin"},
+	})
+	if err != nil {
+		t.Fatalf("AddURI: %v", err)
+	}
+	id := tk.ID.String()
+
+	assertRequiredJSONContentTypeCases(t, h, id)
+	assertOptionalAndBodylessContentTypeCases(t, h, id)
+
+	pprofRec := sendRawContentTypeReq(h, http.MethodPost, "/debug/pprof/symbol", "0x0", "text/plain")
+	if pprofRec.Code == http.StatusUnsupportedMediaType {
+		t.Fatalf("POST /debug/pprof/symbol unexpectedly returned 415: %s", pprofRec.Body.String())
+	}
+
+	authedH, err := newHandlerWithBackend(Config{Secret: secret.New("guard-secret")}, fb)
+	if err != nil {
+		t.Fatalf("newHandlerWithBackend(secret): %v", err)
+	}
+	defer func() { _ = authedH.Shutdown(context.Background()) }()
+	unauthRec := sendRawContentTypeReq(authedH, http.MethodPost, "/kakera/api/v1/tasks", `{"uris":["https://example.com/a"]}`, "text/plain")
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated non-JSON POST = (%d, %s), want 401", unauthRec.Code, unauthRec.Body.String())
 	}
 }

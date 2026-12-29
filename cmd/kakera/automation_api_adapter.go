@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"time"
 
 	"github.com/wentf9/kakera/core/domain/algebraic"
 	"github.com/wentf9/kakera/core/domain/redact"
 	"github.com/wentf9/kakera/core/engine"
+	"github.com/wentf9/kakera/core/ports"
 	"github.com/wentf9/kakera/internal/entry/api"
 	"github.com/wentf9/kakera/internal/host/automation"
 )
@@ -686,6 +688,10 @@ func mapAutomationAPIError(err error) error {
 		return fmt.Errorf("%w: %s", api.ErrNotFound, redact.Error(err))
 	case errors.Is(err, automation.ErrConflict):
 		return fmt.Errorf("%w: %s", api.ErrConflict, redact.Error(err))
+	case errors.Is(err, engine.ErrPermissionDenied),
+		errors.Is(err, ports.ErrReadOnly),
+		errors.Is(err, fs.ErrPermission):
+		return fmt.Errorf("%w: %s", engine.ErrPermissionDenied, redact.Error(err))
 	case errors.Is(err, automation.ErrInvalidArgument),
 		errors.Is(err, automation.ErrFileTooLarge),
 		errors.Is(err, automation.ErrUnsupportedFile):

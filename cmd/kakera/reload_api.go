@@ -7,6 +7,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"slices"
 	"strings"
@@ -726,6 +727,10 @@ func mapRuntimeConfigError(err error) error {
 		return fmt.Errorf("%w: %s", api.ErrConfigLocked, redact.Error(err))
 	case errors.Is(err, errConfigForbidden):
 		return fmt.Errorf("%w: %s", api.ErrForbidden, redact.Error(err))
+	case errors.Is(err, engine.ErrPermissionDenied),
+		errors.Is(err, ports.ErrReadOnly),
+		errors.Is(err, fs.ErrPermission):
+		return fmt.Errorf("%w: %s", engine.ErrPermissionDenied, redact.Error(err))
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		return err
 	default:

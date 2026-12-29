@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 
 	"github.com/wentf9/kakera/core/domain/redact"
 	"github.com/wentf9/kakera/core/domain/task"
@@ -76,6 +77,7 @@ func errorKindForBT(err error) task.ErrorKind {
 	case errors.Is(err, context.DeadlineExceeded):
 		return task.ErrorTimeout
 	case errors.Is(err, ports.ErrPathEscape), errors.Is(err, ports.ErrReadOnly),
+		errors.Is(err, fs.ErrPermission),
 		errors.Is(err, ports.ErrAlreadyExists), errors.Is(err, ports.ErrSinkClosed),
 		errors.Is(err, ErrStorageClosed):
 		return task.ErrorDiskIO

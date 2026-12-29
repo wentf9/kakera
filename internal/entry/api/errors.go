@@ -11,42 +11,44 @@ import (
 )
 
 const (
-	CodeUnauthorized        = "unauthorized"
-	CodeForbidden           = "forbidden"
-	CodeConfigLocked        = "config_locked"
-	CodeEngineClosed        = "engine_closed"
-	CodeServiceUnavailable  = "service_unavailable"
-	CodeInvalidChecksum     = "invalid_checksum"
-	CodeInvalidTaskID       = "invalid_task_id"
-	CodeNotInterruptible    = "not_interruptible"
-	CodeInsufficientSpace   = "insufficient_space"
-	CodePermissionDenied    = "permission_denied"
-	CodeChecksumMismatch    = "checksum_mismatch"
-	CodeFileConflict        = "file_conflict"
-	CodeSourceChanged       = "source_changed"
-	CodeLinkExpired         = "link_expired"
-	CodeRemoteFatal         = "remote_fatal"
-	CodeRemoteTransient     = "remote_transient"
-	CodeUnsupportedProtocol = "unsupported_protocol"
-	CodeInvalidURI          = "invalid_uri"
-	CodeInvalidPath         = "invalid_path"
-	CodeDuplicateTask       = "duplicate_task"
-	CodeCategoryExists      = "category_exists"
-	CodeConflict            = "conflict"
-	CodeNotFound            = "not_found"
-	CodeIllegalState        = "illegal_state"
-	CodeInvalidConfig       = "invalid_config"
-	CodeInvalidOption       = "invalid_option"
-	CodeBadRequest          = "bad_request"
-	CodeNotConfigured       = "not_configured"
-	CodeRequestTimeout      = "request_timeout"
-	CodeRequestCanceled     = "request_canceled"
-	CodeInternalError       = "internal_error"
+	CodeUnauthorized         = "unauthorized"
+	CodeForbidden            = "forbidden"
+	CodeConfigLocked         = "config_locked"
+	CodeEngineClosed         = "engine_closed"
+	CodeServiceUnavailable   = "service_unavailable"
+	CodeInvalidChecksum      = "invalid_checksum"
+	CodeInvalidTaskID        = "invalid_task_id"
+	CodeNotInterruptible     = "not_interruptible"
+	CodeInsufficientSpace    = "insufficient_space"
+	CodePermissionDenied     = "permission_denied"
+	CodeChecksumMismatch     = "checksum_mismatch"
+	CodeFileConflict         = "file_conflict"
+	CodeSourceChanged        = "source_changed"
+	CodeLinkExpired          = "link_expired"
+	CodeRemoteFatal          = "remote_fatal"
+	CodeRemoteTransient      = "remote_transient"
+	CodeUnsupportedProtocol  = "unsupported_protocol"
+	CodeInvalidURI           = "invalid_uri"
+	CodeInvalidPath          = "invalid_path"
+	CodeDuplicateTask        = "duplicate_task"
+	CodeCategoryExists       = "category_exists"
+	CodeConflict             = "conflict"
+	CodeNotFound             = "not_found"
+	CodeIllegalState         = "illegal_state"
+	CodeInvalidConfig        = "invalid_config"
+	CodeInvalidOption        = "invalid_option"
+	CodeBadRequest           = "bad_request"
+	CodeUnsupportedMediaType = "unsupported_media_type"
+	CodeNotConfigured        = "not_configured"
+	CodeRequestTimeout       = "request_timeout"
+	CodeRequestCanceled      = "request_canceled"
+	CodeInternalError        = "internal_error"
 )
 
 var (
-	ErrConflict = errors.New("api: conflict")
-	ErrNotFound = errors.New("api: not found")
+	ErrConflict             = errors.New("api: conflict")
+	ErrNotFound             = errors.New("api: not found")
+	ErrUnsupportedMediaType = errors.New("api: unsupported media type")
 )
 
 type APIError struct {
@@ -144,6 +146,8 @@ func mapLocalAndContextError(err error) (int, string, string, bool) {
 	switch {
 	case errors.Is(err, ErrBadRequest):
 		return http.StatusBadRequest, CodeBadRequest, formatRedactedErr("bad request", err), true
+	case errors.Is(err, ErrUnsupportedMediaType):
+		return http.StatusUnsupportedMediaType, CodeUnsupportedMediaType, formatRedactedErr("unsupported media type", err), true
 	case errors.Is(err, ErrForbidden):
 		return http.StatusForbidden, CodeForbidden, formatRedactedErr("forbidden", err), true
 	case errors.Is(err, ErrNotFound):

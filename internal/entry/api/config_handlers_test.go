@@ -374,8 +374,10 @@ func assertRuntimeConfigGetAndPatch(t *testing.T, h *Handler, store *stubRuntime
 		t.Errorf("unexpected snapshot: %+v", snap)
 	}
 
+	patchReq := httptest.NewRequest(http.MethodPatch, "/kakera/api/v1/config", strings.NewReader(`{"patch":{"log":{"level":"debug"}}}`))
+	patchReq.Header.Set("Content-Type", "application/json")
 	patchRec := httptest.NewRecorder()
-	h.ServeHTTP(patchRec, httptest.NewRequest(http.MethodPatch, "/kakera/api/v1/config", strings.NewReader(`{"patch":{"log":{"level":"debug"}}}`)))
+	h.ServeHTTP(patchRec, patchReq)
 	if patchRec.Code != http.StatusOK {
 		t.Fatalf("PATCH status = %d, want 200 (body=%s)", patchRec.Code, patchRec.Body.String())
 	}
@@ -393,8 +395,10 @@ func assertRuntimeConfigGetAndPatch(t *testing.T, h *Handler, store *stubRuntime
 
 func assertRuntimeConfigResetAndReload(t *testing.T, h *Handler, store *stubRuntimeConfigStore) {
 	t.Helper()
+	resetReq := httptest.NewRequest(http.MethodPost, "/kakera/api/v1/config/reset", strings.NewReader(`{"keys":["log.level","bt.*"]}`))
+	resetReq.Header.Set("Content-Type", "application/json")
 	resetRec := httptest.NewRecorder()
-	h.ServeHTTP(resetRec, httptest.NewRequest(http.MethodPost, "/kakera/api/v1/config/reset", strings.NewReader(`{"keys":["log.level","bt.*"]}`)))
+	h.ServeHTTP(resetRec, resetReq)
 	if resetRec.Code != http.StatusOK {
 		t.Fatalf("RESET status = %d, want 200 (body=%s)", resetRec.Code, resetRec.Body.String())
 	}
@@ -402,14 +406,18 @@ func assertRuntimeConfigResetAndReload(t *testing.T, h *Handler, store *stubRunt
 		t.Errorf("RESET forwarding mismatch: scope=%q keys=%v authed=%v", store.lastScope, store.lastKeys, store.lastCallerAuthed)
 	}
 
+	resetEmptyScopeReq := httptest.NewRequest(http.MethodPost, "/kakera/api/v1/config/reset", strings.NewReader(`{"keys":["log.level"],"scope":""}`))
+	resetEmptyScopeReq.Header.Set("Content-Type", "application/json")
 	resetEmptyScope := httptest.NewRecorder()
-	h.ServeHTTP(resetEmptyScope, httptest.NewRequest(http.MethodPost, "/kakera/api/v1/config/reset", strings.NewReader(`{"keys":["log.level"],"scope":""}`)))
+	h.ServeHTTP(resetEmptyScope, resetEmptyScopeReq)
 	if resetEmptyScope.Code != http.StatusOK || store.lastScope != "all" {
 		t.Errorf("RESET empty scope: status=%d scope=%q", resetEmptyScope.Code, store.lastScope)
 	}
 
+	resetDBReq := httptest.NewRequest(http.MethodPost, "/kakera/api/v1/config/reset", strings.NewReader(`{"keys":["log.level"],"scope":"db"}`))
+	resetDBReq.Header.Set("Content-Type", "application/json")
 	resetDB := httptest.NewRecorder()
-	h.ServeHTTP(resetDB, httptest.NewRequest(http.MethodPost, "/kakera/api/v1/config/reset", strings.NewReader(`{"keys":["log.level"],"scope":"db"}`)))
+	h.ServeHTTP(resetDB, resetDBReq)
 	if resetDB.Code != http.StatusOK || store.lastScope != "db" {
 		t.Errorf("RESET db scope: status=%d scope=%q", resetDB.Code, store.lastScope)
 	}
@@ -434,6 +442,9 @@ func assertRuntimeConfigResetAndReload(t *testing.T, h *Handler, store *stubRunt
 		req := httptest.NewRequest(http.MethodPost, "/kakera/api/v1/config/reload", rdr)
 		if tc.nilBody {
 			req.Body = nil
+		}
+		if strings.TrimSpace(tc.body) != "" {
+			req.Header.Set("Content-Type", "application/json")
 		}
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
@@ -506,6 +517,7 @@ func TestRuntimeConfig_StrictDecodeAndSecretSafeErrors(t *testing.T) {
 	for _, tc := range badBodies {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
 			if tc.nilBody {
 				req.Body = nil
 			}
@@ -612,7 +624,9 @@ func TestRuntimeConfig_PostWriteOrderAndDisconnect(t *testing.T) {
 					},
 				}
 				h := newConfigTestHandler(t, Config{RuntimeConfigStore: store})
-				h.ServeHTTP(fw, httptest.NewRequest(ep.method, ep.path, strings.NewReader(ep.body)))
+				req := httptest.NewRequest(ep.method, ep.path, strings.NewReader(ep.body))
+				req.Header.Set("Content-Type", "application/json")
+				h.ServeHTTP(fw, req)
 
 				if fw.status != sc.wantStatus {
 					t.Errorf("status = %d, want %d", fw.status, sc.wantStatus)

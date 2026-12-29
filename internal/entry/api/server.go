@@ -5,6 +5,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"fmt"
 	"log/slog"
+	"mime"
 	"net/http"
 	"net/http/pprof"
 	"strings"
@@ -257,6 +258,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if err := validateAPIMutationContentType(r); err != nil {
+		writeEngineError(w, err)
+		return
+	}
 	if authenticated {
 		h.muxAuthed.ServeHTTP(w, r)
 		return
@@ -440,6 +445,69 @@ func (h *Handler) guardRoute(enabled *atomic.Bool, next http.HandlerFunc) http.H
 
 func isPublicEndpoint(r *http.Request) bool {
 	return r.Method == http.MethodGet && r.URL.Path == "/kakera/api/v1/health"
+}
+
+func isAPIV1Mutation(r *http.Request) bool {
+	if !strings.HasPrefix(r.URL.Path, "/kakera/api/v1/") {
+		return false
+	}
+	switch r.Method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	default:
+		return false
+	}
+}
+
+func validateAPIMutationContentType(r *http.Request) error {
+	if !isAPIV1Mutation(r) {
+		return nil
+	}
+	return validateOptionalJSONContentType(r)
+}
+
+func requireJSONContentType(r *http.Request) error {
+	ct, err := singleContentTypeHeader(r)
+	if err != nil {
+		return err
+	}
+	if ct == "" {
+		return fmt.Errorf("%w: Content-Type must be application/json", ErrUnsupportedMediaType)
+	}
+	return validateJSONMediaType(ct)
+}
+
+func validateOptionalJSONContentType(r *http.Request) error {
+	ct, err := singleContentTypeHeader(r)
+	if err != nil {
+		return err
+	}
+	if ct == "" {
+		return nil
+	}
+	return validateJSONMediaType(ct)
+}
+
+func singleContentTypeHeader(r *http.Request) (string, error) {
+	vals := r.Header.Values("Content-Type")
+	if len(vals) == 0 {
+		return "", nil
+	}
+	if len(vals) > 1 {
+		return "", fmt.Errorf("%w: multiple Content-Type headers are not allowed", ErrUnsupportedMediaType)
+	}
+	return strings.TrimSpace(vals[0]), nil
+}
+
+func validateJSONMediaType(ct string) error {
+	mediaType, params, err := mime.ParseMediaType(ct)
+	if err != nil || mediaType != "application/json" {
+		return fmt.Errorf("%w: Content-Type must be application/json", ErrUnsupportedMediaType)
+	}
+	if charset, ok := params["charset"]; ok && !strings.EqualFold(strings.TrimSpace(charset), "utf-8") {
+		return fmt.Errorf("%w: unsupported charset for application/json", ErrUnsupportedMediaType)
+	}
+	return nil
 }
 
 func (h *Handler) authenticateRequest(r *http.Request) (bool, error) {

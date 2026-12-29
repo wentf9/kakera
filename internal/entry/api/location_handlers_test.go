@@ -267,28 +267,56 @@ func assertLocationInputValidation(t *testing.T, h *Handler, fb *fakeAPIBackend,
 		name        string
 		path        string
 		body        string
+		headers     map[string]string
 		wantHTTP    int
 		wantCode    string
 		wantMsgPart string
 	}{
-		{"invalid_task_id", "/kakera/api/v1/tasks/not-a-task-id/location", `{"dir":"/data/new"}`, http.StatusBadRequest, CodeInvalidTaskID, ""},
-		{"empty_body", validPath, ``, http.StatusBadRequest, CodeBadRequest, ""},
-		{"non_object_json", validPath, `["/data/new"]`, http.StatusBadRequest, CodeBadRequest, ""},
-		{"unknown_field", validPath, `{"dir":"/data/new","unknown_flag":true}`, http.StatusBadRequest, CodeBadRequest, ""},
-		{"trailing_garbage", validPath, `{"dir":"/data/new"} trailing`, http.StatusBadRequest, CodeBadRequest, ""},
-		{"oversized_body", validPath, `{"dir":"/` + strings.Repeat("a", 300) + `"}`, http.StatusBadRequest, CodeBadRequest, "exceeds maximum size"},
-		{"missing_dir", validPath, `{"move_files":false}`, http.StatusBadRequest, CodeInvalidPath, "dir must not be empty"},
-		{"empty_dir", validPath, `{"dir":""}`, http.StatusBadRequest, CodeInvalidPath, "dir must not be empty"},
-		{"whitespace_dir", validPath, `{"dir":"   "}`, http.StatusBadRequest, CodeInvalidPath, "dir must not be empty"},
-		{"nul_in_dir", validPath, `{"dir":"/data/a\u0000b"}`, http.StatusBadRequest, CodeInvalidPath, "NUL or newline"},
-		{"cr_in_dir", validPath, `{"dir":"/data/a\rb"}`, http.StatusBadRequest, CodeInvalidPath, "NUL or newline"},
-		{"lf_in_dir", validPath, `{"dir":"/data/a\nb"}`, http.StatusBadRequest, CodeInvalidPath, "NUL or newline"},
-		{"trailing_lf_in_dir", validPath, `{"dir":"/data/movies\n"}`, http.StatusBadRequest, CodeInvalidPath, "NUL or newline"},
+		{"invalid_task_id", "/kakera/api/v1/tasks/not-a-task-id/location", `{"dir":"/data/new"}`, nil, http.StatusBadRequest, CodeInvalidTaskID, ""},
+		{
+			name:        "missing_content_type",
+			path:        validPath,
+			body:        `{"dir":"/data/new"}`,
+			headers:     map[string]string{"Content-Type": ""},
+			wantHTTP:    http.StatusUnsupportedMediaType,
+			wantCode:    CodeUnsupportedMediaType,
+			wantMsgPart: "application/json",
+		},
+		{
+			name:        "text_plain_content_type",
+			path:        validPath,
+			body:        `{"dir":"/data/new"}`,
+			headers:     map[string]string{"Content-Type": "text/plain; charset=utf-8"},
+			wantHTTP:    http.StatusUnsupportedMediaType,
+			wantCode:    CodeUnsupportedMediaType,
+			wantMsgPart: "application/json",
+		},
+		{
+			name:        "form_content_type",
+			path:        validPath,
+			body:        `{"dir":"/data/new"}`,
+			headers:     map[string]string{"Content-Type": "application/x-www-form-urlencoded"},
+			wantHTTP:    http.StatusUnsupportedMediaType,
+			wantCode:    CodeUnsupportedMediaType,
+			wantMsgPart: "application/json",
+		},
+		{"empty_body", validPath, ``, map[string]string{"Content-Type": "application/json"}, http.StatusBadRequest, CodeBadRequest, ""},
+		{"non_object_json", validPath, `["/data/new"]`, nil, http.StatusBadRequest, CodeBadRequest, ""},
+		{"unknown_field", validPath, `{"dir":"/data/new","unknown_flag":true}`, nil, http.StatusBadRequest, CodeBadRequest, ""},
+		{"trailing_garbage", validPath, `{"dir":"/data/new"} trailing`, nil, http.StatusBadRequest, CodeBadRequest, ""},
+		{"oversized_body", validPath, `{"dir":"/` + strings.Repeat("a", 300) + `"}`, nil, http.StatusBadRequest, CodeBadRequest, "exceeds maximum size"},
+		{"missing_dir", validPath, `{"move_files":false}`, nil, http.StatusBadRequest, CodeInvalidPath, "dir must not be empty"},
+		{"empty_dir", validPath, `{"dir":""}`, nil, http.StatusBadRequest, CodeInvalidPath, "dir must not be empty"},
+		{"whitespace_dir", validPath, `{"dir":"   "}`, nil, http.StatusBadRequest, CodeInvalidPath, "dir must not be empty"},
+		{"nul_in_dir", validPath, `{"dir":"/data/a\u0000b"}`, nil, http.StatusBadRequest, CodeInvalidPath, "NUL or newline"},
+		{"cr_in_dir", validPath, `{"dir":"/data/a\rb"}`, nil, http.StatusBadRequest, CodeInvalidPath, "NUL or newline"},
+		{"lf_in_dir", validPath, `{"dir":"/data/a\nb"}`, nil, http.StatusBadRequest, CodeInvalidPath, "NUL or newline"},
+		{"trailing_lf_in_dir", validPath, `{"dir":"/data/movies\n"}`, nil, http.StatusBadRequest, CodeInvalidPath, "NUL or newline"},
 	}
 
 	for _, tc := range inputCases {
 		t.Run(tc.name, func(t *testing.T) {
-			rec := doAPIReq(t, h, http.MethodPost, tc.path, tc.body, nil)
+			rec := doAPIReq(t, h, http.MethodPost, tc.path, tc.body, tc.headers)
 			if rec.Code != tc.wantHTTP {
 				t.Fatalf("HTTP = %d, want %d (body=%s)", rec.Code, tc.wantHTTP, rec.Body.String())
 			}
@@ -428,4 +456,155 @@ func TestHandler_MoveTaskLocation_Authorization(t *testing.T) {
 		t.Fatalf("authed dto = (dir=%q state=%q), want (/data/authed, pending)", dto.Dir, dto.State)
 	}
 	assertLocationDetailProgress(t, dto)
+}
+
+type moveLocationSameDirCase struct {
+	name           string
+	initState      task.TaskStateKind
+	body           string
+	wantFinalState string
+}
+
+func runMoveLocationSameDirCase(t *testing.T, tc moveLocationSameDirCase) {
+	t.Helper()
+	fb := newFakeAPIBackend(t)
+	h, err := newHandlerWithBackend(Config{}, fb)
+	if err != nil {
+		t.Fatalf("newHandlerWithBackend: %v", err)
+	}
+	defer func() { _ = h.Shutdown(context.Background()) }()
+
+	tk := seedLocationTestTask(t, fb, tc.initState)
+	curDir, err := pathalg.ParseLocalDirFor("/data/current", pathalg.LocalPathFlavorPOSIX)
+	if err != nil {
+		t.Fatalf("ParseLocalDirFor: %v", err)
+	}
+	fb.mu.Lock()
+	fb.tasks[tk.ID.String()].TargetDir = curDir
+	fb.mu.Unlock()
+
+	rec := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/tasks/"+tk.ID.String()+"/location", tc.body, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST location sameDir = (%d, %s), want 200", rec.Code, rec.Body.String())
+	}
+	var dto TaskDTO
+	mustDecodeJSON(t, rec.Body.Bytes(), &dto)
+	if dto.Dir != "/data/current" || dto.State != tc.wantFinalState {
+		t.Fatalf("dto = (dir=%q state=%q), want (/data/current, %q)", dto.Dir, dto.State, tc.wantFinalState)
+	}
+	assertLocationDetailProgress(t, dto)
+	if tc.initState == task.StateError && (dto.ErrorKind != "" || dto.ErrorMessage != "") {
+		t.Fatalf("expected cleared error fields after sameDir resume, got kind=%q msg=%q", dto.ErrorKind, dto.ErrorMessage)
+	}
+
+	fb.mu.Lock()
+	pinnedDir, hasDir := fb.tasks[tk.ID.String()].Options.Dir.Get()
+	resumeCalls := len(fb.resumeCalls)
+	getCalls := len(fb.getTaskCalls)
+	fb.mu.Unlock()
+	if !hasDir || pinnedDir != "/data/current" {
+		t.Fatalf("Options.Dir = (%q, %v), want (/data/current, true)", pinnedDir, hasDir)
+	}
+	if resumeCalls != 0 || getCalls != 0 {
+		t.Fatalf("expected 0 non-atomic resume/get calls, got resume=%d get=%d", resumeCalls, getCalls)
+	}
+}
+
+func TestHandler_MoveTaskLocation_SameDirAndResume(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	cases := []moveLocationSameDirCase{
+		{
+			name:           "paused_same_dir_resume_true",
+			initState:      task.StatePaused,
+			body:           `{"dir":"/data/current","move_files":false,"resume":true}`,
+			wantFinalState: "pending",
+		},
+		{
+			name:           "error_same_dir_resume_true",
+			initState:      task.StateError,
+			body:           `{"dir":"/data/current","move_files":false,"resume":true}`,
+			wantFinalState: "pending",
+		},
+		{
+			name:           "seeding_same_dir_auto_resume_false_resume_true",
+			initState:      task.StateSeeding,
+			body:           `{"dir":"/data/current","move_files":true,"auto_resume":false,"resume":true}`,
+			wantFinalState: "seeding",
+		},
+		{
+			name:           "completed_same_dir_resume_true",
+			initState:      task.StateCompleted,
+			body:           `{"dir":"/data/current","move_files":false,"resume":true}`,
+			wantFinalState: "completed",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			runMoveLocationSameDirCase(t, tc)
+		})
+	}
+}
+
+func TestHandler_MoveTaskLocation_NonMovableStates(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	cases := []struct {
+		name     string
+		state    task.TaskStateKind
+		wantHTTP int
+		wantCode string
+	}{
+		{"finalizing", task.StateFinalizing, http.StatusConflict, CodeNotInterruptible},
+		{"verifying", task.StateVerifying, http.StatusConflict, CodeIllegalState},
+		{"removed", task.StateRemoved, http.StatusConflict, CodeIllegalState},
+	}
+
+	for _, tc := range cases {
+		for _, dirCase := range []struct {
+			suffix string
+			dst    string
+		}{
+			{"different_dir", "/data/moved"},
+			{"same_dir", "/data/current"},
+		} {
+			t.Run(tc.name+"/"+dirCase.suffix, func(t *testing.T) {
+				fb := newFakeAPIBackend(t)
+				h, err := newHandlerWithBackend(Config{}, fb)
+				if err != nil {
+					t.Fatalf("newHandlerWithBackend: %v", err)
+				}
+				defer func() { _ = h.Shutdown(context.Background()) }()
+
+				tk := seedLocationTestTask(t, fb, tc.state)
+				curDir, err := pathalg.ParseLocalDirFor("/data/current", pathalg.LocalPathFlavorPOSIX)
+				if err != nil {
+					t.Fatalf("ParseLocalDirFor: %v", err)
+				}
+				fb.mu.Lock()
+				fb.tasks[tk.ID.String()].TargetDir = curDir
+				fb.mu.Unlock()
+
+				body := `{"dir":"` + dirCase.dst + `","move_files":false,"resume":true}`
+				rec := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/tasks/"+tk.ID.String()+"/location", body, nil)
+				if rec.Code != tc.wantHTTP {
+					t.Fatalf("POST location (%s/%s) = (%d, %s), want %d", tc.name, dirCase.suffix, rec.Code, rec.Body.String(), tc.wantHTTP)
+				}
+				var ae APIError
+				mustDecodeJSON(t, rec.Body.Bytes(), &ae)
+				if ae.Code != tc.wantCode {
+					t.Fatalf("code = %q, want %q (msg=%q)", ae.Code, tc.wantCode, ae.Message)
+				}
+
+				fb.mu.Lock()
+				gotDir := fb.tasks[tk.ID.String()].TargetDir.Raw()
+				gotState := fb.tasks[tk.ID.String()].State
+				fb.mu.Unlock()
+				if gotDir != "/data/current" || gotState != tc.state {
+					t.Fatalf("task mutated on rejected move: dir=%q state=%v, want (/data/current, %v)", gotDir, gotState, tc.state)
+				}
+			})
+		}
+	}
 }

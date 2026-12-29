@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"slices"
 
 	"github.com/wentf9/kakera/core/domain/fsm"
@@ -175,6 +176,10 @@ func mapCompatConfigError(err error) error {
 		return fmt.Errorf("%w: %s", compat.ErrConfigLocked, redact.Error(err))
 	case errors.Is(err, config.ErrReadOnlyField), errors.Is(err, errConfigReadOnly):
 		return fmt.Errorf("%w: %s", compat.ErrConfigReadOnly, redact.Error(err))
+	case errors.Is(err, engine.ErrPermissionDenied),
+		errors.Is(err, ports.ErrReadOnly),
+		errors.Is(err, fs.ErrPermission):
+		return fmt.Errorf("%w: %s", engine.ErrPermissionDenied, redact.Error(err))
 	case isCompatInvalidPathError(err):
 		return fmt.Errorf("%w: %s", compat.ErrConfigInvalidPath, redact.Error(err))
 	case errors.Is(err, config.ErrInvalidConfig),

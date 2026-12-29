@@ -123,6 +123,9 @@ func (h *Handler) readBoundedBody(w http.ResponseWriter, r *http.Request) ([]byt
 }
 
 func (h *Handler) readStrictJSONObject(w http.ResponseWriter, r *http.Request, dst any) error {
+	if err := requireJSONContentType(r); err != nil {
+		return err
+	}
 	if r.Body == nil {
 		return fmt.Errorf("%w: invalid JSON request body", ErrBadRequest)
 	}
@@ -134,6 +137,9 @@ func (h *Handler) readStrictJSONObject(w http.ResponseWriter, r *http.Request, d
 }
 
 func (h *Handler) readOptionalStrictJSONObject(w http.ResponseWriter, r *http.Request, dst any) error {
+	if err := validateOptionalJSONContentType(r); err != nil {
+		return err
+	}
 	if r.Body == nil {
 		return nil
 	}
@@ -143,6 +149,9 @@ func (h *Handler) readOptionalStrictJSONObject(w http.ResponseWriter, r *http.Re
 	}
 	if len(bytes.TrimSpace(body)) == 0 {
 		return nil
+	}
+	if err := requireJSONContentType(r); err != nil {
+		return err
 	}
 	return decodeStrictJSONObject(body, dst)
 }

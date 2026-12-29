@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"time"
 
 	"github.com/wentf9/kakera/core/domain/redact"
@@ -137,6 +138,16 @@ func classifySentinel(err error) error {
 		return ports.ErrSourceChanged
 	case errors.Is(err, ports.ErrInsufficientSpace):
 		return ports.ErrInsufficientSpace
+	case errors.Is(err, ports.ErrPathEscape):
+		return ports.ErrPathEscape
+	case errors.Is(err, ports.ErrReadOnly):
+		return ports.ErrReadOnly
+	case errors.Is(err, fs.ErrPermission):
+		return fs.ErrPermission
+	case errors.Is(err, ports.ErrAlreadyExists):
+		return ports.ErrAlreadyExists
+	case errors.Is(err, ports.ErrSinkClosed):
+		return ports.ErrSinkClosed
 	case errors.Is(err, ports.ErrInvalidArgument):
 		return ports.ErrInvalidArgument
 	case errors.Is(err, ports.ErrUnsupportedRange):
@@ -172,6 +183,7 @@ func errorKindForExtProto(err error) task.ErrorKind {
 	case isTransientTransferErr(err):
 		return task.ErrorNetwork
 	case errors.Is(err, ports.ErrPathEscape), errors.Is(err, ports.ErrReadOnly),
+		errors.Is(err, fs.ErrPermission),
 		errors.Is(err, ports.ErrAlreadyExists), errors.Is(err, ports.ErrSinkClosed):
 		return task.ErrorDiskIO
 	default:

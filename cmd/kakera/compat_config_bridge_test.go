@@ -5,6 +5,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -15,7 +16,11 @@ import (
 	"github.com/wentf9/kakera/core/domain/pathalg"
 	"github.com/wentf9/kakera/core/domain/redact"
 	"github.com/wentf9/kakera/core/engine"
+	"github.com/wentf9/kakera/core/ports"
+	"github.com/wentf9/kakera/internal/entry/aria2rpc"
 	"github.com/wentf9/kakera/internal/entry/compat"
+	"github.com/wentf9/kakera/internal/entry/qbittorrent"
+	"github.com/wentf9/kakera/internal/entry/transmission"
 	"github.com/wentf9/kakera/internal/host/config"
 	"github.com/wentf9/kakera/internal/host/engine/bt"
 )
@@ -220,6 +225,9 @@ func TestCompatConfigBridge_ApplyPatchErrorSentinelMapping(t *testing.T) {
 		{"locked", errConfigLocked, compat.ErrConfigLocked},
 		{"readonly_cfg", config.ErrReadOnlyField, compat.ErrConfigReadOnly},
 		{"readonly_local", errConfigReadOnly, compat.ErrConfigReadOnly},
+		{"engine_permission_denied", engine.ErrPermissionDenied, engine.ErrPermissionDenied},
+		{"ports_read_only", ports.ErrReadOnly, engine.ErrPermissionDenied},
+		{"fs_permission", fs.ErrPermission, engine.ErrPermissionDenied},
 		{"invalid_path_engine", engine.ErrInvalidPath, compat.ErrConfigInvalidPath},
 		{"invalid_path_traversal", pathalg.ErrPathTraversal, compat.ErrConfigInvalidPath},
 		{"invalid_path_not_abs", pathalg.ErrNotAbsolute, compat.ErrConfigInvalidPath},
@@ -229,6 +237,25 @@ func TestCompatConfigBridge_ApplyPatchErrorSentinelMapping(t *testing.T) {
 		got := mapCompatConfigError(fmt.Errorf("wrap: %w", tc.in))
 		if !errors.Is(got, tc.want) {
 			t.Errorf("mapCompatConfigError(%s) = %v, want errors.Is(_, %v)", tc.name, got, tc.want)
+		}
+	}
+
+	for _, permErr := range []error{engine.ErrPermissionDenied, ports.ErrReadOnly, fs.ErrPermission} {
+		mapped := mapCompatConfigError(fmt.Errorf("persist https://u:SecretPass99@host/cfg: %w", permErr))
+		if !errors.Is(mapped, engine.ErrPermissionDenied) {
+			t.Fatalf("mapCompatConfigError(%v) = %v, want engine.ErrPermissionDenied", permErr, mapped)
+		}
+		if strings.Contains(mapped.Error(), "SecretPass99") {
+			t.Fatalf("mapCompatConfigError(%v) leaked credential: %q", permErr, mapped.Error())
+		}
+		if code, msg := aria2rpc.MapEngineError(mapped); code != aria2rpc.CodeAria2FileIO || strings.Contains(msg, "SecretPass99") {
+			t.Fatalf("aria2rpc.MapEngineError(%v) = (%d, %q), want CodeAria2FileIO", permErr, code, msg)
+		}
+		if st, msg := qbittorrent.MapEngineError(mapped); st != http.StatusForbidden || strings.Contains(msg, "SecretPass99") {
+			t.Fatalf("qbittorrent.MapEngineError(%v) = (%d, %q), want 403", permErr, st, msg)
+		}
+		if msg := transmission.MapEngineError(mapped); !strings.HasPrefix(msg, "permission denied") || strings.Contains(msg, "SecretPass99") {
+			t.Fatalf("transmission.MapEngineError(%v) = %q, want permission denied prefix", permErr, msg)
 		}
 	}
 

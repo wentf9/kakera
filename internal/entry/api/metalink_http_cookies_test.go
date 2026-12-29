@@ -145,23 +145,24 @@ func TestHandler_AddMetalink_SuccessAndErrors(t *testing.T) {
 	badCases := []struct {
 		name     string
 		body     string
+		headers  map[string]string
 		wantHTTP int
 		wantCode string
 	}{
-		{"empty_body", ``, http.StatusBadRequest, CodeBadRequest},
-		{"empty_base64", `{"metalink_base64":""}`, http.StatusBadRequest, CodeBadRequest},
-		{"invalid_base64", `{"metalink_base64":"***bad***"}`, http.StatusBadRequest, CodeBadRequest},
-		{"unknown_top_level_dir", fmt.Sprintf(`{"metalink_base64":%q,"dir":"/dl"}`, b64), http.StatusBadRequest, CodeBadRequest},
-		{"empty_category", fmt.Sprintf(`{"metalink_base64":%q,"category":""}`, b64), http.StatusBadRequest, CodeInvalidOption},
-		{"negative_position", fmt.Sprintf(`{"metalink_base64":%q,"position":-1}`, b64), http.StatusBadRequest, CodeInvalidOption},
-		{"invalid_select_file", fmt.Sprintf(`{"metalink_base64":%q,"options":{"select_file":"abc"}}`, b64), http.StatusBadRequest, CodeInvalidOption},
-		{"invalid_rate", fmt.Sprintf(`{"metalink_base64":%q,"options":{"max_download_limit":"badrate"}}`, b64), http.StatusBadRequest, CodeInvalidOption},
-		{"xxe_rejected", fmt.Sprintf(`{"metalink_base64":%q}`, xxeB64), http.StatusBadRequest, CodeInvalidOption},
-		{"multi_with_out", fmt.Sprintf(`{"metalink_base64":%q,"options":{"out":"x.bin"}}`, b64), http.StatusBadRequest, CodeInvalidOption},
+		{"empty_body", ``, map[string]string{"Content-Type": "application/json"}, http.StatusBadRequest, CodeBadRequest},
+		{"empty_base64", `{"metalink_base64":""}`, nil, http.StatusBadRequest, CodeBadRequest},
+		{"invalid_base64", `{"metalink_base64":"***bad***"}`, nil, http.StatusBadRequest, CodeBadRequest},
+		{"unknown_top_level_dir", fmt.Sprintf(`{"metalink_base64":%q,"dir":"/dl"}`, b64), nil, http.StatusBadRequest, CodeBadRequest},
+		{"empty_category", fmt.Sprintf(`{"metalink_base64":%q,"category":""}`, b64), nil, http.StatusBadRequest, CodeInvalidOption},
+		{"negative_position", fmt.Sprintf(`{"metalink_base64":%q,"position":-1}`, b64), nil, http.StatusBadRequest, CodeInvalidOption},
+		{"invalid_select_file", fmt.Sprintf(`{"metalink_base64":%q,"options":{"select_file":"abc"}}`, b64), nil, http.StatusBadRequest, CodeInvalidOption},
+		{"invalid_rate", fmt.Sprintf(`{"metalink_base64":%q,"options":{"max_download_limit":"badrate"}}`, b64), nil, http.StatusBadRequest, CodeInvalidOption},
+		{"xxe_rejected", fmt.Sprintf(`{"metalink_base64":%q}`, xxeB64), nil, http.StatusBadRequest, CodeInvalidOption},
+		{"multi_with_out", fmt.Sprintf(`{"metalink_base64":%q,"options":{"out":"x.bin"}}`, b64), nil, http.StatusBadRequest, CodeInvalidOption},
 	}
 	for _, tc := range badCases {
 		t.Run(tc.name, func(t *testing.T) {
-			r := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/tasks/metalink", tc.body, nil)
+			r := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/tasks/metalink", tc.body, tc.headers)
 			if r.Code != tc.wantHTTP {
 				t.Fatalf("HTTP = %d, want %d (body=%s)", r.Code, tc.wantHTTP, r.Body.String())
 			}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -22,6 +23,7 @@ import (
 	"github.com/wentf9/kakera/core/domain/redact"
 	"github.com/wentf9/kakera/core/engine"
 	"github.com/wentf9/kakera/core/osfs"
+	"github.com/wentf9/kakera/core/ports"
 	"github.com/wentf9/kakera/internal/entry/api"
 	"github.com/wentf9/kakera/internal/entry/aria2rpc"
 	"github.com/wentf9/kakera/internal/entry/cli"
@@ -828,26 +830,30 @@ func TestRuntimeConfigStore_LifecycleAndErrorMapping(t *testing.T) {
 	}
 	assertClosedRuntimeConfigErrorMapping(t)
 	for _, tc := range []struct {
-		err  error
-		want int
+		err      error
+		want     int
+		wantCode string
 	}{
-		{config.ErrReadOnlyField, http.StatusBadRequest},
-		{errConfigReadOnly, http.StatusBadRequest},
-		{config.ErrInvalidConfig, http.StatusBadRequest},
-		{config.ErrConfigTooLarge, http.StatusBadRequest},
-		{errConfigLocked, http.StatusConflict},
-		{errConfigForbidden, http.StatusForbidden},
-		{context.DeadlineExceeded, http.StatusGatewayTimeout},
-		{context.Canceled, http.StatusRequestTimeout},
-		{errors.New("http://user:pw@host/db"), http.StatusInternalServerError},
+		{config.ErrReadOnlyField, http.StatusBadRequest, api.CodeBadRequest},
+		{errConfigReadOnly, http.StatusBadRequest, api.CodeBadRequest},
+		{config.ErrInvalidConfig, http.StatusBadRequest, api.CodeBadRequest},
+		{config.ErrConfigTooLarge, http.StatusBadRequest, api.CodeBadRequest},
+		{errConfigLocked, http.StatusConflict, api.CodeConfigLocked},
+		{errConfigForbidden, http.StatusForbidden, api.CodeForbidden},
+		{fmt.Errorf("save http://user:pw@host/cfg: %w", engine.ErrPermissionDenied), http.StatusForbidden, api.CodePermissionDenied},
+		{fmt.Errorf("save http://user:pw@host/cfg: %w", ports.ErrReadOnly), http.StatusForbidden, api.CodePermissionDenied},
+		{fmt.Errorf("save http://user:pw@host/cfg: %w", fs.ErrPermission), http.StatusForbidden, api.CodePermissionDenied},
+		{context.DeadlineExceeded, http.StatusGatewayTimeout, api.CodeRequestTimeout},
+		{context.Canceled, http.StatusRequestTimeout, api.CodeRequestCanceled},
+		{errors.New("http://user:pw@host/db"), http.StatusInternalServerError, api.CodeInternalError},
 	} {
 		mapped := mapRuntimeConfigError(tc.err)
-		st, _, msg := api.MapEngineError(mapped)
-		if st != tc.want {
-			t.Errorf("%v -> status %d, want %d", tc.err, st, tc.want)
+		st, code, msg := api.MapEngineError(mapped)
+		if st != tc.want || code != tc.wantCode {
+			t.Errorf("%v -> (%d, %q), want (%d, %q)", tc.err, st, code, tc.want, tc.wantCode)
 		}
-		if strings.Contains(msg, "user:pw") {
-			t.Errorf("fallback error leaked credentials: %s", msg)
+		if strings.Contains(msg, "user:pw") || strings.Contains(mapped.Error(), "user:pw") {
+			t.Errorf("mapped error leaked credentials: err=%q msg=%q", mapped.Error(), msg)
 		}
 	}
 }
@@ -970,6 +976,9 @@ api:
 		req, err := http.NewRequestWithContext(context.Background(), method, url, rdr)
 		if err != nil {
 			t.Fatalf("NewRequest: %v", err)
+		}
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
 		}
 		req.Header.Set("Authorization", "Bearer live-tok-01")
 		resp, err := fx.client.Do(req)

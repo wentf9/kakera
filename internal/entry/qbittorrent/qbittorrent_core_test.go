@@ -101,7 +101,7 @@ func TestNewHandler_ValidationAndFailClosed(t *testing.T) {
 	}
 }
 
-func TestMapEngineError_All20SentinelsPrecedenceAndRedaction(t *testing.T) {
+func TestMapEngineError_AllSentinelsPrecedenceAndRedaction(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	if st, msg := MapEngineError(nil); st != 0 || msg != "" {

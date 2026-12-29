@@ -20,7 +20,7 @@ import (
 	"go.uber.org/goleak"
 )
 
-func TestMapEngineError_All20SentinelsCompatAndPrecedence(t *testing.T) {
+func TestMapEngineError_AllSentinelsCompatAndPrecedence(t *testing.T) {
 	sentinels := []struct {
 		name     string
 		err      error
