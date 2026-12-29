@@ -159,8 +159,9 @@ func (b *boundaryPieceBuf) readAt(dst []byte, off int64) (int, error) {
 
 type scopedFileState struct {
 	layoutFile
-	raf  ports.RandomAccessFile
-	sink ports.ReadableDiskSink
+	raf         ports.RandomAccessFile
+	rafReadOnly bool
+	sink        ports.ReadableDiskSink
 }
 
 type scopedTorrentStorage struct {
@@ -386,6 +387,7 @@ func (s *scopedTorrentStorage) ApplySelection(selected []bool) error {
 			if s.files[i].raf != nil {
 				toClose = append(toClose, s.files[i].raf)
 				s.files[i].raf = nil
+				s.files[i].rafReadOnly = false
 			}
 			if s.files[i].sink != nil {
 				toCloseSinks = append(toCloseSinks, s.files[i].sink)
@@ -566,11 +568,12 @@ func closeFileStateHandlesLocked(ctx context.Context, f *scopedFileState, should
 		f.sink = nil
 	}
 	if f.raf != nil {
-		if shouldSync {
+		if shouldSync && !f.rafReadOnly {
 			errs = append(errs, f.raf.Sync())
 		}
 		errs = append(errs, f.raf.Close())
 		f.raf = nil
+		f.rafReadOnly = false
 	}
 	return errs
 }
@@ -628,6 +631,7 @@ func (s *scopedTorrentStorage) CloseOpenHandles() error {
 		if f.raf != nil {
 			errs = append(errs, f.raf.Close())
 			f.raf = nil
+			f.rafReadOnly = false
 		}
 	}
 	return errors.Join(errs...)
@@ -673,8 +677,12 @@ func (s *scopedTorrentStorage) openSinkForWriteLocked(idx int) (ports.ReadableDi
 		return f.sink, nil
 	}
 	if f.raf != nil {
-		_ = f.raf.Close()
+		closeErr := f.raf.Close()
 		f.raf = nil
+		f.rafReadOnly = false
+		if closeErr != nil {
+			return nil, closeErr
+		}
 	}
 	rawSink, err := s.sinkFactory.OpenSink(s.sessionCtx, ports.DiskSinkConfig{
 		Dir:         s.workDir,
@@ -698,7 +706,15 @@ func (s *scopedTorrentStorage) openSinkForWriteLocked(idx int) (ports.ReadableDi
 func (s *scopedTorrentStorage) openFileForWriteLocked(idx int) (ports.RandomAccessFile, error) {
 	f := &s.files[idx]
 	if f.raf != nil {
-		return f.raf, nil
+		if !f.rafReadOnly {
+			return f.raf, nil
+		}
+		closeErr := f.raf.Close()
+		f.raf = nil
+		f.rafReadOnly = false
+		if closeErr != nil {
+			return nil, closeErr
+		}
 	}
 	if !s.workDirEnsured {
 		if err := s.fs.EnsureRoot(s.workDir, defaultDirPerm); err != nil {
@@ -711,6 +727,7 @@ func (s *scopedTorrentStorage) openFileForWriteLocked(idx int) (ports.RandomAcce
 		return nil, err
 	}
 	f.raf = raf
+	f.rafReadOnly = false
 	return raf, nil
 }
 
@@ -725,17 +742,10 @@ func (s *scopedTorrentStorage) openFileForReadLocked(idx int) (ports.RandomAcces
 		dir = s.targetDir
 		dest = f.relPath
 	}
-	// Never create missing files on read; return io.EOF while downloading so anacrolix/torrent treats them as incomplete,
-	// or ErrSeedingFileMissing while seeding so completed pieces are never downgraded.
-	exists, err := fileExistsAt(s.fs, dir, dest)
-	if err != nil {
-		return nil, err
-	}
-	var raf ports.RandomAccessFile
-	if exists {
-		raf, err = s.fs.OpenRandomAccess(dir, dest, defaultFilePerm)
-	}
-	if !exists || errors.Is(err, ports.ErrNotFound) {
+	// Open strictly read-only without creating missing files or parent directories; return io.EOF while downloading
+	// so anacrolix/torrent treats missing .part files as incomplete, or ErrSeedingFileMissing while seeding.
+	raf, err := s.fs.OpenRandomAccessReadOnly(dir, dest)
+	if errors.Is(err, ports.ErrNotFound) {
 		if s.mode == storageModeSeeding {
 			missingErr := seedingMissingErr(f.relPath)
 			s.recordSeedingMissingLocked(missingErr)
@@ -747,6 +757,7 @@ func (s *scopedTorrentStorage) openFileForReadLocked(idx int) (ports.RandomAcces
 		return nil, err
 	}
 	f.raf = raf
+	f.rafReadOnly = true
 	return raf, nil
 }
 

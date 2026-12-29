@@ -148,7 +148,7 @@ func (sp *scopedPiece) fileReadyForFastWriteRLocked(f *scopedFileState) bool {
 	if sp.s.sinkFactory != nil {
 		return f.sink != nil
 	}
-	return f.raf != nil
+	return f.raf != nil && !f.rafReadOnly
 }
 
 func (sp *scopedPiece) writeAcrossFilesLocked(pieceOff, off int64, data []byte) (int, error) {

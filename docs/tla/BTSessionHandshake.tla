@@ -44,9 +44,9 @@
  *   RunEnterSeeding       <-> enterSeedingPhase
  *   SeedingGoal*          <-> runSeedingPhase seedingGoalReached +
  *                             stopTorrentAndAnnounce (context.WithoutCancel)
- *   SeedingMissing*       <-> runSeedingPhase missing-file abortSeedingOnError
- *                             (markClosed -> cleanupOnExit -> OnError) and
- *                             initialSeed VerifySeedingFilesPresent failure
+ *   SeedingMissing*       <-> runSeedingPhase abortSeedingOnError
+ *                             (markClosed -> cleanupOnExit -> OnError) on
+ *                             missing-file or initialSeed EnterSeedingMode error
  *   UpdateOptions*        <-> Session.UpdateOptions (prepareSelectionUpdate /
  *                             commitOptionsUpdate)
  *   TrackerSubTick        <-> trackerSubscriber -> applySubscribedTrackers
@@ -415,7 +415,8 @@ SeedingGoalEmitCompleted ==
     /\ UNCHANGED <<cfg, phase, storage, clientVars, sessVars, sel, onFin, coreState, shut, tailVars>>
 
 SeedingMissingMarkClosed ==
-    /\ runPC = "Seeding" /\ cb.kind = "None" /\ ~stopped /\ ~canceled
+    /\ (runPC = "Seeding" \/ (runPC = "EnterSeeding" /\ initialSeed /\ storage.mode # "Closed"))
+    /\ cb.kind = "None" /\ ~stopped /\ ~canceled
     /\ phase' = "Closed" /\ runPC' = "SeedingMissingClosed"
     /\ UNCHANGED <<cfg, storage, clientVars, sessVars, actorVars, tailVars>>
 

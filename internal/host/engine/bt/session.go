@@ -384,7 +384,7 @@ func (s *Session) waitForFinalized(ctx context.Context) error {
 
 func (s *Session) runSeedingPhase(ctx context.Context, transitionedFromDownload bool) {
 	if err := s.enterSeedingPhase(ctx, transitionedFromDownload); err != nil {
-		s.cleanupIfUnstopped(ctx)
+		s.handleEnterSeedingError(ctx, err)
 		return
 	}
 	s.mu.RLock()
@@ -441,6 +441,14 @@ func (s *Session) runSeedingPhase(ctx context.Context, transitionedFromDownload 
 			timer.Reset(defaultTickInterval)
 		}
 	}
+}
+
+func (s *Session) handleEnterSeedingError(ctx context.Context, err error) {
+	if !errors.Is(err, context.Canceled) && ctx.Err() == nil && !s.stopped.Load() {
+		s.abortSeedingOnError(ctx, err)
+		return
+	}
+	s.cleanupIfUnstopped(ctx)
 }
 
 func (s *Session) abortSeedingOnError(ctx context.Context, err error) {
