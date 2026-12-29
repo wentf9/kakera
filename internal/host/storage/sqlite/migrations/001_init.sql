@@ -207,4 +207,24 @@ CREATE TABLE watch_history (
 CREATE INDEX idx_watch_history_lookup ON watch_history (watch_id, rel_path, content_sha256);
 CREATE INDEX idx_watch_history_time   ON watch_history (processed_at DESC);
 
+CREATE TABLE relocate_history (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    rule_id         TEXT    NOT NULL,
+    task_id         INTEGER NOT NULL DEFAULT 0 CHECK (task_id >= 0),
+    task_name       TEXT    NOT NULL DEFAULT '',
+    protocol        TEXT    NOT NULL DEFAULT '',
+    from_dir        TEXT    NOT NULL,
+    to_dir          TEXT    NOT NULL DEFAULT '',
+    locator_kind    TEXT    NOT NULL DEFAULT '',
+    locator_index   INTEGER NOT NULL DEFAULT -1 CHECK (locator_index >= -1),
+    verify_mode     TEXT    NOT NULL DEFAULT '',
+    action          TEXT    NOT NULL,
+    detail          TEXT    NOT NULL DEFAULT '',
+    processed_at    INTEGER NOT NULL
+);
+
+CREATE INDEX idx_relocate_history_time ON relocate_history (processed_at DESC, id DESC);
+CREATE INDEX idx_relocate_history_rule ON relocate_history (rule_id, processed_at DESC, id DESC);
+CREATE INDEX idx_relocate_history_task ON relocate_history (task_id, processed_at DESC, id DESC);
+
 PRAGMA user_version = 100;
