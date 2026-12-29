@@ -359,6 +359,7 @@ func (h *Handler) registerTaskRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /kakera/api/v1/tasks/{id}/recheck", h.handleRecheckTask)
 	mux.HandleFunc("POST /kakera/api/v1/tasks/{id}/finish", h.handleFinishTask)
 	mux.HandleFunc("POST /kakera/api/v1/tasks/{id}/position", h.handleMoveTaskPosition)
+	mux.HandleFunc("POST /kakera/api/v1/tasks/{id}/location", h.handleMoveTaskLocation)
 	mux.HandleFunc("POST /kakera/api/v1/tasks/{id}/hotswap", h.handleHotSwapTask)
 	mux.HandleFunc("GET /kakera/api/v1/tasks/{id}/options", h.handleGetTaskOptions)
 	mux.HandleFunc("PATCH /kakera/api/v1/tasks/{id}/options", h.handlePatchTaskOptions)

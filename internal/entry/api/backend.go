@@ -30,6 +30,7 @@ type apiBackend interface {
 	Remove(ctx context.Context, id task.TaskID, opts engine.RemoveOptions) (engine.RemoveResult, error)
 	PurgeStopped(ctx context.Context) (int64, error)
 	MovePosition(ctx context.Context, id task.TaskID, pos int, origin engine.QueueMoveOrigin) (int, error)
+	MoveLocation(ctx context.Context, id task.TaskID, req engine.MoveLocationRequest) (*task.Task, error)
 	GetTaskOptions(ctx context.Context, id task.TaskID) (option.TaskOptions, error)
 	GetEffectiveTaskOptions(ctx context.Context, id task.TaskID) (option.EffectiveTaskOptions, error)
 	PatchTaskOptions(ctx context.Context, id task.TaskID, patch option.TaskOptionsPatch) error
@@ -133,6 +134,10 @@ func (b engineBackend) PurgeStopped(ctx context.Context) (int64, error) {
 
 func (b engineBackend) MovePosition(ctx context.Context, id task.TaskID, pos int, origin engine.QueueMoveOrigin) (int, error) {
 	return b.eng.Queue().MovePosition(ctx, id, pos, origin)
+}
+
+func (b engineBackend) MoveLocation(ctx context.Context, id task.TaskID, req engine.MoveLocationRequest) (*task.Task, error) {
+	return b.eng.Tasks().MoveLocation(ctx, id, req)
 }
 
 func (b engineBackend) GetTaskOptions(ctx context.Context, id task.TaskID) (option.TaskOptions, error) {

@@ -188,6 +188,13 @@ type MoveTaskPositionResponse struct {
 	Position int    `json:"position"`
 }
 
+type MoveTaskLocationRequest struct {
+	Dir        string `json:"dir"`
+	MoveFiles  bool   `json:"move_files"`
+	AutoResume *bool  `json:"auto_resume,omitempty"`
+	Resume     bool   `json:"resume"`
+}
+
 type DeleteTaskResponse struct {
 	Status       string   `json:"status"`
 	DeletedFiles []string `json:"deleted_files,omitempty"`

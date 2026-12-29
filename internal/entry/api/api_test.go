@@ -29,45 +29,54 @@ import (
 	"github.com/wentf9/kakera/core/events"
 )
 
+type fakeMoveLocationCall struct {
+	id  task.TaskID
+	req engine.MoveLocationRequest
+}
+
 type fakeAPIBackend struct {
-	mu             sync.Mutex
-	tasks          map[string]*task.Task
-	order          []string
-	nextSeq        uint64
-	globalOpts     option.GlobalOptions
-	bus            *events.SystemBus
-	stateCounts    engine.StateCounts
-	globalStat     engine.GlobalStat
-	forcePaused    map[string]bool
-	pausedAllCount int
-	pausedAllForce bool
-	resumedAllCnt  int
-	forceRemoved   map[string]bool
-	purged         map[string]bool
-	deletedFiles   map[string]bool
-	lastRemoveOp   map[string]engine.RemoveOptions
-	removeResult   engine.RemoveResult
-	removeErr      error
-	recheckErr     error
-	rechecked      map[string]bool
-	finishErr      error
-	finished       map[string]bool
-	lastMetalink   engine.AddMetalinkRequest
-	peers          map[string][]engine.PeerInfo
-	peersErr       error
-	servers        map[string][]engine.ServerInfo
-	serversErr     error
-	trackers       map[string][]engine.TrackerInfo
-	trackersErr    error
-	reannounced    map[string]bool
-	reannounceErr  error
-	lastMoveOrigin engine.QueueMoveOrigin
-	lastMovePos    int
-	setPrioErr     error
-	lastHeaders    map[string][]string
-	protocols      []task.Protocol
-	categories     map[task.CategoryName]task.Category
-	tags           map[task.TagName]time.Time
+	mu                sync.Mutex
+	tasks             map[string]*task.Task
+	order             []string
+	nextSeq           uint64
+	globalOpts        option.GlobalOptions
+	bus               *events.SystemBus
+	stateCounts       engine.StateCounts
+	globalStat        engine.GlobalStat
+	forcePaused       map[string]bool
+	pausedAllCount    int
+	pausedAllForce    bool
+	resumedAllCnt     int
+	forceRemoved      map[string]bool
+	purged            map[string]bool
+	deletedFiles      map[string]bool
+	lastRemoveOp      map[string]engine.RemoveOptions
+	removeResult      engine.RemoveResult
+	removeErr         error
+	recheckErr        error
+	rechecked         map[string]bool
+	finishErr         error
+	finished          map[string]bool
+	lastMetalink      engine.AddMetalinkRequest
+	peers             map[string][]engine.PeerInfo
+	peersErr          error
+	servers           map[string][]engine.ServerInfo
+	serversErr        error
+	trackers          map[string][]engine.TrackerInfo
+	trackersErr       error
+	reannounced       map[string]bool
+	reannounceErr     error
+	lastMoveOrigin    engine.QueueMoveOrigin
+	lastMovePos       int
+	moveLocationCalls []fakeMoveLocationCall
+	moveLocationErr   error
+	resumeCalls       []task.TaskID
+	getTaskCalls      []task.TaskID
+	setPrioErr        error
+	lastHeaders       map[string][]string
+	protocols         []task.Protocol
+	categories        map[task.CategoryName]task.Category
+	tags              map[task.TagName]time.Time
 }
 
 func newFakeAPIBackend(t *testing.T) *fakeAPIBackend {
@@ -302,6 +311,7 @@ func (f *fakeAPIBackend) appendFakeAPIMetalinkTaskLocked(
 func (f *fakeAPIBackend) GetTask(_ context.Context, id task.TaskID) (*task.Task, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.getTaskCalls = append(f.getTaskCalls, id)
 	t, ok := f.tasks[id.String()]
 	if !ok {
 		return nil, engine.ErrNotFound
@@ -438,11 +448,14 @@ func (f *fakeAPIBackend) PauseAll(_ context.Context, opts engine.PauseOptions) e
 func (f *fakeAPIBackend) Resume(_ context.Context, id task.TaskID) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.resumeCalls = append(f.resumeCalls, id)
 	t, ok := f.tasks[id.String()]
 	if !ok {
 		return engine.ErrNotFound
 	}
 	t.State = task.StatePending
+	t.ErrorKind = task.ErrorNone
+	t.ErrorMessage = ""
 	return nil
 }
 
@@ -547,6 +560,36 @@ func (f *fakeAPIBackend) MovePosition(_ context.Context, id task.TaskID, pos int
 		return 0, nil
 	}
 	return pos, nil
+}
+
+func (f *fakeAPIBackend) MoveLocation(_ context.Context, id task.TaskID, req engine.MoveLocationRequest) (*task.Task, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.moveLocationCalls = append(f.moveLocationCalls, fakeMoveLocationCall{id: id, req: req})
+	if f.moveLocationErr != nil {
+		return nil, f.moveLocationErr
+	}
+	t, ok := f.tasks[id.String()]
+	if !ok {
+		return nil, engine.ErrNotFound
+	}
+	dir, err := pathalg.ParseLocalDirFor(req.Dir, pathalg.LocalPathFlavorPOSIX)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", engine.ErrInvalidPath, err)
+	}
+	sameDir := t.TargetDir.IsValid() && t.TargetDir.Equal(dir)
+	if !sameDir && !req.AutoResume && (t.State == task.StateActive || t.State == task.StateResolving || t.State == task.StateSeeding) {
+		return nil, fmt.Errorf("%w: cannot move active task without auto-resume", engine.ErrIllegalState)
+	}
+	t.TargetDir = dir
+	t.Options.Dir = algebraic.Some(dir.Raw())
+	if req.Resume && (t.State == task.StateError || t.State == task.StatePaused) {
+		t.State = task.StatePending
+		t.ErrorKind = task.ErrorNone
+		t.ErrorMessage = ""
+	}
+	cp := t.Clone()
+	return &cp, nil
 }
 
 func (f *fakeAPIBackend) GetTaskOptions(_ context.Context, id task.TaskID) (option.TaskOptions, error) {

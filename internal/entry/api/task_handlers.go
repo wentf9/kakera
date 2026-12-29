@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/wentf9/kakera/core/domain/algebraic"
 	"github.com/wentf9/kakera/core/domain/option"
@@ -313,6 +314,43 @@ func (h *Handler) handleMoveTaskPosition(w http.ResponseWriter, r *http.Request)
 		TaskID:   id.String(),
 		Position: newPos,
 	})
+}
+
+func (h *Handler) handleMoveTaskLocation(w http.ResponseWriter, r *http.Request) {
+	id, err := parsePathTaskID(r)
+	if err != nil {
+		writeEngineError(w, err)
+		return
+	}
+	var req MoveTaskLocationRequest
+	if err := h.readStrictJSONObject(w, r, &req); err != nil {
+		writeEngineError(w, err)
+		return
+	}
+	if strings.ContainsAny(req.Dir, "\x00\r\n") {
+		writeEngineError(w, fmt.Errorf("%w: dir must not contain NUL or newline characters", engine.ErrInvalidPath))
+		return
+	}
+	dir := strings.TrimSpace(req.Dir)
+	if dir == "" {
+		writeEngineError(w, fmt.Errorf("%w: dir must not be empty", engine.ErrInvalidPath))
+		return
+	}
+	autoResume := true
+	if req.AutoResume != nil {
+		autoResume = *req.AutoResume
+	}
+	t, err := h.backend.MoveLocation(r.Context(), id, engine.MoveLocationRequest{
+		Dir:        dir,
+		MoveFiles:  req.MoveFiles,
+		AutoResume: autoResume,
+		Resume:     req.Resume,
+	})
+	if err != nil {
+		writeEngineError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, mapTaskToDetailDTO(t))
 }
 
 func parseQueueMoveOrigin(raw string) (engine.QueueMoveOrigin, error) {
