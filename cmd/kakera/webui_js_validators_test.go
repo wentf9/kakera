@@ -972,6 +972,11 @@ func TestWebUI_HistoricalDebtRuntimeNode(t *testing.T) {
 	runWebUINodeHarness(t, historicalDebtRuntimeNodeHarness)
 }
 
+func TestWebUI_DrawerHardeningAndApiClient403Node(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	runWebUINodeHarness(t, drawerHardeningAndApiClient403NodeHarness)
+}
+
 func TestWebUI_CompatPrefixPartialSyntaxAndCollisionNode(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
@@ -4907,6 +4912,1189 @@ async function main() {
   }
 
   detailMod.close();
+}
+
+main().then(() => process.exit(0)).catch((err) => { console.error(err); process.exit(1); });
+`
+
+const drawerHardeningAndApiClient403NodeHarness = `
+"use strict";
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const assetsDir = process.argv[2];
+
+function matchesSimpleSelector(el, sel) {
+  const s = String(sel || "").trim();
+  if (!s) return false;
+  const attrMatch = s.match(/^\[([^=\]]+)="([^"]*)"\]$/);
+  if (attrMatch) return el.getAttribute(attrMatch[1]) === attrMatch[2];
+  if (s.startsWith("#")) return el.id === s.slice(1);
+  if (s.startsWith(".")) return el.classList.contains(s.slice(1));
+  return el.tagName === s.toUpperCase();
+}
+
+function makeFakeNode(tag) {
+  const attrs = new Map();
+  const classSet = new Set();
+  const node = {
+    tagName: String(tag || "DIV").toUpperCase(),
+    nodeType: 1,
+    _connectedRoot: false,
+    id: "",
+    type: "",
+    name: "",
+    value: "",
+    checked: false,
+    disabled: false,
+    hidden: false,
+    textContent: "",
+    style: {},
+    children: [],
+    parentNode: null,
+    listeners: {},
+    get isConnected() {
+      let cur = node;
+      while (cur) {
+        if (cur._connectedRoot) return true;
+        cur = cur.parentNode || null;
+      }
+      return false;
+    },
+    contains(other) {
+      let cur = other;
+      while (cur) {
+        if (cur === node) return true;
+        cur = cur.parentNode || null;
+      }
+      return false;
+    },
+    closest(selector) {
+      const parts = String(selector || "").split(",").map((p) => p.trim()).filter(Boolean);
+      let cur = node;
+      while (cur) {
+        for (const p of parts) {
+          if (matchesSimpleSelector(cur, p)) return cur;
+        }
+        cur = cur.parentNode || null;
+      }
+      return null;
+    },
+    get innerHTML() { throw new Error("unexpected innerHTML read"); },
+    set innerHTML(_v) { throw new Error("forbidden innerHTML write"); },
+    get className() { return Array.from(classSet).join(" "); },
+    set className(v) {
+      classSet.clear();
+      for (const tok of String(v || "").split(/\s+/)) if (tok) classSet.add(tok);
+    },
+    classList: {
+      add(...xs) { for (const x of xs) if (x) classSet.add(x); },
+      remove(...xs) { for (const x of xs) if (x) classSet.delete(x); },
+      toggle(x, force) {
+        if (force === undefined) {
+          if (classSet.has(x)) { classSet.delete(x); return false; }
+          classSet.add(x);
+          return true;
+        }
+        if (force) classSet.add(x); else classSet.delete(x);
+        return Boolean(force);
+      },
+      contains(x) { return classSet.has(x); },
+    },
+    setAttribute(k, v) {
+      attrs.set(k, String(v));
+      if (k === "id") node.id = String(v);
+      if (k === "class") node.className = String(v);
+    },
+    getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+    removeAttribute(k) { attrs.delete(k); },
+    appendChild(ch) {
+      if (!ch) return ch;
+      if (ch.nodeType === 11 && Array.isArray(ch.children)) {
+        for (const sub of ch.children.slice()) node.appendChild(sub);
+        return ch;
+      }
+      ch.parentNode = node;
+      node.children.push(ch);
+      return ch;
+    },
+    append(...items) { for (const it of items) node.appendChild(it); },
+    removeChild(ch) {
+      const idx = node.children.indexOf(ch);
+      if (idx >= 0) {
+        node.children.splice(idx, 1);
+        ch.parentNode = null;
+      }
+      return ch;
+    },
+    replaceChildren(...items) {
+      for (const ch of node.children) ch.parentNode = null;
+      node.children = [];
+      for (const it of items) node.appendChild(it);
+    },
+    addEventListener(ev, fn) {
+      if (!node.listeners[ev]) node.listeners[ev] = [];
+      node.listeners[ev].push(fn);
+    },
+    dispatch(ev, evtObj) {
+      const list = (node.listeners[ev] || []).slice();
+      const event = evtObj || { preventDefault() {}, stopPropagation() {}, target: node };
+      const results = [];
+      for (const fn of list) results.push(fn(event));
+      return Promise.all(results);
+    },
+    querySelector(sel) {
+      if (sel.startsWith("#")) return findNode(node, (n) => n.id === sel.slice(1));
+      if (sel.startsWith(".")) return findNode(node, (n) => n.classList.contains(sel.slice(1)));
+      return findNode(node, (n) => n.tagName === sel.toUpperCase());
+    },
+    querySelectorAll(sel) {
+      if (sel.startsWith(".")) return findAllNodes(node, (n) => n.classList.contains(sel.slice(1)));
+      return findAllNodes(node, (n) => n.tagName === sel.toUpperCase());
+    },
+  };
+  return node;
+}
+
+function findNode(root, pred) {
+  if (!root) return null;
+  if (pred(root)) return root;
+  for (const ch of root.children || []) {
+    const hit = findNode(ch, pred);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function findAllNodes(root, pred, out = []) {
+  if (!root) return out;
+  if (pred(root)) out.push(root);
+  for (const ch of root.children || []) findAllNodes(ch, pred, out);
+  return out;
+}
+
+function collectText(root) {
+  if (!root) return "";
+  let s = root.textContent ? String(root.textContent) : "";
+  for (const ch of root.children || []) s += " " + collectText(ch);
+  return s;
+}
+
+function formatTemplate(tpl, params) {
+  let out = String(tpl || "");
+  if (params && typeof params === "object") {
+    for (const [k, v] of Object.entries(params)) {
+      out = out.replaceAll("{" + k + "}", String(v));
+    }
+  }
+  return out;
+}
+
+async function flushMicrotasks() {
+  for (let i = 0; i < 8; i++) await Promise.resolve();
+  await new Promise((r) => setTimeout(r, 15));
+}
+
+async function testEndToEndApiClient403ToDetail() {
+  const detailMount = makeFakeNode("div");
+  detailMount.id = "detail-drawer-mount";
+  detailMount._connectedRoot = true;
+
+  const registered = new Map();
+  const toasts = [];
+  const tasksById = new Map();
+  let unauthCount = 0;
+  let fetchRespOverride = null;
+
+  const task403 = {
+    id: "0000000000000403",
+    name: "PermDeniedTask",
+    protocol: "bt",
+    state: "paused",
+    dir: "/downloads/orig",
+    files: [],
+    progress: { total_length: 1000, completed_length: 500, uploaded_length: 0 },
+    metrics: { download_speed: 0, upload_speed: 0, connections: 0, num_seeders: 0 },
+  };
+  tasksById.set(task403.id, task403);
+
+  const t = (key, params, fallback) => formatTemplate(fallback !== undefined ? fallback : key, params);
+
+  const ctx = {
+    console,
+    TextEncoder,
+    TextDecoder,
+    URL,
+    URLSearchParams,
+    encodeURIComponent,
+    Date, Math, Object, Array, Set, Map, JSON, Error, Number, String, Boolean, Promise,
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 1,
+    clearInterval: () => {},
+    fetch: async (url, init) => {
+      if (fetchRespOverride) {
+        const res = await fetchRespOverride(url, init);
+        if (res) return res;
+      }
+      const method = String((init && init.method) || "GET").toUpperCase();
+      if (method === "POST" && url === "/kakera/api/v1/tasks/" + task403.id + "/location") {
+        return {
+          status: 403,
+          ok: false,
+          text: async () => JSON.stringify({
+            code: "permission_denied",
+            message: "target directory is outside allowed roots",
+          }),
+        };
+      }
+      if (url === "/kakera/api/v1/tasks/" + task403.id + "/options") {
+        return { status: 200, ok: true, text: async () => JSON.stringify({ effective: {}, overrides: {} }) };
+      }
+      if (url === "/kakera/api/v1/tasks/" + task403.id) {
+        return { status: 200, ok: true, text: async () => JSON.stringify(task403) };
+      }
+      return { status: 404, ok: false, text: async () => JSON.stringify({ code: "not_found", message: "not found" }) };
+    },
+    document: {
+      hidden: false,
+      activeElement: null,
+      createElement: makeFakeNode,
+      createDocumentFragment() {
+        return {
+          nodeType: 11,
+          children: [],
+          appendChild(c) { if (c) this.children.push(c); return c; },
+          append(...items) { for (const it of items) this.appendChild(it); },
+        };
+      },
+      getElementById(id) { return id === "detail-drawer-mount" ? detailMount : null; },
+      addEventListener() {},
+    },
+  };
+  ctx.globalThis = ctx;
+
+  vm.runInNewContext(fs.readFileSync(path.join(assetsDir, "js", "api-client.js"), "utf8"), ctx, { filename: "js/api-client.js" });
+  const client = ctx.kakeraApiClient.create({
+    getSecret: () => "secret-token",
+    onUnauthorized: () => { unauthCount++; },
+    translate: t,
+  });
+
+  ctx.kakera = {
+    t,
+    i18nKey: (k) => k,
+    renderMessage(desc) {
+      if (!desc) return "";
+      if (typeof desc === "string") return desc;
+      const params = desc.params ? Object.assign({}, desc.params) : {};
+      if (desc.err && params.message === undefined) params.message = String(desc.err.message || "");
+      return t(desc.key || "", params, desc.fallback !== undefined ? desc.fallback : desc.key);
+    },
+    formatBytes: (n) => String(n) + " B",
+    formatSpeed: (n) => String(n) + " B/s",
+    formatETA: () => "--",
+    formatTimestamp: (v) => String(v || "--"),
+    formatProtocol: (p) => String(p || "bt"),
+    normalizeProtocol: (p) => String(p || "bt"),
+    formatState: (s) => String(s || "paused"),
+    formatErrorKind: (k) => String(k || ""),
+    formatErrorDetail: (e) => String(e && e.message ? e.message : e || ""),
+    deriveTaskName: (tk) => tk.name || tk.id,
+    showToast(key, params, kind, fallback) { toasts.push({ key, kind, msg: t(key, params, fallback) }); },
+    showError(key, params, err, fallback) {
+      const merged = Object.assign({ message: String(err && err.message ? err.message : err || "") }, params || {});
+      toasts.push({ key, kind: "err", msg: t(key, merged, fallback) });
+    },
+    refreshAll: () => Promise.resolve(true),
+    register(name, mod) { registered.set(name, mod); },
+    state: { tasksById, capabilities: { apiV1: true, hasBT: true } },
+    bus: { on() { return () => {}; } },
+    apiFetch: client.apiFetch,
+  };
+
+  vm.runInNewContext(fs.readFileSync(path.join(assetsDir, "js", "detail.js"), "utf8"), ctx, { filename: "js/detail.js" });
+  const detailMod = registered.get("detail");
+  assert.ok(detailMod, "detail module must register");
+  detailMod.mount();
+
+  detailMod.open(task403.id);
+  await flushMicrotasks();
+
+  // Verify initial W-8 a11y attributes before error.
+  const descEl = findNode(detailMount, (n) => n.id === "detail-relocate-desc");
+  assert.ok(descEl, "W-8: relocate description element must have id detail-relocate-desc");
+  const moveHintEl = findNode(detailMount, (n) => n.id === "detail-relocate-move-files-hint");
+  assert.ok(moveHintEl, "W-8: move files hint must have id detail-relocate-move-files-hint");
+  const resumeHintEl = findNode(detailMount, (n) => n.id === "detail-relocate-auto-resume-hint");
+  assert.ok(resumeHintEl, "W-8: auto resume hint must have id detail-relocate-auto-resume-hint");
+
+  const initDirInp = findNode(detailMount, (n) => n.id === "detail-relocate-dir");
+  const initMoveCb = findNode(detailMount, (n) => n.id === "detail-relocate-move-files");
+  const initResumeCb = findNode(detailMount, (n) => n.id === "detail-relocate-auto-resume");
+  assert.equal(initDirInp.getAttribute("aria-invalid"), "false", "W-8: dirInput starts aria-invalid=false");
+  assert.equal(initDirInp.getAttribute("aria-describedby"), "detail-relocate-desc", "W-8: dirInput aria-describedby links desc");
+  assert.equal(initMoveCb.getAttribute("aria-describedby"), "detail-relocate-move-files-hint", "W-8: moveCb aria-describedby links hint");
+  assert.equal(initResumeCb.getAttribute("aria-describedby"), "detail-relocate-auto-resume-hint", "W-8: resumeCb aria-describedby links hint");
+
+  // Submit relocate -> real api-client.js receives HTTP 403 permission_denied.
+  initDirInp.value = "/etc/forbidden";
+  await initDirInp.dispatch("input");
+  await findNode(detailMount, (n) => n.classList.contains("detail-relocate-form")).dispatch("submit");
+  await flushMicrotasks();
+
+  assert.equal(unauthCount, 0, "W-9: HTTP 403 permission_denied must NOT invoke api-client onUnauthorized");
+  const errBox = findNode(detailMount, (n) => n.id === "detail-relocate-error" && n.getAttribute("role") === "alert");
+  assert.ok(errBox, "W-9/W-8: inline role=alert error box #detail-relocate-error must render on 403");
+  assert.ok(
+    collectText(errBox).includes("target directory is outside allowed roots"),
+    "W-9: inline alert must display 403 permission_denied message, got: " + collectText(errBox)
+  );
+  assert.ok(
+    toasts.some((x) => x.key === "toast.relocateFailed" && x.msg.includes("target directory is outside allowed roots")),
+    "W-9: error toast must display 403 permission_denied message"
+  );
+
+  // W-8: dirInput reflects aria-invalid="true" and aria-describedby includes error box ID, then clears on edit.
+  const errDirInp = findNode(detailMount, (n) => n.id === "detail-relocate-dir");
+  assert.equal(errDirInp.value, "/etc/forbidden", "failed 403 relocate must preserve draft dir");
+  assert.equal(errDirInp.getAttribute("aria-invalid"), "true", "W-8: dirInput must set aria-invalid=true when error shown");
+  assert.equal(
+    errDirInp.getAttribute("aria-describedby"),
+    "detail-relocate-desc detail-relocate-error",
+    "W-8: dirInput aria-describedby must include detail-relocate-error when error shown"
+  );
+  errDirInp.value = "/downloads/allowed";
+  await errDirInp.dispatch("input");
+  assert.equal(findNode(detailMount, (n) => n.id === "detail-relocate-error"), null, "W-8: editing dirInput clears error box");
+  assert.equal(errDirInp.getAttribute("aria-invalid"), "false", "W-8: editing dirInput resets aria-invalid=false");
+  assert.equal(errDirInp.getAttribute("aria-describedby"), "detail-relocate-desc", "W-8: editing dirInput removes error id from aria-describedby");
+
+  // Sanity-check that HTTP 401 on the same api-client instance DOES trigger onUnauthorized.
+  fetchRespOverride = async () => ({
+    status: 401,
+    ok: false,
+    text: async () => JSON.stringify({ code: "unauthorized", message: "bad secret" }),
+  });
+  await assert.rejects(() => client.getVersion(), (err) => err && err.status === 401 && err.isAuth === true);
+  assert.equal(unauthCount, 1, "HTTP 401 must invoke onUnauthorized");
+
+  detailMod.close();
+}
+
+async function testW5W6W7W8Regressions() {
+  // W-8: Verify CSS specificity fix and margin cleanup rules in detail.css.
+  const detailCSS = fs.readFileSync(path.join(assetsDir, "css", "detail.css"), "utf8");
+  assert.match(
+    detailCSS,
+    /\.detail-relocate-form\s+input\.table-mono\s*\{[^}]*font-family\s*:\s*var\(--font-mono\)/,
+    "W-8: detail.css must set font-family: var(--font-mono) on .detail-relocate-form input.table-mono"
+  );
+  assert.match(
+    detailCSS,
+    /\.detail-relocate-card\s*>\s*p\.field-hint\s*\{[^}]*margin\s*:\s*0/,
+    "W-8: detail.css must zero margin on .detail-relocate-card > p.field-hint"
+  );
+  assert.match(
+    detailCSS,
+    /\.detail-relocate-card\s+\.alert\s*\{[^}]*margin-block-end\s*:\s*0/,
+    "W-8: detail.css must zero margin-block-end on .detail-relocate-card .alert"
+  );
+
+  const detailMount = makeFakeNode("div");
+  detailMount.id = "detail-drawer-mount";
+  detailMount._connectedRoot = true;
+  const tasksMount = makeFakeNode("div");
+  tasksMount.id = "tasks-mount";
+  tasksMount._connectedRoot = true;
+  const outsideInput = makeFakeNode("input");
+  outsideInput.id = "outside-search";
+  outsideInput._connectedRoot = true;
+
+  let activeElement = null;
+  const intervals = new Map();
+  let nextIntervalId = 1;
+  const registered = new Map();
+  const busListeners = new Map();
+  const toasts = [];
+  const tasksById = new Map();
+  const optionsById = new Map();
+  let taskGetCount = 0;
+
+  let nextTaskGetHandler = null;
+  let nextConfirmHandler = null;
+  let nextDeleteHandler = null;
+  let nextPauseHandler = null;
+  let nextSetCatHandler = null;
+  let nextAddTagsHandler = null;
+  let nextRemoveTagHandler = null;
+  let nextFilesPatchHandler = null;
+
+  const t = (key, params, fallback) => formatTemplate(fallback !== undefined ? fallback : key, params);
+
+  const ctx = {
+    console,
+    TextEncoder,
+    TextDecoder,
+    URL,
+    URLSearchParams,
+    encodeURIComponent,
+    Date, Math, Object, Array, Set, Map, JSON, Error, Number, String, Boolean, Promise,
+    setTimeout,
+    clearTimeout,
+    setInterval(fn) {
+      const id = nextIntervalId++;
+      intervals.set(id, fn);
+      return id;
+    },
+    clearInterval(id) { intervals.delete(id); },
+    document: {
+      hidden: false,
+      get activeElement() { return activeElement; },
+      createElement: makeFakeNode,
+      createDocumentFragment() {
+        return {
+          nodeType: 11,
+          children: [],
+          appendChild(c) { if (c) this.children.push(c); return c; },
+          append(...items) { for (const it of items) this.appendChild(it); },
+        };
+      },
+      getElementById(id) {
+        if (id === "detail-drawer-mount") return detailMount;
+        if (id === "tasks-mount") return tasksMount;
+        return null;
+      },
+      addEventListener() {},
+    },
+  };
+  ctx.globalThis = ctx;
+
+  ctx.kakera = {
+    t,
+    i18nKey: (k) => k,
+    renderMessage(desc) {
+      if (!desc) return "";
+      if (typeof desc === "string") return desc;
+      return t(desc.key || "", desc.params || null, desc.fallback !== undefined ? desc.fallback : desc.key);
+    },
+    formatBytes: (n) => String(n) + " B",
+    formatSpeed: (n) => String(n) + " B/s",
+    formatETA: () => "--",
+    formatTimestamp: (v) => String(v || "--"),
+    formatProtocol: (p) => String(p || "bt"),
+    normalizeProtocol: (p) => String(p || "bt"),
+    formatState: (s) => String(s || "active"),
+    formatErrorKind: (k) => String(k || ""),
+    formatErrorDetail: (e) => String(e && e.message ? e.message : e || ""),
+    deriveTaskName: (tk) => tk.name || tk.id,
+    confirm: async (opts) => {
+      if (nextConfirmHandler) return nextConfirmHandler(opts);
+      return { confirmed: true, deleteFiles: false };
+    },
+    toast(msg, kind) { toasts.push({ msg: String(msg), kind }); },
+    showToast(key, params, kind, fallback) { toasts.push({ key, kind, msg: t(key, params, fallback) }); },
+    showError(key, params, err, fallback) {
+      const merged = Object.assign({ message: String(err && err.message ? err.message : err || "") }, params || {});
+      toasts.push({ key, kind: "err", msg: t(key, merged, fallback) });
+    },
+    refreshAll: () => Promise.resolve(true),
+    register(name, mod) { registered.set(name, mod); },
+    state: {
+      tasks: [],
+      tasksTotal: 0,
+      tasksById,
+      capabilities: { apiV1: true, hasCategories: true, hasTags: true, hasBT: true, hasTrackers: true },
+    },
+    bus: {
+      on(ev, fn) {
+        if (!busListeners.has(ev)) busListeners.set(ev, []);
+        busListeners.get(ev).push(fn);
+        return () => {};
+      },
+      emit(ev, payload) {
+        for (const fn of busListeners.get(ev) || []) fn(payload);
+      },
+    },
+    taxonomy: {
+      isAvailable: () => true,
+      hasCategories: () => true,
+      hasTags: () => true,
+      getCategories: () => [{ name: "movies" }, { name: "anime" }, { name: "docs" }],
+      getTags: () => [{ name: "hd" }, { name: "4k" }, { name: "keep" }, { name: "tag1" }, { name: "tag2" }],
+      parseTagInput: (raw) => ({ ok: true, tags: String(raw || "").split(",").map((s) => s.trim()).filter(Boolean) }),
+      formatValidationError: () => "invalid tag",
+      createCategoryBadge() { return makeFakeNode("span"); },
+      createTagChip(name, opts) {
+        const chip = makeFakeNode("span");
+        chip.className = "chip";
+        chip.setAttribute("data-tag-chip", name);
+        chip.appendChild(Object.assign(makeFakeNode("span"), { textContent: name }));
+        if (opts && typeof opts.onRemove === "function") {
+          const rm = makeFakeNode("button");
+          rm.type = "button";
+          rm.setAttribute("data-tag-remove", name);
+          rm.addEventListener("click", () => opts.onRemove());
+          chip.appendChild(rm);
+        }
+        if (opts && typeof opts.onClick === "function") {
+          const btn = makeFakeNode("button");
+          btn.type = "button";
+          btn.setAttribute("data-tag-suggest", name);
+          btn.addEventListener("click", () => opts.onClick());
+          chip.appendChild(btn);
+        }
+        return chip;
+      },
+      async setTaskCategory(id, cat) {
+        if (nextSetCatHandler) return nextSetCatHandler(id, cat);
+        return Object.assign({}, tasksById.get(id), { category: cat || "" });
+      },
+      async removeTaskTag(id, tg) {
+        if (nextRemoveTagHandler) return nextRemoveTagHandler(id, tg);
+        const cur = tasksById.get(id);
+        return Object.assign({}, cur, { tags: (cur.tags || []).filter((x) => x !== tg) });
+      },
+      async addTaskTags(id, tags) {
+        if (nextAddTagsHandler) return nextAddTagsHandler(id, tags);
+        const cur = tasksById.get(id);
+        return Object.assign({}, cur, { tags: (cur.tags || []).concat(tags) });
+      },
+    },
+    apiFetch: async (url, init) => {
+      const method = String((init && init.method) || "GET").toUpperCase();
+      if (method === "PATCH" && url.endsWith("/files")) {
+        if (nextFilesPatchHandler) return nextFilesPatchHandler(url, init);
+        const id = decodeURIComponent(url.slice("/kakera/api/v1/tasks/".length, -"/files".length));
+        return tasksById.get(id);
+      }
+      if (method === "DELETE" && url.startsWith("/kakera/api/v1/tasks/")) {
+        if (nextDeleteHandler) return nextDeleteHandler(url, init);
+        return { status: "ok" };
+      }
+      if (method === "POST" && url.endsWith("/pause")) {
+        if (nextPauseHandler) return nextPauseHandler(url, init);
+        return { status: "ok" };
+      }
+      if (url.endsWith("/options")) {
+        const id = decodeURIComponent(url.slice("/kakera/api/v1/tasks/".length, -"/options".length));
+        return optionsById.get(id) || { effective: { split: 4 }, overrides: {} };
+      }
+      if (url.startsWith("/kakera/api/v1/tasks/")) {
+        taskGetCount++;
+        const id = decodeURIComponent(url.slice("/kakera/api/v1/tasks/".length));
+        if (nextTaskGetHandler) return nextTaskGetHandler(id, url, init);
+        const tk = tasksById.get(id);
+        if (!tk) throw Object.assign(new Error("not found"), { status: 404 });
+        return tk;
+      }
+      return {};
+    },
+  };
+
+  vm.runInNewContext(fs.readFileSync(path.join(assetsDir, "js", "config-validators.js"), "utf8"), ctx, { filename: "js/config-validators.js" });
+  vm.runInNewContext(fs.readFileSync(path.join(assetsDir, "js", "task-options.js"), "utf8"), ctx, { filename: "js/task-options.js" });
+  vm.runInNewContext(fs.readFileSync(path.join(assetsDir, "js", "detail.js"), "utf8"), ctx, { filename: "js/detail.js" });
+  vm.runInNewContext(fs.readFileSync(path.join(assetsDir, "js", "tasks.js"), "utf8"), ctx, { filename: "js/tasks.js" });
+
+  const detailMod = registered.get("detail");
+  const tasksMod = registered.get("tasks");
+  detailMod.mount();
+  tasksMod.mount();
+
+  function mkTask(id, overrides) {
+    return Object.assign({
+      id,
+      name: "task-" + id,
+      protocol: "bt",
+      state: "active",
+      dir: "/downloads",
+      category: "movies",
+      tags: ["hd", "keep"],
+      uris: ["https://example.com/" + id + ".bin"],
+      files: [
+        { index: 0, path: "a.bin", length: 1000, completed_length: 500, selected: true, priority: 0 },
+        { index: 1, path: "b.bin", length: 1000, completed_length: 500, selected: true, priority: 0 },
+      ],
+      progress: { total_length: 2000, completed_length: 1000, uploaded_length: 0 },
+      metrics: { download_speed: 100, upload_speed: 0, connections: 2, num_seeders: 1, verified_length: 0 },
+    }, overrides || {});
+  }
+
+  // === W-5a: addTaskTags preserves mid-flight tagInput edits & clears only matching input ===
+  {
+    const tk = mkTask("0000000000000w5a");
+    tasksById.set(tk.id, tk);
+    detailMod.open(tk.id);
+    await flushMicrotasks();
+
+    let resolveAdd1;
+    nextAddTagsHandler = () => new Promise((r) => { resolveAdd1 = r; });
+    const inp = findNode(detailMount, (n) => n.id === "detail-tag-input");
+    inp.value = "tag1";
+    await inp.dispatch("input");
+    const addP1 = inp.dispatch("keydown", { key: "Enter", preventDefault() {} });
+    await flushMicrotasks();
+
+    // User types something new while addTaskTags("tag1") is still in flight.
+    inp.value = "tag2-in-progress";
+    await inp.dispatch("input");
+    resolveAdd1(Object.assign({}, tk, { tags: ["hd", "keep", "tag1"] }));
+    await addP1;
+    await flushMicrotasks();
+    nextAddTagsHandler = null;
+
+    assert.equal(
+      findNode(detailMount, (n) => n.id === "detail-tag-input").value,
+      "tag2-in-progress",
+      "W-5: mid-flight typed tagInput must be preserved when earlier addTaskTags resolves"
+    );
+    assert.ok(
+      findNode(detailMount, (n) => n.getAttribute("data-tag-chip") === "tag1"),
+      "W-5: newly added tag1 chip must render"
+    );
+
+    // Clicking a suggestion chip must not wipe unrelated tagInput draft.
+    nextAddTagsHandler = async (_id, tags) => Object.assign({}, tk, { tags: ["hd", "keep", "tag1"].concat(tags) });
+    const sug4k = findNode(detailMount, (n) => n.getAttribute("data-tag-suggest") === "4k");
+    assert.ok(sug4k, "expected 4k suggestion chip");
+    await sug4k.dispatch("click");
+    await flushMicrotasks();
+    assert.equal(
+      findNode(detailMount, (n) => n.id === "detail-tag-input").value,
+      "tag2-in-progress",
+      "W-5: clicking suggestion chip must preserve unrelated tagInput draft"
+    );
+
+    // Submitting exact matching input without further typing clears tagInput on resolve.
+    const inp2 = findNode(detailMount, (n) => n.id === "detail-tag-input");
+    nextAddTagsHandler = async (_id, tags) => Object.assign({}, tk, { tags: ["hd", "keep", "tag1", "4k"].concat(tags) });
+    await inp2.dispatch("keydown", { key: "Enter", preventDefault() {} });
+    await flushMicrotasks();
+    nextAddTagsHandler = null;
+    assert.equal(
+      findNode(detailMount, (n) => n.id === "detail-tag-input").value,
+      "",
+      "W-5: matching submitted tagInput must clear after successful addTaskTags"
+    );
+  }
+
+  // === W-5b: runDetailAction double-click guard (single confirm, finally cleanup, epoch isolation) ===
+  {
+    const tkA = mkTask("0000000000000w5b");
+    const tkB = mkTask("000000000000w5b2", { name: "TaskB" });
+    tasksById.set(tkA.id, tkA);
+    tasksById.set(tkB.id, tkB);
+    detailMod.open(tkA.id);
+    await flushMicrotasks();
+
+    let confirmCount = 0;
+    let resolveConfirm1;
+    nextConfirmHandler = () => {
+      confirmCount++;
+      return new Promise((r) => { resolveConfirm1 = r; });
+    };
+
+    const removeBtn = findNode(detailMount, (n) => n.tagName === "BUTTON" && n.textContent === "Remove");
+    const purgeBtn = findNode(detailMount, (n) => n.tagName === "BUTTON" && n.textContent === "Purge");
+    assert.ok(removeBtn && purgeBtn, "expected Remove and Purge action buttons");
+
+    const p1 = removeBtn.dispatch("click");
+    const p2 = removeBtn.dispatch("click");
+    const p3 = purgeBtn.dispatch("click");
+    await flushMicrotasks();
+    assert.equal(confirmCount, 1, "W-5: double-clicking Remove/Purge must invoke kakera.confirm only once");
+    assert.equal(removeBtn.disabled, true, "W-5: action buttons must disable while actionBusy");
+    assert.equal(purgeBtn.disabled, true, "W-5: sibling action buttons must disable while actionBusy");
+
+    // Cancel confirm -> actionBusy clears in finally and buttons re-enable.
+    resolveConfirm1({ confirmed: false, deleteFiles: false });
+    await Promise.all([p1, p2, p3]);
+    await flushMicrotasks();
+    assert.equal(removeBtn.disabled, false, "W-5: action buttons must re-enable after cancelled confirm");
+
+    // Confirm Purge -> double-click while DELETE is in flight triggers only 1 DELETE.
+    let deleteCount = 0;
+    let resolveDeleteA;
+    nextConfirmHandler = async () => {
+      confirmCount++;
+      return { confirmed: true, deleteFiles: false };
+    };
+    nextDeleteHandler = () => {
+      deleteCount++;
+      return new Promise((r) => { resolveDeleteA = r; });
+    };
+
+    const purgeP1 = purgeBtn.dispatch("click");
+    await flushMicrotasks();
+    const purgeP2 = purgeBtn.dispatch("click");
+    await flushMicrotasks();
+    assert.equal(confirmCount, 2, "W-5: second click during in-flight DELETE must not reopen confirm");
+    assert.equal(deleteCount, 1, "W-5: second click during in-flight DELETE must not send duplicate DELETE");
+
+    // Switch to Task B while Task A's DELETE is still in flight -> Task B actionBusy must start false,
+    // and Task A's finally must NOT clear Task B's active actionBusy.
+    detailMod.open(tkB.id);
+    await flushMicrotasks();
+    const pauseBtnB = findNode(detailMount, (n) => n.tagName === "BUTTON" && n.textContent === "Pause");
+    assert.equal(pauseBtnB.disabled, false, "W-5: switching drawer must reset actionBusy for Task B");
+    let pauseCountB = 0;
+    let resolvePauseB;
+    nextPauseHandler = () => {
+      pauseCountB++;
+      return new Promise((r) => { resolvePauseB = r; });
+    };
+    const pausePB = pauseBtnB.dispatch("click");
+    await flushMicrotasks();
+    assert.equal(pauseBtnB.disabled, true, "W-5: Task B actionBusy active while Pause in flight");
+
+    // Resolve stale Task A DELETE now.
+    resolveDeleteA({ status: "ok" });
+    await Promise.all([purgeP1, purgeP2]);
+    await flushMicrotasks();
+    assert.equal(pauseBtnB.disabled, true, "W-5: stale Task A finally must NOT clear Task B actionBusy");
+    await pauseBtnB.dispatch("click");
+    assert.equal(pauseCountB, 1, "W-5: Task B duplicate Pause must still be blocked");
+
+    resolvePauseB({ status: "ok" });
+    await pausePB;
+    await flushMicrotasks();
+    nextConfirmHandler = null;
+    nextDeleteHandler = null;
+    nextPauseHandler = null;
+  }
+
+  // === W-5c/d/e: Out-of-order setTaskCategory, tags, file priority & detached closure rollback ===
+  {
+    const tk = mkTask("0000000000000w5c", { category: "movies", tags: ["hd", "keep"] });
+    tasksById.set(tk.id, tk);
+    detailMod.open(tk.id);
+    await flushMicrotasks();
+
+    // Out-of-order setTaskCategory: req 1 ("anime") then req 2 ("docs"); req 2 resolves first.
+    const catResolvers = [];
+    nextSetCatHandler = (_id, cat) => new Promise((resolve, reject) => { catResolvers.push({ cat, resolve, reject }); });
+    const catSel = findNode(detailMount, (n) => n.id === "detail-category-select");
+    catSel.value = "anime";
+    const catP1 = catSel.dispatch("change");
+    catSel.value = "docs";
+    const catP2 = catSel.dispatch("change");
+    await flushMicrotasks();
+    assert.equal(catResolvers.length, 2);
+
+    catResolvers[1].resolve(Object.assign({}, tk, { category: "docs" }));
+    await catP2;
+    await flushMicrotasks();
+    assert.equal(findNode(detailMount, (n) => n.id === "detail-category-select").value, "docs");
+
+    // Stale req 1 resolves later -> must NOT overwrite "docs".
+    catResolvers[0].resolve(Object.assign({}, tk, { category: "anime" }));
+    await catP1;
+    await flushMicrotasks();
+    assert.equal(
+      findNode(detailMount, (n) => n.id === "detail-category-select").value,
+      "docs",
+      "W-5: stale out-of-order setTaskCategory must not clobber newer category"
+    );
+
+    // Stale category rejection while newer request is in flight must NOT rollback newer state.
+    catResolvers.length = 0;
+    const catSel2 = findNode(detailMount, (n) => n.id === "detail-category-select");
+    catSel2.value = "anime";
+    const catFailP = catSel2.dispatch("change");
+    catSel2.value = "movies";
+    const catOkP = catSel2.dispatch("change");
+    await flushMicrotasks();
+    catResolvers[0].reject(new Error("stale cat error"));
+    await catFailP;
+    await flushMicrotasks();
+    catResolvers[1].resolve(Object.assign({}, tk, { category: "movies" }));
+    await catOkP;
+    await flushMicrotasks();
+    assert.equal(
+      findNode(detailMount, (n) => n.id === "detail-category-select").value,
+      "movies",
+      "W-5: stale setTaskCategory rejection must not clobber newer category"
+    );
+
+    // Detached closure rollback for setTaskCategory: original select is detached before reject.
+    let rejectDetachedCat;
+    nextSetCatHandler = () => new Promise((_r, rej) => { rejectDetachedCat = rej; });
+    const origCatSel = findNode(detailMount, (n) => n.id === "detail-category-select");
+    origCatSel.value = "anime";
+    const detachedCatP = origCatSel.dispatch("change");
+    await flushMicrotasks();
+    // Force full re-render so origCatSel is detached and a fresh select is mounted.
+    ctx.kakera.bus.emit("taxonomy:changed", {});
+    await flushMicrotasks();
+    assert.equal(origCatSel.isConnected, false, "setup: origCatSel should be detached");
+    const liveCatSelBeforeReject = findNode(detailMount, (n) => n.id === "detail-category-select");
+    liveCatSelBeforeReject.value = "anime";
+    rejectDetachedCat(new Error("server error"));
+    await detachedCatP;
+    await flushMicrotasks();
+    nextSetCatHandler = null;
+    assert.equal(
+      findNode(detailMount, (n) => n.id === "detail-category-select").value,
+      "movies",
+      "W-5: category error rollback must re-render from dState.task instead of mutating detached closure element"
+    );
+
+    // Out-of-order removeTaskTag: remove "hd" (req 1) & "keep" (req 2); req 2 resolves first with [].
+    const rmResolvers = [];
+    nextRemoveTagHandler = (_id, tg) => new Promise((resolve) => { rmResolvers.push({ tg, resolve }); });
+    const rmHdP = findNode(detailMount, (n) => n.getAttribute("data-tag-remove") === "hd").dispatch("click");
+    const rmKeepP = findNode(detailMount, (n) => n.getAttribute("data-tag-remove") === "keep").dispatch("click");
+    await flushMicrotasks();
+    rmResolvers[1].resolve(Object.assign({}, tk, { category: "movies", tags: [] }));
+    await rmKeepP;
+    await flushMicrotasks();
+    rmResolvers[0].resolve(Object.assign({}, tk, { category: "movies", tags: ["keep"] }));
+    await rmHdP;
+    await flushMicrotasks();
+    nextRemoveTagHandler = null;
+    assert.equal(
+      findNode(detailMount, (n) => n.getAttribute("data-tag-remove") === "keep"),
+      null,
+      "W-5: stale out-of-order removeTaskTag must not resurrect removed tag"
+    );
+
+    // Out-of-order file priority pSel + multi-file concurrency + detached closure rollback.
+    findNode(detailMount, (n) => n.getAttribute("data-detail-tab") === "files").dispatch("click");
+    await flushMicrotasks();
+
+    const prioReqs = [];
+    nextFilesPatchHandler = (_url, init) => new Promise((resolve, reject) => { prioReqs.push({ body: init.body, resolve, reject }); });
+    const getPrioSelects = () => findAllNodes(findNode(detailMount, (n) => n.tagName === "TBODY"), (n) => n.tagName === "SELECT");
+
+    let pSels = getPrioSelects();
+    pSels[0].value = "2";
+    const prP1 = pSels[0].dispatch("change");
+    pSels[0].value = "-1";
+    const prP2 = pSels[0].dispatch("change");
+    await flushMicrotasks();
+    assert.equal(prioReqs.length, 2);
+
+    // Req 2 resolves first (-1), then req 1 resolves second (2).
+    prioReqs[1].resolve(Object.assign({}, tk, {
+      files: [
+        { index: 0, path: "a.bin", length: 1000, completed_length: 500, selected: true, priority: -1 },
+        { index: 1, path: "b.bin", length: 1000, completed_length: 500, selected: true, priority: 0 },
+      ],
+    }));
+    await prP2;
+    await flushMicrotasks();
+    prioReqs[0].resolve(Object.assign({}, tk, {
+      files: [
+        { index: 0, path: "a.bin", length: 1000, completed_length: 500, selected: true, priority: 2 },
+        { index: 1, path: "b.bin", length: 1000, completed_length: 500, selected: true, priority: 0 },
+      ],
+    }));
+    await prP1;
+    await flushMicrotasks();
+    assert.equal(getPrioSelects()[0].value, "-1", "W-5: stale out-of-order file priority must not clobber newer priority");
+
+    // Multi-file concurrent priority updates: file 0 -> 2, file 1 -> 1; file 1 resolves first, file 0 second.
+    prioReqs.length = 0;
+    pSels = getPrioSelects();
+    pSels[0].value = "2";
+    const mfP0 = pSels[0].dispatch("change");
+    pSels[1].value = "1";
+    const mfP1 = pSels[1].dispatch("change");
+    await flushMicrotasks();
+    prioReqs[1].resolve(Object.assign({}, tk, {
+      files: [
+        { index: 0, path: "a.bin", length: 1000, completed_length: 500, selected: true, priority: -1 },
+        { index: 1, path: "b.bin", length: 1000, completed_length: 500, selected: true, priority: 1 },
+      ],
+    }));
+    await mfP1;
+    await flushMicrotasks();
+    prioReqs[0].resolve(Object.assign({}, tk, {
+      files: [
+        { index: 0, path: "a.bin", length: 1000, completed_length: 500, selected: true, priority: 2 },
+        { index: 1, path: "b.bin", length: 1000, completed_length: 500, selected: true, priority: 0 },
+      ],
+    }));
+    await mfP0;
+    await flushMicrotasks();
+    assert.deepEqual(
+      getPrioSelects().map((s) => s.value),
+      ["2", "1"],
+      "W-5: concurrent priority updates on different files must preserve both files' latest priorities"
+    );
+
+    // Detached closure rollback for file priority pSel.
+    prioReqs.length = 0;
+    const origPSel = getPrioSelects()[0];
+    origPSel.value = "-1";
+    const detachPrP = origPSel.dispatch("change");
+    await flushMicrotasks();
+    // Trigger silent GET re-render while unfocused so origPSel is detached.
+    const latestFilesTask = Object.assign({}, tk, {
+      files: [
+        { index: 0, path: "a.bin", length: 1000, completed_length: 500, selected: true, priority: 2 },
+        { index: 1, path: "b.bin", length: 1000, completed_length: 500, selected: true, priority: 1 },
+      ],
+    });
+    tasksById.set(tk.id, latestFilesTask);
+    activeElement = null;
+    for (const fn of intervals.values()) fn();
+    await flushMicrotasks();
+    assert.equal(origPSel.isConnected, false, "setup: origPSel should be detached after polling re-render");
+    const livePSelBeforeReject = getPrioSelects()[0];
+    livePSelBeforeReject.value = "-1";
+    prioReqs[0].reject(new Error("priority patch failed"));
+    await detachPrP;
+    await flushMicrotasks();
+    nextFilesPatchHandler = null;
+    assert.equal(
+      getPrioSelects()[0].value,
+      "2",
+      "W-5: priority error rollback must re-render from dState.task instead of mutating detached closure element"
+    );
+  }
+
+  // === W-6: Generalized drawer-wide interactive focus preservation across options, files, uris tabs ===
+  {
+    const tk = mkTask("00000000000000w6", { name: "FocusAllTabs", state: "active" });
+    tasksById.set(tk.id, tk);
+    optionsById.set(tk.id, { effective: { split: 4 }, overrides: {} });
+    detailMod.open(tk.id);
+    await flushMicrotasks();
+
+    // W-6a: Options tab (optionsDraft.size === 0) preserves focus on input/textarea/select during polling & in-flight GET.
+    findNode(detailMount, (n) => n.getAttribute("data-detail-tab") === "options").dispatch("click");
+    await flushMicrotasks();
+    let resolveOptGet;
+    nextTaskGetHandler = () => new Promise((r) => { resolveOptGet = r; });
+    activeElement = null;
+    for (const fn of intervals.values()) fn();
+    await flushMicrotasks();
+    assert.equal(typeof resolveOptGet, "function", "expected timer to start GET on options tab");
+    nextTaskGetHandler = null;
+
+    const optSplitInp = findNode(detailMount, (n) => n.id === "detail-opt-split");
+    assert.ok(optSplitInp && optSplitInp.isConnected, "expected #detail-opt-split input");
+    activeElement = optSplitInp;
+
+    // In-flight GET resolves while user focused #detail-opt-split (without modifying value yet!).
+    resolveOptGet(Object.assign({}, tk, { name: "FocusAllTabs-OptUpdated" }));
+    await flushMicrotasks();
+    assert.equal(optSplitInp.isConnected, true, "W-6: in-flight GET must NOT detach focused options input");
+
+    // Next timer tick while focused must pause polling.
+    const getsBeforeOptTick = taskGetCount;
+    for (const fn of intervals.values()) fn();
+    await flushMicrotasks();
+    assert.equal(taskGetCount, getsBeforeOptTick, "W-6: polling must pause while options input is focused even when clean");
+
+    // Blur -> next timer tick flushes deferred render cleanly!
+    activeElement = null;
+    tasksById.set(tk.id, Object.assign({}, tk, { name: "FocusAllTabs-OptUpdated" }));
+    for (const fn of intervals.values()) fn();
+    await flushMicrotasks();
+    assert.ok(collectText(detailMount).includes("FocusAllTabs-OptUpdated"), "W-6: deferred options update must flush when focus leaves");
+
+    // W-6b: Files tab (filesDirty === false) preserves focus on file priority <select> and checkbox.
+    findNode(detailMount, (n) => n.getAttribute("data-detail-tab") === "files").dispatch("click");
+    await flushMicrotasks();
+    let resolveFilesGet;
+    nextTaskGetHandler = () => new Promise((r) => { resolveFilesGet = r; });
+    activeElement = null;
+    for (const fn of intervals.values()) fn();
+    await flushMicrotasks();
+    nextTaskGetHandler = null;
+
+    const filePrioSel = findNode(findNode(detailMount, (n) => n.tagName === "TBODY"), (n) => n.tagName === "SELECT");
+    assert.ok(filePrioSel && filePrioSel.isConnected, "expected file priority select");
+    activeElement = filePrioSel;
+    resolveFilesGet(Object.assign({}, tk, { name: "FocusAllTabs-FilesUpdated" }));
+    await flushMicrotasks();
+    assert.equal(filePrioSel.isConnected, true, "W-6: in-flight GET must NOT detach focused file priority select");
+
+    const getsBeforeFilesTick = taskGetCount;
+    for (const fn of intervals.values()) fn();
+    await flushMicrotasks();
+    assert.equal(taskGetCount, getsBeforeFilesTick, "W-6: polling must pause while file priority select is focused");
+
+    const fileCb = findNode(findNode(detailMount, (n) => n.tagName === "TBODY"), (n) => n.type === "checkbox");
+    activeElement = fileCb;
+    for (const fn of intervals.values()) fn();
+    await flushMicrotasks();
+    assert.equal(taskGetCount, getsBeforeFilesTick, "W-6: polling must pause while file checkbox is focused");
+
+    activeElement = null;
+    tasksById.set(tk.id, Object.assign({}, tk, { name: "FocusAllTabs-FilesUpdated" }));
+    for (const fn of intervals.values()) fn();
+    await flushMicrotasks();
+    assert.ok(collectText(detailMount).includes("FocusAllTabs-FilesUpdated"), "W-6: deferred files update must flush when focus leaves");
+
+    // W-6c: URIs tab (hotswapUris === "") preserves focus on #detail-hotswap-uris and flushes on focusout outside drawer.
+    findNode(detailMount, (n) => n.getAttribute("data-detail-tab") === "uris").dispatch("click");
+    await flushMicrotasks();
+    let resolveUrisGet;
+    nextTaskGetHandler = () => new Promise((r) => { resolveUrisGet = r; });
+    activeElement = null;
+    for (const fn of intervals.values()) fn();
+    await flushMicrotasks();
+    nextTaskGetHandler = null;
+
+    const hsUrisTa = findNode(detailMount, (n) => n.id === "detail-hotswap-uris");
+    assert.ok(hsUrisTa && hsUrisTa.isConnected, "expected #detail-hotswap-uris textarea");
+    activeElement = hsUrisTa;
+    resolveUrisGet(Object.assign({}, tk, { name: "FocusAllTabs-UrisUpdated" }));
+    await flushMicrotasks();
+    assert.equal(hsUrisTa.isConnected, true, "W-6: in-flight GET must NOT detach focused #detail-hotswap-uris before first keystroke");
+
+    const getsBeforeUrisTick = taskGetCount;
+    for (const fn of intervals.values()) fn();
+    await flushMicrotasks();
+    assert.equal(taskGetCount, getsBeforeUrisTick, "W-6: polling must pause while #detail-hotswap-uris is focused");
+
+    // Move focus to an element outside drawerEl via focusout -> deferred render flushes immediately on microtask!
+    const drawerNode = findNode(detailMount, (n) => n.classList.contains("detail-drawer"));
+    activeElement = outsideInput;
+    await drawerNode.dispatch("focusout", { target: hsUrisTa, relatedTarget: outsideInput });
+    await flushMicrotasks();
+    assert.ok(
+      collectText(detailMount).includes("FocusAllTabs-UrisUpdated"),
+      "W-6: focusout to element outside drawer must flush deferred render cleanly"
+    );
+
+    // Negative check: focusing a tab button or input outside drawer does NOT pause polling.
+    const tabBtn = findNode(detailMount, (n) => n.getAttribute("data-detail-tab") === "uris");
+    const getsBeforeTabFocus = taskGetCount;
+    activeElement = tabBtn;
+    for (const fn of intervals.values()) fn();
+    await flushMicrotasks();
+    assert.ok(taskGetCount > getsBeforeTabFocus, "W-6: focusing a tab button must NOT pause polling");
+
+    const getsBeforeOutsideFocus = taskGetCount;
+    activeElement = outsideInput;
+    for (const fn of intervals.values()) fn();
+    await flushMicrotasks();
+    assert.ok(taskGetCount > getsBeforeOutsideFocus, "W-6: focusing an input outside drawerEl must NOT pause polling");
+    activeElement = null;
+  }
+
+  // === W-7: 0-byte completed file renders 100% in Files tab & Number.isFinite guards in detail.js & tasks.js ===
+  {
+    const completedZeroFileTask = mkTask("000000000000w701", {
+      state: "completed",
+      progress: { total_length: 0, completed_length: 0, uploaded_length: 0 },
+      files: [
+        { index: 0, path: "empty.txt", length: 0, completed_length: 0, selected: true, priority: 0 },
+        { index: 1, path: "full.bin", length: 100, completed_length: 100, selected: true, priority: 0 },
+      ],
+    });
+    const activeZeroFileTask = mkTask("000000000000w702", {
+      state: "active",
+      progress: { total_length: 0, completed_length: 0, uploaded_length: 0 },
+      files: [
+        { index: 0, path: "pending.txt", length: 0, completed_length: 0, selected: true, priority: 0 },
+      ],
+    });
+    const nonFiniteTask = mkTask("000000000000w703", {
+      state: "active",
+      progress: { total_length: 100, completed_length: Infinity, uploaded_length: 0 },
+      files: [
+        { index: 0, path: "inf-comp.bin", length: 100, completed_length: Infinity, selected: true, priority: 0 },
+        { index: 1, path: "inf-total.bin", length: Infinity, completed_length: 50, selected: true, priority: 0 },
+        { index: 2, path: "inf-both.bin", length: Infinity, completed_length: Infinity, selected: true, priority: 0 },
+        { index: 3, path: "neginf.bin", length: -Infinity, completed_length: 50, selected: true, priority: 0 },
+      ],
+    });
+    const nonFiniteTotalTask = mkTask("000000000000w704", {
+      state: "active",
+      progress: { total_length: Infinity, completed_length: 50, uploaded_length: 0 },
+    });
+
+    for (const tk of [completedZeroFileTask, activeZeroFileTask, nonFiniteTask, nonFiniteTotalTask]) {
+      tasksById.set(tk.id, tk);
+    }
+
+    // Files tab 0-byte completed file -> 100%, active 0-byte file -> 0%.
+    detailMod.open(completedZeroFileTask.id);
+    await flushMicrotasks();
+    findNode(detailMount, (n) => n.getAttribute("data-detail-tab") === "files").dispatch("click");
+    await flushMicrotasks();
+    const compFileRows = findAllNodes(findNode(detailMount, (n) => n.tagName === "TBODY"), (n) => n.tagName === "TR");
+    assert.deepEqual(
+      compFileRows.map((tr) => tr.children[3].textContent),
+      ["100%", "100%"],
+      "W-7: 0-byte file in completed task must render 100% in Files tab"
+    );
+
+    detailMod.open(activeZeroFileTask.id);
+    await flushMicrotasks();
+    findNode(detailMount, (n) => n.getAttribute("data-detail-tab") === "files").dispatch("click");
+    await flushMicrotasks();
+    const activeFileRows = findAllNodes(findNode(detailMount, (n) => n.tagName === "TBODY"), (n) => n.tagName === "TR");
+    assert.deepEqual(
+      activeFileRows.map((tr) => tr.children[3].textContent),
+      ["0%"],
+      "W-7: 0-byte file in active task must still render 0% in Files tab"
+    );
+
+    // detail.js non-finite guards on Overview bar & Files tab.
+    detailMod.open(nonFiniteTask.id);
+    await flushMicrotasks();
+    assert.equal(
+      findNode(detailMount, (n) => n.classList.contains("progress-fill")).style.width,
+      "0.00%",
+      "W-7: detail.js Overview bar must guard non-finite completed_length=Infinity to 0.00%"
+    );
+    findNode(detailMount, (n) => n.getAttribute("data-detail-tab") === "files").dispatch("click");
+    await flushMicrotasks();
+    const infFileRows = findAllNodes(findNode(detailMount, (n) => n.tagName === "TBODY"), (n) => n.tagName === "TR");
+    assert.deepEqual(
+      infFileRows.map((tr) => tr.children[3].textContent),
+      ["0%", "0%", "0%", "0%"],
+      "W-7: detail.js Files tab must guard Infinity/-Infinity inputs to 0%"
+    );
+
+    // tasks.js non-finite guards on Task Card & SSE task:progress.
+    ctx.kakera.state.tasks = [nonFiniteTask, nonFiniteTotalTask];
+    ctx.kakera.state.tasksTotal = 2;
+    tasksMod.onStateChange(ctx.kakera.state);
+    const cardInfComp = findNode(tasksMount, (n) => n.getAttribute("data-task-id") === nonFiniteTask.id);
+    const cardInfTotal = findNode(tasksMount, (n) => n.getAttribute("data-task-id") === nonFiniteTotalTask.id);
+    assert.equal(
+      findNode(cardInfComp, (n) => n.classList.contains("task-progress-pct")).textContent,
+      "0%",
+      "W-7: tasks.js must guard completed_length=Infinity to 0%"
+    );
+    assert.equal(
+      findNode(cardInfComp, (n) => n.classList.contains("progress-fill")).style.width,
+      "0.00%",
+      "W-7: tasks.js progress bar must guard completed_length=Infinity to 0.00%"
+    );
+    assert.equal(
+      findNode(cardInfTotal, (n) => n.classList.contains("task-progress-pct")).textContent,
+      "0%",
+      "W-7: tasks.js must guard total_length=Infinity to 0%"
+    );
+
+    ctx.kakera.bus.emit("task:progress", {
+      task_id: nonFiniteTask.id,
+      progress: { total_length: 100, completed_length: Infinity },
+      metrics: { download_speed: 0, upload_speed: 0, connections: 0 },
+    });
+    assert.equal(
+      findNode(cardInfComp, (n) => n.classList.contains("task-progress-pct")).textContent,
+      "0%",
+      "W-7: tasks.js SSE task:progress must guard Infinity to 0%"
+    );
+  }
+
+  detailMod.close();
+}
+
+async function main() {
+  await testEndToEndApiClient403ToDetail();
+  await testW5W6W7W8Regressions();
 }
 
 main().then(() => process.exit(0)).catch((err) => { console.error(err); process.exit(1); });

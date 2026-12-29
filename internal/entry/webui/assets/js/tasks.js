@@ -76,9 +76,14 @@
     return (task && task.metrics) || {};
   }
 
+  function finiteNum(val) {
+    const n = Number(val);
+    return Number.isFinite(n) ? n : 0;
+  }
+
   function computeBytePct(completed, total, completedFallback) {
-    const n = Number(total) || 0;
-    const c = Number(completed) || 0;
+    const n = finiteNum(total);
+    const c = finiteNum(completed);
     if (n <= 0) return completedFallback ? 100 : 0;
     if (c <= 0) return 0;
     if (c >= n) return 100;
@@ -86,8 +91,8 @@
   }
 
   function formatBytePct(completed, total, completedFallback) {
-    const n = Number(total) || 0;
-    const c = Number(completed) || 0;
+    const n = finiteNum(total);
+    const c = finiteNum(completed);
     if (n <= 0) return completedFallback ? "100" : "0";
     if (c <= 0) return "0";
     if (c >= n) return "100";
@@ -779,7 +784,7 @@
       }
     }
     if (isVerifying) {
-      const vLen = Number(met.verified_length) || 0;
+      const vLen = finiteNum(met.verified_length);
       metaRow.appendChild(
         makeEl(
           "span",
@@ -879,8 +884,8 @@
     if (!refs) return;
     const prog = payload.progress || {};
     const met = payload.metrics || {};
-    const total = Number(prog.total_length) || 0;
-    const completed = Number(prog.completed_length) || 0;
+    const total = finiteNum(prog.total_length);
+    const completed = finiteNum(prog.completed_length);
     const pct = computeBytePct(completed, total, false);
     const pctText = formatBytePct(completed, total, false);
 

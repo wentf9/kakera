@@ -57,9 +57,14 @@
     relocateSaving: false,
     relocateError: null,
     reannouncing: false,
+    actionBusy: false,
     tagInput: "",
     loadSeq: 0,
     drawerEpoch: 0,
+    categorySeq: 0,
+    tagsSeq: 0,
+    filePrioritySeq: 0,
+    filePrioritySeqByIndex: new Map(),
     renderDeferred: false,
     refreshTimer: null,
   };
@@ -67,6 +72,7 @@
   let mountEl = null;
   let backdropEl = null;
   let drawerEl = null;
+  let actionBarEl = null;
   let metaBadgesEl = null;
   let unsavedBadgeEl = null;
 
@@ -130,17 +136,30 @@
     return dState.open && !dState.notFound && dState.drawerEpoch === epoch && dState.taskId === targetTaskId;
   }
 
-  function isOverviewInteractiveFocus() {
+  function isNodeInsideDrawer(node) {
+    if (!node || !drawerEl) return false;
+    if (node === drawerEl) return true;
+    if (typeof drawerEl.contains === "function") {
+      return Boolean(drawerEl.contains(node));
+    }
+    let cur = node;
+    while (cur) {
+      if (cur === drawerEl) return true;
+      cur = cur.parentNode || null;
+    }
+    if (typeof node.closest === "function") {
+      return Boolean(node.closest(".detail-drawer"));
+    }
+    return false;
+  }
+
+  function isDrawerInteractiveFocus() {
     if (typeof document === "undefined" || !document.activeElement) return false;
     const active = document.activeElement;
     if (active.isConnected === false) return false;
-    if (
-      active.id === "detail-relocate-dir" ||
-      active.id === "detail-relocate-move-files" ||
-      active.id === "detail-relocate-auto-resume" ||
-      active.id === "detail-category-select" ||
-      active.id === "detail-tag-input"
-    ) {
+    if (!isNodeInsideDrawer(active)) return false;
+    const tag = String(active.tagName || "").toUpperCase();
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || active.isContentEditable) {
       return true;
     }
     if (typeof active.getAttribute === "function" && active.getAttribute("data-detail-relocate-submit") === "true") {
@@ -150,7 +169,7 @@
       return Boolean(active.closest('[data-detail-relocate="true"], [data-detail-taxonomy="true"]'));
     }
     let cur = active;
-    while (cur) {
+    while (cur && cur !== drawerEl) {
       if (
         typeof cur.getAttribute === "function" &&
         (cur.getAttribute("data-detail-relocate") === "true" || cur.getAttribute("data-detail-taxonomy") === "true")
@@ -162,27 +181,82 @@
     return false;
   }
 
-  function shouldDeferOverviewRender() {
-    return dState.activeTab === "overview" && (dState.relocateSaving || isOverviewInteractiveFocus());
+  function shouldDeferDrawerRender() {
+    if (isDrawerInteractiveFocus()) return true;
+    if (dState.activeTab === "overview" && dState.relocateSaving) return true;
+    if (dState.activeTab === "options" && dState.optionsSaving) return true;
+    if (dState.activeTab === "files" && dState.filesSaving) return true;
+    if (dState.activeTab === "uris" && dState.hotswapSaving) return true;
+    return false;
+  }
+
+  function flushDeferredRenderIfSafe() {
+    if (dState.open && !dState.notFound && dState.renderDeferred && !shouldDeferDrawerRender()) {
+      dState.renderDeferred = false;
+      renderDrawer();
+    }
   }
 
   function startRefreshTimer() {
     stopRefreshTimer();
     dState.refreshTimer = setInterval(() => {
       if (!dState.open || dState.notFound || !dState.taskId || (typeof document !== "undefined" && document.hidden)) return;
-      if (dState.renderDeferred && !shouldDeferOverviewRender()) {
-        dState.renderDeferred = false;
-        renderDrawer();
-      }
+      flushDeferredRenderIfSafe();
       if (dState.task && STOPPED_STATES.has(dState.task.state)) return;
-      if (dState.activeTab === "overview" && (dState.relocateDirty || dState.relocateSaving || isOverviewInteractiveFocus())) {
-        return;
-      }
+      if (shouldDeferDrawerRender()) return;
+      if (dState.activeTab === "overview" && dState.relocateDirty) return;
       if (dState.activeTab === "options" && (dState.optionsDraft.size > 0 || dState.optionsCleared.size > 0)) return;
       if (dState.activeTab === "files" && dState.filesDirty) return;
       if (dState.activeTab === "uris" && (dState.hotswapUris || dState.hotswapHeaders)) return;
       loadTaskDetail(true);
     }, DETAIL_REFRESH_MS);
+  }
+
+  function invalidateDrawerAsyncState() {
+    dState.loadSeq++;
+    dState.drawerEpoch++;
+    dState.categorySeq++;
+    dState.tagsSeq++;
+    dState.filePrioritySeq++;
+    dState.filePrioritySeqByIndex = new Map();
+    dState.actionBusy = false;
+    dState.renderDeferred = false;
+  }
+
+  function findDescendant(root, pred) {
+    if (!root) return null;
+    if (pred(root)) return root;
+    const kids = root.children;
+    if (!kids) return null;
+    for (let i = 0; i < kids.length; i++) {
+      const hit = findDescendant(kids[i], pred);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  function syncActionBarDisabled() {
+    if (!actionBarEl || !actionBarEl.children) return;
+    const disabled = Boolean(dState.actionBusy);
+    for (let i = 0; i < actionBarEl.children.length; i++) {
+      const child = actionBarEl.children[i];
+      if (child && String(child.tagName || "").toUpperCase() === "BUTTON") {
+        child.disabled = disabled;
+      }
+    }
+  }
+
+  function rollbackMutationRender(sourceEl, fallbackSyncFn) {
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    const activeIsSource = Boolean(active && sourceEl && active === sourceEl);
+    if (!shouldDeferDrawerRender() || activeIsSource) {
+      renderDrawer();
+      return;
+    }
+    dState.renderDeferred = true;
+    if (typeof fallbackSyncFn === "function" && drawerEl) {
+      fallbackSyncFn(drawerEl);
+    }
   }
 
   function resetDrafts() {
@@ -203,7 +277,12 @@
     dState.relocateSaving = false;
     dState.relocateError = null;
     dState.reannouncing = false;
+    dState.actionBusy = false;
     dState.tagInput = "";
+    dState.categorySeq++;
+    dState.tagsSeq++;
+    dState.filePrioritySeq++;
+    dState.filePrioritySeqByIndex = new Map();
     dState.renderDeferred = false;
   }
 
@@ -237,15 +316,14 @@
   function closeDrawer() {
     dState.open = false;
     dState.taskId = "";
-    dState.loadSeq++;
-    dState.drawerEpoch++;
-    dState.renderDeferred = false;
+    invalidateDrawerAsyncState();
     stopRefreshTimer();
     if (mountEl) {
       mountEl.replaceChildren();
     }
     backdropEl = null;
     drawerEl = null;
+    actionBarEl = null;
     metaBadgesEl = null;
     unsavedBadgeEl = null;
   }
@@ -329,7 +407,7 @@
         await Promise.all(subFetches);
       }
       if (seq !== dState.loadSeq || !dState.open) return;
-      if (shouldDeferOverviewRender()) {
+      if (shouldDeferDrawerRender()) {
         dState.renderDeferred = true;
         return;
       }
@@ -340,14 +418,12 @@
       if (err && err.status === 404) {
         dState.notFound = true;
         dState.task = null;
-        dState.loadSeq++;
-        dState.drawerEpoch++;
-        dState.renderDeferred = false;
+        invalidateDrawerAsyncState();
         stopRefreshTimer();
         renderDrawer();
       } else {
         dState.error = { key: i18nKey("detail.loadFailed"), err, fallback: "Failed to load task details." };
-        if (dState.task && shouldDeferOverviewRender()) {
+        if (dState.task && shouldDeferDrawerRender()) {
           dState.renderDeferred = true;
         } else {
           renderDrawer();
@@ -356,14 +432,20 @@
     }
   }
 
+  function finiteNum(val) {
+    const n = Number(val);
+    return Number.isFinite(n) ? n : 0;
+  }
+
   function decodeBitfield(hexStr, totalPieces) {
     const bits = [];
     const clean = String(hexStr || "").trim();
-    if (!clean || !totalPieces || totalPieces <= 0) return bits;
-    for (let i = 0; i < clean.length && bits.length < totalPieces; i += 2) {
+    const maxPieces = finiteNum(totalPieces);
+    if (!clean || maxPieces <= 0) return bits;
+    for (let i = 0; i < clean.length && bits.length < maxPieces; i += 2) {
       const byte = Number.parseInt(clean.slice(i, i + 2), 16);
       if (!Number.isFinite(byte)) break;
-      for (let b = 7; b >= 0 && bits.length < totalPieces; b--) {
+      for (let b = 7; b >= 0 && bits.length < maxPieces; b--) {
         bits.push(((byte >> b) & 1) === 1);
       }
     }
@@ -371,16 +453,16 @@
   }
 
   function formatPiecePct(completed, total) {
-    const n = Number(total) || 0;
-    const c = Number(completed) || 0;
+    const n = finiteNum(total);
+    const c = finiteNum(completed);
     if (n <= 0 || c <= 0) return "0";
     if (c >= n) return "100";
     return Math.min(99.9, Math.floor((c / n) * 1000) / 10).toFixed(1);
   }
 
   function computeProgressPct(completed, total, completedFallback) {
-    const n = Number(total) || 0;
-    const c = Number(completed) || 0;
+    const n = finiteNum(total);
+    const c = finiteNum(completed);
     if (n <= 0) return completedFallback ? 100 : 0;
     if (c <= 0) return 0;
     if (c >= n) return 100;
@@ -388,8 +470,8 @@
   }
 
   function formatProgressPct(completed, total, completedFallback) {
-    const n = Number(total) || 0;
-    const c = Number(completed) || 0;
+    const n = finiteNum(total);
+    const c = finiteNum(completed);
     if (n <= 0) return completedFallback ? "100" : "0";
     return formatPiecePct(c, n);
   }
@@ -397,7 +479,8 @@
   function bitfieldProgressPct(hexStr, totalPieces) {
     const clean = String(hexStr || "").trim();
     if (!clean) return "0";
-    const limit = Number(totalPieces) > 0 ? Number(totalPieces) : 0;
+    const parsedLimit = finiteNum(totalPieces);
+    const limit = parsedLimit > 0 ? parsedLimit : 0;
     let total = 0;
     let set = 0;
     for (let i = 0; i < clean.length; i++) {
@@ -441,12 +524,16 @@
   }
 
   async function runDetailAction(action) {
+    if (dState.actionBusy) return;
     const task = dState.task;
     if (!task || !task.id) return;
     const targetTaskId = task.id;
     const epoch = dState.drawerEpoch;
     const encId = encodeURIComponent(targetTaskId);
     const name = kakera.deriveTaskName(task);
+
+    dState.actionBusy = true;
+    syncActionBarDisabled();
 
     try {
       if (action === "pause") {
@@ -490,6 +577,7 @@
           showDeleteFiles: true,
         });
         if (!res || !res.confirmed) return;
+        if (!isCurrentDrawer(epoch, targetTaskId)) return;
         const params = new URLSearchParams(cfg.qs);
         if (res.deleteFiles) params.set("delete_files", "true");
         const query = params.toString() ? "?" + params.toString() : "";
@@ -516,6 +604,11 @@
         kakera.showError("toast.recheckFailed", null, err);
       } else {
         kakera.showError("error.actionFailed", { method: action }, err);
+      }
+    } finally {
+      if (dState.drawerEpoch === epoch) {
+        dState.actionBusy = false;
+        syncActionBarDisabled();
       }
     }
   }
@@ -557,6 +650,8 @@
         const nextCat = sel.value || null;
         const targetTaskId = task.id;
         const epoch = dState.drawerEpoch;
+        const catSeq = ++dState.categorySeq;
+        const tagsSeqAtStart = dState.tagsSeq;
         try {
           const updated = await kakera.taxonomy.setTaskCategory(targetTaskId, nextCat);
           if (nextCat) {
@@ -565,15 +660,22 @@
             kakera.showToast("detail.taxonomy.categoryCleared", null, "info");
           }
           kakera.refreshAll(true);
-          if (isCurrentDrawer(epoch, targetTaskId)) {
+          if (isCurrentDrawer(epoch, targetTaskId) && catSeq === dState.categorySeq) {
             dState.loadSeq++;
-            dState.task = updated || dState.task;
+            if (updated) {
+              dState.task = tagsSeqAtStart !== dState.tagsSeq && dState.task
+                ? Object.assign({}, updated, { tags: dState.task.tags })
+                : updated;
+            }
             renderDrawer();
           }
         } catch (err) {
           kakera.showError("detail.taxonomy.categoryFailed", null, err);
-          if (isCurrentDrawer(epoch, targetTaskId)) {
-            sel.value = task.category || "";
+          if (isCurrentDrawer(epoch, targetTaskId) && catSeq === dState.categorySeq) {
+            rollbackMutationRender(sel, (root) => {
+              const curSel = findDescendant(root, (el) => el.id === "detail-category-select");
+              if (curSel) curSel.value = (dState.task && dState.task.category) || "";
+            });
           }
         }
       });
@@ -599,17 +701,26 @@
               onRemove: async () => {
                 const targetTaskId = task.id;
                 const epoch = dState.drawerEpoch;
+                const tagSeq = ++dState.tagsSeq;
+                const catSeqAtStart = dState.categorySeq;
                 try {
                   const updated = await kakera.taxonomy.removeTaskTag(targetTaskId, tg);
                   kakera.showToast("detail.taxonomy.tagRemoved", { name: tg }, "info");
                   kakera.refreshAll(true);
-                  if (isCurrentDrawer(epoch, targetTaskId)) {
+                  if (isCurrentDrawer(epoch, targetTaskId) && tagSeq === dState.tagsSeq) {
                     dState.loadSeq++;
-                    dState.task = updated || dState.task;
+                    if (updated) {
+                      dState.task = catSeqAtStart !== dState.categorySeq && dState.task
+                        ? Object.assign({}, updated, { category: dState.task.category })
+                        : updated;
+                    }
                     renderDrawer();
                   }
                 } catch (err) {
                   kakera.showError("detail.taxonomy.tagsFailed", null, err);
+                  if (isCurrentDrawer(epoch, targetTaskId) && tagSeq === dState.tagsSeq) {
+                    rollbackMutationRender(null, null);
+                  }
                 }
               },
             })
@@ -627,7 +738,8 @@
       inp.addEventListener("input", () => { dState.tagInput = inp.value; });
 
       const submitAddTags = async (rawText) => {
-        const parsed = kakera.taxonomy.parseTagInput(rawText);
+        const submittedRaw = String(rawText || "");
+        const parsed = kakera.taxonomy.parseTagInput(submittedRaw);
         if (!parsed.ok) {
           kakera.toast(kakera.taxonomy.formatValidationError(parsed), "error");
           return;
@@ -635,18 +747,31 @@
         if (parsed.tags.length === 0) return;
         const targetTaskId = task.id;
         const epoch = dState.drawerEpoch;
+        const tagSeq = ++dState.tagsSeq;
+        const catSeqAtStart = dState.categorySeq;
         try {
           const updated = await kakera.taxonomy.addTaskTags(targetTaskId, parsed.tags);
           kakera.showToast("detail.taxonomy.tagsAdded", null, "success");
           kakera.refreshAll(true);
           if (isCurrentDrawer(epoch, targetTaskId)) {
-            dState.loadSeq++;
-            dState.task = updated || dState.task;
-            dState.tagInput = "";
-            renderDrawer();
+            if (dState.tagInput === submittedRaw) {
+              dState.tagInput = "";
+            }
+            if (tagSeq === dState.tagsSeq) {
+              dState.loadSeq++;
+              if (updated) {
+                dState.task = catSeqAtStart !== dState.categorySeq && dState.task
+                  ? Object.assign({}, updated, { category: dState.task.category })
+                  : updated;
+              }
+              renderDrawer();
+            }
           }
         } catch (err) {
           kakera.showError("detail.taxonomy.tagsFailed", null, err);
+          if (isCurrentDrawer(epoch, targetTaskId) && tagSeq === dState.tagsSeq) {
+            rollbackMutationRender(null, null);
+          }
         }
       };
 
@@ -691,17 +816,21 @@
     const card = makeEl("section", "detail-card detail-relocate-card");
     card.setAttribute("data-detail-relocate", "true");
     card.appendChild(makeEl("h4", "detail-card-title", t("detail.relocate.title", null, "Relocate Directory")));
-    card.appendChild(
-      makeEl(
-        "p",
-        "field-hint",
-        t(
-          "detail.relocate.desc",
-          null,
-          "Point this task to a new target directory or move its files on disk."
-        )
+    const descId = "detail-relocate-desc";
+    const errId = "detail-relocate-error";
+    const moveHintId = "detail-relocate-move-files-hint";
+    const resumeHintId = "detail-relocate-auto-resume-hint";
+    const descEl = makeEl(
+      "p",
+      "field-hint",
+      t(
+        "detail.relocate.desc",
+        null,
+        "Point this task to a new target directory or move its files on disk."
       )
     );
+    descEl.id = descId;
+    card.appendChild(descEl);
 
     const locked = RELOCATE_BLOCKED_STATES.has(task.state);
     const autoResumeRequired = RELOCATE_AUTO_RESUME_REQUIRED_STATES.has(task.state);
@@ -747,22 +876,22 @@
     moveCb.type = "checkbox";
     moveCb.checked = Boolean(dState.relocateMoveFiles);
     moveCb.disabled = locked || dState.relocateSaving;
+    moveCb.setAttribute("aria-describedby", moveHintId);
     moveCb.addEventListener("change", () => {
       dState.relocateMoveFiles = Boolean(moveCb.checked);
     });
     moveLbl.append(moveCb, makeEl("span", "", t("detail.relocate.moveFilesLabel", null, "Move files on disk")));
-    moveGroup.append(
-      moveLbl,
-      makeEl(
-        "p",
-        "field-hint detail-relocate-hint",
-        t(
-          "detail.relocate.moveFilesHint",
-          null,
-          "Leave unchecked to repoint Kakera to files already moved externally (e.g. by OpenList) so seeding can continue without duplicating files."
-        )
+    const moveHintEl = makeEl(
+      "p",
+      "field-hint detail-relocate-hint",
+      t(
+        "detail.relocate.moveFilesHint",
+        null,
+        "Leave unchecked to repoint Kakera to files already moved externally (e.g. by OpenList) so seeding can continue without duplicating files."
       )
     );
+    moveHintEl.id = moveHintId;
+    moveGroup.append(moveLbl, moveHintEl);
 
     const resumeGroup = makeEl("div", "detail-relocate-option");
     const resumeLbl = makeEl("label", "checkbox-label");
@@ -772,6 +901,7 @@
     resumeCb.type = "checkbox";
     resumeCb.checked = autoResumeRequired ? true : Boolean(dState.relocateAutoResume);
     resumeCb.disabled = locked || autoResumeRequired || dState.relocateSaving;
+    resumeCb.setAttribute("aria-describedby", resumeHintId);
     resumeCb.addEventListener("change", () => {
       if (autoResumeRequired) {
         resumeCb.checked = true;
@@ -780,18 +910,17 @@
       dState.relocateAutoResume = Boolean(resumeCb.checked);
     });
     resumeLbl.append(resumeCb, makeEl("span", "", t("detail.relocate.resumeLabel", null, "Resume after relocating")));
-    resumeGroup.append(
-      resumeLbl,
-      makeEl(
-        "p",
-        "field-hint detail-relocate-hint",
-        t(
-          "detail.relocate.resumeHint",
-          null,
-          "Active, resolving, and seeding tasks always pause temporarily and auto-resume after relocating (pause manually first to relocate without resuming). For paused or errored tasks, controls whether to resume once updated."
-        )
+    const resumeHintEl = makeEl(
+      "p",
+      "field-hint detail-relocate-hint",
+      t(
+        "detail.relocate.resumeHint",
+        null,
+        "Active, resolving, and seeding tasks always pause temporarily and auto-resume after relocating (pause manually first to relocate without resuming). For paused or errored tasks, controls whether to resume once updated."
       )
     );
+    resumeHintEl.id = resumeHintId;
+    resumeGroup.append(resumeLbl, resumeHintEl);
 
     optionsWrap.append(moveGroup, resumeGroup);
     form.append(dirField, optionsWrap);
@@ -801,10 +930,18 @@
       const errText = renderErrorDescriptor(dState.relocateError);
       if (errText) {
         errBox = makeEl("div", "alert", errText);
+        errBox.id = errId;
         errBox.setAttribute("role", "alert");
         form.appendChild(errBox);
       }
     }
+
+    const syncDirA11y = () => {
+      const hasErr = Boolean(errBox);
+      dirInput.setAttribute("aria-invalid", hasErr ? "true" : "false");
+      dirInput.setAttribute("aria-describedby", hasErr ? descId + " " + errId : descId);
+    };
+    syncDirA11y();
 
     const actions = makeEl("div", "detail-relocate-actions");
     const submitBtn = makeEl(
@@ -831,6 +968,7 @@
           errBox.parentNode.removeChild(errBox);
           errBox = null;
         }
+        syncDirA11y();
       }
       syncSubmitDisabled();
     });
@@ -908,9 +1046,9 @@
     const prog = task.progress || {};
     const met = task.metrics || {};
     const proto = kakera.normalizeProtocol(task.protocol, task);
-    const total = Number(prog.total_length) || 0;
-    const completed = Number(prog.completed_length) || 0;
-    const uploaded = Number(prog.uploaded_length) || 0;
+    const total = finiteNum(prog.total_length);
+    const completed = finiteNum(prog.completed_length);
+    const uploaded = finiteNum(prog.uploaded_length);
     const pct = computeProgressPct(completed, total, task.state === "completed");
 
     // Error section
@@ -940,7 +1078,7 @@
     progCard.appendChild(barTrack);
 
     if (task.state === "verifying") {
-      const vLen = Number(met.verified_length) || 0;
+      const vLen = finiteNum(met.verified_length);
       const vPctText = formatProgressPct(vLen, total, false);
       progCard.appendChild(
         makeEl("p", "field-hint", t("detail.overview.verifying", null, "Verifying Integrity") + ": " + kakera.formatBytes(vLen) + " (" + vPctText + "%)")
@@ -1167,6 +1305,8 @@
           kakera.refreshAll(true);
           if (isCurrentDrawer(epoch, targetTaskId)) {
             dState.loadSeq++;
+            dState.filePrioritySeq++;
+            dState.filePrioritySeqByIndex.clear();
             dState.task = updated || dState.task;
             if (updated && Array.isArray(updated.files)) {
               dState.filesDraftSelected = new Map();
@@ -1237,9 +1377,9 @@
       // Display #1..N while wire index stays strictly 0-based!
       const tdIdx = makeEl("td", "table-num", "#" + String(Number(f.index) + 1));
       const tdPath = makeEl("td", "table-mono", String(f.path || ""));
-      const len = Number(f.length) || 0;
-      const comp = Number(f.completed_length) || 0;
-      const tdProg = makeEl("td", "table-num", formatProgressPct(comp, len, false) + "%");
+      const len = finiteNum(f.length);
+      const comp = finiteNum(f.completed_length);
+      const tdProg = makeEl("td", "table-num", formatProgressPct(comp, len, task.state === "completed") + "%");
       const tdSize = makeEl("td", "table-num", kakera.formatBytes(comp) + " / " + kakera.formatBytes(len));
 
       tr.append(tdSel, tdIdx, tdPath, tdProg, tdSize);
@@ -1249,6 +1389,7 @@
         const pSel = document.createElement("select");
         pSel.className = "select-control select-sm";
         pSel.disabled = !priorityAllowed || dState.filesSaving;
+        pSel.setAttribute("data-file-priority-index", String(f.index));
         pSel.setAttribute("aria-label", t("detail.files.priorityAria", { path: f.path || String(f.index) }, "Priority"));
         for (let j = 0; j < prioOptions.length; j++) {
           const o = document.createElement("option");
@@ -1259,23 +1400,50 @@
         pSel.value = String(Number(f.priority) || 0);
         pSel.addEventListener("change", async () => {
           const nextPrio = Number.parseInt(pSel.value, 10);
+          const fileIndex = f.index;
           const targetTaskId = task.id;
           const epoch = dState.drawerEpoch;
+          const prioSeq = ++dState.filePrioritySeq;
+          dState.filePrioritySeqByIndex.set(fileIndex, prioSeq);
           try {
             const updated = await kakera.apiFetch("/kakera/api/v1/tasks/" + encodeURIComponent(targetTaskId) + "/files", {
               method: "PATCH",
-              body: { files: [{ index: f.index, priority: nextPrio }] },
+              body: { files: [{ index: fileIndex, priority: nextPrio }] },
             });
             kakera.showToast("detail.files.prioritySaved", null, "success", "File priority updated.");
-            if (isCurrentDrawer(epoch, targetTaskId)) {
+            if (isCurrentDrawer(epoch, targetTaskId) && dState.filePrioritySeqByIndex.get(fileIndex) === prioSeq) {
               dState.loadSeq++;
-              dState.task = updated || dState.task;
+              if (updated) {
+                if (prioSeq === dState.filePrioritySeq || !dState.task || !Array.isArray(dState.task.files)) {
+                  dState.task = updated;
+                } else {
+                  const updatedFile = Array.isArray(updated.files)
+                    ? updated.files.find((uf) => uf && uf.index === fileIndex)
+                    : null;
+                  const nextFiles = dState.task.files.map((cur) => {
+                    if (!cur || cur.index !== fileIndex) return cur;
+                    return updatedFile ? updatedFile : Object.assign({}, cur, { priority: nextPrio });
+                  });
+                  dState.task = Object.assign({}, dState.task, { files: nextFiles });
+                }
+              }
               renderDrawer();
             }
           } catch (err) {
             kakera.showError("detail.files.prioritySaveFailed", null, err);
-            if (isCurrentDrawer(epoch, targetTaskId)) {
-              pSel.value = String(Number(f.priority) || 0);
+            if (isCurrentDrawer(epoch, targetTaskId) && dState.filePrioritySeqByIndex.get(fileIndex) === prioSeq) {
+              rollbackMutationRender(pSel, (root) => {
+                const curSel = findDescendant(
+                  root,
+                  (el) => typeof el.getAttribute === "function" && el.getAttribute("data-file-priority-index") === String(fileIndex)
+                );
+                if (curSel) {
+                  const curFile = dState.task && Array.isArray(dState.task.files)
+                    ? dState.task.files.find((cf) => cf && cf.index === fileIndex)
+                    : null;
+                  curSel.value = String(Number(curFile ? curFile.priority : f.priority) || 0);
+                }
+              });
             }
           }
         });
@@ -2189,6 +2357,12 @@
     drawerEl.setAttribute("role", "dialog");
     drawerEl.setAttribute("aria-modal", "true");
     drawerEl.setAttribute("aria-label", t("detail.dialogAriaLabel", null, "Task details"));
+    drawerEl.addEventListener("focusout", (ev) => {
+      if (!dState.open || !dState.renderDeferred) return;
+      const nextTarget = ev && ev.relatedTarget ? ev.relatedTarget : null;
+      if (!nextTarget || isNodeInsideDrawer(nextTarget)) return;
+      Promise.resolve().then(flushDeferredRenderIfSafe);
+    });
 
     // Drawer header
     const head = makeEl("div", "detail-header");
@@ -2227,6 +2401,7 @@
     drawerEl.appendChild(head);
 
     if (dState.notFound) {
+      actionBarEl = null;
       drawerEl.appendChild(makeEl("div", "empty-state", t("detail.notFound", null, "This task is no longer available.")));
       backdropEl.appendChild(drawerEl);
       mountEl.replaceChildren(backdropEl);
@@ -2234,6 +2409,7 @@
     }
 
     if (dState.loading && !task) {
+      actionBarEl = null;
       drawerEl.appendChild(makeEl("div", "empty-state", t("detail.loading", null, "Loading task details...")));
       backdropEl.appendChild(drawerEl);
       mountEl.replaceChildren(backdropEl);
@@ -2241,19 +2417,26 @@
     }
 
     if (dState.error && !task) {
+      actionBarEl = null;
       drawerEl.appendChild(makeEl("div", "alert", renderErrorDescriptor(dState.error)));
       backdropEl.appendChild(drawerEl);
       mountEl.replaceChildren(backdropEl);
       return;
     }
 
-    if (!task) return;
+    if (!task) {
+      actionBarEl = null;
+      return;
+    }
 
     // Action bar
     const actBar = makeEl("div", "detail-action-bar");
+    actionBarEl = actBar;
     const addAct = (label, cls, action) => {
       const b = makeEl("button", "btn btn-sm " + cls, label);
       b.type = "button";
+      b.disabled = Boolean(dState.actionBusy);
+      b.setAttribute("data-detail-action", action);
       b.addEventListener("click", () => runDetailAction(action));
       actBar.appendChild(b);
     };
@@ -2341,9 +2524,7 @@
         if (dState.open && payload && String(payload.task_id) === dState.taskId) {
           dState.notFound = true;
           dState.task = null;
-          dState.loadSeq++;
-          dState.drawerEpoch++;
-          dState.renderDeferred = false;
+          invalidateDrawerAsyncState();
           stopRefreshTimer();
           renderDrawer();
         }
@@ -2357,7 +2538,7 @@
       });
       kakera.bus.on("taxonomy:changed", () => {
         if (dState.open && !dState.notFound && dState.activeTab === "overview") {
-          if (shouldDeferOverviewRender()) {
+          if (shouldDeferDrawerRender()) {
             dState.renderDeferred = true;
           } else {
             renderDrawer();
