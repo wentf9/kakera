@@ -573,9 +573,17 @@ func finishExtractLocator(
 	}
 	selPaths := selectedFileRelPaths(selected)
 	candSeen := make(map[string]struct{})
+	droppedCount := 0
 	for _, raw := range extracted {
-		mappedDir, confineRoots, ok := mapExtractedPath(raw, loc, flavor)
-		if !ok {
+		mappedDir, confineRoots, dropReason := mapExtractedPath(raw, loc, flavor)
+		if dropReason != "" {
+			if droppedCount < maxRelocateRejectedTraces {
+				res.VerifiedTraces = append(res.VerifiedTraces, RelocateTestCandidateTrace{
+					Dir:    redact.Text(raw),
+					Detail: dropReason,
+				})
+			}
+			droppedCount++
 			continue
 		}
 		res.Mapped = append(res.Mapped, mappedDir)
@@ -595,23 +603,31 @@ func finishExtractLocator(
 			res.CandidateDirs = append(res.CandidateDirs, c)
 		}
 	}
+	if droppedCount > maxRelocateRejectedTraces {
+		res.VerifiedTraces = append(res.VerifiedTraces, RelocateTestCandidateTrace{
+			Detail: fmt.Sprintf("... (%d more dropped paths omitted)", droppedCount-maxRelocateRejectedTraces),
+		})
+	}
 	verifyCandidateList(ctx, rfs, t, verifyMode, sourcePrefixes, loc.AllowedRoots, &res)
 	return res
 }
 
-func mapExtractedPath(raw string, loc *CompiledRelocateLocator, flavor pathalg.LocalPathFlavor) (string, []string, bool) {
+func mapExtractedPath(raw string, loc *CompiledRelocateLocator, flavor pathalg.LocalPathFlavor) (string, []string, string) {
 	if len(loc.PathMaps) > 0 {
 		mapped, root, ok := MapRelocateVirtualPath(raw, loc.PathMaps, flavor)
 		if !ok {
-			return "", nil, false
+			return "", nil, "unmapped_path"
 		}
-		return mapped, []string{root}, true
+		return mapped, []string{root}, ""
 	}
 	clean, cFlavor := CleanRelocateLocalDir(raw)
-	if clean == "" || cFlavor != flavor || !WithinRelocatePrefixes(clean, loc.AllowedRoots) {
-		return "", nil, false
+	if clean == "" || cFlavor != flavor {
+		return "", nil, "invalid_candidate_dir"
 	}
-	return clean, loc.AllowedRoots, true
+	if !WithinRelocatePrefixes(clean, loc.AllowedRoots) {
+		return "", nil, "outside_allowed_roots"
+	}
+	return clean, loc.AllowedRoots, ""
 }
 
 func verifyCandidateList(
@@ -623,6 +639,7 @@ func verifyCandidateList(
 	allowedRoots []string,
 	res *RelocateLocatorResult,
 ) {
+	rejectedCount := 0
 	for _, cand := range res.CandidateDirs {
 		if len(res.VerifiedDirs) > 1 {
 			break
@@ -636,16 +653,30 @@ func verifyCandidateList(
 		if vr.FailedFile != "" {
 			detail += ":" + vr.FailedFile
 		}
-		res.VerifiedTraces = append(res.VerifiedTraces, RelocateTestCandidateTrace{
-			Dir:      cand,
-			Verified: vr.Matched,
-			Detail:   detail,
-		})
 		if vr.Matched {
+			res.VerifiedTraces = append(res.VerifiedTraces, RelocateTestCandidateTrace{
+				Dir:      cand,
+				Verified: true,
+				Detail:   detail,
+			})
 			res.VerifiedDirs = append(res.VerifiedDirs, cand)
 			res.FileSnapshots[RelocateDirKey(cand)] = vr.FileSnapshots
 			res.EffectiveMode = vr.EffectiveVerifyMode
+			continue
 		}
+		if rejectedCount < maxRelocateRejectedTraces {
+			res.VerifiedTraces = append(res.VerifiedTraces, RelocateTestCandidateTrace{
+				Dir:      cand,
+				Verified: false,
+				Detail:   detail,
+			})
+		}
+		rejectedCount++
+	}
+	if rejectedCount > maxRelocateRejectedTraces {
+		res.VerifiedTraces = append(res.VerifiedTraces, RelocateTestCandidateTrace{
+			Detail: fmt.Sprintf("... (%d more rejected candidates omitted)", rejectedCount-maxRelocateRejectedTraces),
+		})
 	}
 }
 

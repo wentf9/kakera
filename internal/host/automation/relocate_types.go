@@ -231,18 +231,29 @@ type RelocateTestLocatorTrace struct {
 	Error        string
 }
 
+const (
+	RelocateTestDecisionWouldRelocate = "would_relocate"
+	RelocateTestDecisionAmbiguous     = "ambiguous"
+	RelocateTestDecisionNotFound      = "not_found"
+	RelocateTestDecisionSkipped       = "skipped"
+	RelocateTestDecisionError         = "error"
+)
+
 type RelocateTestTaskTrace struct {
-	TaskID      task.TaskID
-	TaskName    string
-	FromDir     string
-	Matched     bool
-	MatchReason string
-	SourceReady bool
-	SourceCheck string
-	Locators    []RelocateTestLocatorTrace
-	Action      RelocateActionKind
-	SelectedDir string
-	Detail      string
+	TaskID       task.TaskID
+	TaskName     string
+	FromDir      string
+	Matched      bool
+	MatchReason  string
+	SourceReady  bool
+	SourceCheck  string
+	MissingFiles []string
+	Locators     []RelocateTestLocatorTrace
+	Decision     string
+	Action       RelocateActionKind
+	VerifyMode   RelocateVerifyMode
+	SelectedDir  string
+	Detail       string
 }
 
 type RelocateTestResult struct {

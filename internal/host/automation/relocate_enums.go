@@ -50,6 +50,8 @@ const (
 	DefaultRelocateHistoryRetentionDays = 90
 	MinRelocateHistoryRetentionDays     = 1
 	MaxRelocateHistoryRetentionDays     = 3650
+	RelocatePruneInterval               = 24 * time.Hour
+	MaxRelocateHintsPerRequest          = 256
 	DefaultRelocateScanDepth            = 6
 	MaxRelocateScanDepth                = 32
 	DefaultRelocateNDJSONMaxLines       = 1000
