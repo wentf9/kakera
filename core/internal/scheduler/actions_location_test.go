@@ -792,3 +792,277 @@ func TestMoveLocation_TerminalTaskReloadsFreshCategoryAfterDeleteCategory(t *tes
 		}
 	})
 }
+
+func TestMoveLocation_AtomicResumeErrorPausedSameDirAndNoOpStates(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		flavor := pathalg.LocalPathFlavorPOSIX
+		var stopEntered atomic.Bool
+		closedRelease := make(chan struct{})
+		close(closedRelease)
+		eng := &gatedStopEngine{
+			proto:       task.ProtocolBitTorrent,
+			schemes:     []string{"magnet:"},
+			stopEntered: &stopEntered,
+			releaseStop: closedRelease,
+		}
+		env := newDeleteTestEnv(t, flavor, nil, nil, eng)
+		defer env.close(t)
+
+		// 1-2. StateError tasks (new dir + sameDir with Options.Dir unset).
+		errMissing := seedErrorTaskWithNotFound(t, ctx, env, 90, "ep01.mkv", "bt: seeding file missing: ep01.mkv")
+		errSameDir := seedErrorTaskWithNotFound(t, ctx, env, 91, "same.mkv", "missing")
+
+		// 3-7. Paused, stay-stopped, completed, seeding, and slot-blocked pending tasks.
+		pausedNew := env.seedPersistedTask(t, 92, task.StatePaused, true, []string{"p1.mkv"}, nil)
+		pausedSame := env.seedPersistedTask(t, 93, task.StatePaused, true, []string{"p2.mkv"}, nil)
+		errStay := env.seedPersistedTask(t, 94, task.StateError, true, []string{"stay-err.mkv"}, nil)
+		pausedStay := env.seedPersistedTask(t, 95, task.StatePaused, true, []string{"stay-paused.mkv"}, nil)
+		completed := env.seedPersistedTask(t, 96, task.StateCompleted, true, []string{"done.mkv"}, nil)
+		seeding := env.seedPersistedTask(t, 97, task.StateSeeding, true, []string{"seed.mkv"}, nil)
+
+		if err := applyGlobalOptsMutate(t, ctx, env.sched, func(s *scheduler.GlobalRuntimeSnapshot) {
+			s.Options.MaxConcurrentDownloads = 1
+		}); err != nil {
+			t.Fatal(err)
+		}
+		blocker := env.seedPersistedTask(t, 98, task.StatePending, false, []string{"blocker.mkv"}, nil)
+		pending := env.seedPersistedTask(t, 99, task.StatePending, false, []string{"queued.mkv"}, nil)
+
+		if err := env.sched.Bootstrap(ctx); err != nil {
+			t.Fatal(err)
+		}
+		waitTaskState(t, env.sched, env.clk, seeding.ID, task.StateSeeding)
+		waitTaskState(t, env.sched, env.clk, blocker.ID, task.StateResolving)
+		synctest.Wait()
+
+		assertAtomicResumeErrorTasks(t, ctx, env, flavor, errMissing.ID, errSameDir.ID)
+		assertAtomicResumePausedTasks(t, ctx, env, flavor, pausedNew.ID, pausedSame.ID)
+		assertAtomicResumeNoOpAndStayStopped(t, ctx, env, flavor, errStay.ID, pausedStay.ID, completed.ID, pending.ID, seeding.ID)
+	})
+}
+
+func seedErrorTaskWithNotFound(t *testing.T, ctx context.Context, env *deleteTestEnv, id uint64, relPath, msg string) *task.Task {
+	t.Helper()
+	tk := env.seedPersistedTask(t, id, task.StateError, true, []string{relPath}, nil)
+	tk.ErrorKind = task.ErrorNotFound
+	tk.ErrorMessage = msg
+	if err := env.repo.UpdateTask(ctx, tk); err != nil {
+		t.Fatal(err)
+	}
+	return tk
+}
+
+func assertAtomicResumeErrorTasks(t *testing.T, ctx context.Context, env *deleteTestEnv, flavor pathalg.LocalPathFlavor, errMissingID, errSameDirID task.TaskID) {
+	t.Helper()
+	// Error -> new dir + Resume=true
+	dstErr := mustDir(t, "/mnt/err-resumed", flavor)
+	gotErr, err := env.sched.MoveLocation(ctx, errMissingID, scheduler.MoveLocationRequest{
+		Dir: dstErr.Raw(), MoveFiles: false, AutoResume: true, Resume: true,
+	})
+	if err != nil {
+		t.Fatalf("MoveLocation error+Resume: %v", err)
+	}
+	if !gotErr.TargetDir.Equal(dstErr) || gotErr.ErrorKind != task.ErrorNone || gotErr.ErrorMessage != "" {
+		t.Fatalf("errMissing after atomic resume: dir=%q kind=%v msg=%q", gotErr.TargetDir.Raw(), gotErr.ErrorKind, gotErr.ErrorMessage)
+	}
+	if gotErr.State != task.StatePending && gotErr.State != task.StateSeeding && gotErr.State != task.StateResolving {
+		t.Fatalf("errMissing state = %v, want Pending/Seeding/Resolving", gotErr.State)
+	}
+	waitTaskState(t, env.sched, env.clk, errMissingID, task.StateSeeding)
+
+	// Error -> sameDir + Resume=true (pins Options.Dir and clears error)
+	gotSameErr, err := env.sched.MoveLocation(ctx, errSameDirID, scheduler.MoveLocationRequest{
+		Dir: env.target.Raw(), MoveFiles: false, AutoResume: true, Resume: true,
+	})
+	if err != nil {
+		t.Fatalf("MoveLocation sameDir error+Resume: %v", err)
+	}
+	if raw, ok := gotSameErr.Options.Dir.Get(); !ok || raw != env.target.Raw() {
+		t.Fatalf("sameDir err Options.Dir = (%q, %v), want %q", raw, ok, env.target.Raw())
+	}
+	if gotSameErr.ErrorKind != task.ErrorNone || gotSameErr.ErrorMessage != "" {
+		t.Fatalf("sameDir err did not clear error: kind=%v msg=%q", gotSameErr.ErrorKind, gotSameErr.ErrorMessage)
+	}
+	waitTaskState(t, env.sched, env.clk, errSameDirID, task.StateSeeding)
+}
+
+func assertAtomicResumePausedTasks(t *testing.T, ctx context.Context, env *deleteTestEnv, flavor pathalg.LocalPathFlavor, pausedNewID, pausedSameID task.TaskID) {
+	t.Helper()
+	// Paused -> new dir + Resume=true
+	dstPaused := mustDir(t, "/mnt/paused-resumed", flavor)
+	gotPaused, err := env.sched.MoveLocation(ctx, pausedNewID, scheduler.MoveLocationRequest{
+		Dir: dstPaused.Raw(), MoveFiles: false, AutoResume: true, Resume: true,
+	})
+	if err != nil || !gotPaused.TargetDir.Equal(dstPaused) {
+		t.Fatalf("pausedNew move+Resume got=%+v err=%v", gotPaused, err)
+	}
+	waitTaskState(t, env.sched, env.clk, pausedNewID, task.StateSeeding)
+
+	// Paused -> sameDir + Resume=true
+	gotPausedSame, err := env.sched.MoveLocation(ctx, pausedSameID, scheduler.MoveLocationRequest{
+		Dir: env.target.Raw(), MoveFiles: false, AutoResume: true, Resume: true,
+	})
+	if err != nil {
+		t.Fatalf("pausedSame sameDir+Resume: %v", err)
+	}
+	if raw, ok := gotPausedSame.Options.Dir.Get(); !ok || raw != env.target.Raw() {
+		t.Fatalf("pausedSame Options.Dir = (%q, %v), want %q", raw, ok, env.target.Raw())
+	}
+	waitTaskState(t, env.sched, env.clk, pausedSameID, task.StateSeeding)
+}
+
+func assertAtomicResumeNoOpAndStayStopped(
+	t *testing.T, ctx context.Context, env *deleteTestEnv, flavor pathalg.LocalPathFlavor,
+	errStayID, pausedStayID, completedID, pendingID, seedingID task.TaskID,
+) {
+	t.Helper()
+	for _, tc := range []struct {
+		name      string
+		id        task.TaskID
+		dst       string
+		resume    bool
+		wantState task.TaskStateKind
+	}{
+		{"errStay", errStayID, "/mnt/stay-err", false, task.StateError},
+		{"pausedStay", pausedStayID, "/mnt/stay-paused", false, task.StatePaused},
+		{"completed", completedID, "/mnt/done-moved", true, task.StateCompleted},
+		{"pending", pendingID, "/mnt/pending-moved", true, task.StatePending},
+	} {
+		dst := mustDir(t, tc.dst, flavor)
+		got, err := env.sched.MoveLocation(ctx, tc.id, scheduler.MoveLocationRequest{
+			Dir: dst.Raw(), MoveFiles: false, AutoResume: true, Resume: tc.resume,
+		})
+		if err != nil || got.State != tc.wantState || !got.TargetDir.Equal(dst) {
+			t.Fatalf("%s got state=%v dir=%q err=%v, want (%v, %q)", tc.name, got.State, got.TargetDir.Raw(), err, tc.wantState, dst.Raw())
+		}
+	}
+
+	// Seeding + AutoResume=false, Resume=true still rejects cross-dir moves, but allows sameDir no-op.
+	if _, err := env.sched.MoveLocation(ctx, seedingID, scheduler.MoveLocationRequest{
+		Dir: "/mnt/seeding-rejected", MoveFiles: false, AutoResume: false, Resume: true,
+	}); !errors.Is(err, scheduler.ErrIllegalState) {
+		t.Fatalf("seeding AutoResume=false Resume=true err = %v, want ErrIllegalState", err)
+	}
+	gotSeedSame, err := env.sched.MoveLocation(ctx, seedingID, scheduler.MoveLocationRequest{
+		Dir: env.target.Raw(), MoveFiles: false, AutoResume: false, Resume: true,
+	})
+	if err != nil || gotSeedSame.State != task.StateSeeding {
+		t.Fatalf("seeding sameDir got state=%v err=%v", gotSeedSame.State, err)
+	}
+}
+
+func TestMoveLocation_ConcurrentPauseOverridesAtomicResume(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		flavor := pathalg.LocalPathFlavorPOSIX
+
+		var stopEntered atomic.Bool
+		releaseStop := make(chan struct{})
+		eng := &gatedStopEngine{
+			proto:       task.ProtocolBitTorrent,
+			schemes:     []string{"magnet:"},
+			stopEntered: &stopEntered,
+			releaseStop: releaseStop,
+		}
+		var gateFS *blockingMoveFS
+		env := newDeleteTestEnv(t, flavor, nil, func(base *sim.SimScopedFS) ports.ScopedRootFS {
+			gateFS = &blockingMoveFS{moveHookFS: &moveHookFS{base: base}}
+			return gateFS
+		}, eng)
+		defer env.close(t)
+
+		seeding := env.seedPersistedTask(t, 100, task.StateSeeding, true, []string{"s.mkv"}, nil)
+		paused := env.seedPersistedTask(t, 101, task.StatePaused, true, []string{"p.mkv"}, nil)
+		errored := env.seedPersistedTask(t, 102, task.StateError, true, []string{"e.mkv"}, nil)
+		if err := env.sched.Bootstrap(ctx); err != nil {
+			t.Fatal(err)
+		}
+		waitTaskState(t, env.sched, env.clk, seeding.ID, task.StateSeeding)
+		synctest.Wait()
+
+		// 1. Seeding task moving with AutoResume=true, Resume=true: explicit Pause(id) while draining must keep task Paused.
+		dstSeed := mustDir(t, "/mnt/seed-paused", flavor)
+		type moveRes struct {
+			tk  *task.Task
+			err error
+		}
+		seedCh := make(chan moveRes, 1)
+		n1 := spawnTest(t, func(c context.Context) error {
+			tk, err := env.sched.MoveLocation(c, seeding.ID, scheduler.MoveLocationRequest{
+				Dir: dstSeed.Raw(), MoveFiles: false, AutoResume: true, Resume: true,
+			})
+			seedCh <- moveRes{tk: tk, err: err}
+			return nil
+		})
+		defer func() { _ = n1.Close() }()
+		synctest.Wait()
+		if !stopEntered.Load() {
+			t.Fatal("expected seeding stop to enter")
+		}
+		// Task already transitioned to Paused on admission, so Pause returns ErrIllegalState (already paused)
+		// after clearing pendingFileMove.resumeAfter.
+		if err := env.sched.Pause(ctx, seeding.ID, false); err != nil && !errors.Is(err, scheduler.ErrIllegalState) {
+			t.Fatalf("Pause seeding during move: %v", err)
+		}
+		close(releaseStop)
+		synctest.Wait()
+		r1 := <-seedCh
+		if r1.err != nil || r1.tk.State != task.StatePaused || !r1.tk.TargetDir.Equal(dstSeed) {
+			t.Fatalf("seeding after concurrent Pause got state=%v dir=%q err=%v", r1.tk.State, r1.tk.TargetDir.Raw(), r1.err)
+		}
+
+		// 2. Paused task moving with Resume=true blocked mid-worker: explicit Pause(id) clears resumeAfter.
+		entered2, release2 := make(chan struct{}), make(chan struct{})
+		gateFS.arm(entered2, release2, nil)
+		dstPaused := mustDir(t, "/mnt/paused-cancelled-resume", flavor)
+		pausedCh := make(chan moveRes, 1)
+		n2 := spawnTest(t, func(c context.Context) error {
+			tk, err := env.sched.MoveLocation(c, paused.ID, scheduler.MoveLocationRequest{
+				Dir: dstPaused.Raw(), MoveFiles: false, AutoResume: true, Resume: true,
+			})
+			pausedCh <- moveRes{tk: tk, err: err}
+			return nil
+		})
+		defer func() { _ = n2.Close() }()
+		<-entered2
+		if err := env.sched.Pause(ctx, paused.ID, false); err != nil && !errors.Is(err, scheduler.ErrIllegalState) {
+			t.Fatalf("Pause paused-task during move: %v", err)
+		}
+		close(release2)
+		synctest.Wait()
+		r2 := <-pausedCh
+		if r2.err != nil || r2.tk.State != task.StatePaused || !r2.tk.TargetDir.Equal(dstPaused) {
+			t.Fatalf("paused after concurrent Pause got state=%v dir=%q err=%v", r2.tk.State, r2.tk.TargetDir.Raw(), r2.err)
+		}
+
+		// 3. Error task moving with MoveFiles=true, Resume=true blocked mid-worker: PauseAll clears resumeAfter -> stays Error with moved file.
+		writeDurableFile(t, env.fs, env.target, mustDest(t, "e.mkv", flavor), []byte("err-data"))
+		entered3, release3 := make(chan struct{}), make(chan struct{})
+		gateFS.arm(entered3, release3, nil)
+		dstErr := mustDir(t, "/mnt/err-cancelled-resume", flavor)
+		errCh := make(chan moveRes, 1)
+		n3 := spawnTest(t, func(c context.Context) error {
+			tk, err := env.sched.MoveLocation(c, errored.ID, scheduler.MoveLocationRequest{
+				Dir: dstErr.Raw(), MoveFiles: true, AutoResume: true, Resume: true,
+			})
+			errCh <- moveRes{tk: tk, err: err}
+			return nil
+		})
+		defer func() { _ = n3.Close() }()
+		<-entered3
+		if err := env.sched.PauseAll(ctx, false); err != nil {
+			t.Fatalf("PauseAll during error move: %v", err)
+		}
+		close(release3)
+		synctest.Wait()
+		r3 := <-errCh
+		if r3.err != nil || r3.tk.State != task.StateError || !r3.tk.TargetDir.Equal(dstErr) {
+			t.Fatalf("errored after concurrent PauseAll got state=%v dir=%q err=%v", r3.tk.State, r3.tk.TargetDir.Raw(), r3.err)
+		}
+		assertFileExists(t, env.fs, dstErr, mustDest(t, "e.mkv", flavor), true)
+		assertFileExists(t, env.fs, env.target, mustDest(t, "e.mkv", flavor), false)
+	})
+}

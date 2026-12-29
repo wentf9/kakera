@@ -106,19 +106,7 @@ func TestTasksFacade_MoveLocation(t *testing.T) {
 			t.Fatalf("invalid path MoveLocation err = %v, want ErrInvalidPath", err)
 		}
 
-		moved, err := eng.Tasks().MoveLocation(ctx, added.ID, engine.MoveLocationRequest{
-			Dir:       "/mnt/moved-isos",
-			MoveFiles: true,
-		})
-		if err != nil {
-			t.Fatalf("MoveLocation: %v", err)
-		}
-		if moved.TargetDir.Raw() != "/mnt/moved-isos" {
-			t.Fatalf("TargetDir = %q, want /mnt/moved-isos", moved.TargetDir.Raw())
-		}
-		if raw, ok := moved.Options.Dir.Get(); !ok || raw != "/mnt/moved-isos" {
-			t.Fatalf("Options.Dir = (%q, %v), want /mnt/moved-isos", raw, ok)
-		}
+		assertMoveLocationResumeFlow(t, ctx, eng, added.ID)
 
 		if err := eng.Close(ctx); err != nil {
 			t.Fatalf("Close: %v", err)
@@ -127,6 +115,39 @@ func TestTasksFacade_MoveLocation(t *testing.T) {
 			t.Fatalf("closed MoveLocation err = %v, want ErrEngineClosed", err)
 		}
 	})
+}
+
+func assertMoveLocationResumeFlow(t *testing.T, ctx context.Context, eng *engine.Engine, id task.TaskID) {
+	t.Helper()
+	moved, err := eng.Tasks().MoveLocation(ctx, id, engine.MoveLocationRequest{
+		Dir:       "/mnt/moved-isos",
+		MoveFiles: true,
+	})
+	if err != nil {
+		t.Fatalf("MoveLocation: %v", err)
+	}
+	if moved.TargetDir.Raw() != "/mnt/moved-isos" || moved.State != task.StatePaused {
+		t.Fatalf("moved = (dir=%q state=%v), want (/mnt/moved-isos, paused)", moved.TargetDir.Raw(), moved.State)
+	}
+	if raw, ok := moved.Options.Dir.Get(); !ok || raw != "/mnt/moved-isos" {
+		t.Fatalf("Options.Dir = (%q, %v), want /mnt/moved-isos", raw, ok)
+	}
+
+	// Resume: true atomically moves and resumes a paused task.
+	resumed, err := eng.Tasks().MoveLocation(ctx, id, engine.MoveLocationRequest{
+		Dir:       "/mnt/moved-and-resumed",
+		MoveFiles: false,
+		Resume:    true,
+	})
+	if err != nil {
+		t.Fatalf("MoveLocation(Resume=true): %v", err)
+	}
+	if resumed.TargetDir.Raw() != "/mnt/moved-and-resumed" {
+		t.Fatalf("resumed TargetDir = %q, want /mnt/moved-and-resumed", resumed.TargetDir.Raw())
+	}
+	if resumed.State == task.StatePaused {
+		t.Fatalf("expected Resume=true to transition out of paused, got %v", resumed.State)
+	}
 }
 
 func TestTasksFacade_RenamePath(t *testing.T) {

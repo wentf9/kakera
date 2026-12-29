@@ -12,6 +12,7 @@ type MoveLocationRequest struct {
 	Dir        string
 	MoveFiles  bool
 	AutoResume bool
+	Resume     bool
 }
 
 type RenamePathRequest struct {
@@ -57,6 +58,7 @@ func (f *TasksFacade) MoveLocation(ctx context.Context, id task.TaskID, req Move
 		Dir:        req.Dir,
 		MoveFiles:  req.MoveFiles,
 		AutoResume: req.AutoResume,
+		Resume:     req.Resume,
 	})
 	if err != nil {
 		return nil, f.engine.mapOpErr(runCtx, err)

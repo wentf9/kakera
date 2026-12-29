@@ -12,8 +12,8 @@ import (
 )
 
 type MoveLocationRequest struct {
-	Dir                   string
-	MoveFiles, AutoResume bool
+	Dir                           string
+	MoveFiles, AutoResume, Resume bool
 }
 
 type fileMovePhase uint8
@@ -160,10 +160,10 @@ func (s *Scheduler) handleMoveLocation(c ctrlMoveLocation) {
 		sendTaskResult(c.reply, taskResult{err: mapPathErr(err)})
 	} else if entry, err := s.lookupOrLoadEntry(c.ctx, c.id); err != nil {
 		sendTaskResult(c.reply, taskResult{err: err})
-	} else if resumeAfter, sameDir, err := s.admitMoveLocation(entry, dstDir, c.req.AutoResume); err != nil {
+	} else if resumeAfter, sameDir, err := s.admitMoveLocation(entry, dstDir, c.req.AutoResume, c.req.Resume); err != nil {
 		sendTaskResult(c.reply, taskResult{err: err})
 	} else if sameDir {
-		s.pinSameDirOption(c.ctx, entry, dstDir, c.reply)
+		s.pinSameDirOption(c.ctx, entry, dstDir, resumeAfter, c.reply)
 	} else {
 		p := &pendingFileMove{
 			task: entry.task.Clone(), dstDir: dstDir,
@@ -177,26 +177,27 @@ func (s *Scheduler) handleMoveLocation(c ctrlMoveLocation) {
 	}
 }
 
-func (s *Scheduler) pinSameDirOption(ctx context.Context, entry *taskEntry, dstDir pathalg.LocalDir, reply chan taskResult) {
-	if curDir, ok := entry.task.Options.Dir.Get(); ok && curDir == dstDir.Raw() {
-		cp := entry.task.Clone()
-		sendTaskResult(reply, taskResult{task: &cp})
-		return
-	}
-	candidate := entry.task.Clone()
-	candidate.Options.Dir, candidate.UpdatedAt = algebraic.Some(dstDir.Raw()), s.cfg.clock.Now()
-	if err := s.cfg.repo.UpdateTask(ctx, &candidate); err != nil {
-		sendTaskResult(reply, taskResult{err: mapRepoErr(err)})
-		return
-	}
-	if cur, ok := s.tasks[entry.task.ID]; ok && cur == entry {
+func (s *Scheduler) pinSameDirOption(ctx context.Context, entry *taskEntry, dstDir pathalg.LocalDir, resumeAfter bool, reply chan taskResult) {
+	if curDir, ok := entry.task.Options.Dir.Get(); !ok || curDir != dstDir.Raw() {
+		candidate := entry.task.Clone()
+		candidate.Options.Dir, candidate.UpdatedAt = algebraic.Some(dstDir.Raw()), s.cfg.clock.Now()
+		if err := s.cfg.repo.UpdateTask(ctx, &candidate); err != nil {
+			sendTaskResult(reply, taskResult{err: mapRepoErr(err)})
+			return
+		}
 		entry.task = candidate
 	}
-	cp := candidate.Clone()
+	if resumeAfter {
+		if err := s.applyTransition(entry, &fsm.InputUnpause{}); err != nil {
+			sendTaskResult(reply, taskResult{err: err})
+			return
+		}
+	}
+	cp := entry.task.Clone()
 	sendTaskResult(reply, taskResult{task: &cp})
 }
 
-func (s *Scheduler) admitMoveLocation(entry *taskEntry, dstDir pathalg.LocalDir, autoResume bool) (resumeAfter, sameDir bool, err error) {
+func (s *Scheduler) admitMoveLocation(entry *taskEntry, dstDir pathalg.LocalDir, autoResume, resume bool) (resumeAfter, sameDir bool, err error) {
 	if _, deleting := s.pendingFileDeletes[entry.task.ID]; deleting {
 		return false, false, fmt.Errorf("%w: task %s is pending file deletion", ErrIllegalState, entry.task.ID)
 	}
@@ -220,7 +221,12 @@ func (s *Scheduler) admitMoveLocation(entry *taskEntry, dstDir pathalg.LocalDir,
 			return false, false, fmt.Errorf("%w: cannot move active task %s without auto-resume", ErrIllegalState, entry.task.ID)
 		}
 		return true, false, s.applyTransition(entry, &fsm.InputPause{Force: false})
-	case task.StatePending, task.StatePaused, task.StateCompleted, task.StateError:
+	case task.StatePaused, task.StateError:
+		if entry.hasLiveWorker() {
+			return false, false, fmt.Errorf("%w: task %s has an active worker", ErrIllegalState, entry.task.ID)
+		}
+		return resume, sameDir, nil
+	case task.StatePending, task.StateCompleted:
 		if entry.hasLiveWorker() {
 			return false, false, fmt.Errorf("%w: task %s has an active worker", ErrIllegalState, entry.task.ID)
 		}
@@ -389,21 +395,44 @@ func (s *Scheduler) finishFileMove(id task.TaskID, p *pendingFileMove, updated *
 		s.finalizer.ReleaseTaskSlots(id)
 	}
 	if !s.shuttingDown {
-		entry, tracked := s.tasks[id]
-		if err == nil && tracked && p.resumeAfter && entry.task.State == task.StatePaused {
-			_ = s.applyTransition(entry, &fsm.InputUnpause{})
-			cp := entry.task.Clone()
-			updated = &cp
+		if err == nil && p.resumeAfter {
+			updated = s.resumeAfterFileMove(id, updated)
 		} else if !s.bootstrapMode {
 			s.tryScheduleNext()
-			if err == nil && tracked {
-				cp := entry.task.Clone()
-				updated = &cp
+			if err == nil {
+				if entry, tracked := s.tasks[id]; tracked {
+					cp := entry.task.Clone()
+					updated = &cp
+				}
 			}
 		}
 	}
 	sendTaskResult(p.reply, taskResult{task: updated, err: err})
 	s.checkDrainComplete()
+}
+
+func (s *Scheduler) resumeAfterFileMove(id task.TaskID, fallback *task.Task) *task.Task {
+	entry, err := s.lookupOrLoadEntry(s.persistCtx(), id)
+	if err != nil {
+		if !s.bootstrapMode {
+			s.tryScheduleNext()
+		}
+		return fallback
+	}
+	if entry.task.State != task.StatePaused && entry.task.State != task.StateError {
+		if !s.bootstrapMode {
+			s.tryScheduleNext()
+		}
+		cp := entry.task.Clone()
+		return &cp
+	}
+	if err := s.applyTransition(entry, &fsm.InputUnpause{}); err != nil {
+		if !s.bootstrapMode {
+			s.tryScheduleNext()
+		}
+	}
+	cp := entry.task.Clone()
+	return &cp
 }
 
 func sendTaskResult(ch chan taskResult, out taskResult) {
