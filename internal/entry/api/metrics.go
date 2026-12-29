@@ -291,6 +291,24 @@ func writeAutomationMetrics(buf *bytes.Buffer, snap AutomationMetricsSnapshot) {
 	for _, entry := range rssItemEntries {
 		_, _ = fmt.Fprintf(buf, "kakera_automation_rss_items_total{result=%q} %d\n", entry.result, entry.count)
 	}
+
+	writeMetricHeader(buf, "kakera_automation_relocate_rules_active", "Current number of enabled relocate rules.", "gauge")
+	_, _ = fmt.Fprintf(buf, "kakera_automation_relocate_rules_active %d\n", max(snap.RelocateRulesActive, 0))
+
+	writeMetricHeader(buf, "kakera_automation_relocate_runs_total", "Total number of relocate reconciliation passes completed.", "counter")
+	_, _ = fmt.Fprintf(buf, "kakera_automation_relocate_runs_total %d\n", snap.RelocateRunsTotal)
+
+	writeMetricHeader(buf, "kakera_automation_relocate_relocated_total", "Total number of tasks relocated by automation.", "counter")
+	_, _ = fmt.Fprintf(buf, "kakera_automation_relocate_relocated_total %d\n", snap.RelocateRelocatedTotal)
+
+	writeMetricHeader(buf, "kakera_automation_relocate_ambiguous_total", "Total number of relocate evaluations aborted due to ambiguous matches.", "counter")
+	_, _ = fmt.Fprintf(buf, "kakera_automation_relocate_ambiguous_total %d\n", snap.RelocateAmbiguousTotal)
+
+	writeMetricHeader(buf, "kakera_automation_relocate_settling_total", "Total number of relocate candidates deferred by settle delay.", "counter")
+	_, _ = fmt.Fprintf(buf, "kakera_automation_relocate_settling_total %d\n", snap.RelocateSettlingTotal)
+
+	writeMetricHeader(buf, "kakera_automation_relocate_errors_total", "Total number of relocate evaluation or execution errors.", "counter")
+	_, _ = fmt.Fprintf(buf, "kakera_automation_relocate_errors_total %d\n", snap.RelocateErrorsTotal)
 }
 
 func writeRuntimeMetrics(buf *bytes.Buffer, goroutines int, allocBytes, sysBytes uint64) {

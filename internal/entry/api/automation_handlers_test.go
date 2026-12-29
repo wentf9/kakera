@@ -75,6 +75,18 @@ type fakeAutomationStore struct {
 	itemsResp          RSSItemsPageDTO
 	itemsErr           error
 	lastItemsQuery     RSSItemsQuery
+
+	relocateStatusResp    RelocateStatusDTO
+	relocateStatusErr     error
+	relocateReconcileResp RelocateReconcileResultDTO
+	relocateReconcileErr  error
+	lastRelocateReconcile RelocateReconcileRequest
+	relocateTestResp      RelocateTestResultDTO
+	relocateTestErr       error
+	lastRelocateTest      RelocateTestRequest
+	relocateHistResp      RelocateHistoryPageDTO
+	relocateHistErr       error
+	lastRelocateHistQuery RelocateHistoryQuery
 }
 
 func (s *fakeAutomationStore) recordCtx(ctx context.Context) {
@@ -226,6 +238,37 @@ func (s *fakeAutomationStore) ListRSSItems(ctx context.Context, query RSSItemsQu
 	return s.itemsResp, s.itemsErr
 }
 
+func (s *fakeAutomationStore) GetRelocateStatus(ctx context.Context) (RelocateStatusDTO, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.recordCtx(ctx)
+	return s.relocateStatusResp, s.relocateStatusErr
+}
+
+func (s *fakeAutomationStore) ReconcileRelocate(ctx context.Context, req RelocateReconcileRequest) (RelocateReconcileResultDTO, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.recordCtx(ctx)
+	s.lastRelocateReconcile = req
+	return s.relocateReconcileResp, s.relocateReconcileErr
+}
+
+func (s *fakeAutomationStore) TestRelocateRule(ctx context.Context, req RelocateTestRequest) (RelocateTestResultDTO, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.recordCtx(ctx)
+	s.lastRelocateTest = req
+	return s.relocateTestResp, s.relocateTestErr
+}
+
+func (s *fakeAutomationStore) ListRelocateHistory(ctx context.Context, query RelocateHistoryQuery) (RelocateHistoryPageDTO, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.recordCtx(ctx)
+	s.lastRelocateHistQuery = query
+	return s.relocateHistResp, s.relocateHistErr
+}
+
 type automationRouteCase struct {
 	method string
 	target string
@@ -252,6 +295,10 @@ func allAutomationRoutes() []automationRouteCase {
 		{http.MethodPost, "/kakera/api/v1/rss/rules/test", `{"rule_id":"rule-1","feed_id":"feed-1"}`},
 		{http.MethodDelete, "/kakera/api/v1/rss/rules/rule-1/episodes", ""},
 		{http.MethodGet, "/kakera/api/v1/rss/items", ""},
+		{http.MethodGet, "/kakera/api/v1/relocate/status", ""},
+		{http.MethodPost, "/kakera/api/v1/relocate/reconcile", `{}`},
+		{http.MethodPost, "/kakera/api/v1/relocate/test", `{"rule_id":"rule-1"}`},
+		{http.MethodGet, "/kakera/api/v1/relocate/history", ""},
 	}
 }
 
@@ -282,8 +329,8 @@ func TestHandler_AutomationAuthAndNotConfigured(t *testing.T) {
 
 	h := newAutomationTestHandler(t, Config{Secret: secret.New("auto-secret")})
 	routes := allAutomationRoutes()
-	if len(routes) != 18 {
-		t.Fatalf("expected 18 automation routes, got %d", len(routes))
+	if len(routes) != 22 {
+		t.Fatalf("expected 22 automation routes, got %d", len(routes))
 	}
 
 	bearer := map[string]string{"Authorization": "Bearer auto-secret"}
@@ -968,6 +1015,12 @@ func TestHandler_AutomationPrometheusMetrics(t *testing.T) {
 				RSSItemsEpisodeDupTotal:  34,
 				RSSItemsFilteredTotal:    35,
 				RSSItemsErrorTotal:       36,
+				RelocateRulesActive:      -2,
+				RelocateRunsTotal:        41,
+				RelocateRelocatedTotal:   42,
+				RelocateAmbiguousTotal:   43,
+				RelocateSettlingTotal:    44,
+				RelocateErrorsTotal:      45,
 			}
 		},
 	})
@@ -1008,6 +1061,24 @@ func TestHandler_AutomationPrometheusMetrics(t *testing.T) {
 		`kakera_automation_rss_items_total{result="episode_dup"} 34`,
 		`kakera_automation_rss_items_total{result="filtered"} 35`,
 		`kakera_automation_rss_items_total{result="error"} 36`,
+		"# HELP kakera_automation_relocate_rules_active ",
+		"# TYPE kakera_automation_relocate_rules_active gauge",
+		"kakera_automation_relocate_rules_active 0",
+		"# HELP kakera_automation_relocate_runs_total ",
+		"# TYPE kakera_automation_relocate_runs_total counter",
+		"kakera_automation_relocate_runs_total 41",
+		"# HELP kakera_automation_relocate_relocated_total ",
+		"# TYPE kakera_automation_relocate_relocated_total counter",
+		"kakera_automation_relocate_relocated_total 42",
+		"# HELP kakera_automation_relocate_ambiguous_total ",
+		"# TYPE kakera_automation_relocate_ambiguous_total counter",
+		"kakera_automation_relocate_ambiguous_total 43",
+		"# HELP kakera_automation_relocate_settling_total ",
+		"# TYPE kakera_automation_relocate_settling_total counter",
+		"kakera_automation_relocate_settling_total 44",
+		"# HELP kakera_automation_relocate_errors_total ",
+		"# TYPE kakera_automation_relocate_errors_total counter",
+		"kakera_automation_relocate_errors_total 45",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("/metrics missing %q:\n%s", want, body)

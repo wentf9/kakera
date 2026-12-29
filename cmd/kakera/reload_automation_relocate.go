@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/wentf9/kakera/internal/entry/api"
 	"github.com/wentf9/kakera/internal/host/automation"
 	"github.com/wentf9/kakera/internal/host/config"
 )
@@ -203,6 +204,16 @@ func (h *automationHolder) RelocateMetrics() automation.RelocateMetricsSnapshot 
 		SettlingTotal:  totals.settlingTotal,
 		ErrorsTotal:    totals.errorsTotal,
 	}
+}
+
+func (h *automationHolder) populateRelocateMetrics(out *api.AutomationMetricsSnapshot) {
+	rm := h.RelocateMetrics()
+	out.RelocateRulesActive = rm.RulesActive
+	out.RelocateRunsTotal = rm.RunsTotal
+	out.RelocateRelocatedTotal = rm.RelocatedTotal
+	out.RelocateAmbiguousTotal = rm.AmbiguousTotal
+	out.RelocateSettlingTotal = rm.SettlingTotal
+	out.RelocateErrorsTotal = rm.ErrorsTotal
 }
 
 func (h *automationHolder) RelocateStatus(ctx context.Context) (automation.RelocateStatusSnapshot, bool, bool, automation.RelocateMetricsSnapshot, error) {

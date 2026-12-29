@@ -24,6 +24,11 @@ type AutomationStore interface {
 	ResetRSSRuleEpisodes(ctx context.Context, id string) (ResetRSSEpisodesResponse, error)
 
 	ListRSSItems(ctx context.Context, query RSSItemsQuery) (RSSItemsPageDTO, error)
+
+	GetRelocateStatus(ctx context.Context) (RelocateStatusDTO, error)
+	ReconcileRelocate(ctx context.Context, req RelocateReconcileRequest) (RelocateReconcileResultDTO, error)
+	TestRelocateRule(ctx context.Context, req RelocateTestRequest) (RelocateTestResultDTO, error)
+	ListRelocateHistory(ctx context.Context, query RelocateHistoryQuery) (RelocateHistoryPageDTO, error)
 }
 
 type WatchStatusDTO struct {
@@ -370,4 +375,10 @@ type AutomationMetricsSnapshot struct {
 	RSSItemsEpisodeDupTotal  uint64
 	RSSItemsFilteredTotal    uint64
 	RSSItemsErrorTotal       uint64
+	RelocateRulesActive      int
+	RelocateRunsTotal        uint64
+	RelocateRelocatedTotal   uint64
+	RelocateAmbiguousTotal   uint64
+	RelocateSettlingTotal    uint64
+	RelocateErrorsTotal      uint64
 }

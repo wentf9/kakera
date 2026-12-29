@@ -686,7 +686,7 @@ func mapAutomationAPIError(err error) error {
 		return fmt.Errorf("%w: %s", api.ErrHandlerClosed, redact.Error(err))
 	case errors.Is(err, automation.ErrNotFound):
 		return fmt.Errorf("%w: %s", api.ErrNotFound, redact.Error(err))
-	case errors.Is(err, automation.ErrConflict):
+	case errors.Is(err, automation.ErrConflict), errors.Is(err, automation.ErrIllegalState):
 		return fmt.Errorf("%w: %s", api.ErrConflict, redact.Error(err))
 	case errors.Is(err, engine.ErrPermissionDenied),
 		errors.Is(err, ports.ErrReadOnly),

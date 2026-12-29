@@ -518,6 +518,8 @@ func (h *automationHolder) Metrics() api.AutomationMetricsSnapshot {
 	out.RSSItemsFilteredTotal = rTotals.itemsFilteredTotal
 	out.RSSItemsErrorTotal = rTotals.itemsErrorTotal
 
+	h.populateRelocateMetrics(&out)
+
 	return out
 }
 

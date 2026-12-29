@@ -329,7 +329,7 @@ func (h *Handler) buildMux(callerAuthenticated bool) *http.ServeMux {
 	h.registerTaskRoutes(mux)
 	h.registerTaxonomyRoutes(mux)
 	h.registerConfigRoutes(mux, callerAuthenticated)
-	h.registerExtensionRoutes(mux)
+	h.registerExtensionRoutes(mux, callerAuthenticated)
 	mux.HandleFunc("/", h.handleNotFound)
 	return mux
 }
@@ -405,7 +405,7 @@ func (h *Handler) registerConfigRoutes(mux *http.ServeMux, callerAuthenticated b
 	})
 }
 
-func (h *Handler) registerExtensionRoutes(mux *http.ServeMux) {
+func (h *Handler) registerExtensionRoutes(mux *http.ServeMux, callerAuthenticated bool) {
 	mux.HandleFunc("GET /kakera/api/v1/http/cookies", h.handleGetHTTPCookies)
 	mux.HandleFunc("POST /kakera/api/v1/http/cookies/import", h.handleImportHTTPCookies)
 	mux.HandleFunc("DELETE /kakera/api/v1/http/cookies", h.handleDeleteHTTPCookies)
@@ -431,6 +431,14 @@ func (h *Handler) registerExtensionRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /kakera/api/v1/rss/rules/test", h.handleTestRSSRule)
 	mux.HandleFunc("DELETE /kakera/api/v1/rss/rules/{id}/episodes", h.handleResetRSSRuleEpisodes)
 	mux.HandleFunc("GET /kakera/api/v1/rss/items", h.handleListRSSItems)
+	mux.HandleFunc("GET /kakera/api/v1/relocate/status", h.handleGetRelocateStatus)
+	mux.HandleFunc("POST /kakera/api/v1/relocate/reconcile", func(w http.ResponseWriter, r *http.Request) {
+		h.handlePostRelocateReconcile(w, r, callerAuthenticated)
+	})
+	mux.HandleFunc("POST /kakera/api/v1/relocate/test", func(w http.ResponseWriter, r *http.Request) {
+		h.handlePostRelocateTest(w, r, callerAuthenticated)
+	})
+	mux.HandleFunc("GET /kakera/api/v1/relocate/history", h.handleListRelocateHistory)
 }
 
 func (h *Handler) guardRoute(enabled *atomic.Bool, next http.HandlerFunc) http.HandlerFunc {
