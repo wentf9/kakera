@@ -39,19 +39,20 @@
 
 #### 接入层、兼容生态与自动化（`internal/entry/`、`internal/host/automation/`）
 - **独立 HTTP 网关与路由命名空间隔离**：新建 `internal/entry/httpserver` 统一托管 Listener/TLS/CORS/优雅排空与 `internal/routeprefix` 有效路由不交校验；原生 API 前缀退避至 `/kakera/api/v1/*`（`/kakera/*` 永久归原生 API 专属，未匹配路径返回标准 JSON `404`，向兼容层让出 `/api/*` 等根路径）。
-- **原生 REST & SSE API v1**：提供 `/kakera/api/v1/*` 与 `/kakera/api/v1/events` SSE 实时事件流，全量启用 `RejectUnknownMembers(true)`、纯 `snake_case`、统一 Go duration、仅 `Authorization: Bearer` 鉴权（移除 `X-Kakera-Token`）、RFC 7396 `null` 清除覆盖、`GET /kakera/api/v1/config` 下发 155 字段结构化 `schema` 元数据（移除冗余 `/options` 与 `/proxy/rules` 入口），并内置 Prometheus `/metrics` 与按需 `/debug/pprof/*`。
-- **统一 155 字段 `SparseLayer` 配置热重载与瞬态定时限速**：将全部 `download.*` 字段并入单一 `runtime_config` / `AllFieldSpecs()`（移除 `server.allow_origin_all` 与 `download.{dir,temp_dir,all_proxy}`），规范化 `server.secret`（`KAKERA_SECRET`）与 `KAKERA_LISTEN_ADDR`，以调用方真实鉴权态 `callerAuthenticated` 守卫特权字段；`schedule` 改走内存瞬态动态限速（`SetDynamicDownloadLimit`、禁用必清、遵循 Env/CLI 优先级、`effective_*_limit` 实时可见）。
+- **原生 REST & SSE API v1**：提供 `/kakera/api/v1/*` 与 `/kakera/api/v1/events` SSE 实时事件流，全量启用 `RejectUnknownMembers(true)`、纯 `snake_case`、统一 Go duration、仅 `Authorization: Bearer` 鉴权（移除 `X-Kakera-Token`）、RFC 7396 `null` 清除覆盖、`GET /kakera/api/v1/config` 下发 163 字段结构化 `schema` 元数据（移除冗余 `/options` 与 `/proxy/rules` 入口），新增 `/kakera/api/v1/relocate/{status,reconcile,test,history}` 自动重定位运维与诊断接口，并内置 44 项 Prometheus `/metrics` 与按需 `/debug/pprof/*`。
+- **统一 163 字段 `SparseLayer` 配置热重载与瞬态定时限速**：将全部 `download.*` 与 `automation.relocate.*`（8 项，含 `Tier 2 + Privileged + SecretComposite` 规则字段）并入单一 `runtime_config` / `AllFieldSpecs()`（移除 `server.allow_origin_all` 与 `download.{dir,temp_dir,all_proxy}`），规范化 `server.secret`（`KAKERA_SECRET`）与 `KAKERA_LISTEN_ADDR`，以调用方真实鉴权态 `callerAuthenticated` 守卫特权字段；`schedule` 改走内存瞬态动态限速（`SetDynamicDownloadLimit`、禁用必清、遵循 Env/CLI 优先级、`effective_*_limit` 实时可见）。
 - **三大平等可选边缘兼容插件（默认均关闭）**：
   - **Aria2 JSON-RPC 2.0**（`compat.aria2`，默认无前缀 `/jsonrpc`，HTTP POST & WebSocket + `system.multicall`，默认 `allow_shutdown: false`，仅在边界做 `TaskID <-> GID` 与 `0-based <-> 1-based` 映射），开箱兼容 Aria2 Explorer 浏览器插件并通过未修改官方 AriaNg 1.3.15 的纯 Go 契约与真浏览器 Chrome CDP 双层测试。
   - **qBittorrent WebUI API v2**（`compat.qbittorrent`，默认无前缀 `/api/v2/*`，诚实 `buildInfo` 并移除假 `altSpeedMode`）与 **Transmission RPC**（`compat.transmission`，默认无前缀 `/transmission/rpc`，自定义前缀则暴露 `<prefix>/transmission/rpc`），共享 `compat.GlobalConfigBridge`，直接对接 Sonarr / Radarr / Prowlarr / Lidarr。
   - 三大插件默认不配前缀（`path_prefix: ""`）且彼此天然零路径冲突，亦支持按需配置非重复自定义前缀（有效路由两两不交）、独立凭据（不再回退 `server.secret`），且在非回环监听下对未配置凭据的已启用插件执行 **Fail-Closed 拒绝启动/热重载**。
 - **内嵌 WebUI、TUI 与 CLI**：
-  - 通过 `go:embed` 直接内嵌纯 `/kakera/api/v1/*` + SSE 单协议 WebUI（支持 `en` / `zh-CN` / `zh-TW` / `ja` 4 种语言、由 `/kakera/api/v1/config` `schema` 驱动的 155 字段单一配置面板，移除 `/jsonrpc`/WS/双配置面板与远程 Shutdown 按钮，涵盖任务/文件/Peer 详情、反吸血封禁、Cookie、Metalink 上传、直播录制停止、Watch/RSS 自动化面板），亦支持挂载外部 WebUI 目录（`webui.dir`）。
+  - 通过 `go:embed` 直接内嵌纯 `/kakera/api/v1/*` + SSE 单协议 WebUI（支持 `en` / `zh-CN` / `zh-TW` / `ja` 4 种语言、由 `/kakera/api/v1/config` `schema` 驱动的 163 字段单一配置面板及 `automation.relocate.rules` 结构化规则编辑器，移除 `/jsonrpc`/WS/双配置面板与远程 Shutdown 按钮，涵盖任务/文件/Peer 详情、反吸血封禁、Cookie、Metalink 上传、直播录制停止、Watch/Auto-Relocate（含交互式规则测试器）/RSS 自动化面板），亦支持挂载外部 WebUI 目录（`webui.dir`）。
   - 基于 Bubble Tea v2 的交互式终端面板 `kakera tui`（基于 Native API v1 + SSE，支持任务详情、状态过滤 Tab、批量操作与 0-based 文件优先级调节）。
-  - 完整 CLI 客户端子命令（`serve` 规范化为 `--listen-addr`/`--listen-port`/`--secret`/`--cors-allow-origin`；统一 `config` 移除旧 `config options`；双模式 `import-session` 支持 `--api-url` 在线导入守护进程与离线 `PRAGMA locking_mode = EXCLUSIVE` 写库；涵盖 `get`、`add`、`add-torrent`、`add-metalink`、`ls`、`status`、`pause`、`resume`、`retry`、`recheck`、`finish`、`rm`、`hotswap`、`cookies`、`bt-bans`、`category`、`tag`、`watch`、`rss`）。
+  - 完整 CLI 客户端子命令（`serve` 规范化为 `--listen-addr`/`--listen-port`/`--secret`/`--cors-allow-origin`；统一 `config` 移除旧 `config options`；双模式 `import-session` 支持 `--api-url` 在线导入守护进程与离线 `PRAGMA locking_mode = EXCLUSIVE` 写库；`relocate` 统一支持手动单任务切目录及 `status`/`run`/`test`/`history` 自动重定位运维；涵盖 `get`、`add`、`add-torrent`、`add-metalink`、`ls`、`status`、`pause`、`resume`、`retry`、`recheck`、`finish`、`relocate`、`rm`、`hotswap`、`cookies`、`bt-bans`、`category`、`tag`、`watch`、`rss`）。
 - **NAS / HomeLab 自动化与任务守护**：
   - 任务分类（Categories，可绑定保存目录、限速、代理覆盖与做种规则）与标签（Tags）。
   - Watch Directory 目录自动监听（防抖扫描 `.torrent`/`.magnet`/`.urls`/`.txt`、`osfs` 沙箱、子目录自动映射分类）与 RSS 订阅引擎（RSS 2.0 / Atom / RDF / Torznab 解析、RE2 过滤、Smart Episode 剧集去重、Dry-Run 试跑）。
+  - **内置通用文件自动重定位子系统（`automation.relocate`）**：零厂商硬编码、零额外 Sidecar 容器、零双倍空间（固定 `move_files: false`）；整合内核事件防抖 + 周期对账 + 主动推送 `hints`，提供 4 类正交定位器（`path_rewrite` / `http_json` / `file_json` / 单轮多任务合并 `local_scan`）、`KAKERA_RELOCATE_SECRET_*` 环境变量白名单注入、`core/osfs` 无符号链接跟随逐级 `Lstat` + **密码学 BT Piece SHA-1 校验**（`verify_mode: auto | quick_hash | full_hash | size`）+ `settle_delay`、SQLite `relocate_history` 去重审计与自动清理、6 项 `kakera_automation_relocate_*` Prometheus 指标，以及 WebUI / API / CLI 交互式逐阶段规则诊断测试器（附完整用户指南与第三方配方 `docs/guide/auto-relocate.md`）。
   - 删除任务可选同步删除磁盘文件（`delete_files`）、手动触发重新校验（`recheck`）、已完成历史按条数/天数自动清理、低磁盘空间自动暂停守护、Shell Hook（`$1 = TaskID`、`KAKERA_TASK_ID` / `KAKERA_ERROR_KIND`，移除 `KAKERA_GID` / `KAKERA_ERROR_CODE`）与指数退避重试 Webhook（16-hex 字符串 `task_id`、`error_kind`、0-based `files[].index`）。
 
 #### 六层验证体系、发布基建与开源文档
@@ -65,10 +66,13 @@
   - 非 root `gcr.io/distroless/static-debian12:nonroot`（UID/GID `65532`）容器镜像（`Dockerfile`）及冒烟验证。
 - **开源文档、部署模板与性能对比**：
   - 补齐仓库根目录 `README.md`、`README_zh.md`、`LICENSE`（MIT）、`CHANGELOG.md`、严格校验示例 `kakera.yaml`、`docker-compose.yml` 与加固版 `deploy/systemd/kakera.service`。
-  - 补齐完整中文用户文档体系（[docs/guide/README.md](docs/guide/README.md)）：涵盖功能全景介绍（`docs/guide/features.md`）、15 节全量配置参考手册（`docs/guide/configuration.md`）与使用指南/场景实战/排障手册（`docs/guide/usage.md`）。
+  - 补齐完整中文用户文档体系（[docs/guide/README.md](docs/guide/README.md)）：涵盖功能全景介绍（`docs/guide/features.md`）、15 节全量配置参考手册（`docs/guide/configuration.md`）、使用指南/场景实战/排障手册（`docs/guide/usage.md`）以及通用文件自动重定位指南与第三方配置配方（`docs/guide/auto-relocate.md`）。
   - 新增可复现端到端基准对比工具 `scripts/bench/aria2c_compare.go` 及实测对比报告 [docs/benchmarks/aria2c-comparison.md](docs/benchmarks/aria2c-comparison.md)（覆盖冷启动/峰值 RSS、单任务与多任务吞吐、慢连接尾延迟与 `SIGKILL` 异常断电恢复）。
 
 ### 变更（Changed）
 - 项目正式更名为 **Kakera**，统一模块路径（`github.com/wentf9/kakera`）、环境变量前缀（`KAKERA_*`）、Prometheus 指标前缀（`kakera_*`）、分析器与指令（`tools/kakeravet`、`//kakera:*`）及默认 User-Agent（`Kakera/0.1.0`）。
 - 优化开箱默认配置：默认启用内嵌 WebUI 与 HTTP/3，BT 默认端口调整为 `26881` 并默认启用公开种子 UPnP/NAT-PMP 端口转发（私有种子强制关闭），统一 `connect_timeout` 为 `30s`、BT Tracker 刷新周期为 `24h`。
-- 重构内嵌 WebUI 为纯 `/kakera/api/v1/*` + SSE 与 155 字段 Schema 驱动单协议架构，支持 4 种语言并移除外部构建打包依赖直接由 `go:embed` 静态嵌入。
+- 重构内嵌 WebUI 为纯 `/kakera/api/v1/*` + SSE 与 163 字段 Schema 驱动单协议架构，支持 4 种语言并移除外部构建打包依赖直接由 `go:embed` 静态嵌入。
+
+### 移除（Removed）
+- 彻底移除旧版外置厂商耦合桥接子命令 `kakera openlist-bridge`、硬编码环境变量 `OPENLIST_TOKEN` 及 `deploy/openlist-bridge/` Sidecar 部署文档，由内置零厂商耦合的通用文件自动重定位子系统 `automation.relocate`（详见 [docs/guide/auto-relocate.md](docs/guide/auto-relocate.md)）全面替代。

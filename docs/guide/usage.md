@@ -1,6 +1,6 @@
 # Kakera 使用指南与场景实战
 
-> 导航：[用户文档首页](README.md) · [功能介绍](features.md) · [配置参考手册](configuration.md) · **使用指南**
+> 导航：[用户文档首页](README.md) · [功能介绍](features.md) · [配置参考手册](configuration.md) · **使用指南** · [自动重定位指南](auto-relocate.md)
 
 本文档面向日常下载、服务器/NAS 部署与自动化集成场景，提供从快速启动到 CLI、TUI、WebUI、`*arr` 对接、RSS/Watch 自动化、监控与排障的完整操作指南。
 
@@ -23,6 +23,7 @@
    - [6.3 Watch Directory 与 RSS Smart Episode 自动追剧](#63-watch-directory-与-rss-smart-episode-自动追剧)
    - [6.4 PT 保种与公开种子反吸血实践](#64-pt-保种与公开种子反吸血实践)
    - [6.5 鉴权下载、过期链接热替换、HLS 直播与扩展协议](#65-鉴权下载过期链接热替换hls-直播与扩展协议)
+   - [6.6 通用文件自动重定位（Auto-Relocate）](#66-通用文件自动重定位auto-relocate)
 7. [API、Prometheus 监控与排障 FAQ](#7-apiprometheus-监控与排障-faq)
 
 ---
@@ -270,7 +271,7 @@ kakera hotswap <id> -H "Referer: https://pan.example.com/" "https://new-signed-u
 ### 在线配置、Cookie 与 BT 反吸血管理
 
 ```sh
-# 查看生效配置与来源层（支持节前缀或通配符，涵盖全部 155 项配置含 download.*）
+# 查看生效配置与来源层（支持节前缀或通配符，涵盖全部 163 项配置含 download.* 与 automation.relocate.*）
 kakera config get
 kakera config get storage.* download.* bt.anti_leech.*
 kakera config get --overrides-only
@@ -304,7 +305,7 @@ kakera bt-bans clear
 kakera bt-bans refresh                         # 立即刷新外部黑名单规则订阅
 ```
 
-### 分类、标签、Watch 与 RSS 自动化管理
+### 分类、标签、Watch、Auto-Relocate 与 RSS 自动化管理
 
 ```sh
 # 分类管理（绑定目录、限速、代理覆写、做种、顺序下载等规则；支持 RFC 7396 null 清除）
@@ -327,6 +328,15 @@ kakera tag set <id> --clear
 kakera watch status
 kakera watch scan --id inbox
 kakera watch history --status enqueued --limit 20
+
+# 手动切目录与内置通用自动重定位（Auto-Relocate）运维
+kakera relocate --dir /data/movies --resume <id>
+kakera relocate status
+kakera relocate run --rule openlist-transfer --dry-run
+kakera relocate run --rule openlist-transfer --hint /data/movies/Dune
+kakera relocate test --rule openlist-transfer
+kakera relocate test --rule-file ./draft-rule.json --sample-file ./sample.json
+kakera relocate history --rule openlist-transfer --action relocated --limit 20
 
 # RSS 订阅源、规则、Dry-Run 试跑与条目记录
 kakera rss feed add --name "OpenSub" --url "https://rss.example.com/feed.xml" \
@@ -395,7 +405,7 @@ TUI 自动通过 SSE `/kakera/api/v1/events` 实时订阅状态变更，并辅�
 默认开启（`webui.enabled: true`），访问 `http://<host>:6800/` 即可使用。内嵌 WebUI 是**纯 `/kakera/api/v1/*` + `/kakera/api/v1/events` SSE 单协议前端**（完全不依赖 `/jsonrpc` 或 WebSocket）：
 - **顶栏**：输入会话级 `API Secret`（对应 `server.secret`，经 `Authorization: Bearer` 鉴权）并点 **Apply**、新建下载（支持 URI / `.torrent` / `.meta4` 上传）、手动刷新、开关实时自动刷新、切换明暗主题、切换 **4 种界面语言**（English / 简体中文 / 繁體中文 / 日本語）。
 - **Downloads 视图**：全局速度、当前生效限速（`effective_*_limit`）与连接数统计、任务筛选与批量操作、任务详情抽屉（0-based 文件/优先级/Peers/分块/热替换）、活跃 HLS 直播任务提供**「结束录制并保存」**按钮，删除与清理弹窗支持勾选**同步删除磁盘文件**。
-- **Settings 视图**：由 `GET /kakera/api/v1/config` 下发的 **155 字段 `schema` 元数据驱动的单一统一配置面板**（覆盖全部 15 个配置节含 `download`/`proxy`/`compat` 等，含热重载与重置），以及 4 个运维子面板（`Watch & RSS`、`Categories & Tags`、`HTTP Cookies`、`BT Anti-Leech Bans`）。
+- **Settings 视图**：由 `GET /kakera/api/v1/config` 下发的 **163 字段 `schema` 元数据驱动的单一统一配置面板**（覆盖全部 15 个配置节含 `download`/`proxy`/`compat` 及 `automation.relocate.rules` 结构化规则编辑器，含热重载与重置），以及 4 个运维子面板（`Watch, Relocate & RSS` 含「自动重定位」子页签与交互式规则测试器、`Categories & Tags`、`HTTP Cookies`、`BT Anti-Leech Bans`）。
 - **Status 视图**：服务端版本、健康检查、磁盘写回缓冲与 Prometheus 指标总览（不包含远程 Shutdown 关机按钮）。
 
 ### 外接 AriaNg / Aria2 Explorer（或其他 Aria2 WebUI）
@@ -523,6 +533,18 @@ compat:
 
 ---
 
+### 6.6 通用文件自动重定位（Auto-Relocate）
+
+当 OpenList / AList、Radarr / Sonarr / Lidarr、rclone 或自研整理脚本将已下载完成的文件从暂存目录移动到最终存储目录后，可直接启用 Kakera 内置的 `automation.relocate`（无需额外 Sidecar 容器，固定 `move_files: false` 零双倍空间）：
+
+1. 在 `kakera.yaml` 中同时开启 `automation.enabled: true` 与 `automation.relocate.enabled: true`，并按需组合 `path_rewrite` / `http_json` / `file_json` / `local_scan` 定位器规则（第三方 Token 通过 `KAKERA_RELOCATE_SECRET_*` 环境变量注入）。
+2. 上线前，通过 WebUI **全局设置 → 运维管理 → 监视、重定位与 RSS → 自动重定位 → 规则测试器**，或使用 CLI `kakera relocate test --rule-file ./draft-rule.json --sample-file ./sample.json` 执行只读逐阶段诊断，确认输出 `would_relocate` 且密码学 BT Piece SHA-1 校验通过。
+3. 执行 `kakera relocate run --dry-run` 复核后正式启用；也可由外部整理脚本在搬运完成后调用 `POST /kakera/api/v1/relocate/reconcile` 传入 `hints` 实现 O(1) 零轮询触发。
+
+完整安全模型、规则 Schema 与 OpenList / Radarr / Sonarr / rclone NDJSON / 自研 API 复制即用配方请参阅 **[自动重定位指南（auto-relocate.md）](auto-relocate.md)**。
+
+---
+
 ## 7. API、Prometheus 监控与排障 FAQ
 
 ### 端点与鉴权规则
@@ -531,7 +553,7 @@ compat:
 | :--- | :--- | :--- |
 | `GET /healthz` | **否**（始终开放） | 无（独立于 `api.enabled`） |
 | `GET /kakera/api/v1/health` | **否** | `api.enabled` |
-| `/kakera/api/v1/*`、`/kakera/api/v1/events` | 配置 `server.secret` 时仅支持 `Authorization: Bearer <secret>`（`/kakera/*` 未匹配路径返回标准 JSON `404`） | `api.enabled`、`server.secret` |
+| `/kakera/api/v1/*`、`/kakera/api/v1/events` | 配置 `server.secret` 时仅支持 `Authorization: Bearer <secret>`（`/kakera/*` 未匹配路径返回标准 JSON `404`；其中 `/kakera/api/v1/relocate/test` 与携带 `hints` 的 `/kakera/api/v1/relocate/reconcile` 为特权操作，未鉴权一律返回 `403`） | `api.enabled`、`server.secret` |
 | `GET /metrics` | 同上（配置 `server.secret` 时仅支持 `Authorization: Bearer`） | `api.enabled`、`api.enable_metrics` |
 | `/debug/pprof/*` | 同上 | `api.enabled`、`api.enable_pprof`（默认 `false`） |
 | `POST/WS /jsonrpc`（或 `<prefix>/jsonrpc`） | 独立 `compat.aria2.secret`（`token:<secret>`；不回退 `server.secret`，非回环必填） | `compat.aria2.*`（默认禁用，`allow_shutdown: false`） |
@@ -551,12 +573,12 @@ scrape_configs:
       credentials: "change-me"   # 未配置 server.secret 时可省略
 ```
 
-`/metrics` 导出 6 大类共 **38 项 `kakera_*` 指标**：
+`/metrics` 导出 6 大类共 **44 项 `kakera_*` 指标**：
 - **传输与任务**：`kakera_download_speed_bytes_per_second`、`kakera_upload_speed_bytes_per_second`、`kakera_active_connections`、`kakera_tasks_by_state{state}`
 - **磁盘流水线**：`kakera_disk_buffer_{in_flight,peak,limit}_bytes`、`kakera_disk_buffer_waiters`、`kakera_disk_writes_total`、`kakera_disk_bytes_written_total`、`kakera_disk_write_errors_total`、`kakera_disk_write_latency_seconds`
 - **BT 反吸血**：`kakera_bt_anti_leech_{active_bans,static_blocked_cidrs,subscribed_cidrs,subscribed_patterns,tracked_peers,stall_paused_torrents}`、`kakera_bt_anti_leech_{blocked_connections,stall_pauses,bans,observed,rule_refreshes,persist_errors}_total`
 - **运维守护**：`kakera_history_cleanup_deleted_total`、`kakera_disk_guard_low_space`、`kakera_disk_guard_min_available_bytes`、`kakera_disk_guard_pauses_total`
-- **自动化**：`kakera_automation_watch_{dirs_active,scans_total,files_total}`、`kakera_automation_rss_{feeds_active,rules_active,polls_total,items_total}`
+- **自动化**：`kakera_automation_watch_{dirs_active,scans_total,files_total}`、`kakera_automation_rss_{feeds_active,rules_active,polls_total,items_total}`、`kakera_automation_relocate_{rules_active,runs_total,relocated_total,ambiguous_total,settling_total,errors_total}`
 - **运行时**：`kakera_goroutines`、`kakera_memory_alloc_bytes`、`kakera_memory_sys_bytes`
 
 ### 常见问题排查（FAQ）

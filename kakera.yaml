@@ -194,7 +194,7 @@ compat:
     # password: ""
 
 automation:
-  # Master switch for Watch Directory and RSS automation.
+  # Master switch for Watch Directory, RSS, and Auto-Relocate automation.
   enabled: false
   watch:
     enabled: false
@@ -220,6 +220,70 @@ automation:
     max_concurrent_fetches: 3
     max_items_per_feed: 200
     seen_retention_days: 90
+  relocate:
+    enabled: false
+    poll_interval: "15s"
+    event_debounce: "2s"
+    settle_delay: "0s"
+    http_timeout: "15s"
+    max_response_bytes: "4M"
+    history_retention_days: 90
+    # Generic, vendor-neutral auto-relocate rules (up to 64 rules, 1..16 locators per rule).
+    # See docs/guide/auto-relocate.md for full schema and third-party integration recipes.
+    # rules:
+    #   - id: "external-library-sync"
+    #     enabled: true
+    #     match:
+    #       protocols: ["bt"]
+    #       states: ["seeding", "error:not_found"]
+    #       source_prefixes: ["/downloads/incoming"]
+    #     source_check: "any_missing"    # any_missing | all_missing | always
+    #     verify_mode: "auto"            # auto | quick_hash | full_hash | size
+    #     # settle_delay: "5s"           # optional per-rule override
+    #     locators:
+    #       # 1) O(1) deterministic path rewrite, regex replace, or template directories:
+    #       - type: "path_rewrite"
+    #         from_prefix: "/downloads/incoming"
+    #         to_prefix: "/data/library"
+    #         allowed_roots: ["/data/library"]
+    #       # 2) Declarative HTTP JSON API adapter (inject secrets via KAKERA_RELOCATE_SECRET_*):
+    #       - type: "http_json"
+    #         scope: "pass"              # pass | task
+    #         method: "GET"              # GET | POST
+    #         url: "https://organizer.example.internal/api/transfers/done"
+    #         header_env:
+    #           Authorization: "KAKERA_RELOCATE_SECRET_API_TOKEN"
+    #         allow_redirects: false
+    #         extract_spec:
+    #           ok_path: "status"
+    #           ok_equals: "ok"
+    #           items_path: "items"
+    #           skip_if_non_empty: ["error"]
+    #           extract:
+    #             - path: "destination"
+    #         path_maps:
+    #           - from: "/remote"
+    #             to: "/data/library"
+    #         strip_file_suffixes: true
+    #       # 3) Shared-volume JSON or NDJSON transfer manifest / log:
+    #       - type: "file_json"
+    #         path: "/var/log/transfer/moves.jsonl"
+    #         format: "ndjson"           # json | ndjson
+    #         max_lines: 1000
+    #         extract_spec:
+    #           extract:
+    #             - path: "dest"
+    #         allowed_roots: ["/data/library"]
+    #         strip_file_suffixes: true
+    #       # 4) Single-pass merged read-only local directory scan fallback:
+    #       - type: "local_scan"
+    #         roots: ["/data/library"]
+    #         max_depth: 6
+    #         ignore_dirs: ["@eaDir", ".Recycle.Bin", "#recycle"]
+    #     action:
+    #       auto_resume: true
+    #       resume: true
+    #       dry_run: false
 
 streaming:
   # Enable static VOD MPEG-DASH (.mpd) engine (DRM & live DASH fail closed).

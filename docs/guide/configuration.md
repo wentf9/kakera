@@ -1,6 +1,6 @@
 # Kakera 完整配置参考手册
 
-> 导航：[用户文档首页](README.md) · [功能介绍](features.md) · **配置参考手册** · [使用指南](usage.md)
+> 导航：[用户文档首页](README.md) · [功能介绍](features.md) · **配置参考手册** · [使用指南](usage.md) · [自动重定位指南](auto-relocate.md)
 
 本文档提供 `kakera.yaml` 全部 15 个配置节的逐字段参考、合法取值约束、对应 `KAKERA_*` 环境变量、分层优先级、热重载与权限规则，以及 Hooks 与单位写法说明。完整可运行模板参见仓库根目录 [kakera.yaml](../../kakera.yaml)。
 
@@ -21,7 +21,7 @@
    - [3.8 `webui`（内嵌与外部前端）](#38-webui内嵌与外部前端)
    - [3.9 `api`（原生 API v1、Metrics 与 pprof）](#39-api原生-api-v1metrics-与-pprof)
    - [3.10 `compat`（Aria2 / qBittorrent / Transmission 兼容插件）](#310-compataria2--qbittorrent--transmission-兼容插件)
-   - [3.11 `automation`（Watch Directory 与 RSS 引擎）](#311-automationwatch-directory-与-rss-引擎)
+   - [3.11 `automation`（Watch Directory、RSS 与 Auto-Relocate）](#311-automationwatch-directoryrss-与-auto-relocate)
    - [3.12 `streaming`（HLS 直播录制与 DASH 多轨）](#312-streaminghls-直播录制与-dash-多轨)
    - [3.13 `hooks`（Shell Hook 契约与 Webhook 重试）](#313-hooksshell-hook-契约与-webhook-重试)
    - [3.14 `extproto`（S3 与 SFTP 默认凭据）](#314-extprotos3-与-sftp-默认凭据)
@@ -37,7 +37,7 @@
 - 配置文件单文件上限 **1 MiB**，仅允许单个 YAML 文档，且开启**严格字段校验**（`KnownFields(true)`）：任何拼写错误或未知键名都会导致启动或重载失败（fail-closed）。
 - 所有文本字段禁止包含控制字符（NUL / CR / LF）。
 
-### 宿主配置 6 层优先级格（覆盖全部 155 项 `AllFieldSpecs()`，从高到低）
+### 宿主配置 6 层优先级格（覆盖全部 163 项 `AllFieldSpecs()`，从高到低）
 
 ```text
 1. runtime  — 运行期内存临时覆盖（如 `kakera config set --temporary`；重启或 `reload --force` 失效）
@@ -48,7 +48,7 @@
 6. default  — 程序内置默认值
 ```
 
-> - 使用 `kakera config get` 或 `GET /kakera/api/v1/config` 可实时查看全部 155 个字段的当前生效值、来源层（`default` / `yaml` / `db` / `env` / `cli` / `runtime`）以及由服务端直接导出的结构化 `schema` 元数据。
+> - 使用 `kakera config get` 或 `GET /kakera/api/v1/config` 可实时查看全部 163 个字段的当前生效值、来源层（`default` / `yaml` / `db` / `env` / `cli` / `runtime`）以及由服务端直接导出的结构化 `schema` 元数据。
 > - **SQLite Schema 守卫（`PRAGMA user_version = 100`）**：全新规范 `001_init.sql` 写入 `PRAGMA user_version = 100`。启动打开已有库时，若检测到 `user_version = 0` 且存在旧表或 `schema_migrations` 记录（pre-v1.0.0 数据库），Kakera 将立即 Fail-Closed 拒绝启动并提示备份重建状态库。
 
 ### 单任务下载选项 4 层优先级格（与宿主 6 层格正交）
@@ -294,11 +294,11 @@ task（单任务入队/修改选项）
 
 ---
 
-### 3.11 `automation`（Watch Directory 与 RSS 引擎）
+### 3.11 `automation`（Watch Directory、RSS 与 Auto-Relocate）
 
 | YAML 键 | 类型 | 默认值 | 约束 / 取值 | 对应环境变量 | 属性 | 说明 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `automation.enabled` | bool | `false` | `true` \| `false` | `KAKERA_AUTOMATION_ENABLED` | Tier 2 | 自动化模块总开关（须为 `true` 才会启动 Watch 或 RSS） |
+| `automation.enabled` | bool | `false` | `true` \| `false` | `KAKERA_AUTOMATION_ENABLED` | Tier 2 | 自动化模块总开关（须为 `true` 才会启动 Watch、RSS 或 Auto-Relocate） |
 | `automation.watch.enabled` | bool | `false` | `true` \| `false` | `KAKERA_AUTOMATION_WATCH_ENABLED` | Tier 2 | 目录监听子开关 |
 | `automation.watch.poll_interval` | Duration | `"10s"` | `>= 1s` | `KAKERA_AUTOMATION_WATCH_POLL_INTERVAL` | Tier 2 | 目录扫描周期 |
 | `automation.watch.settle_delay` | Duration | `"2s"` | `>= 0s` | `KAKERA_AUTOMATION_WATCH_SETTLE_DELAY` | Tier 2 | 文件写入防抖静置时长（大小与 mtime 稳定满此时长后才处理） |
@@ -312,6 +312,14 @@ task（单任务入队/修改选项）
 | `automation.rss.max_concurrent_fetches` | int | `3` | `1`–`16` | `KAKERA_AUTOMATION_RSS_MAX_CONCURRENT_FETCHES` | Tier 2 | 最大并发拉取 Feed 数 |
 | `automation.rss.max_items_per_feed` | int | `200` | `1`–`2000` | `KAKERA_AUTOMATION_RSS_MAX_ITEMS_PER_FEED` | Tier 2 | 单次解析单 Feed 最大处理条目数 |
 | `automation.rss.seen_retention_days` | int | `90` | `1`–`3650` | `KAKERA_AUTOMATION_RSS_SEEN_RETENTION_DAYS` | Tier 2 | 已见条目去重记录保留天数 |
+| `automation.relocate.enabled` | bool | `false` | `true` \| `false` | `KAKERA_AUTOMATION_RELOCATE_ENABLED` | Tier 2 | 通用文件自动重定位子开关 |
+| `automation.relocate.poll_interval` | Duration | `"15s"` | `[1s, 24h]` | `KAKERA_AUTOMATION_RELOCATE_POLL_INTERVAL` | Tier 2 | 自动重定位周期对账轮询间隔 |
+| `automation.relocate.event_debounce` | Duration | `"2s"` | `[0s, 5m]` | `KAKERA_AUTOMATION_RELOCATE_EVENT_DEBOUNCE` | Tier 2 | 任务状态/缺文件事件唤醒的防抖合并窗口 |
+| `automation.relocate.settle_delay` | Duration | `"0s"` | `[0s, 10m]` | `KAKERA_AUTOMATION_RELOCATE_SETTLE_DELAY` | Tier 2 | 全局候选目录文件稳定等待时长（可被单条规则覆写） |
+| `automation.relocate.http_timeout` | Duration | `"15s"` | `[1s, 5m]` | `KAKERA_AUTOMATION_RELOCATE_HTTP_TIMEOUT` | Tier 2 | `http_json` 定位器默认单次请求超时 |
+| `automation.relocate.max_response_bytes` | ByteSize | `"4M"` | `(0, 16M]` | `KAKERA_AUTOMATION_RELOCATE_MAX_RESPONSE_BYTES` | Tier 2 | `http_json` 响应体与 `file_json` 文件默认最大读取字节数 |
+| `automation.relocate.history_retention_days` | int | `90` | `[1, 3650]` | `KAKERA_AUTOMATION_RELOCATE_HISTORY_RETENTION_DAYS` | Tier 2 | SQLite `relocate_history` 审计历史自动清理保留天数 |
+| `automation.relocate.rules` | `[]Rule` | `[]` | 最多 `64` 条，每条 `1..16` 个定位器 | — | Tier 2, Privileged, Secret (`SecretComposite`) | 通用文件自动重定位规则清单（支持 WebUI / API 已鉴权编辑持久化与 `[REDACTED]` 密钥安全保活） |
 
 **`automation.watch.dirs[]` 单目录字段**：
 
@@ -330,6 +338,11 @@ task（单任务入队/修改选项）
 | `on_success` | string | `"rename"` | 成功后处理：`rename`（加 `.added`）\| `move`（移至 `.processed/`）\| `delete` \| `keep` |
 | `on_error` | string | `"rename"` | 失败/部分失败后处理：`rename`（加 `.failed`）\| `move`（移至 `.failed/`）\| `keep`（不支持 `delete`） |
 | `patterns` | `[]string` | `[".torrent",".magnet",".urls",".txt"]` | 匹配扩展名列表（须以 `.` 开头，最多 32 项） |
+
+**`automation.relocate.rules[]` 规则简要说明**：
+- 每条规则包含唯一 `id`（`[a-zA-Z0-9._-]+`，≤64B）、`enabled`（默认 `true`）、`match`（须至少指定 `source_prefixes`、`categories`、`tags` 之一，默认 `protocols: ["bt"]`、`states: ["seeding", "error:not_found"]`）、`source_check`（`any_missing` \| `all_missing` \| `always`）、`verify_mode`（`auto` \| `quick_hash` \| `full_hash` \| `size`）、可选 `settle_delay`、有序 `locators`（`1..16` 项，支持 `path_rewrite` / `http_json` / `file_json` / `local_scan`）及 `action`（`auto_resume` / `resume` / `dry_run`）。
+- 权限与凭据安全：`automation.relocate.rules` 归属 **`Tier 2 + Privileged + SecretComposite`**，支持通过已鉴权的 WebUI / API / CLI 持久化编辑，敏感 `headers` 对外脱敏为 `[REDACTED]` 并在编辑保存时安全回填；推荐使用 `header_env` / `query_env` 引用严格白名单前缀 **`KAKERA_RELOCATE_SECRET_*`** 的环境变量注入凭据。
+- 完整规则 Schema、模板变量与第三方服务开箱配方（OpenList / Radarr / Sonarr / rclone NDJSON / 自研 API / Push Hints）请参阅 **[自动重定位指南（auto-relocate.md）](auto-relocate.md)**。
 
 ---
 
@@ -426,7 +439,7 @@ task（单任务入队/修改选项）
 
 ### 3.15 `download`（全局默认下载选项）
 
-> 注意：全部 23 项 `download.*` 字段已并入统一 155 字段 `runtime_config`（均属 `Tier 2`，可通过 `/kakera/api/v1/config`、WebUI 与 `kakera config set` 在线热修改）。全局默认保存/临时目录与全局代理已统一收敛至 `storage.dir`、`storage.temp_dir` 与 `proxy.all_proxy`；`out`、`checksum`、`select_file` 仅允许单任务作用域，`proxy_override` 仅允许单任务与分类作用域；`max_concurrent_downloads`、`max_overall_download_limit`、`max_overall_upload_limit` 仅允许全局作用域。
+> 注意：全部 23 项 `download.*` 字段已并入统一 163 字段 `runtime_config`（均属 `Tier 2`，可通过 `/kakera/api/v1/config`、WebUI 与 `kakera config set` 在线热修改）。全局默认保存/临时目录与全局代理已统一收敛至 `storage.dir`、`storage.temp_dir` 与 `proxy.all_proxy`；`out`、`checksum`、`select_file` 仅允许单任务作用域，`proxy_override` 仅允许单任务与分类作用域；`max_concurrent_downloads`、`max_overall_download_limit`、`max_overall_upload_limit` 仅允许全局作用域。
 
 | YAML 键 | 类型 | 默认值 | 约束 / 取值 | 对应环境变量 | 属性 | 说明 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -459,6 +472,6 @@ task（单任务入队/修改选项）
 ## 4. 安全与生产配置建议
 
 1. **公网/局域网暴露必设密钥（非回环 Fail-Closed）**：只要 `server.listen_addr` 非回环（如 `0.0.0.0`），请务必通过环境变量 `KAKERA_SECRET` 设置高强度随机密钥（否则 API 暴露且 `Privileged` 字段因 `callerAuthenticated=false` 拒绝在线修改）；同时，任何已启用的 `compat.*` 插件必须配置各自的非空独立凭据，否则启动与热重载会 Fail-Closed 拒绝。
-2. **凭据不写入仓库配置**：将 `KAKERA_SECRET`、`KAKERA_COMPAT_ARIA2_SECRET`、`KAKERA_COMPAT_QBITTORRENT_PASSWORD`、`KAKERA_COMPAT_TRANSMISSION_PASSWORD`、`KAKERA_ALL_PROXY` 等放在 systemd `EnvironmentFile`（权限 `0600`）或 Docker `.env` / Secret 中，不要提交进 `kakera.yaml`。
+2. **凭据不写入仓库配置**：将 `KAKERA_SECRET`、`KAKERA_COMPAT_ARIA2_SECRET`、`KAKERA_COMPAT_QBITTORRENT_PASSWORD`、`KAKERA_COMPAT_TRANSMISSION_PASSWORD`、`KAKERA_RELOCATE_SECRET_*`、`KAKERA_ALL_PROXY` 等放在 systemd `EnvironmentFile`（权限 `0600`）或 Docker `.env` / Secret 中，不要提交进 `kakera.yaml`。
 3. **小内存设备调优**：在 256–512 MiB 内存的路由器或轻量容器上，将 `storage.disk_buffer_budget` 设为 `"16M"`、`storage.disk_block_size` 设为 `"256K"`，可将高并发峰值 `VmHWM` 压至约 `64 MiB` 仍保持高吞吐。
 4. **精细限制 CORS**：对外提供 WebUI 时，若由独立域名访问，请将 `server.cors_allow_origin` 设为明确的来源（如 `"https://dl.example.com"`），或设为 `""` 完全禁用 CORS 响应头。

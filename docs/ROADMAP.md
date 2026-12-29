@@ -12,7 +12,7 @@ Kakera 已完成核心架构与主要功能底座，进入「工程收敛 → �
 
 - **内核与架构**：纯 Go、零 CGO（`CGO_ENABLED=0`），三模块工作区隔离纯调度内核 `core/`（`go.mod` 独立、可嵌入）与宿主实现 `internal/`。
 - **协议矩阵**：HTTP/1.1/2/3（`rangesteal` 动态分片窃取）、BitTorrent / Magnet（BEP-27 私有种子物理隔离、顺序下载、Tracker 订阅）、HLS（M3U8 解析、AES-128-CBC 解密）、扩展协议（FTP/FTPS、SFTP v3、S3 SigV4、WebDAV/WebDAVS）。
-- **配置与反吸血**：统一 155 字段 `runtime_config` 分层配置热重载（单一 `SparseLayer` 管线、`GET /kakera/api/v1/config` 下发 Schema、YAML / Env / CLI / SQLite / 内存临时覆盖、`SIGHUP`、WebUI/API 在线修改）、4 阶段 BT 反吸血（检测/规则/封禁 API 与指标/WebUI 管理视图）。
+- **配置与反吸血**：统一 163 字段 `runtime_config` 分层配置热重载（单一 `SparseLayer` 管线、`GET /kakera/api/v1/config` 下发 Schema、YAML / Env / CLI / SQLite / 内存临时覆盖、`SIGHUP`、WebUI/API 在线修改）、4 阶段 BT 反吸血（检测/规则/封禁 API 与指标/WebUI 管理视图）。
 - **接入层与体验**：独立 `internal/entry/httpserver` 网关、原生 REST/SSE API v1（前缀退避至 `/kakera/api/v1/*`，仅 `Authorization: Bearer` 鉴权）、可选边缘兼容插件（Aria2 JSON-RPC 2.0 / qBittorrent WebUI API v2 / Transmission RPC，默认无前缀直出标准路径、支持可选非重复自定义前缀与独立鉴权）、Prometheus `/metrics` 与按需 `/debug/pprof/*`、纯 `/kakera/api/v1/*` + SSE 内嵌 WebUI、Bubble Tea v2 TUI、CLI 子命令。
 - **工程护栏**：7 个 TLA+ 协议规约（`docs/tla/`，`defects=0`）、`tools/kakeravet` 静态分析器、DST 确定性仿真与跨平台发布脚本（`scripts/release/package.go`、`Dockerfile`）。
 
@@ -57,7 +57,7 @@ Kakera 已完成核心架构与主要功能底座，进入「工程收敛 → �
 - [x] 补齐仓库根目录文档与配置模板：`README.md`、`README_zh.md`、`LICENSE`、`CHANGELOG.md`、示例 `kakera.yaml`、`docker-compose.yml`、systemd service unit（`deploy/systemd/kakera.service`）。
 - [x] 新增 `.github/workflows/` CI 与 Release 工作流（含 `.github/dependabot.yml`），接入 6 层差异感知 CI、`scripts/release/package.go`（9 平台交叉编译归档 + `checksums.txt` + SLSA Build Provenance）与 `Dockerfile` 非 root 容器冒烟验证。
 - [x] 补齐与 `aria2c` 的端到端基准对比报告（吞吐、RSS 内存占用、异常断电恢复）：[aria2c-comparison.md](benchmarks/aria2c-comparison.md)（可复现基准套件 `scripts/bench/aria2c_compare.go`）。
-- [x] 完成 Pre-v1.0.0 架构重构收敛：独立 `httpserver` 网关与 `routeprefix`、全局单一 `TaskID` / `ErrorKind` / `TaskLiveMetrics` / 0-based 文件索引、统一 155 字段 `runtime_config` + `PRAGMA user_version = 100` 守卫、原生 API v1 前缀退避（`/kakera/api/v1/*`）、纯 `/kakera/api/v1/*` + SSE Schema 驱动 WebUI，以及三大可选边缘兼容插件（默认无前缀直出标准路径、支持可选非重复自定义前缀 + 非回环 Fail-Closed 鉴权）。
+- [x] 完成 Pre-v1.0.0 架构重构收敛：独立 `httpserver` 网关与 `routeprefix`、全局单一 `TaskID` / `ErrorKind` / `TaskLiveMetrics` / 0-based 文件索引、统一 163 字段 `runtime_config` + `PRAGMA user_version = 100` 守卫、原生 API v1 前缀退避（`/kakera/api/v1/*`）、纯 `/kakera/api/v1/*` + SSE Schema 驱动 WebUI，以及三大可选边缘兼容插件（默认无前缀直出标准路径、支持可选非重复自定义前缀 + 非回环 Fail-Closed 鉴权）。
 - [ ] 切出首个正式版本 tag：`v1.0.0`。
 
 ---
@@ -91,7 +91,7 @@ Kakera 已完成核心架构与主要功能底座，进入「工程收敛 → �
 
 - [x] **任务分类与标签（Categories / Tags）**：扩展领域模型与 SQLite migration，支持按分类自动映射保存目录、限速与做种规则。
 - [x] **`*arr` 生态兼容适配层**：在 `internal/entry/qbittorrent`（qBittorrent WebUI API v2）与 `internal/entry/transmission`（Transmission RPC）新增薄协议适配层，与 `internal/entry/aria2rpc` 共享 `internal/entry/compat` 适配底座，挂载于统一 `internal/entry/httpserver` 网关，支持无前缀标准路径或非重复自定义 `path_prefix`、独立鉴权（非回环 Fail-Closed）与热重载，对接 Sonarr / Radarr / Prowlarr / Lidarr。
-- [x] **自动化入队闭环**：在 `internal/host/automation` 实现零外部依赖 Watch Directory（防抖扫描 `.torrent`/`.magnet`/`.urls`/`.txt`、`osfs` 沙箱、子目录自动分类与后处理策略）与 RSS 订阅引擎（RSS 2.0 / Atom / RDF / Torznab 解析、RE2 过滤、多维/Smart Episode 剧集去重、Dry-Run 试跑与凭据脱敏），贯通规范 `001_init.sql`（`PRAGMA user_version = 100`）、热重载配置面、REST API v1、Prometheus `/metrics`、CLI `watch`/`rss` 子命令及 WebUI 自动化管理面板。
+- [x] **自动化入队与自动重定位闭环**：在 `internal/host/automation` 实现零外部依赖 Watch Directory（防抖扫描 `.torrent`/`.magnet`/`.urls`/`.txt`、`osfs` 沙箱、子目录自动分类与后处理策略）、RSS 订阅引擎（RSS 2.0 / Atom / RDF / Torznab 解析、RE2 过滤、多维/Smart Episode 剧集去重、Dry-Run 试跑与凭据脱敏）与通用文件自动重定位（`automation.relocate`，事件防抖 + 周期对账 + 4 类正交定位器 + Push Hints + 密码学 BT Piece SHA-1 校验 + `relocate_history` 去重审计），贯通规范 `001_init.sql`（`PRAGMA user_version = 100`）、热重载配置面、REST API v1、Prometheus `/metrics`、CLI `watch`/`rss`/`relocate` 子命令及 WebUI 自动化管理面板与规则测试器。
 
 ---
 

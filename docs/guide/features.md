@@ -1,6 +1,6 @@
 # Kakera 功能详细介绍
 
-> 导航：[用户文档首页](README.md) · **功能介绍** · [配置参考手册](configuration.md) · [使用指南](usage.md)
+> 导航：[用户文档首页](README.md) · **功能介绍** · [配置参考手册](configuration.md) · [使用指南](usage.md) · [自动重定位指南](auto-relocate.md)
 
 Kakera 是一款使用纯 Go（`CGO_ENABLED=0`）编写的高并发、断电安全多协议下载引擎，兼具 **现代 REST/SSE API v1**、**内嵌单协议 WebUI / 交互式 TUI / 全功能 CLI**、面向 NAS / HomeLab / PT 的自动化能力，以及按需启用的 **Aria2 / qBittorrent / Transmission 边缘兼容插件**。
 
@@ -38,7 +38,7 @@ Kakera 是一款使用纯 Go（`CGO_ENABLED=0`）编写的高并发、断电安�
 - **两阶段原子落盘**：
   1. 下载期间所有写入均隔离在带 `.part` 后缀的暂存文件（或独立的 `storage.temp_dir`）中，**绝不提前生成最终目标文件名**，避免 Plex / Jellyfin / Sonarr 等下游扫描器误读半成品或损坏文件。
   2. 下载完成后，执行数据 `fsync` → 目标冲突重命名保护 → 原子 `rename`（跨卷时先复制到目标卷临时文件并 `fsync` 再原子提交）→ 父目录 `SyncDir` → SQLite 状态提交。
-- **开箱即用的 `SIGKILL` 崩溃恢复与数据完整性守卫**：全栈统一单一强类型 `TaskID`（定长 16 位小写 hex）、Fail-Closed 领域错误枚举 `ErrorKind`（`error_kind`），并将持久化进度 `TaskProgress` 与瞬态遥测 `TaskLiveMetrics` 彻底解耦。任务与全部 155 项配置均持久化于 SQLite WAL 单库（统一 `runtime_config` 表，无旧 `global_options` 表；内置 `PRAGMA user_version = 100` pre-v1.0.0 旧库防误开守卫），遭遇突发掉电或 `kill -9` 后重启即默认自动恢复原 `TaskID` 并续传未完成区间（参见 [aria2c 端到端对比报告](../benchmarks/aria2c-comparison.md)）。
+- **开箱即用的 `SIGKILL` 崩溃恢复与数据完整性守卫**：全栈统一单一强类型 `TaskID`（定长 16 位小写 hex）、Fail-Closed 领域错误枚举 `ErrorKind`（`error_kind`），并将持久化进度 `TaskProgress` 与瞬态遥测 `TaskLiveMetrics` 彻底解耦。任务与全部 163 项配置均持久化于 SQLite WAL 单库（统一 `runtime_config` 表，无旧 `global_options` 表；内置 `PRAGMA user_version = 100` pre-v1.0.0 旧库防误开守卫），遭遇突发掉电或 `kill -9` 后重启即默认自动恢复原 `TaskID` 并续传未完成区间（参见 [aria2c 端到端对比报告](../benchmarks/aria2c-comparison.md)）。
 
 ### 全局有界写回内存（`GlobalBufferBudget`）
 - 通过异步 `DiskPipeline` 将网络收包与随机磁盘写解耦，由全局共享的 `storage.disk_buffer_budget`（默认 `64M`，可按需下调至 `16M` 等）与 `storage.disk_block_size`（默认 `512K`）统一控流。
@@ -98,8 +98,8 @@ Kakera 是一款使用纯 Go（`CGO_ENABLED=0`）编写的高并发、断电安�
 
 | 入口 | 路径 / 启动方式 | 核心能力 |
 | :--- | :--- | :--- |
-| **内嵌 WebUI** | `http://<host>:6800/` | `go:embed` 零依赖内嵌的**纯 `/kakera/api/v1/*` + SSE 单协议前端**（无 `/jsonrpc`、无 WebSocket、无远程关机按钮）；支持亮/暗主题与 **4 种语言**（`en`、`zh-CN`、`zh-TW`、`ja`）；含「下载」「设置」「状态」三大视图，由 `/kakera/api/v1/config` 下发的 155 字段 `schema` 元数据驱动单一配置面板，并内置任务管理、Metalink/种子上传、直播结束保存、分类标签、Cookie、BT 反吸血与 Watch/RSS 自动化面板；亦可配置 `webui.dir` 挂载外部前端 |
-| **原生 REST & SSE API v1** | `/kakera/api/v1/*` & `/kakera/api/v1/events` | 现代 Fail-Closed RESTful JSON 接口 + 实时 Server-Sent Events 推送（`/kakera/*` 永久专属原生 API，向兼容层让出 `/api/*` 等根路径，未匹配路径返回标准 JSON `404`）；全量 `RejectUnknownMembers`、纯 `snake_case`、**仅支持 `Authorization: Bearer <secret>` 鉴权**、RFC 7396 `null` 清除补丁、统一 `TaskID`/`error_kind`/`progress`+`metrics`/0-based `files[].index`，并由 `GET /kakera/api/v1/config` 导出 155 字段 `schema` 元数据 |
+| **内嵌 WebUI** | `http://<host>:6800/` | `go:embed` 零依赖内嵌的**纯 `/kakera/api/v1/*` + SSE 单协议前端**（无 `/jsonrpc`、无 WebSocket、无远程关机按钮）；支持亮/暗主题与 **4 种语言**（`en`、`zh-CN`、`zh-TW`、`ja`）；含「下载」「设置」「状态」三大视图，由 `/kakera/api/v1/config` 下发的 163 字段 `schema` 元数据驱动单一配置面板（含 `automation.relocate.rules` 结构化规则编辑器），并内置任务管理、Metalink/种子上传、直播结束保存、分类标签、Cookie、BT 反吸血与 Watch/Auto-Relocate（含交互式规则测试器）/RSS 自动化面板；亦可配置 `webui.dir` 挂载外部前端 |
+| **原生 REST & SSE API v1** | `/kakera/api/v1/*` & `/kakera/api/v1/events` | 现代 Fail-Closed RESTful JSON 接口 + 实时 Server-Sent Events 推送（`/kakera/*` 永久专属原生 API，向兼容层让出 `/api/*` 等根路径，未匹配路径返回标准 JSON `404`）；全量 `RejectUnknownMembers`、纯 `snake_case`、**仅支持 `Authorization: Bearer <secret>` 鉴权**、RFC 7396 `null` 清除补丁、统一 `TaskID`/`error_kind`/`progress`+`metrics`/0-based `files[].index`，内置 `/kakera/api/v1/relocate/*` 自动重定位运维与诊断端点，并由 `GET /kakera/api/v1/config` 导出 163 字段 `schema` 元数据 |
 | **Aria2 JSON-RPC 2.0（可选插件）** | `POST/WS /jsonrpc`（可选自定义 `<prefix>/jsonrpc`） | 默认禁用（`compat.aria2.enabled: false`）；启用后默认直出 `/jsonrpc`（开箱兼容 Aria2 Explorer 与 AriaNg），提供标准 Aria2 RPC 方法、事件推送与 `system.multicall`，使用独立 `compat.aria2.secret`（非回环 Fail-Closed）且默认禁用远程关机（`allow_shutdown: false`），仅在插件边界做 `TaskID <-> GID` 与 `0-based <-> 1-based` 映射；通过未修改官方 **AriaNg 1.3.15** 的纯 Go 契约 + Chrome CDP 测试 |
 | **CLI 与直下模式** | `kakera <cmd>` / `kakera <url>` | 20+ 管理子命令，支持 JSON 输出与彩色终端；支持双模式 `import-session`（`--api-url` 守护进程模式 / `EXCLUSIVE` 锁离线模式）及类 `aria2c` 的一次性前台直下模式（`kakera <url>` / `kakera get`，自带实时进度条） |
 | **交互式 TUI** | `kakera tui` | 基于 Bubble Tea v2 与 Native API v1 + SSE 的终端仪表盘：4 个状态分组 Tab、4 个任务详情子 Tab（总览 / 0-based 文件与 `[-1, 2]` 优先级 / Peers / 分块热力图）、搜索/分类/标签过滤与批量操作 |
@@ -122,6 +122,11 @@ Kakera 是一款使用纯 Go（`CGO_ENABLED=0`）编写的高并发、断电安�
 - **灵活规则引擎**：支持按优先级排序的多条规则、Go RE2 包含/排除正则（可选大小写敏感、指定匹配字段 `title`/`description`/`category`/`link`）、文件体积上下限、剧集过滤表达式（季集 `S01E01-24`、绝对集数 `1-12;15;20-`、日期 `YYYY-MM-DD`）与单次轮询配额（`max_downloads_per_poll`）。
 - **Smart Episode 智能剧集去重**：自动从标题解析季集（`S01E02`）、日期或中文/日文/英文集数（`第05话`、`EP05`、`[05]` 等，自动过滤分辨率/编码/CRC32 干扰），按 `(rule_id, episode_key)` 持久化去重，避免重复下载不同字幕组或重压版本；支持随时重置去重记录及 **零副作用 Dry-Run 试跑**（`POST /kakera/api/v1/rss/rules/test` / `kakera rss rule test`）。
 
+### 通用文件自动重定位（Auto-Relocate）
+- **零 Sidecar、零双倍空间**：直接内置于守护进程的 `automation.relocate` 子系统，结合任务缺文件/状态变更事件防抖（`event_debounce`）、周期对账（`poll_interval`）与主动推送 `hints`，当外部文件整理器（如 OpenList / AList、Radarr / Sonarr / Lidarr、rclone 或自研脚本）将已完成文件移至最终库后，以 `move_files: false` 原子切目录并恢复做种。
+- **4 类正交定位器与自动降级**：按序组合 `path_rewrite`（O(1) 前缀/正则/模板改写）、`http_json`（声明式通用 HTTP JSON 适配器，支持 `pass`/`task` 作用域与 `KAKERA_RELOCATE_SECRET_*` 环境变量白名单注入）、`file_json`（共享卷 JSON / NDJSON 清单与日志，复用同一提取引擎）与 `local_scan`（单轮多任务合并只读目录扫描）。
+- **密码学与 Fail-Closed 校验**：基于 `core/osfs` 无符号链接跟随逐级 `Lstat` 与沙箱根边界约束，内置 **BT Piece SHA-1 密码学校验**（`verify_mode: auto | quick_hash | full_hash | size`）彻底杜绝 `fallocate` 预分配与同体积假阳性，配合 `settle_delay`、唯一性不变式与持久化 SQLite `relocate_history` 去重审计，并提供交互式规则诊断测试器（WebUI、`POST /kakera/api/v1/relocate/test` 与 `kakera relocate test`）。完整架构与第三方配方见 **[自动重定位指南](auto-relocate.md)**。
+
 ### `*arr` 生态薄兼容适配层
 - 经由统一 `internal/entry/httpserver` 网关按需挂载（默认均禁用）；三大兼容插件均默认 `path_prefix: ""`（直接使用各自原生标准路径，彼此互不冲突），同时允许按需配置非重复自定义 `path_prefix`，均使用**独立凭据（绝不回退 `server.secret`；非回环监听时缺失凭据一律 Fail-Closed 拒绝启动/重载）**：
   - **qBittorrent WebUI API v2**（默认 `/api/v2/*`，自定义 `<prefix>/api/v2/*`）：回报版本 `v4.6.7` / WebAPI `2.9.3`；`buildInfo` 诚实返回 `{"kakera_version": ..., "bitness": 64}`；不提供虚假 `altSpeedMode` 开关（`speedLimitsMode` 固定返回 `"0"`，`toggleSpeedLimitsMode` 返回 `501 Not Implemented`）。
@@ -140,7 +145,7 @@ Kakera 是一款使用纯 Go（`CGO_ENABLED=0`）编写的高并发、断电安�
 - **自动维护与磁盘空间守护**：
   - 按条数（`history_max_items`）或保留天数（`history_max_age_days`）定期清理已停止任务历史（不删磁盘文件）。
   - 定期巡检下载/临时目录剩余空间，低于 `disk_space_min_free` 时自动暂停活跃下载防止撑爆磁盘。
-- **统一 155 字段分层配置热重载**：支持通过 `SIGHUP`、`POST /kakera/api/v1/config/reload`、CLI `kakera config` 或 WebUI 在线修改全部 `runtime_config` 配置并原子生效（无需重启中断下载）。
+- **统一 163 字段分层配置热重载**：支持通过 `SIGHUP`、`POST /kakera/api/v1/config/reload`、CLI `kakera config` 或 WebUI 在线修改全部 `runtime_config` 配置并原子生效（无需重启中断下载）。
 
 ---
 
@@ -148,6 +153,6 @@ Kakera 是一款使用纯 Go（`CGO_ENABLED=0`）编写的高并发、断电安�
 
 - **健康检查与指标**：
   - `GET /healthz`（免鉴权存活探针）与 `GET /kakera/api/v1/health`（免鉴权 API 健康检查）。
-  - `GET /metrics` 导出 **38 项 `kakera_*` Prometheus 指标**，涵盖传输速率、各状态任务数、磁盘写回缓冲与延迟直方图、BT 反吸血统计、历史清理与低磁盘保护、Watch/RSS 自动化及 Go 运行时指标。
+  - `GET /metrics` 导出 **44 项 `kakera_*` Prometheus 指标**，涵盖传输速率、各状态任务数、磁盘写回缓冲与延迟直方图、BT 反吸血统计、历史清理与低磁盘保护、Watch/Auto-Relocate/RSS 自动化及 Go 运行时指标。
   - 按需启用 `GET /debug/pprof/*` 用于线上 CPU/内存性能剖析。
 - **L0–L5 六层验证体系**：Kakera 在工程上建立了涵盖 Lean 4 无界代数证明（L0）、7 份 TLA+ 协议/并发规约（L1，`defects=0`、`open boundary_gaps=0`）、9 项 `kakeravet` 静态分析器（L2）、全量竞态/虚拟时钟/TCK/Fuzz（L3）、万级种子确定性仿真 DST（L4）以及进程/Chrome CDP E2E 与 9 平台发布校验（L5）的质量护栏，详情见 [六层验证体系文档](../development/formal-abstraction-layering.md)。

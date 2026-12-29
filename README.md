@@ -21,10 +21,10 @@ English | [简体中文](README_zh.md)
   - **Streaming**: HLS (`.m3u8`, AES-128-CBC, `#EXT-X-MEDIA` multi-track audio/WebVTT subtitles, sliding-window live/event recording with graceful `finish`) and static VOD MPEG-DASH (`.mpd`, fail-closed on DRM & dynamic streams).
   - **Extended Protocols**: S3 (SigV4), WebDAV/WebDAVS, FTP/FTPS, and SFTP v3 with concurrent range stealing, multi-file recursive downloads, and non-contiguous resume.
 - **Rich Interfaces & Ecosystem Integration**:
-  - **Native REST & SSE API v1** (`/kakera/api/v1/*`, `/kakera/*` permanently reserved to leave root compat paths conflict-free), strict unknown-field rejection, `Authorization: Bearer` authentication only, RFC 7396 `null` option clearing, `GET /kakera/api/v1/config` exporting the unified 155-field `schema`, Prometheus `/metrics`, on-demand `/debug/pprof/*`, and unified layered hot-reload (`SIGHUP` / API / WebUI).
-  - **Embedded WebUI** (`go:embed`, pure `/kakera/api/v1/*` + SSE, 155-field Schema-driven config panel, i18n `en`/`zh-CN`/`zh-TW`/`ja`), **Bubble Tea v2 TUI** (`kakera tui`), and full **CLI** (including foreground `aria2c`-style `kakera <url>` / `kakera get` and dual-mode `import-session`).
+  - **Native REST & SSE API v1** (`/kakera/api/v1/*`, `/kakera/*` permanently reserved to leave root compat paths conflict-free), strict unknown-field rejection, `Authorization: Bearer` authentication only, RFC 7396 `null` option clearing, `GET /kakera/api/v1/config` exporting the unified 163-field `schema`, Prometheus `/metrics`, on-demand `/debug/pprof/*`, and unified layered hot-reload (`SIGHUP` / API / WebUI).
+  - **Embedded WebUI** (`go:embed`, pure `/kakera/api/v1/*` + SSE, 163-field Schema-driven config panel, i18n `en`/`zh-CN`/`zh-TW`/`ja`), **Bubble Tea v2 TUI** (`kakera tui`), and full **CLI** (including foreground `aria2c`-style `kakera <url>` / `kakera get` and dual-mode `import-session`).
   - **Optional Edge Compat Plugins** (disabled by default; default unprefixed standard routes with optional non-overlapping custom `path_prefix`, independent credentials, and non-loopback Fail-Closed auth): **Aria2 JSON-RPC 2.0** (`/jsonrpc`, HTTP + WebSocket + `system.multicall`, `allow_shutdown: false` by default, verified against unmodified AriaNg 1.3.15 in headless Chrome CDP E2E and Aria2 Explorer), **qBittorrent WebUI API v2** (`/api/v2/*`), and **Transmission RPC** (`/transmission/rpc`) for Sonarr / Radarr / Prowlarr / Lidarr.
-  - **HomeLab / NAS Automation**: Task categories & tags, Watch Directory scanner, and RSS/Atom/RDF/Torznab engine with Smart Episode deduplication.
+  - **HomeLab / NAS Automation**: Task categories & tags, Watch Directory scanner, RSS/Atom/RDF/Torznab engine with Smart Episode deduplication, and built-in vendor-neutral **Auto-Relocate** (`automation.relocate`: event-driven + periodic reconciliation, 4 orthogonal locators + Push Hints, cryptographic BT Piece SHA-1 verification, zero sidecar & zero duplicate disk space).
 - **Six-Layer Formal & Engineering Verification (L0–L5)**: Pure-stdlib Lean 4 proofs (`specs/lean/`), 7 protocol-tier TLA+ specifications (`docs/tla/`, `defects=0`, `open boundary_gaps=0`), custom `tools/kakeravet` AST analyzers, `-race`/`synctest`/`goleak`/TCK/Fuzz, 10,000-seed Deterministic Simulation Testing (DST), and compiled-binary/browser E2E.
 
 ---
@@ -140,14 +140,15 @@ sudo systemctl reload kakera.service
 - **[User Guide Home (简体中文)](docs/guide/README.md)**
   - **[Features Overview](docs/guide/features.md)** — Protocols, crash-safe storage, BEP-27 isolation, anti-leech, streaming, automation & `*arr` adapters
   - **[Configuration Reference](docs/guide/configuration.md)** — Complete field-by-field reference for all 15 YAML sections, `KAKERA_*` env vars, precedence, hot-reload tiers & Hooks contracts
-  - **[Usage & Workflows Guide](docs/guide/usage.md)** — Installation, reverse proxies, direct mode, CLI/TUI/WebUI manuals, `aria2c` migration, Sonarr/Radarr, Watch/RSS, Prometheus & FAQ
+  - **[Usage & Workflows Guide](docs/guide/usage.md)** — Installation, reverse proxies, direct mode, CLI/TUI/WebUI manuals, `aria2c` migration, Sonarr/Radarr, Watch/RSS/Auto-Relocate, Prometheus & FAQ
+  - **[Auto-Relocate Guide & Recipes](docs/guide/auto-relocate.md)** — Built-in vendor-neutral file relocation (`automation.relocate`), cryptographic BT Piece SHA-1 verification, OpenList / Radarr / Sonarr / rclone NDJSON / custom API & Push Hints recipes, and rule debugging
 - **[Benchmark Report vs `aria2c`](docs/benchmarks/aria2c-comparison.md)**
 
 ---
 
 ## Configuration
 
-See [kakera.yaml](kakera.yaml) for the complete, strictly validated configuration template covering all 15 sections / 155 unified `runtime_config` fields (`server`, `storage`, `log`, `network`, `proxy`, `schedule`, `bt`, `webui`, `api`, `compat`, `automation`, `streaming`, `hooks`, `extproto`, `download`), and [docs/guide/configuration.md](docs/guide/configuration.md) for field-by-field documentation.
+See [kakera.yaml](kakera.yaml) for the complete, strictly validated configuration template covering all 15 sections / 163 unified `runtime_config` fields (`server`, `storage`, `log`, `network`, `proxy`, `schedule`, `bt`, `webui`, `api`, `compat`, `automation`, `streaming`, `hooks`, `extproto`, `download`), and [docs/guide/configuration.md](docs/guide/configuration.md) for field-by-field documentation.
 
 Host configuration precedence (6-layer lattice, highest to lowest):
 
@@ -164,7 +165,7 @@ Per-task download options resolve orthogonally across 4 layers (`task > category
 Kakera uses a 3-module Go workspace (`go.work`) with zero `replace` directives:
 
 - `core/` (`github.com/wentf9/kakera/core`): Pure scheduling kernel, domain algebra, FSM, `rangesteal`, `osfs`, and deterministic simulation (`core/internal/sim`). Independently verifiable with `GOWORK=off`.
-- `internal/` & `cmd/kakera/`: Host drivers (SQLite with `PRAGMA user_version = 100` guard, disk pipeline, HTTP/BT/HLS/DASH/ExtProto engines, hooks, Watch/RSS automation) and entrypoints (unified `httpserver` gateway, Native API v1, embedded WebUI, CLI, TUI, and optional Aria2/qBittorrent/Transmission compat plugins).
+- `internal/` & `cmd/kakera/`: Host drivers (SQLite with `PRAGMA user_version = 100` guard, disk pipeline, HTTP/BT/HLS/DASH/ExtProto engines, hooks, Watch/RSS/Auto-Relocate automation) and entrypoints (unified `httpserver` gateway, Native API v1, embedded WebUI, CLI, TUI, and optional Aria2/qBittorrent/Transmission compat plugins).
 - `tools/kakeravet/`: Custom `go/analysis` static analyzers enforcing hexagonal boundaries, zero CGO, secret isolation, fail-closed enums, and architectural seam guards.
 
 Run verification from the repository root (do **not** set `GOWORK=off` externally; `scripts/ci/verify.go` manages module isolation per stage):
