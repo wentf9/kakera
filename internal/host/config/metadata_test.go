@@ -30,8 +30,8 @@ func TestFieldSpecs_ASTBijectionWithYAMLConfig(t *testing.T) {
 	slices.Sort(schemaKeys)
 
 	specs := config.AllFieldSpecs()
-	if len(specs) != 155 {
-		t.Fatalf("len(AllFieldSpecs()) = %d, want 155", len(specs))
+	if len(specs) != 163 {
+		t.Fatalf("len(AllFieldSpecs()) = %d, want 163", len(specs))
 	}
 
 	summary := summarizeFieldSpecs(t, specs)
@@ -149,8 +149,8 @@ func appendIf(dst []string, cond bool, key string) []string {
 
 func assertFieldSpecCountsAndSets(t *testing.T, s fieldSpecSummary) {
 	t.Helper()
-	if s.tier1 != 28 || s.tier2 != 127 {
-		t.Fatalf("tier counts = (%d, %d), want (28, 127)", s.tier1, s.tier2)
+	if s.tier1 != 28 || s.tier2 != 135 {
+		t.Fatalf("tier counts = (%d, %d), want (28, 135)", s.tier1, s.tier2)
 	}
 	assertKeySet(t, "readOnly", s.readOnly, 4, []string{
 		"storage.auto_resume",
@@ -159,8 +159,9 @@ func assertFieldSpecCountsAndSets(t *testing.T, s fieldSpecSummary) {
 		"storage.state_dir",
 	})
 	assertKeySet(t, "startupOnly", s.startupOnly, 1, []string{"storage.auto_resume"})
-	assertKeySet(t, "privileged", s.privileged, 26, []string{
+	assertKeySet(t, "privileged", s.privileged, 27, []string{
 		"api.enable_pprof",
+		"automation.relocate.rules",
 		"automation.watch.dirs",
 		"compat.aria2.allow_shutdown",
 		"compat.aria2.path_prefix",
@@ -199,7 +200,8 @@ func assertFieldSpecCountsAndSets(t *testing.T, s fieldSpecSummary) {
 		"bt.user_agent",
 		"network.ip_preference",
 	})
-	assertKeySet(t, "hasSecret", s.hasSecret, 12, []string{
+	assertKeySet(t, "hasSecret", s.hasSecret, 13, []string{
+		"automation.relocate.rules",
 		"compat.aria2.secret",
 		"compat.qbittorrent.password",
 		"compat.transmission.password",
@@ -222,7 +224,8 @@ func assertFieldSpecCountsAndSets(t *testing.T, s fieldSpecSummary) {
 		"extproto.sftp.password",
 		"server.secret",
 	})
-	assertKeySet(t, "compositeSecrets", s.compositeSecret, 5, []string{
+	assertKeySet(t, "compositeSecrets", s.compositeSecret, 6, []string{
+		"automation.relocate.rules",
 		"download.header",
 		"download.referer",
 		"hooks.webhooks",
@@ -618,7 +621,7 @@ func TestSparseLayer_SetSecretAndSafeFormatting(t *testing.T) {
 		t.Fatalf("SetSecret(None) stored (%s, %v), want \"\"", got, ok)
 	}
 
-	for _, badKey := range []string{"log.level", "proxy.all_proxy", "proxy.rules", "hooks.webhooks", "download.header", "download.referer", "unknown.key"} {
+	for _, badKey := range []string{"log.level", "automation.relocate.rules", "proxy.all_proxy", "proxy.rules", "hooks.webhooks", "download.header", "download.referer", "unknown.key"} {
 		if err := layer.SetSecret(badKey, secret.New(secretVal)); !errors.Is(err, config.ErrInvalidConfig) {
 			t.Errorf("SetSecret(%q) err = %v, want ErrInvalidConfig", badKey, err)
 		}

@@ -643,7 +643,7 @@ func TestRuntimeConfig_PostWriteOrderAndDisconnect(t *testing.T) {
 	}
 }
 
-func TestRuntimeConfigDTO_Exact155FieldsAndWebhookMaxRetries(t *testing.T) {
+func TestRuntimeConfigDTO_Exact163FieldsAndWebhookMaxRetries(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	raw, err := jsonv2.Marshal(RuntimeConfigDTO{})
@@ -677,6 +677,14 @@ func TestRuntimeConfigDTO_Exact155FieldsAndWebhookMaxRetries(t *testing.T) {
 		"api.enable_pprof",
 		"api.enabled",
 		"automation.enabled",
+		"automation.relocate.enabled",
+		"automation.relocate.event_debounce",
+		"automation.relocate.history_retention_days",
+		"automation.relocate.http_timeout",
+		"automation.relocate.max_response_bytes",
+		"automation.relocate.poll_interval",
+		"automation.relocate.rules",
+		"automation.relocate.settle_delay",
 		"automation.rss.default_interval",
 		"automation.rss.enabled",
 		"automation.rss.fetch_timeout",
@@ -829,8 +837,8 @@ func TestRuntimeConfigDTO_Exact155FieldsAndWebhookMaxRetries(t *testing.T) {
 		"webui.dir",
 		"webui.enabled",
 	}
-	if len(want) != 155 {
-		t.Fatalf("internal test bug: want has %d keys, expected 155", len(want))
+	if len(want) != 163 {
+		t.Fatalf("internal test bug: want has %d keys, expected 163", len(want))
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("RuntimeConfigDTO JSON keys mismatch:\ngot  (%d): %v\nwant (%d): %v", len(got), got, len(want), want)

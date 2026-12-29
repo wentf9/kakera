@@ -19,11 +19,12 @@ import (
 	"github.com/wentf9/kakera/core/domain/secret"
 	"github.com/wentf9/kakera/core/osfs"
 	"github.com/wentf9/kakera/core/ports"
+	"github.com/wentf9/kakera/internal/host/automation"
 	"github.com/wentf9/kakera/internal/host/config"
 	"github.com/wentf9/kakera/internal/host/sys"
 )
 
-const full155FieldYAML = `
+const full163FieldYAML = `
 server:
   listen_addr: "0.0.0.0"
   listen_port: 6900
@@ -185,6 +186,26 @@ automation:
     max_concurrent_fetches: 5
     max_items_per_feed: 500
     seen_retention_days: 120
+  relocate:
+    enabled: true
+    poll_interval: "30s"
+    event_debounce: "5s"
+    settle_delay: "10s"
+    http_timeout: "20s"
+    max_response_bytes: "8M"
+    history_retention_days: 180
+    rules:
+      - id: "yaml-relocate"
+        enabled: true
+        match:
+          source_prefixes: ["/downloads/src"]
+          protocols: ["bt"]
+          states: ["seeding", "error:not_found"]
+        source_check: "any_missing"
+        verify_mode: "auto"
+        locators:
+          - type: "local_scan"
+            roots: ["/data/dst"]
 streaming:
   dash_enabled: false
   track_selection: "all"
@@ -234,20 +255,20 @@ download:
   bt_sequential: true
 `
 
-func TestParseYAMLBytesToSparse_All155FieldsAndPresence(t *testing.T) {
+func TestParseYAMLBytesToSparse_All163FieldsAndPresence(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
-	layer, err := config.ParseYAMLBytesToSparse([]byte(full155FieldYAML))
+	layer, err := config.ParseYAMLBytesToSparse([]byte(full163FieldYAML))
 	if err != nil {
 		t.Fatalf("ParseYAMLBytesToSparse: %v", err)
 	}
-	if layer.Len() != 155 {
-		t.Fatalf("layer.Len() = %d, want 155 (keys=%v)", layer.Len(), layer.Keys())
+	if layer.Len() != 163 {
+		t.Fatalf("layer.Len() = %d, want 163 (keys=%v)", layer.Len(), layer.Keys())
 	}
 
 	resolved, err := config.ResolveLayers(config.LayerStack{YAML: layer})
 	if err != nil {
-		t.Fatalf("ResolveLayers(full155): %v", err)
+		t.Fatalf("ResolveLayers(full163): %v", err)
 	}
 	for _, spec := range config.AllFieldSpecs() {
 		if got := resolved.Sources[spec.Key]; got != config.SourceYAML {
@@ -705,7 +726,7 @@ func assertNestedRejectAndDBEmptyRules(t *testing.T) {
 	}
 }
 
-func TestResolveRedactedPatch_All12SecretsAndFailClosed(t *testing.T) {
+func TestResolveRedactedPatch_All13SecretsAndFailClosed(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	if _, err := config.ResolveRedactedPatch(nil, config.NewSparseLayer()); !errors.Is(err, config.ErrInvalidConfig) {
@@ -761,11 +782,30 @@ func TestResolveRedactedPatch_All12SecretsAndFailClosed(t *testing.T) {
 			RetryBaseWait: algebraic.FromStdDuration(time.Second),
 		},
 	}
+	cur.Automation.Relocate.Rules = []automation.RelocateRuleConfig{
+		{
+			ID:    "rel-1",
+			Match: automation.RelocateMatchConfig{SourcePrefixes: []string{"/dl"}},
+			Locators: []automation.RelocateLocatorConfig{
+				{
+					Type: automation.RelocateLocatorHTTPJSON,
+					URL:  "https://api.example.local/v1/done",
+					Headers: map[string]string{
+						"Authorization": "Bearer rel-tok-real",
+						"X-Plain":       "ok",
+					},
+					ExtractSpec:  &automation.RelocateJSONExtractSpec{Extract: []automation.RelocateJSONExtractEntry{{Path: "dest"}}},
+					AllowedRoots: []string{"/data"},
+				},
+			},
+		},
+	}
 
 	redactedRef, _ := jsonv2.Marshal(redact.URL(cur.Download.Referer))
 	redactedHdr, _ := jsonv2.Marshal(redact.HeaderSlice(cur.Download.Header))
 
 	patch := mustSparse(t, map[string]string{
+		"automation.relocate.rules":     `[{"id":"rel-1","match":{"source_prefixes":["/dl"]},"locators":[{"type":"http_json","url":"https://api.example.local/v1/done","headers":{"authorization":"` + redact.Placeholder + `","X-Plain":"ok"},"extract_spec":{"extract":[{"path":"dest"}]},"allowed_roots":["/data"]}]}]`,
 		"server.secret":                 `"` + redact.Placeholder + `"`,
 		"compat.aria2.secret":           `"` + redact.Placeholder + `"`,
 		"compat.qbittorrent.password":   `"` + redact.Placeholder + `"`,
@@ -786,7 +826,7 @@ func TestResolveRedactedPatch_All12SecretsAndFailClosed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveRedactedPatch: %v", err)
 	}
-	if patch.Len() != 13 || !patch.Has("server.secret") {
+	if patch.Len() != 14 || !patch.Has("server.secret") {
 		t.Fatalf("input patch mutated: %v", patch.Keys())
 	}
 	for _, removed := range []string{
@@ -814,7 +854,15 @@ func TestResolveRedactedPatch_All12SecretsAndFailClosed(t *testing.T) {
 	if gotHooks[0].Secret != "wh-real" || gotHooks[0].Headers["authorization"] != "Bearer tok-real" {
 		t.Fatalf("restored webhook mismatch: %+v", gotHooks)
 	}
-	if !slices.Equal(resolved.Keys(), []string{"hooks.webhooks", "log.level", "proxy.rules"}) {
+	rawRelocate, _ := resolved.Get("automation.relocate.rules")
+	var gotRelocate []automation.RelocateRuleConfig
+	if err := jsonv2.Unmarshal(rawRelocate, &gotRelocate); err != nil {
+		t.Fatalf("unmarshal relocate rules: %v", err)
+	}
+	if len(gotRelocate) != 1 || gotRelocate[0].Locators[0].Headers["authorization"] != "Bearer rel-tok-real" {
+		t.Fatalf("restored relocate rules mismatch: %+v", gotRelocate)
+	}
+	if !slices.Equal(resolved.Keys(), []string{"automation.relocate.rules", "hooks.webhooks", "log.level", "proxy.rules"}) {
 		t.Fatalf("unexpected remaining resolved keys: %v", resolved.Keys())
 	}
 

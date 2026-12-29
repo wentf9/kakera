@@ -71,9 +71,10 @@ const (
 )
 
 type AutomationConfig struct {
-	Enabled bool
-	Watch   WatchConfig
-	RSS     RSSConfig
+	Enabled  bool
+	Watch    WatchConfig
+	RSS      RSSConfig
+	Relocate RelocateConfig
 }
 
 type WatchConfig struct {
@@ -136,6 +137,7 @@ func defaultAutomationConfig() AutomationConfig {
 			MaxItemsPerFeed:      DefaultAutomationRSSMaxItems,
 			SeenRetentionDays:    DefaultAutomationRSSRetention,
 		},
+		Relocate: defaultRelocateConfig(),
 	}
 }
 
@@ -310,7 +312,10 @@ func validateAutomationConfig(a *AutomationConfig) error {
 	if err := validateWatchConfig(&a.Watch); err != nil {
 		return err
 	}
-	return validateRSSConfig(&a.RSS)
+	if err := validateRSSConfig(&a.RSS); err != nil {
+		return err
+	}
+	return validateRelocateConfig(&a.Relocate)
 }
 
 func validateWatchConfig(w *WatchConfig) error {
@@ -446,6 +451,8 @@ func populateYAMLAutomation(b *yamlSparseBuilder, a *YAMLAutomationConfig) {
 	addYAMLPtr(b, "automation.rss.max_concurrent_fetches", a.RSS.MaxConcurrentFetches)
 	addYAMLPtr(b, "automation.rss.max_items_per_feed", a.RSS.MaxItemsPerFeed)
 	addYAMLPtr(b, "automation.rss.seen_retention_days", a.RSS.SeenRetentionDays)
+
+	populateYAMLRelocate(b, &a.Relocate)
 }
 
 func applyAutomationKey(dst *AutomationConfig, spec FieldSpec, raw jsontext.Value) error {
@@ -456,6 +463,8 @@ func applyAutomationKey(dst *AutomationConfig, spec FieldSpec, raw jsontext.Valu
 		return applyAutomationWatchKey(&dst.Watch, spec, raw)
 	case strings.HasPrefix(spec.Key, "automation.rss."):
 		return applyAutomationRSSKey(&dst.RSS, spec, raw)
+	case strings.HasPrefix(spec.Key, "automation.relocate."):
+		return applyAutomationRelocateKey(&dst.Relocate, spec, raw)
 	default:
 		return fmt.Errorf("%w: unhandled key %q", ErrInvalidConfig, spec.Key)
 	}
@@ -584,11 +593,14 @@ func parseAutomationEnvSparse(layer *SparseLayer, env ports.EnvPort) error {
 	}); err != nil {
 		return err
 	}
-	return parseAutomationSparseValues(layer, env, []envKeyPair{
+	if err := parseAutomationSparseValues(layer, env, []envKeyPair{
 		{EnvAutomationRSSMaxConcurrentFetches, "automation.rss.max_concurrent_fetches"},
 		{EnvAutomationRSSMaxItemsPerFeed, "automation.rss.max_items_per_feed"},
 		{EnvAutomationRSSSeenRetentionDays, "automation.rss.seen_retention_days"},
-	}, func(v string) (any, error) { return strconv.Atoi(v) })
+	}, func(v string) (any, error) { return strconv.Atoi(v) }); err != nil {
+		return err
+	}
+	return parseAutomationRelocateEnvSparse(layer, env)
 }
 
 func parseAutomationSparseValues(layer *SparseLayer, env ports.EnvPort, pairs []envKeyPair, parse func(string) (any, error)) error {

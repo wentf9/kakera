@@ -497,6 +497,7 @@ func buildAutomationConfigDTO(a *config.AutomationConfig) api.AutomationConfigDT
 			MaxItemsPerFeed:      a.RSS.MaxItemsPerFeed,
 			SeenRetentionDays:    a.RSS.SeenRetentionDays,
 		},
+		Relocate: buildRelocateConfigDTO(&a.Relocate),
 	}
 }
 

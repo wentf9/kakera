@@ -1250,8 +1250,8 @@
         "desc": "ネイティブ API v1 エンドポイント（/kakera/api/v1/*）、Prometheus /metrics、Go pprof プロファイリングを設定します。"
       },
       "automation": {
-        "title": "自動化 (監視ディレクトリ / RSS)",
-        "desc": "ホスト監視ディレクトリおよび RSS フィード購読による自動タスク登録。"
+        "title": "自動化 (監視ディレクトリ / RSS / 自動再配置)",
+        "desc": "ホスト監視ディレクトリおよび RSS フィード購読による自動タスク登録と、外部移動されたファイルの自動再配置。"
       },
       "bt": {
         "title": "BitTorrent とアンチリーチ",
@@ -1324,7 +1324,41 @@
       "automation": {
         "enabled": {
           "label": "自動化を有効化",
-          "desc": "監視ディレクトリのスキャンと RSS フィードのポーリングを制御するマスタースイッチ。"
+          "desc": "監視ディレクトリのスキャン、RSS フィードのポーリング、自動再配置を制御するマスタースイッチ。"
+        },
+        "relocate": {
+          "enabled": {
+            "label": "自動再配置を有効化",
+            "desc": "外部ツールにより移動されたタスクファイルを自動検出し、ファイルを移動せずに保存先パスを更新します。"
+          },
+          "event_debounce": {
+            "label": "イベントデバウンス時間",
+            "desc": "タスクエラー・状態変更イベントを集約してから照合を実行する待機時間（0s〜5m、既定 2s）。"
+          },
+          "history_retention_days": {
+            "label": "再配置履歴保持日数",
+            "desc": "SQLite に保存された自動再配置履歴を自動削除するまでの保持日数（1〜3650、既定 90）。"
+          },
+          "http_timeout": {
+            "label": "再配置 HTTP タイムアウト",
+            "desc": "個別タイムアウト未指定の http_json ロケーター向け既定タイムアウト（1s〜5m、既定 15s）。"
+          },
+          "max_response_bytes": {
+            "label": "再配置レスポンス最大サイズ",
+            "desc": "http_json および file_json ロケーターで読み込むレスポンス・マニフェストの既定上限（1B〜16M、既定 4M）。"
+          },
+          "poll_interval": {
+            "label": "再配置ポーリング間隔",
+            "desc": "自動再配置ルールを定期照合する間隔（1s〜24h、既定 15s）。"
+          },
+          "rules": {
+            "label": "自動再配置ルール",
+            "desc": "一致条件・ロケーター連鎖・検証方式を定義する優先順ルール。Tier 2 特権フィールド（リモート編集には server.secret が必要。機密 HTTP ヘッダーはマスクされます）。"
+          },
+          "settle_delay": {
+            "label": "既定ファイル安定待機時間",
+            "desc": "候補ファイルのサイズと更新時刻が安定するまで待つ任意のウィンドウ（0s〜10m、既定 0s）。"
+          }
         },
         "rss": {
           "default_interval": {
@@ -2005,7 +2039,8 @@
       "automation": {
         "general": "一般",
         "watch": "監視ディレクトリ",
-        "rss": "RSS 購読"
+        "rss": "RSS 購読",
+        "relocate": "自動再配置"
       }
     },
     "source": {
@@ -2142,6 +2177,67 @@
       "watchDirAutoCreateCat": "カテゴリを自動作成",
       "watchDirPaused": "一時停止状態で追加",
       "addWatchDir": "監視ディレクトリを追加",
+      "relocateRuleCount": "{count} 件の再配置ルール",
+      "relocateModeCards": "構造化エディター",
+      "relocateModeRawJson": "Raw JSON",
+      "relocateRawJsonNote": "既存ルール（ルール ID とロケーター位置で一致）の未変更 [REDACTED] 機密ヘッダーは保存時に保持されます。",
+      "relocateRulesEmpty": "自動再配置ルールは設定されていません。",
+      "relocateRuleRowTitle": "再配置ルール #{index}",
+      "relocateRuleId": "ルール ID",
+      "relocateRuleEnabled": "有効",
+      "relocateSourceCheck": "ソース確認",
+      "relocateVerifyMode": "検証モード",
+      "relocateSettleDelay": "安定待機の上書き（任意）",
+      "relocateMatchSourcePrefixes": "ソースディレクトリ接頭辞（1行につき1件）",
+      "relocateMatchProtocols": "プロトコル（既定: bt）",
+      "relocateMatchStates": "タスク状態（既定: seeding, error:not_found）",
+      "relocateMatchCategories": "カテゴリ（カンマ区切り・任意）",
+      "relocateMatchTags": "タグ（カンマ区切り・任意）",
+      "relocateActionAutoResume": "自動再開",
+      "relocateActionResume": "移動後に再開",
+      "relocateActionDryRun": "ドライラン (Dry Run)",
+      "relocateLocatorsTitle": "ロケーター",
+      "relocateAddLocator": "ロケーターを追加",
+      "relocateLocatorRowTitle": "ロケーター #{index}",
+      "relocateLocatorType": "ロケーター種別",
+      "relocateFromPrefix": "変換元接頭辞 (from_prefix)",
+      "relocateToPrefix": "変換先接頭辞 (to_prefix)",
+      "relocateMatchRegex": "一致正規表現（任意）",
+      "relocateReplace": "置換テンプレート（任意）",
+      "relocateDirs": "候補ディレクトリ（1行につき1件・任意）",
+      "relocateAllowedRoots": "許可サンドボックスルート（1行につき1件）",
+      "relocateHttpScope": "HTTP スコープ",
+      "relocateHttpMethod": "HTTP メソッド",
+      "relocateHttpUrl": "エンドポイント URL",
+      "relocateHttpTimeout": "HTTP タイムアウト上書き（任意）",
+      "relocateHttpMaxRespBytes": "最大レスポンスバイト数（任意）",
+      "relocateHttpMaxReqs": "1パス当たり最大リクエスト数（任意）",
+      "relocateHttpAllowRedirects": "リダイレクトを許可",
+      "relocateHeaders": "HTTP ヘッダー",
+      "relocateHeaderEnv": "ヘッダー機密環境変数",
+      "relocateAddHeaderEnv": "ヘッダー環境変数を追加",
+      "relocateQuery": "クエリパラメータ",
+      "relocateAddQuery": "クエリを追加",
+      "relocateQueryEnv": "クエリ機密環境変数",
+      "relocateAddQueryEnv": "クエリ環境変数を追加",
+      "relocateEnvVarPlaceholder": "KAKERA_RELOCATE_SECRET_API",
+      "relocateQueryKeyPlaceholder": "パラメータ名",
+      "relocateQueryValPlaceholder": "パラメータ値",
+      "relocateBodyJson": "POST ボディ JSON（任意）",
+      "relocateExtractSpec": "抽出仕様 extract_spec (JSON)",
+      "relocatePathMaps": "仮想パス→ローカルパス変換",
+      "relocateAddPathMap": "パスマップを追加",
+      "relocatePathMapFrom": "仮想接頭辞（例: /remote）",
+      "relocatePathMapTo": "ローカルルート（例: /data）",
+      "relocateStripFileSuffixes": "ファイル接尾辞を自動除去",
+      "relocateFilePath": "マニフェストファイルパス",
+      "relocateFileFormat": "ファイル形式",
+      "relocateFileMaxBytes": "最大読み込みバイト数（任意）",
+      "relocateFileMaxLines": "NDJSON 最大行数（任意）",
+      "relocateScanRoots": "スキャンルート（1行につき1件）",
+      "relocateScanMaxDepth": "最大スキャン深度 (0-32)",
+      "relocateScanIgnoreDirs": "無視ディレクトリ名（カンマ区切り）",
+      "addRelocateRule": "再配置ルールを追加",
       "apiDisabled": "このデーモンではネイティブ API v1 が無効です。ランタイム設定を編集するには api.enabled を有効にしてください。",
       "notAvailable": "このデーモンではランタイム設定 API が利用できません。",
       "retryLoad": "設定の読み込みを再試行",
@@ -2280,6 +2376,25 @@
       "watchDirInvalidOnError": "監視ディレクトリ {row}: on_error は rename・move・keep のいずれかにしてください。",
       "watchDirInvalidPattern": "監視ディレクトリ {row}: 各パターンは '.' で始まる有効な拡張子にしてください（例: .torrent）。",
       "watchDirTooManyPatterns": "監視ディレクトリ {row}: パターンは最大 {max} 件まで指定できます。",
+      "relocateRulesMustBeArray": "再配置ルールは JSON 配列である必要があります。",
+      "relocateTooManyRules": "再配置ルールは最大 {max} 件まで設定できます。",
+      "relocateInvalidRuleId": "ルール {row}: ID は空にできず（64 バイト以下）、英数字・'.'・'_'・'-' のみ使用できます。",
+      "relocateDuplicateRuleId": "ルール {row}: ルール ID が重複しています。",
+      "relocateEmptyMatch": "ルール {row}: source_prefixes・categories・tags のいずれか 1 つ以上を指定してください。",
+      "relocateInvalidPath": "ルール {row}: パスは制御文字や '..' セグメントを含まない絶対ディレクトリにしてください。",
+      "relocateInvalidEnum": "ルール {row}: 無効なオプション値です。",
+      "relocateInvalidDuration": "ルール {row}: 期間の値が無効または範囲外です。",
+      "relocateNoLocators": "ルール {row}: ロケーターは 1〜{max} 件指定してください。",
+      "relocateLocatorInvalid": "ルール {row} ロケーター {loc}: ロケーター設定が無効です。",
+      "relocateInvalidUrl": "ルール {row} ロケーター {loc}: 認証情報を埋め込まない有効な http:// または https:// URL を入力してください。",
+      "relocateInvalidSecretEnv": "ルール {row} ロケーター {loc}: 機密環境変数名は KAKERA_RELOCATE_SECRET_[A-Z0-9_]+ に一致する必要があります。",
+      "relocateDuplicateHeader": "ルール {row} ロケーター {loc}: ヘッダー名が重複しているか header_env と競合しています。",
+      "relocateDuplicateQuery": "ルール {row} ロケーター {loc}: クエリパラメータ名が重複しているか query_env と競合しています。",
+      "relocateHeaderReenter": "ルール {row} ロケーター {loc}: ルール ID・ロケーター位置/種別/URL・ヘッダー名を変更した後は、マスク済みヘッダーを再入力またはクリアしてください。",
+      "relocateInvalidJsonField": "ルール {row} ロケーター {loc}: extract_spec または body_json には有効な JSON を入力してください。",
+      "relocateExtractRequired": "ルール {row} ロケーター {loc}: extract_spec には少なくとも 1 件の extract 項目が必要です。",
+      "relocateRootsRequired": "ルール {row} ロケーター {loc}: 許可ルートまたはパスマップを 1 件以上指定してください。",
+      "relocateInvalidScanDepth": "ルール {row} ロケーター {loc}: max_depth は 0〜32 の整数を指定してください。",
       "apiDisabled": "ネイティブ API v1 は無効です",
       "forbidden": "保護フィールドの変更が拒否されました（API シークレット未設定）",
       "unsupportedKind": "未対応のフィールド種別：{kind}",

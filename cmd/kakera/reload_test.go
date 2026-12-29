@@ -26,6 +26,7 @@ import (
 	"github.com/wentf9/kakera/core/osfs"
 	"github.com/wentf9/kakera/core/ports"
 	"github.com/wentf9/kakera/internal/entry/cli"
+	"github.com/wentf9/kakera/internal/host/automation"
 	"github.com/wentf9/kakera/internal/host/config"
 	"github.com/wentf9/kakera/internal/host/storage/sqlite"
 	"go.uber.org/goleak"
@@ -842,6 +843,18 @@ func assertAllFieldSpecsAndAntiLeechClone(t *testing.T) {
 	def.BT.AntiLeech.AllowedClientNames = []string{"aria2"}
 	def.BT.AntiLeech.BlockedClientNames = []string{"Bad"}
 	def.BT.AntiLeech.RuleSubscribeURLs = []string{"https://rules.example/a.txt"}
+	def.Automation.Relocate.Rules = []automation.RelocateRuleConfig{{
+		ID:    "clone-check",
+		Match: automation.RelocateMatchConfig{SourcePrefixes: []string{"/dl"}},
+		Locators: []automation.RelocateLocatorConfig{{
+			Type:         automation.RelocateLocatorHTTPJSON,
+			URL:          "https://api.example.local/v1",
+			Headers:      map[string]string{"X-Test": "v1"},
+			BodyJSON:     map[string]any{"k": "v1"},
+			ExtractSpec:  &automation.RelocateJSONExtractSpec{Extract: []automation.RelocateJSONExtractEntry{{Path: "dest"}}},
+			AllowedRoots: []string{"/data"},
+		}},
+	}}
 	cloned := cloneConfig(def)
 	cloned.BT.AntiLeech.AllowedCIDRs[0] = "9.9.9.9/32"
 	cloned.BT.AntiLeech.BlockedCIDRs[0] = "9.9.9.9/32"
@@ -850,7 +863,9 @@ func assertAllFieldSpecsAndAntiLeechClone(t *testing.T) {
 	cloned.BT.AntiLeech.AllowedClientNames[0] = "mut"
 	cloned.BT.AntiLeech.BlockedClientNames[0] = "mut"
 	cloned.BT.AntiLeech.RuleSubscribeURLs[0] = "https://mut.example/b.txt"
+	cloned.Automation.Relocate.Rules[0].Locators[0].Headers["X-Test"] = "v2"
 	sliceKeys := []string{
+		"automation.relocate.rules",
 		"bt.anti_leech.allowed_cidrs",
 		"bt.anti_leech.blocked_cidrs",
 		"bt.anti_leech.allowed_peer_ids",

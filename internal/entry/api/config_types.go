@@ -261,9 +261,101 @@ type CompatProtocolConfigDTO struct {
 }
 
 type AutomationConfigDTO struct {
-	Enabled bool           `json:"enabled"`
-	Watch   WatchConfigDTO `json:"watch"`
-	RSS     RSSConfigDTO   `json:"rss"`
+	Enabled  bool              `json:"enabled"`
+	Watch    WatchConfigDTO    `json:"watch"`
+	RSS      RSSConfigDTO      `json:"rss"`
+	Relocate RelocateConfigDTO `json:"relocate"`
+}
+
+type RelocateConfigDTO struct {
+	Enabled              bool                    `json:"enabled"`
+	PollInterval         string                  `json:"poll_interval"`
+	EventDebounce        string                  `json:"event_debounce"`
+	SettleDelay          string                  `json:"settle_delay"`
+	HTTPTimeout          string                  `json:"http_timeout"`
+	MaxResponseBytes     string                  `json:"max_response_bytes"`
+	HistoryRetentionDays int                     `json:"history_retention_days"`
+	Rules                []RelocateRuleConfigDTO `json:"rules"`
+}
+
+type RelocatePathMapDTO struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+type RelocateJSONExtractEntryDTO struct {
+	Path            string `json:"path"`
+	Regex           string `json:"regex,omitempty"`
+	Template        string `json:"template,omitempty"`
+	SubpathTemplate string `json:"subpath_template,omitempty"`
+	EmitBaseAlso    bool   `json:"emit_base_also,omitzero"`
+}
+
+type RelocateJSONExtractSpecDTO struct {
+	OKPath         string                        `json:"ok_path,omitempty"`
+	OKEquals       any                           `json:"ok_equals,omitzero"`
+	ItemsPath      string                        `json:"items_path,omitempty"`
+	SkipIfNonEmpty []string                      `json:"skip_if_non_empty,omitempty"`
+	RequireEquals  map[string]any                `json:"require_equals,omitempty"`
+	IgnoreCase     bool                          `json:"ignore_case,omitzero"`
+	Extract        []RelocateJSONExtractEntryDTO `json:"extract"`
+}
+
+type RelocateMatchConfigDTO struct {
+	SourcePrefixes []string `json:"source_prefixes,omitempty"`
+	Protocols      []string `json:"protocols,omitempty"`
+	States         []string `json:"states,omitempty"`
+	Categories     []string `json:"categories,omitempty"`
+	Tags           []string `json:"tags,omitempty"`
+}
+
+type RelocateLocatorConfigDTO struct {
+	Type               string                      `json:"type"`
+	FromPrefix         string                      `json:"from_prefix,omitempty"`
+	ToPrefix           string                      `json:"to_prefix,omitempty"`
+	MatchRegex         string                      `json:"match_regex,omitempty"`
+	Replace            string                      `json:"replace,omitempty"`
+	Dirs               []string                    `json:"dirs,omitempty"`
+	Scope              string                      `json:"scope,omitempty"`
+	Method             string                      `json:"method,omitempty"`
+	URL                string                      `json:"url,omitempty"`
+	Query              map[string]string           `json:"query,omitempty"`
+	QueryEnv           map[string]string           `json:"query_env,omitempty"`
+	Headers            map[string]string           `json:"headers,omitempty"`
+	HeaderEnv          map[string]string           `json:"header_env,omitempty"`
+	BodyJSON           any                         `json:"body_json,omitzero"`
+	Timeout            string                      `json:"timeout,omitempty"`
+	MaxResponseBytes   int64                       `json:"max_response_bytes,omitzero"`
+	MaxRequestsPerPass int                         `json:"max_requests_per_pass,omitzero"`
+	AllowRedirects     bool                        `json:"allow_redirects,omitzero"`
+	Path               string                      `json:"path,omitempty"`
+	Format             string                      `json:"format,omitempty"`
+	MaxBytes           int64                       `json:"max_bytes,omitzero"`
+	MaxLines           int                         `json:"max_lines,omitzero"`
+	ExtractSpec        *RelocateJSONExtractSpecDTO `json:"extract_spec,omitempty"`
+	PathMaps           []RelocatePathMapDTO        `json:"path_maps,omitempty"`
+	AllowedRoots       []string                    `json:"allowed_roots,omitempty"`
+	StripFileSuffixes  *bool                       `json:"strip_file_suffixes,omitempty"`
+	Roots              []string                    `json:"roots,omitempty"`
+	MaxDepth           *int                        `json:"max_depth,omitempty"`
+	IgnoreDirs         []string                    `json:"ignore_dirs,omitempty"`
+}
+
+type RelocateActionConfigDTO struct {
+	AutoResume *bool `json:"auto_resume,omitempty"`
+	Resume     *bool `json:"resume,omitempty"`
+	DryRun     bool  `json:"dry_run,omitzero"`
+}
+
+type RelocateRuleConfigDTO struct {
+	ID          string                     `json:"id"`
+	Enabled     *bool                      `json:"enabled,omitempty"`
+	Match       RelocateMatchConfigDTO     `json:"match"`
+	SourceCheck string                     `json:"source_check,omitempty"`
+	VerifyMode  string                     `json:"verify_mode,omitempty"`
+	SettleDelay string                     `json:"settle_delay,omitempty"`
+	Locators    []RelocateLocatorConfigDTO `json:"locators"`
+	Action      RelocateActionConfigDTO    `json:"action,omitzero"`
 }
 
 type WatchConfigDTO struct {

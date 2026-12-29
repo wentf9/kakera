@@ -723,12 +723,12 @@ func TestConfig_UsageAndFailClosedClientGuards(t *testing.T) {
 	}
 }
 
-func TestConfigSchema_All155FieldsEncodeAndSecretGuards(t *testing.T) {
+func TestConfigSchema_All163FieldsEncodeAndSecretGuards(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	fields := AllRuntimeConfigFieldMeta()
-	if len(fields) != 155 {
-		t.Fatalf("AllRuntimeConfigFieldMeta() count = %d, want 155", len(fields))
+	if len(fields) != 163 {
+		t.Fatalf("AllRuntimeConfigFieldMeta() count = %d, want 163", len(fields))
 	}
 	var scalarSecrets, compositeSecrets int
 	for i, meta := range fields {
@@ -746,8 +746,8 @@ func TestConfigSchema_All155FieldsEncodeAndSecretGuards(t *testing.T) {
 			compositeSecrets++
 		}
 	}
-	if scalarSecrets != 7 || compositeSecrets != 5 {
-		t.Fatalf("secret kind counts = (scalar=%d, composite=%d), want (7, 5)", scalarSecrets, compositeSecrets)
+	if scalarSecrets != 7 || compositeSecrets != 6 {
+		t.Fatalf("secret kind counts = (scalar=%d, composite=%d), want (7, 6)", scalarSecrets, compositeSecrets)
 	}
 }
 

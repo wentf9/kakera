@@ -977,6 +977,11 @@ func TestWebUI_DrawerHardeningAndApiClient403Node(t *testing.T) {
 	runWebUINodeHarness(t, drawerHardeningAndApiClient403NodeHarness)
 }
 
+func TestWebUI_RelocateConfigValidatorsAndWidgetNode(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	runWebUINodeHarness(t, relocateConfigValidatorsAndWidgetNodeHarness)
+}
+
 func TestWebUI_CompatPrefixPartialSyntaxAndCollisionNode(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
@@ -6098,4 +6103,381 @@ async function main() {
 }
 
 main().then(() => process.exit(0)).catch((err) => { console.error(err); process.exit(1); });
+`
+
+const relocateConfigValidatorsAndWidgetNodeHarness = `
+"use strict";
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const assetsDir = process.argv[2];
+
+class FakeClassList {
+  constructor(el) { this._el = el; }
+  _parts() { return String(this._el.className || "").split(/\s+/).filter(Boolean); }
+  contains(c) { return this._parts().includes(c); }
+  add(...cs) { const s = new Set(this._parts()); cs.forEach((c) => c && s.add(c)); this._el.className = [...s].join(" "); }
+  remove(...cs) { const s = new Set(this._parts()); cs.forEach((c) => s.delete(c)); this._el.className = [...s].join(" "); }
+  toggle(c, force) { const next = force === undefined ? !this.contains(c) : Boolean(force); if (next) this.add(c); else this.remove(c); return next; }
+}
+
+class FakeEl {
+  constructor(tag) {
+    this.nodeType = 1;
+    this.tagName = String(tag || "div").toUpperCase();
+    this.className = "";
+    this.classList = new FakeClassList(this);
+    this.children = [];
+    this.parentNode = null;
+    this._attrs = new Map();
+    this._listeners = new Map();
+    this._text = "";
+    this.value = "";
+    this.checked = false;
+    this.disabled = false;
+    this.type = "";
+    this.id = "";
+  }
+  get textContent() { return this.children.length === 0 ? this._text : this.children.map((c) => c.textContent).join(""); }
+  set textContent(v) { this.children = []; this._text = v === undefined || v === null ? "" : String(v); }
+  setAttribute(k, v) { this._attrs.set(k, String(v)); if (k === "id") this.id = String(v); if (k === "class") this.className = String(v); }
+  getAttribute(k) { return this._attrs.has(k) ? this._attrs.get(k) : null; }
+  removeAttribute(k) { this._attrs.delete(k); }
+  appendChild(c) { if (!c) return c; c.parentNode = this; this.children.push(c); return c; }
+  append(...ns) { for (const n of ns) if (n) this.appendChild(typeof n === "string" ? { nodeType: 3, textContent: n } : n); }
+  addEventListener(type, fn) { if (!this._listeners.has(type)) this._listeners.set(type, []); this._listeners.get(type).push(fn); }
+  dispatchEvent(ev) { for (const fn of (this._listeners.get(ev.type) || []).slice()) fn(ev); }
+  click() { if (!this.disabled) this.dispatchEvent({ type: "click" }); }
+  findAll(pred) {
+    const out = [];
+    const walk = (n) => {
+      if (n.nodeType === 1 && pred(n)) out.push(n);
+      for (const c of n.children || []) walk(c);
+    };
+    walk(this);
+    return out;
+  }
+}
+
+const sandbox = {
+  console, Date, Math, URL, TextEncoder, Intl,
+  document: {
+    activeElement: null,
+    createElement: (tag) => new FakeEl(tag),
+    createDocumentFragment: () => new FakeEl("fragment"),
+    getElementById: () => null,
+  },
+  Element: FakeEl,
+  kakera: {
+    t: (_k, _p, fb) => (fb !== undefined ? String(fb) : ""),
+    formatBytes: (n) => String(n) + " B",
+  },
+};
+sandbox.globalThis = sandbox;
+sandbox.window = sandbox;
+const ctx = vm.createContext(sandbox);
+for (const rel of ["js/config-validators.js", "js/config-widgets.js"]) {
+  vm.runInContext(fs.readFileSync(path.join(assetsDir, rel), "utf8"), ctx, { filename: rel });
+}
+
+const V = sandbox.kakeraConfigValidators;
+const W = sandbox.kakeraConfigWidgets;
+
+// 1. Validate all 7 scalar automation.relocate.* fields.
+const fSpec = (key, value_kind, extra) => Object.assign({ key, value_kind, enum_values: [] }, extra || {});
+assert.equal(V.validateField(fSpec("automation.relocate.enabled", "bool"), true).ok, true);
+assert.equal(V.validateField(fSpec("automation.relocate.poll_interval", "duration"), "15s").ok, true);
+assert.equal(V.validateField(fSpec("automation.relocate.poll_interval", "duration"), "500ms").error.key, "cfg.err.durationOutOfRange");
+assert.equal(V.validateField(fSpec("automation.relocate.poll_interval", "duration"), "25h").error.key, "cfg.err.durationOutOfRange");
+assert.equal(V.validateField(fSpec("automation.relocate.event_debounce", "duration"), "0s").ok, true);
+assert.equal(V.validateField(fSpec("automation.relocate.event_debounce", "duration"), "5m").ok, true);
+assert.equal(V.validateField(fSpec("automation.relocate.event_debounce", "duration"), "6m").error.key, "cfg.err.durationOutOfRange");
+assert.equal(V.validateField(fSpec("automation.relocate.settle_delay", "duration"), "0s").ok, true);
+assert.equal(V.validateField(fSpec("automation.relocate.settle_delay", "duration"), "10m").ok, true);
+assert.equal(V.validateField(fSpec("automation.relocate.settle_delay", "duration"), "11m").error.key, "cfg.err.durationOutOfRange");
+assert.equal(V.validateField(fSpec("automation.relocate.http_timeout", "duration"), "1s").ok, true);
+assert.equal(V.validateField(fSpec("automation.relocate.http_timeout", "duration"), "5m").ok, true);
+assert.equal(V.validateField(fSpec("automation.relocate.http_timeout", "duration"), "0s").error.key, "cfg.err.invalidDuration");
+assert.equal(V.validateField(fSpec("automation.relocate.max_response_bytes", "byte_size"), "4M").ok, true);
+assert.equal(V.validateField(fSpec("automation.relocate.max_response_bytes", "byte_size"), "16M").ok, true);
+assert.equal(V.validateField(fSpec("automation.relocate.max_response_bytes", "byte_size"), "0").error.key, "cfg.err.byteSizeOutOfRange");
+assert.equal(V.validateField(fSpec("automation.relocate.max_response_bytes", "byte_size"), "17M").error.key, "cfg.err.byteSizeOutOfRange");
+assert.equal(V.validateField(fSpec("automation.relocate.history_retention_days", "int"), "90").ok, true);
+assert.equal(V.validateField(fSpec("automation.relocate.history_retention_days", "int"), "0").error.key, "cfg.err.invalidInt");
+assert.equal(V.validateField(fSpec("automation.relocate.history_retention_days", "int"), "3651").error.key, "cfg.err.invalidInt");
+
+// 2. Validate automation.relocate.rules (structured + raw JSON + [REDACTED] header preservation).
+const serverRules = [
+  {
+    id: "sync-http",
+    match: { source_prefixes: ["/downloads/src"] },
+    locators: [
+      {
+        type: "http_json",
+        url: "https://api.example.local/v1/transfers",
+        headers: { Authorization: "[REDACTED]", "X-Client": "kakera" },
+        header_env: { "X-Api-Key": "KAKERA_RELOCATE_SECRET_API" },
+        extract_spec: { ok_path: "code", ok_equals: 200, extract: [{ path: "dest" }] },
+        path_maps: [{ from: "/remote", to: "/data/media" }],
+      },
+      { type: "local_scan", roots: ["/data/media"], max_depth: 4 },
+    ],
+  },
+];
+
+const draft = V.toRelocateRulesDraft(serverRules);
+assert.equal(draft.length, 1);
+assert.equal(draft[0].locators[0].headers[0].valueMode, "keep");
+
+const validRes = V.validateRelocateRules(draft, serverRules);
+assert.equal(validRes.ok, true, "unchanged draft with [REDACTED] header must pass");
+assert.equal(validRes.value[0].locators[0].headers.Authorization, "[REDACTED]");
+assert.equal(validRes.value[0].locators[0].header_env["X-Api-Key"], "KAKERA_RELOCATE_SECRET_API");
+
+// Renaming rule ID while keeping [REDACTED] must fail closed.
+const renamedDraft = V.cloneValue(draft);
+renamedDraft[0].id = "sync-renamed";
+assert.equal(V.validateRelocateRules(renamedDraft, serverRules).error.key, "cfg.err.relocateHeaderReenter");
+
+// Reordering http_json locator to index 1 while keeping [REDACTED] must fail closed.
+const reorderedDraft = V.cloneValue(draft);
+reorderedDraft[0].locators = [reorderedDraft[0].locators[1], reorderedDraft[0].locators[0]];
+assert.equal(V.validateRelocateRules(reorderedDraft, serverRules).error.key, "cfg.err.relocateHeaderReenter");
+
+// Changing http_json URL while keeping [REDACTED] must fail closed (anti-credential-exfiltration).
+const changedUrlDraft = V.cloneValue(draft);
+changedUrlDraft[0].locators[0].url = "https://other.example.invalid/v1/transfers";
+assert.equal(V.validateRelocateRules(changedUrlDraft, serverRules).error.key, "cfg.err.relocateHeaderReenter");
+
+// Invalid header_env prefix, empty match, pass-scope placeholder, invalid scan depth, and invalid raw JSON all fail closed.
+assert.equal(
+  V.validateRelocateRules([{ id: "r1", match: {}, locators: [{ type: "local_scan", roots: ["/data"] }] }], []).error.key,
+  "cfg.err.relocateEmptyMatch"
+);
+assert.equal(
+  V.validateRelocateRules(
+    [{
+      id: "r1",
+      match: { categories: ["movies"] },
+      locators: [{
+        type: "http_json",
+        url: "https://api.example.local/v1",
+        header_env: { Authorization: "HOME" },
+        extract_spec: { extract: [{ path: "dest" }] },
+        allowed_roots: ["/data"],
+      }],
+    }],
+    []
+  ).error.key,
+  "cfg.err.relocateInvalidSecretEnv"
+);
+assert.equal(
+  V.validateRelocateRules(
+    [{
+      id: "r1",
+      match: { categories: ["movies"] },
+      locators: [{
+        type: "http_json",
+        scope: "pass",
+        url: "https://api.example.local/v1/{{task.id}}",
+        extract_spec: { extract: [{ path: "dest" }] },
+        allowed_roots: ["/data"],
+      }],
+    }],
+    []
+  ).error.key,
+  "cfg.err.relocateLocatorInvalid"
+);
+assert.equal(
+  V.validateRelocateRules(
+    [{ id: "r1", match: { categories: ["movies"] }, locators: [{ type: "local_scan", roots: ["/data"], max_depth: 33 }] }],
+    []
+  ).error.key,
+  "cfg.err.relocateInvalidScanDepth"
+);
+assert.equal(V.validateRelocateRules("{bad-json", []).error.key, "cfg.err.invalidJson");
+assert.equal(V.validateRelocateRules("{}", []).error.key, "cfg.err.relocateRulesMustBeArray");
+assert.equal(V.validateRelocateRules(JSON.stringify(serverRules), serverRules).ok, true);
+
+// 3. Structured card editor + Raw JSON mode toggle widget interaction.
+assert.equal(typeof W.JSON_WIDGETS["automation.relocate.rules"], "function");
+let working = V.toRelocateRulesDraft(serverRules);
+let renderCount = 0;
+function renderWidget() {
+  return W.buildFieldControl({
+    field: { key: "automation.relocate.rules", value_kind: "json", secret_kind: "composite" },
+    inputId: "cfg-field-automation.relocate.rules",
+    disabled: false,
+    errText: "",
+    currentVal: working,
+    t: (_k, _p, fb) => fb || "",
+    kakera: sandbox.kakera,
+    getWorkingValue: () => working,
+    getServerRawValue: () => serverRules,
+    onEdit: (v) => { working = v; },
+    onEditAndRender: (v) => { working = v; renderCount++; },
+  });
+}
+
+const builtCards = renderWidget();
+assert.equal(builtCards.element.getAttribute("data-cfg-editor"), "relocate-rules");
+assert.equal(builtCards.element.findAll((el) => el.getAttribute("data-cfg-relocate-rule-row") !== null).length, 1);
+assert.equal(builtCards.element.findAll((el) => el.getAttribute("data-cfg-relocate-locator-row") !== null).length, 2);
+
+// Add a new rule via button.
+const addRuleBtn = builtCards.element.findAll((el) => el.getAttribute("data-cfg-relocate-rule-add") !== null)[0];
+assert.ok(addRuleBtn);
+addRuleBtn.click();
+assert.equal(working.length, 2);
+assert.equal(renderCount, 1);
+
+// Toggle to Raw JSON mode and back to Structured Editor mode.
+const jsonModeBtn = builtCards.element.findAll((el) => el.getAttribute("data-cfg-relocate-mode") === "json")[0];
+assert.ok(jsonModeBtn);
+jsonModeBtn.click();
+const builtRaw = renderWidget();
+const rawTa = builtRaw.element.findAll((el) => el.getAttribute("data-cfg-relocate-raw-json") !== null)[0];
+assert.ok(rawTa, "Raw JSON textarea must render in json mode");
+const parsedFromTa = JSON.parse(rawTa.value);
+assert.equal(parsedFromTa.length, 2);
+assert.equal(parsedFromTa[0].locators[0].headers.Authorization, "[REDACTED]");
+
+const cardsModeBtn = builtRaw.element.findAll((el) => el.getAttribute("data-cfg-relocate-mode") === "cards")[0];
+assert.ok(cardsModeBtn);
+cardsModeBtn.click();
+const builtCardsAgain = renderWidget();
+assert.equal(builtCardsAgain.element.findAll((el) => el.getAttribute("data-cfg-relocate-rule-row") !== null).length, 2);
+
+// 4. Regression tests for Round 1 review findings:
+// 4a. False-dirty check: valuesEqual MUST be true with zero edits on a rule carrying explicit defaults
+//     (method: "GET", scope: "pass", format: "json", strip_file_suffixes: true, allow_redirects: false, different JSON key order).
+const explicitDefaultRules = [
+  {
+    id: "explicit-defaults",
+    enabled: true,
+    match: {
+      source_prefixes: ["/downloads/src"],
+      protocols: ["bt"],
+      states: ["seeding", "error:not_found"],
+    },
+    source_check: "any_missing",
+    verify_mode: "auto",
+    locators: [
+      {
+        type: "http_json",
+        scope: "pass",
+        method: "GET",
+        url: "https://api.example.local/v1/transfers",
+        headers: { "X-Client": "kakera", Authorization: "[REDACTED]" },
+        header_env: { "X-Api-Key": "KAKERA_RELOCATE_SECRET_API" },
+        timeout: "15s",
+        allow_redirects: false,
+        extract_spec: { extract: [{ path: "dest" }], ok_equals: 200, ok_path: "code" },
+        path_maps: [{ from: "/remote", to: "/data/media" }],
+        strip_file_suffixes: true,
+      },
+      {
+        type: "file_json",
+        path: "/data/moves.json",
+        format: "json",
+        extract_spec: { extract: [{ path: "dest" }] },
+        allowed_roots: ["/data/media"],
+        strip_file_suffixes: true,
+      },
+    ],
+    action: { auto_resume: true, resume: true, dry_run: false },
+  },
+];
+const relFieldSchema = fSpec("automation.relocate.rules", "json");
+const explicitDraft = V.toRelocateRulesDraft(explicitDefaultRules);
+assert.equal(
+  V.valuesEqual(relFieldSchema, explicitDraft, explicitDefaultRules),
+  true,
+  "valuesEqual must be true on initial draft of server rules with explicit defaults"
+);
+const editedTimeoutDraft = V.toRelocateRulesDraft(explicitDefaultRules);
+editedTimeoutDraft[0].locators[0].timeout = "30s";
+assert.equal(
+  V.valuesEqual(relFieldSchema, editedTimeoutDraft, explicitDefaultRules),
+  false,
+  "valuesEqual must detect real edit to locator timeout"
+);
+
+// 4b. Invalid numeric draft inputs ("4M", "0", "-1", "abc") must NOT be silently dropped; they must fail validation and mark dirty.
+for (const badNum of ["4M", "0", "-1", "abc"]) {
+  const dHttpResp = V.toRelocateRulesDraft(explicitDefaultRules);
+  dHttpResp[0].locators[0].max_response_bytes = badNum;
+  assert.equal(V.valuesEqual(relFieldSchema, dHttpResp, explicitDefaultRules), false, "bad max_response_bytes must be dirty: " + badNum);
+  assert.equal(V.validateRelocateRules(dHttpResp, explicitDefaultRules).error.key, "cfg.err.relocateLocatorInvalid", "max_response_bytes must reject " + badNum);
+
+  const dHttpReqs = V.toRelocateRulesDraft(explicitDefaultRules);
+  dHttpReqs[0].locators[0].max_requests_per_pass = badNum;
+  assert.equal(V.validateRelocateRules(dHttpReqs, explicitDefaultRules).error.key, "cfg.err.relocateLocatorInvalid", "max_requests_per_pass must reject " + badNum);
+
+  const dFileBytes = V.toRelocateRulesDraft(explicitDefaultRules);
+  dFileBytes[0].locators[1].max_bytes = badNum;
+  assert.equal(V.validateRelocateRules(dFileBytes, explicitDefaultRules).error.key, "cfg.err.relocateLocatorInvalid", "file max_bytes must reject " + badNum);
+
+  const dFileLines = V.toRelocateRulesDraft(explicitDefaultRules);
+  dFileLines[0].locators[1].max_lines = badNum;
+  assert.equal(V.validateRelocateRules(dFileLines, explicitDefaultRules).error.key, "cfg.err.relocateLocatorInvalid", "file max_lines must reject " + badNum);
+}
+
+// 4c. Switching HTTP method POST (with body_json_text) -> GET must NOT trap user with hidden body_json validation error.
+const postDraft = V.toRelocateRulesDraft([
+  {
+    id: "post-to-get",
+    match: { categories: ["movies"] },
+    locators: [
+      {
+        type: "http_json",
+        method: "POST",
+        url: "https://api.example.local/v1/query",
+        body_json: { limit: 10 },
+        extract_spec: { extract: [{ path: "dest" }] },
+        allowed_roots: ["/data"],
+      },
+    ],
+  },
+]);
+assert.equal(V.validateRelocateRules(postDraft, []).ok, true);
+// Even if body_json_text still holds text when method flips to GET, validator ignores hidden body and succeeds cleanly.
+const flippedToGet = V.cloneValue(postDraft);
+flippedToGet[0].locators[0].method = "GET";
+const flippedRes = V.validateRelocateRules(flippedToGet, []);
+assert.equal(flippedRes.ok, true, "switching POST -> GET must not fail on hidden body_json_text");
+assert.equal(Object.prototype.hasOwnProperty.call(flippedRes.value[0].locators[0], "body_json"), false);
+// And switching via the widget select control clears body_json_text directly.
+working = V.cloneValue(postDraft);
+const postWidget = renderWidget();
+const methodSel = postWidget.element.findAll((el) => el.getAttribute("data-cfg-relocate-loc-method") === "0:0")[0];
+assert.ok(methodSel);
+methodSel.value = "GET";
+methodSel.dispatchEvent({ type: "change" });
+assert.equal(working[0].locators[0].method, "GET");
+assert.equal(working[0].locators[0].body_json_text, "");
+
+// 4d. Duplicate keys in header_env (case-insensitive) and query_env (exact) draft rows must fail closed instead of silently overwriting.
+const dupHdrEnvDraft = V.toRelocateRulesDraft(explicitDefaultRules);
+dupHdrEnvDraft[0].locators[0].header_env = [
+  { key: "X-Api-Key", value: "KAKERA_RELOCATE_SECRET_A" },
+  { key: "x-api-key", value: "KAKERA_RELOCATE_SECRET_B" },
+];
+assert.equal(V.validateRelocateRules(dupHdrEnvDraft, explicitDefaultRules).error.key, "cfg.err.relocateDuplicateHeader");
+
+const dupQryEnvDraft = V.toRelocateRulesDraft(explicitDefaultRules);
+dupQryEnvDraft[0].locators[0].query_env = [
+  { key: "token", value: "KAKERA_RELOCATE_SECRET_A" },
+  { key: "token", value: "KAKERA_RELOCATE_SECRET_B" },
+];
+assert.equal(V.validateRelocateRules(dupQryEnvDraft, explicitDefaultRules).error.key, "cfg.err.relocateDuplicateQuery");
+
+// 4e. resetTransientState resets relocateRawJsonMode back to cards mode cleanly.
+assert.equal(typeof W.resetTransientState, "function");
+const modeBtnToJson = renderWidget().element.findAll((el) => el.getAttribute("data-cfg-relocate-mode") === "json")[0];
+modeBtnToJson.click();
+assert.equal(renderWidget().element.findAll((el) => el.getAttribute("data-cfg-relocate-raw-json") !== null).length, 1);
+W.resetTransientState();
+assert.equal(renderWidget().element.findAll((el) => el.getAttribute("data-cfg-relocate-raw-json") !== null).length, 0);
 `

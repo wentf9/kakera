@@ -1250,8 +1250,8 @@
         "desc": "控制原生 API v1 接口（/kakera/api/v1/*）、Prometheus /metrics 指标与 Go pprof 性能分析。"
       },
       "automation": {
-        "title": "自动化入队 (目录监视 / RSS)",
-        "desc": "通过宿主机目录监视与 RSS 订阅源实现 7×24 自动化任务入队。"
+        "title": "自动化 (目录监视 / RSS / 自动重定位)",
+        "desc": "通过宿主机目录监视与 RSS 订阅自动入队，并自动跟踪重定位被外部移动的任务文件。"
       },
       "bt": {
         "title": "BitTorrent 与反吸血",
@@ -1323,8 +1323,42 @@
       },
       "automation": {
         "enabled": {
-          "label": "启用自动化入队",
-          "desc": "总开关，控制目录监视扫描与 RSS 订阅轮询是否运行。"
+          "label": "启用自动化",
+          "desc": "总开关，控制目录监视扫描、RSS 订阅轮询与自动重定位是否运行。"
+        },
+        "relocate": {
+          "enabled": {
+            "label": "启用自动重定位",
+            "desc": "自动检测被外部程序移动的任务文件，在不搬运文件的前提下原子更新任务目录。"
+          },
+          "event_debounce": {
+            "label": "事件防抖时长",
+            "desc": "合并任务报错或状态变更事件的防抖等待窗口（0s 至 5m，默认 2s）。"
+          },
+          "history_retention_days": {
+            "label": "重定位历史保留天数",
+            "desc": "SQLite 中自动重定位历史记录的保留天数，过期自动清理（1 至 3650，默认 90）。"
+          },
+          "http_timeout": {
+            "label": "重定位 HTTP 超时",
+            "desc": "未单独设置超时的 http_json 定位器默认请求超时时间（1s 至 5m，默认 15s）。"
+          },
+          "max_response_bytes": {
+            "label": "重定位响应体积上限",
+            "desc": "http_json 与 file_json 定位器默认允许读取的最大响应或清单体积（1B 至 16M，默认 4M）。"
+          },
+          "poll_interval": {
+            "label": "重定位轮询间隔",
+            "desc": "自动重定位规则的周期性对账时间间隔（1s 至 24h，默认 15s）。"
+          },
+          "rules": {
+            "label": "自动重定位规则",
+            "desc": "按顺序评估的重定位规则，含任务筛选、定位器链与校验策略。Tier 2 特权字段（远程编辑需先配置 server.secret；敏感 HTTP 请求头自动脱敏）。"
+          },
+          "settle_delay": {
+            "label": "默认文件稳定等待时长",
+            "desc": "要求候选文件大小与修改时间保持稳定的可选等待窗口（0s 至 10m，默认 0s）。"
+          }
         },
         "rss": {
           "default_interval": {
@@ -2005,7 +2039,8 @@
       "automation": {
         "general": "常规",
         "watch": "监控目录",
-        "rss": "RSS 订阅"
+        "rss": "RSS 订阅",
+        "relocate": "自动重定位"
       }
     },
     "source": {
@@ -2142,6 +2177,67 @@
       "watchDirAutoCreateCat": "自动创建分类",
       "watchDirPaused": "暂停状态入队",
       "addWatchDir": "添加监视目录",
+      "relocateRuleCount": "{count} 条重定位规则",
+      "relocateModeCards": "可视化编辑器",
+      "relocateModeRawJson": "原始 JSON",
+      "relocateRawJsonNote": "已有规则上未修改的 [REDACTED] 敏感请求头（按规则 ID 与定位器索引匹配）在保存时会自动保留原值。",
+      "relocateRulesEmpty": "尚未配置自动重定位规则。",
+      "relocateRuleRowTitle": "重定位规则 #{index}",
+      "relocateRuleId": "规则 ID",
+      "relocateRuleEnabled": "启用",
+      "relocateSourceCheck": "源目录检查",
+      "relocateVerifyMode": "内容校验模式",
+      "relocateSettleDelay": "稳定等待覆写（可选）",
+      "relocateMatchSourcePrefixes": "源目录前缀（每行一个）",
+      "relocateMatchProtocols": "匹配协议（默认 bt）",
+      "relocateMatchStates": "匹配任务状态（默认 seeding, error:not_found）",
+      "relocateMatchCategories": "分类白名单（逗号分隔，可选）",
+      "relocateMatchTags": "标签过滤（逗号分隔，可选）",
+      "relocateActionAutoResume": "自动恢复",
+      "relocateActionResume": "移动后恢复做种",
+      "relocateActionDryRun": "试运行 (Dry Run)",
+      "relocateLocatorsTitle": "定位器链",
+      "relocateAddLocator": "添加定位器",
+      "relocateLocatorRowTitle": "定位器 #{index}",
+      "relocateLocatorType": "定位器类型",
+      "relocateFromPrefix": "源前缀 (from_prefix)",
+      "relocateToPrefix": "目标前缀 (to_prefix)",
+      "relocateMatchRegex": "匹配正则（可选）",
+      "relocateReplace": "替换模板（可选）",
+      "relocateDirs": "候选目录列表（每行一个，可选）",
+      "relocateAllowedRoots": "允许的沙箱根目录（每行一个）",
+      "relocateHttpScope": "HTTP 作用域",
+      "relocateHttpMethod": "HTTP 方法",
+      "relocateHttpUrl": "接口 URL",
+      "relocateHttpTimeout": "HTTP 超时覆写（可选）",
+      "relocateHttpMaxRespBytes": "最大响应字节数（可选）",
+      "relocateHttpMaxReqs": "单轮最大请求数（可选）",
+      "relocateHttpAllowRedirects": "允许重定向",
+      "relocateHeaders": "HTTP 请求头",
+      "relocateHeaderEnv": "请求头密钥环境变量",
+      "relocateAddHeaderEnv": "添加请求头环境变量",
+      "relocateQuery": "查询参数 (Query)",
+      "relocateAddQuery": "添加查询参数",
+      "relocateQueryEnv": "查询密钥环境变量",
+      "relocateAddQueryEnv": "添加查询环境变量",
+      "relocateEnvVarPlaceholder": "KAKERA_RELOCATE_SECRET_API",
+      "relocateQueryKeyPlaceholder": "参数名",
+      "relocateQueryValPlaceholder": "参数值",
+      "relocateBodyJson": "POST 请求体 JSON（可选）",
+      "relocateExtractSpec": "提取规则 extract_spec (JSON)",
+      "relocatePathMaps": "虚拟路径到本地路径映射",
+      "relocateAddPathMap": "添加路径映射",
+      "relocatePathMapFrom": "虚拟前缀（例如 /remote）",
+      "relocatePathMapTo": "本地根目录（例如 /data）",
+      "relocateStripFileSuffixes": "自动剥离文件后缀",
+      "relocateFilePath": "清单文件路径",
+      "relocateFileFormat": "文件格式",
+      "relocateFileMaxBytes": "最大读取字节数（可选）",
+      "relocateFileMaxLines": "NDJSON 最大行数（可选）",
+      "relocateScanRoots": "扫描根目录（每行一个）",
+      "relocateScanMaxDepth": "最大扫描深度 (0-32)",
+      "relocateScanIgnoreDirs": "忽略目录名（逗号分隔）",
+      "addRelocateRule": "添加重定位规则",
       "apiDisabled": "此守护进程已禁用原生 API v1。请启用 api.enabled 以编辑运行时配置。",
       "notAvailable": "此守护进程未启用运行时配置 API。",
       "retryLoad": "重试加载配置",
@@ -2280,6 +2376,25 @@
       "watchDirInvalidOnError": "监视目录 {row}：失败后处理策略须为 rename、move 或 keep。",
       "watchDirInvalidPattern": "监视目录 {row}：每项扩展名须以 '.' 开头且格式合法（例如 .torrent）。",
       "watchDirTooManyPatterns": "监视目录 {row}：最多允许 {max} 个扩展名。",
+      "relocateRulesMustBeArray": "重定位规则必须为 JSON 数组。",
+      "relocateTooManyRules": "最多允许配置 {max} 条重定位规则。",
+      "relocateInvalidRuleId": "规则 {row}：ID 不能为空（<= 64 字节），且仅允许字母、数字、'.'、'_' 或 '-'。",
+      "relocateDuplicateRuleId": "规则 {row}：规则 ID 重复。",
+      "relocateEmptyMatch": "规则 {row}：至少需要配置 source_prefixes、categories 或 tags 之一。",
+      "relocateInvalidPath": "规则 {row}：路径必须为绝对目录，且不能包含控制字符或 '..' 段。",
+      "relocateInvalidEnum": "规则 {row}：选项值无效。",
+      "relocateInvalidDuration": "规则 {row}：时长格式无效或超出允许范围。",
+      "relocateNoLocators": "规则 {row}：必须配置 1 至 {max} 个定位器。",
+      "relocateLocatorInvalid": "规则 {row} 定位器 {loc}：定位器配置无效。",
+      "relocateInvalidUrl": "规则 {row} 定位器 {loc}：请输入有效的 http:// 或 https:// URL，且不得内嵌凭据。",
+      "relocateInvalidSecretEnv": "规则 {row} 定位器 {loc}：密钥环境变量名必须匹配 KAKERA_RELOCATE_SECRET_[A-Z0-9_]+。",
+      "relocateDuplicateHeader": "规则 {row} 定位器 {loc}：请求头名称重复或与 header_env 重叠。",
+      "relocateDuplicateQuery": "规则 {row} 定位器 {loc}：查询参数名重复或与 query_env 重叠。",
+      "relocateHeaderReenter": "规则 {row} 定位器 {loc}：修改规则 ID、定位器位置/类型/URL 或请求头名称后，请重新输入或清除脱敏请求头。",
+      "relocateInvalidJsonField": "规则 {row} 定位器 {loc}：extract_spec 或 body_json 必须为合法 JSON。",
+      "relocateExtractRequired": "规则 {row} 定位器 {loc}：extract_spec 至少需要包含一条 extract 提取项。",
+      "relocateRootsRequired": "规则 {row} 定位器 {loc}：至少需要配置一个允许根目录或路径映射。",
+      "relocateInvalidScanDepth": "规则 {row} 定位器 {loc}：max_depth 必须为 0 至 32 之间的整数。",
       "apiDisabled": "原生 API v1 已禁用",
       "forbidden": "受保护字段修改被拒绝（未配置 API 密钥）",
       "unsupportedKind": "不支持的字段类型：{kind}",

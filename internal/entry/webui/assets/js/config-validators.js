@@ -97,6 +97,47 @@
   const MAX_TAG_BYTES = 64;
   const MAX_TAGS_PER_TASK = 64;
 
+  const RELOCATE_SOURCE_CHECKS = Object.freeze(["any_missing", "all_missing", "always"]);
+  const RELOCATE_VERIFY_MODES = Object.freeze(["auto", "quick_hash", "full_hash", "size"]);
+  const RELOCATE_LOCATOR_TYPES = Object.freeze(["path_rewrite", "http_json", "file_json", "local_scan"]);
+  const RELOCATE_HTTP_SCOPES = Object.freeze(["pass", "task"]);
+  const RELOCATE_HTTP_METHODS = Object.freeze(["GET", "POST"]);
+  const RELOCATE_FILE_FORMATS = Object.freeze(["json", "ndjson"]);
+  const RELOCATE_MATCH_PROTOCOLS = Object.freeze(["bt", "http", "hls", "dash", "ftp", "sftp", "webdav", "s3"]);
+  const RELOCATE_MATCH_STATES = Object.freeze(["seeding", "completed", "paused", "error:not_found"]);
+  const RELOCATE_SECRET_ENV_RE = /^KAKERA_RELOCATE_SECRET_[A-Z0-9_]+$/;
+  const RELOCATE_TASK_PLACEHOLDER_KEYS = new Set([
+    "task.id",
+    "task.name",
+    "task.dir",
+    "task.info_hash",
+    "task.info_hash_upper",
+    "task.category",
+    "task.protocol",
+  ]);
+  const MAX_RELOCATE_RULES = 64;
+  const MAX_RELOCATE_LOCATORS = 16;
+  const MAX_RELOCATE_SECRET_ENV_BYTES = 128;
+  const MAX_RELOCATE_RESPONSE_BYTES = 16 * MIB;
+  const MAX_RELOCATE_NDJSON_LINES = 10000;
+  const MAX_RELOCATE_TASK_HTTP_REQS = 500;
+  const MAX_RELOCATE_SCAN_DEPTH = 32;
+  const SENSITIVE_HEADER_SET = new Set([
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "set-cookie",
+    "x-api-key",
+    "x-auth-token",
+    "x-access-token",
+    "x-session-token",
+    "x-csrf-token",
+    "x-xsrf-token",
+    "x-amz-security-token",
+    "x-secret",
+    "x-rpc-secret",
+  ]);
+
   function i18nKey(key) {
     return key;
   }
@@ -1581,8 +1622,1119 @@
     return okResult(out);
   }
 
+  function isSensitiveHeaderName(name) {
+    return SENSITIVE_HEADER_SET.has(String(name || "").trim().toLowerCase());
+  }
+
+  function isValidRelocateAbsDir(p) {
+    const s = String(p ?? "");
+    if (!s || s.trim() === "" || hasAnyControlChar(s)) return false;
+    const isPosix = s.startsWith("/");
+    const isWin = /^[A-Za-z]:[\\/]/.test(s);
+    if (!isPosix && !isWin) return false;
+    if (s.startsWith("\\\\") || s.startsWith("//")) return false;
+    const segs = isWin ? s.slice(3).split(/[\\/]/) : s.slice(1).split("/");
+    for (const seg of segs) {
+      if (seg === "." || seg === "..") return false;
+    }
+    return true;
+  }
+
+  function isValidRelocateAbsFile(p) {
+    const s = String(p ?? "");
+    if (!isValidRelocateAbsDir(s)) return false;
+    if (s.endsWith("/") || (/^[A-Za-z]:[\\/]/.test(s) && s.endsWith("\\"))) return false;
+    if (s === "/" || (/^[A-Za-z]:[\\/]$/.test(s))) return false;
+    return true;
+  }
+
+  function hasRelocateTaskPlaceholder(str) {
+    let rest = String(str ?? "");
+    while (rest.length > 0) {
+      const start = rest.indexOf("{{");
+      if (start < 0) return false;
+      const after = rest.slice(start + 2);
+      const end = after.indexOf("}}");
+      if (end < 0) return false;
+      if (RELOCATE_TASK_PLACEHOLDER_KEYS.has(after.slice(0, end).trim())) return true;
+      rest = after.slice(end + 2);
+    }
+    return false;
+  }
+
+  function jsonNodeHasRelocateTaskPlaceholder(node, depth) {
+    if (depth > 64) return false;
+    if (typeof node === "string") return hasRelocateTaskPlaceholder(node);
+    if (Array.isArray(node)) {
+      return node.some((el) => jsonNodeHasRelocateTaskPlaceholder(el, depth + 1));
+    }
+    if (node && typeof node === "object") {
+      return Object.values(node).some((el) => jsonNodeHasRelocateTaskPlaceholder(el, depth + 1));
+    }
+    return false;
+  }
+
+  function isValidRelocateHttpUrl(raw) {
+    const s = String(raw ?? "");
+    if (!s || hasAnyControlChar(s) || s.trim() !== s) return false;
+    const sep = s.indexOf("://");
+    if (sep <= 0) return false;
+    const scheme = s.slice(0, sep).toLowerCase();
+    if (scheme !== "http" && scheme !== "https") return false;
+    const rest = s.slice(sep + 3);
+    const authEnd = rest.search(/[/?#]/);
+    const authority = authEnd < 0 ? rest : rest.slice(0, authEnd);
+    if (!authority || authority.includes("{{") || authority.includes("}}") || authority.includes("@")) return false;
+    try {
+      const u = new URL(s);
+      if (!u.hostname || u.username || u.password) return false;
+      if (u.search.includes("{{") || u.search.includes("}}") || u.hash.includes("{{") || u.hash.includes("}}")) return false;
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function kvMapToRows(obj) {
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return [];
+    return Object.keys(obj)
+      .sort()
+      .map((k) => ({ key: k, value: obj[k] === undefined || obj[k] === null ? "" : String(obj[k]) }));
+  }
+
+  function headerMapToDraftRows(headers, serverHeaders) {
+    if (!headers || typeof headers !== "object" || Array.isArray(headers)) return [];
+    const srvMap = serverHeaders && typeof serverHeaders === "object" && !Array.isArray(serverHeaders) ? serverHeaders : null;
+    return Object.keys(headers)
+      .sort()
+      .map((k) => {
+        const v = headers[k] === undefined || headers[k] === null ? "" : String(headers[k]);
+        const norm = k.trim().toLowerCase();
+        const isRed = v === "[REDACTED]" && isSensitiveHeaderName(k);
+        let origRedacted = isRed;
+        if (srvMap && isRed) {
+          origRedacted = Object.keys(srvMap).some((sk) => sk.trim().toLowerCase() === norm && srvMap[sk] === "[REDACTED]");
+        }
+        return {
+          name: k,
+          origName: norm,
+          origRedacted,
+          value: isRed ? "" : v,
+          valueMode: isRed ? "keep" : "plain",
+        };
+      });
+  }
+
+  function makeEmptyRelocateLocator(type) {
+    const t = RELOCATE_LOCATOR_TYPES.includes(type) ? type : "local_scan";
+    return {
+      type: t,
+      origIndex: -1,
+      from_prefix: "",
+      to_prefix: "",
+      match_regex: "",
+      replace: "",
+      dirs: "",
+      scope: "pass",
+      method: "GET",
+      url: "",
+      query: [],
+      query_env: [],
+      headers: [],
+      header_env: [],
+      body_json_text: "",
+      timeout: "",
+      max_response_bytes: "",
+      max_requests_per_pass: "",
+      allow_redirects: false,
+      path: "",
+      format: "json",
+      max_bytes: "",
+      max_lines: "",
+      extract_spec_text: t === "http_json" || t === "file_json" ? JSON.stringify({ extract: [{ path: "destination" }] }, null, 2) : "",
+      path_maps: [],
+      allowed_roots: "",
+      strip_file_suffixes: true,
+      roots: "",
+      max_depth: "",
+      ignore_dirs: "",
+    };
+  }
+
+  function makeEmptyRelocateRule(idx) {
+    return {
+      id: "relocate-" + (Number(idx || 0) + 1),
+      origId: "",
+      enabled: true,
+      source_prefixes: "",
+      protocols: ["bt"],
+      states: ["seeding", "error:not_found"],
+      categories: "",
+      tags: "",
+      source_check: "any_missing",
+      verify_mode: "auto",
+      settle_delay: "",
+      locators: [makeEmptyRelocateLocator("local_scan")],
+      auto_resume: true,
+      resume: true,
+      dry_run: false,
+    };
+  }
+
+  function toRelocateLocatorDraft(loc, locIdx, srvRule) {
+    const l = loc && typeof loc === "object" ? loc : {};
+    const type = typeof l.type === "string" && l.type ? l.type : "local_scan";
+    const srvLoc = srvRule && Array.isArray(srvRule.locators) && srvRule.locators[locIdx] ? srvRule.locators[locIdx] : null;
+    const srvHeaders = srvLoc && srvLoc.type === "http_json" ? srvLoc.headers : null;
+    return {
+      type,
+      origIndex: locIdx,
+      from_prefix: l.from_prefix !== undefined && l.from_prefix !== null ? String(l.from_prefix) : "",
+      to_prefix: l.to_prefix !== undefined && l.to_prefix !== null ? String(l.to_prefix) : "",
+      match_regex: l.match_regex !== undefined && l.match_regex !== null ? String(l.match_regex) : "",
+      replace: l.replace !== undefined && l.replace !== null ? String(l.replace) : "",
+      dirs: Array.isArray(l.dirs) ? l.dirs.map((d) => String(d ?? "")).join("\n") : "",
+      scope: l.scope ? String(l.scope) : "pass",
+      method: l.method ? String(l.method).toUpperCase() : "GET",
+      url: l.url !== undefined && l.url !== null ? String(l.url) : "",
+      query: kvMapToRows(l.query),
+      query_env: kvMapToRows(l.query_env),
+      headers: headerMapToDraftRows(l.headers, srvHeaders),
+      header_env: kvMapToRows(l.header_env),
+      body_json_text: l.body_json !== undefined && l.body_json !== null ? JSON.stringify(l.body_json, null, 2) : "",
+      timeout: l.timeout !== undefined && l.timeout !== null ? String(l.timeout) : "",
+      max_response_bytes: l.max_response_bytes ? String(l.max_response_bytes) : "",
+      max_requests_per_pass: l.max_requests_per_pass ? String(l.max_requests_per_pass) : "",
+      allow_redirects: Boolean(l.allow_redirects),
+      path: l.path !== undefined && l.path !== null ? String(l.path) : "",
+      format: l.format ? String(l.format) : "json",
+      max_bytes: l.max_bytes ? String(l.max_bytes) : "",
+      max_lines: l.max_lines ? String(l.max_lines) : "",
+      extract_spec_text: l.extract_spec !== undefined && l.extract_spec !== null ? JSON.stringify(l.extract_spec, null, 2) : "",
+      path_maps: Array.isArray(l.path_maps)
+        ? l.path_maps.map((m) => ({
+            from: m && m.from !== undefined && m.from !== null ? String(m.from) : "",
+            to: m && m.to !== undefined && m.to !== null ? String(m.to) : "",
+          }))
+        : [],
+      allowed_roots: Array.isArray(l.allowed_roots) ? l.allowed_roots.map((r) => String(r ?? "")).join("\n") : "",
+      strip_file_suffixes: l.strip_file_suffixes !== false,
+      roots: Array.isArray(l.roots) ? l.roots.map((r) => String(r ?? "")).join("\n") : "",
+      max_depth: l.max_depth !== undefined && l.max_depth !== null ? String(l.max_depth) : "",
+      ignore_dirs: Array.isArray(l.ignore_dirs) ? l.ignore_dirs.map((d) => String(d ?? "")).join(", ") : "",
+    };
+  }
+
+  function toRelocateRulesDraft(raw, serverRules) {
+    if (!Array.isArray(raw)) return [];
+    const srvList = Array.isArray(serverRules) ? serverRules : raw;
+    return raw.map((r) => {
+      const rule = r && typeof r === "object" ? r : {};
+      const id = rule.id !== undefined && rule.id !== null ? String(rule.id) : "";
+      const srvRule = srvList.find((sr) => sr && String(sr.id || "") === id) || null;
+      const match = rule.match && typeof rule.match === "object" ? rule.match : {};
+      const action = rule.action && typeof rule.action === "object" ? rule.action : {};
+      const locs = Array.isArray(rule.locators) ? rule.locators : [];
+      return {
+        id,
+        origId: srvRule ? id : "",
+        enabled: rule.enabled !== false,
+        source_prefixes: Array.isArray(match.source_prefixes) ? match.source_prefixes.map((s) => String(s ?? "")).join("\n") : "",
+        protocols: Array.isArray(match.protocols) && match.protocols.length > 0 ? match.protocols.map(String) : ["bt"],
+        states: Array.isArray(match.states) && match.states.length > 0 ? match.states.map(String) : ["seeding", "error:not_found"],
+        categories: Array.isArray(match.categories) ? match.categories.map((c) => String(c ?? "")).join(", ") : "",
+        tags: Array.isArray(match.tags) ? match.tags.map((tg) => String(tg ?? "")).join(", ") : "",
+        source_check: rule.source_check ? String(rule.source_check) : "any_missing",
+        verify_mode: rule.verify_mode ? String(rule.verify_mode) : "auto",
+        settle_delay: rule.settle_delay !== undefined && rule.settle_delay !== null ? String(rule.settle_delay) : "",
+        locators: locs.map((loc, idx) => toRelocateLocatorDraft(loc, idx, srvRule)),
+        auto_resume: action.auto_resume !== false,
+        resume: action.resume !== false,
+        dry_run: Boolean(action.dry_run),
+      };
+    });
+  }
+
+  function isRelocateDraftRuleShape(rule) {
+    return Boolean(rule && typeof rule === "object" && !Object.prototype.hasOwnProperty.call(rule, "match") && Object.prototype.hasOwnProperty.call(rule, "source_prefixes"));
+  }
+
+  function canPreserveRelocateHeaderRedacted(hdrName, locIdx, locType, ruleId, allRules, serverRules, locUrl) {
+    if (locType !== "http_json") return false;
+    const id = String(ruleId || "");
+    if (!id) return false;
+    const normHdr = String(hdrName || "").trim().toLowerCase();
+    if (!normHdr || !isSensitiveHeaderName(normHdr)) return false;
+    if (!Array.isArray(serverRules)) return false;
+    let draftRuleCount = 0;
+    for (const r of allRules || []) {
+      if (String((r && r.id) || "") === id) draftRuleCount++;
+    }
+    if (draftRuleCount !== 1) return false;
+    const matchedSrv = serverRules.filter((r) => String((r && r.id) || "") === id);
+    if (matchedSrv.length !== 1) return false;
+    const srvLocs = Array.isArray(matchedSrv[0].locators) ? matchedSrv[0].locators : [];
+    if (locIdx < 0 || locIdx >= srvLocs.length) return false;
+    const srvLoc = srvLocs[locIdx];
+    if (!srvLoc || srvLoc.type !== "http_json" || !srvLoc.headers || typeof srvLoc.headers !== "object") return false;
+    if (String(srvLoc.url || "").trim() !== String(locUrl || "").trim()) return false;
+    let srvHdrCount = 0;
+    for (const k of Object.keys(srvLoc.headers)) {
+      if (k.trim().toLowerCase() === normHdr && srvLoc.headers[k] === "[REDACTED]") {
+        srvHdrCount++;
+      }
+    }
+    return srvHdrCount === 1;
+  }
+
+  function draftLocatorToWire(loc, loose) {
+    const type = String((loc && loc.type) || "");
+    const out = { type };
+    if (type === "path_rewrite") {
+      if (loc.from_prefix) out.from_prefix = String(loc.from_prefix).trim();
+      if (loc.to_prefix) out.to_prefix = String(loc.to_prefix).trim();
+      if (loc.match_regex) out.match_regex = String(loc.match_regex);
+      if (loc.replace) out.replace = String(loc.replace);
+      const dirs = parseStringList(loc.dirs, false);
+      if (dirs.length > 0) out.dirs = dirs;
+      const roots = parseStringList(loc.allowed_roots, false);
+      if (roots.length > 0) out.allowed_roots = roots;
+      return out;
+    }
+    if (type === "http_json") {
+      if (loc.scope && loc.scope !== "pass") out.scope = String(loc.scope);
+      const method = String(loc.method || "GET").trim().toUpperCase();
+      if (method && method !== "GET") out.method = method;
+      if (loc.url) out.url = String(loc.url).trim();
+      const q = {};
+      for (const row of Array.isArray(loc.query) ? loc.query : []) {
+        const k = String((row && row.key) ?? "").trim();
+        if (k) q[k] = String((row && row.value) ?? "");
+      }
+      if (Object.keys(q).length > 0) out.query = q;
+      const qe = {};
+      for (const row of Array.isArray(loc.query_env) ? loc.query_env : []) {
+        const k = String((row && row.key) ?? "").trim();
+        if (k) qe[k] = String((row && row.value) ?? "").trim();
+      }
+      if (Object.keys(qe).length > 0) out.query_env = qe;
+      const hdrs = {};
+      for (const h of Array.isArray(loc.headers) ? loc.headers : []) {
+        const k = String((h && h.name) ?? "").trim();
+        if (!k || h.valueMode === "clear") continue;
+        if (h.valueMode === "keep" || (h.valueMode === "replace" && String(h.value ?? "") === "")) {
+          hdrs[k] = "[REDACTED]";
+        } else {
+          hdrs[k] = String((h && h.value) ?? "");
+        }
+      }
+      if (Object.keys(hdrs).length > 0) out.headers = hdrs;
+      const he = {};
+      for (const row of Array.isArray(loc.header_env) ? loc.header_env : []) {
+        const k = String((row && row.key) ?? "").trim();
+        if (k) he[k] = String((row && row.value) ?? "").trim();
+      }
+      if (Object.keys(he).length > 0) out.header_env = he;
+      if (method === "POST" && String(loc.body_json_text ?? "").trim() !== "") {
+        try {
+          out.body_json = JSON.parse(String(loc.body_json_text));
+        } catch (_) {
+          if (loose) out.body_json = String(loc.body_json_text);
+        }
+      }
+      if (String(loc.timeout ?? "").trim() !== "") out.timeout = String(loc.timeout).trim();
+      const maxRespRaw = String(loc.max_response_bytes ?? "").trim();
+      if (maxRespRaw !== "") {
+        if (/^[1-9]\d*$/.test(maxRespRaw)) out.max_response_bytes = Number(maxRespRaw);
+        else out.max_response_bytes = maxRespRaw;
+      }
+      const maxReqsRaw = String(loc.max_requests_per_pass ?? "").trim();
+      if (maxReqsRaw !== "") {
+        if (/^[1-9]\d*$/.test(maxReqsRaw)) out.max_requests_per_pass = Number(maxReqsRaw);
+        else out.max_requests_per_pass = maxReqsRaw;
+      }
+      if (loc.allow_redirects) out.allow_redirects = true;
+      if (String(loc.extract_spec_text ?? "").trim() !== "") {
+        try {
+          out.extract_spec = JSON.parse(String(loc.extract_spec_text));
+        } catch (_) {
+          if (loose) out.extract_spec = String(loc.extract_spec_text);
+        }
+      }
+      const pms = (Array.isArray(loc.path_maps) ? loc.path_maps : [])
+        .filter((m) => m && (String(m.from || "").trim() || String(m.to || "").trim()))
+        .map((m) => ({ from: String(m.from || "").trim(), to: String(m.to || "").trim() }));
+      if (pms.length > 0) out.path_maps = pms;
+      const roots = parseStringList(loc.allowed_roots, false);
+      if (roots.length > 0) out.allowed_roots = roots;
+      if (loc.strip_file_suffixes === false) out.strip_file_suffixes = false;
+      return out;
+    }
+    if (type === "file_json") {
+      if (loc.path) out.path = String(loc.path).trim();
+      if (loc.format && loc.format !== "json") out.format = String(loc.format);
+      const maxBytesRaw = String(loc.max_bytes ?? "").trim();
+      if (maxBytesRaw !== "") {
+        if (/^[1-9]\d*$/.test(maxBytesRaw)) out.max_bytes = Number(maxBytesRaw);
+        else out.max_bytes = maxBytesRaw;
+      }
+      const maxLinesRaw = String(loc.max_lines ?? "").trim();
+      if (maxLinesRaw !== "") {
+        if (/^[1-9]\d*$/.test(maxLinesRaw)) out.max_lines = Number(maxLinesRaw);
+        else out.max_lines = maxLinesRaw;
+      }
+      if (String(loc.extract_spec_text ?? "").trim() !== "") {
+        try {
+          out.extract_spec = JSON.parse(String(loc.extract_spec_text));
+        } catch (_) {
+          if (loose) out.extract_spec = String(loc.extract_spec_text);
+        }
+      }
+      const pms = (Array.isArray(loc.path_maps) ? loc.path_maps : [])
+        .filter((m) => m && (String(m.from || "").trim() || String(m.to || "").trim()))
+        .map((m) => ({ from: String(m.from || "").trim(), to: String(m.to || "").trim() }));
+      if (pms.length > 0) out.path_maps = pms;
+      const roots = parseStringList(loc.allowed_roots, false);
+      if (roots.length > 0) out.allowed_roots = roots;
+      if (loc.strip_file_suffixes === false) out.strip_file_suffixes = false;
+      return out;
+    }
+    if (type === "local_scan") {
+      const roots = parseStringList(loc.roots, false);
+      if (roots.length > 0) out.roots = roots;
+      const maxDepthRaw = String(loc.max_depth ?? "").trim();
+      if (maxDepthRaw !== "") {
+        if (/^\d+$/.test(maxDepthRaw)) out.max_depth = Number(maxDepthRaw);
+        else out.max_depth = maxDepthRaw;
+      }
+      const ig = parseWatchDirStringTokens(loc.ignore_dirs).filter(Boolean);
+      if (ig.length > 0) out.ignore_dirs = ig;
+      return out;
+    }
+    return out;
+  }
+
+  function draftRuleToWire(rule, loose) {
+    const match = {};
+    const prefixes = parseStringList(rule.source_prefixes, false);
+    if (prefixes.length > 0) match.source_prefixes = prefixes;
+    const protos = Array.isArray(rule.protocols) ? rule.protocols.filter(Boolean) : [];
+    if (protos.length > 0) match.protocols = protos;
+    const states = Array.isArray(rule.states) ? rule.states.filter(Boolean) : [];
+    if (states.length > 0) match.states = states;
+    const cats = parseWatchDirStringTokens(rule.categories).filter(Boolean);
+    if (cats.length > 0) match.categories = cats;
+    const tags = parseWatchDirStringTokens(rule.tags).filter(Boolean);
+    if (tags.length > 0) match.tags = tags;
+
+    const out = {
+      id: String(rule.id ?? "").trim(),
+      match,
+      locators: (Array.isArray(rule.locators) ? rule.locators : []).map((l) => draftLocatorToWire(l, loose)),
+    };
+    if (rule.enabled === false) out.enabled = false;
+    if (rule.source_check && rule.source_check !== "any_missing") out.source_check = String(rule.source_check);
+    if (rule.verify_mode && rule.verify_mode !== "auto") out.verify_mode = String(rule.verify_mode);
+    if (String(rule.settle_delay ?? "").trim() !== "") out.settle_delay = String(rule.settle_delay).trim();
+    const action = {};
+    if (rule.auto_resume === false) action.auto_resume = false;
+    if (rule.resume === false) action.resume = false;
+    if (rule.dry_run === true) action.dry_run = true;
+    if (Object.keys(action).length > 0) out.action = action;
+    return out;
+  }
+
+  function serializeRelocateDraftToJson(val) {
+    if (typeof val === "string") return val;
+    const arr = Array.isArray(val) ? val : [];
+    const wire = arr.map((r) => (isRelocateDraftRuleShape(r) ? draftRuleToWire(r, true) : r));
+    return JSON.stringify(wire, null, 2);
+  }
+
+  function canonicalizeJsonValue(v) {
+    if (Array.isArray(v)) return v.map(canonicalizeJsonValue);
+    if (v && typeof v === "object") {
+      const out = {};
+      for (const k of Object.keys(v).sort()) {
+        out[k] = canonicalizeJsonValue(v[k]);
+      }
+      return out;
+    }
+    return v;
+  }
+
+  function canonicalizeStringMap(m) {
+    const out = {};
+    if (!m || typeof m !== "object" || Array.isArray(m)) return out;
+    for (const k of Object.keys(m).sort()) {
+      out[k] = m[k] === undefined || m[k] === null ? "" : String(m[k]);
+    }
+    return out;
+  }
+
+  function canonicalizeOptionalPosInt(v) {
+    if (v === undefined || v === null || v === "" || v === 0) return 0;
+    if (typeof v === "number" && Number.isSafeInteger(v) && v > 0) return v;
+    return "raw:" + String(v);
+  }
+
+  function canonicalizeOptionalNonNegInt(v) {
+    if (v === undefined || v === null || v === "") return null;
+    if (typeof v === "number" && Number.isSafeInteger(v) && v >= 0) return v;
+    return "raw:" + String(v);
+  }
+
+  function canonicalizeRelocatePathMaps(pms) {
+    if (!Array.isArray(pms)) return [];
+    return pms
+      .filter((m) => m && (String(m.from ?? "").trim() || String(m.to ?? "").trim()))
+      .map((m) => ({ from: String(m.from ?? "").trim(), to: String(m.to ?? "").trim() }));
+  }
+
+  function canonicalizeRelocateWireLocator(loc) {
+    const l = loc && typeof loc === "object" && !Array.isArray(loc) ? loc : {};
+    const type = String(l.type || "").trim();
+    if (type === "path_rewrite") {
+      return {
+        type,
+        from_prefix: String(l.from_prefix ?? "").trim(),
+        to_prefix: String(l.to_prefix ?? "").trim(),
+        match_regex: String(l.match_regex ?? ""),
+        replace: String(l.replace ?? ""),
+        dirs: Array.isArray(l.dirs) ? l.dirs.map((d) => String(d ?? "").trim()).filter(Boolean) : [],
+        allowed_roots: Array.isArray(l.allowed_roots) ? l.allowed_roots.map((r) => String(r ?? "").trim()).filter(Boolean) : [],
+      };
+    }
+    if (type === "http_json") {
+      const method = l.method ? String(l.method).trim().toUpperCase() : "GET";
+      const timeoutRaw = l.timeout !== undefined && l.timeout !== null ? String(l.timeout).trim() : "";
+      const timeoutNs = timeoutRaw ? parseGoDurationNs(timeoutRaw) : null;
+      return {
+        type,
+        scope: l.scope ? String(l.scope).trim() : "pass",
+        method,
+        url: String(l.url ?? "").trim(),
+        query: canonicalizeStringMap(l.query),
+        query_env: canonicalizeStringMap(l.query_env),
+        headers: canonicalizeStringMap(l.headers),
+        header_env: canonicalizeStringMap(l.header_env),
+        body_json: method === "POST" && l.body_json !== undefined && l.body_json !== null ? canonicalizeJsonValue(l.body_json) : null,
+        timeout: timeoutRaw ? (timeoutNs !== null ? timeoutNs : "raw:" + timeoutRaw) : "",
+        max_response_bytes: canonicalizeOptionalPosInt(l.max_response_bytes),
+        max_requests_per_pass: canonicalizeOptionalPosInt(l.max_requests_per_pass),
+        allow_redirects: Boolean(l.allow_redirects),
+        extract_spec: l.extract_spec !== undefined && l.extract_spec !== null ? canonicalizeJsonValue(l.extract_spec) : null,
+        path_maps: canonicalizeRelocatePathMaps(l.path_maps),
+        allowed_roots: Array.isArray(l.allowed_roots) ? l.allowed_roots.map((r) => String(r ?? "").trim()).filter(Boolean) : [],
+        strip_file_suffixes: l.strip_file_suffixes !== false,
+      };
+    }
+    if (type === "file_json") {
+      return {
+        type,
+        path: String(l.path ?? "").trim(),
+        format: l.format ? String(l.format).trim() : "json",
+        max_bytes: canonicalizeOptionalPosInt(l.max_bytes),
+        max_lines: canonicalizeOptionalPosInt(l.max_lines),
+        extract_spec: l.extract_spec !== undefined && l.extract_spec !== null ? canonicalizeJsonValue(l.extract_spec) : null,
+        path_maps: canonicalizeRelocatePathMaps(l.path_maps),
+        allowed_roots: Array.isArray(l.allowed_roots) ? l.allowed_roots.map((r) => String(r ?? "").trim()).filter(Boolean) : [],
+        strip_file_suffixes: l.strip_file_suffixes !== false,
+      };
+    }
+    if (type === "local_scan") {
+      return {
+        type,
+        roots: Array.isArray(l.roots) ? l.roots.map((r) => String(r ?? "").trim()).filter(Boolean) : [],
+        max_depth: canonicalizeOptionalNonNegInt(l.max_depth),
+        ignore_dirs: Array.isArray(l.ignore_dirs) ? l.ignore_dirs.map((d) => String(d ?? "").trim()).filter(Boolean) : [],
+      };
+    }
+    return canonicalizeJsonValue(l);
+  }
+
+  function canonicalizeRelocateWireRule(r) {
+    const rule = r && typeof r === "object" ? r : {};
+    const m = rule.match && typeof rule.match === "object" ? rule.match : {};
+    const a = rule.action && typeof rule.action === "object" ? rule.action : {};
+    const settleRaw = rule.settle_delay ? String(rule.settle_delay).trim() : "";
+    const settleNs = settleRaw ? parseGoDurationNs(settleRaw) : null;
+    return {
+      id: String(rule.id ?? "").trim(),
+      enabled: rule.enabled !== false,
+      match: {
+        source_prefixes: Array.isArray(m.source_prefixes) ? m.source_prefixes.map(String) : [],
+        protocols: Array.isArray(m.protocols) && m.protocols.length > 0 ? m.protocols.map(String) : ["bt"],
+        states: Array.isArray(m.states) && m.states.length > 0 ? m.states.map(String) : ["seeding", "error:not_found"],
+        categories: Array.isArray(m.categories) ? m.categories.map(String) : [],
+        tags: Array.isArray(m.tags) ? m.tags.map(String) : [],
+      },
+      source_check: rule.source_check ? String(rule.source_check) : "any_missing",
+      verify_mode: rule.verify_mode ? String(rule.verify_mode) : "auto",
+      settle_delay: settleRaw ? (settleNs !== null ? settleNs : "raw:" + settleRaw) : "",
+      locators: Array.isArray(rule.locators) ? rule.locators.map(canonicalizeRelocateWireLocator) : [],
+      action: {
+        auto_resume: a.auto_resume !== false,
+        resume: a.resume !== false,
+        dry_run: Boolean(a.dry_run),
+      },
+    };
+  }
+
+  function canonicalizeRelocateValue(val) {
+    if (typeof val === "string") {
+      try {
+        const parsed = JSON.parse(val);
+        if (!Array.isArray(parsed)) return null;
+        return parsed.map(canonicalizeRelocateWireRule);
+      } catch (_) {
+        return null;
+      }
+    }
+    if (!Array.isArray(val)) return null;
+    return val.map((r) => canonicalizeRelocateWireRule(isRelocateDraftRuleShape(r) ? draftRuleToWire(r, true) : r));
+  }
+
+  function validateRelocateExtractAndRoots(loc, rowNum, locNum, out) {
+    if (loc.extract_spec === undefined || loc.extract_spec === null) {
+      return failResult(
+        i18nKey("cfg.err.relocateExtractRequired"),
+        { row: rowNum, loc: locNum },
+        "Rule " + rowNum + " locator " + locNum + ": extract_spec must include at least one extract entry."
+      );
+    }
+    if (typeof loc.extract_spec !== "object" || Array.isArray(loc.extract_spec)) {
+      return failResult(
+        i18nKey("cfg.err.relocateInvalidJsonField"),
+        { row: rowNum, loc: locNum },
+        "Rule " + rowNum + " locator " + locNum + ": enter valid JSON for extract_spec or body_json."
+      );
+    }
+    if (!Array.isArray(loc.extract_spec.extract) || loc.extract_spec.extract.length === 0) {
+      return failResult(
+        i18nKey("cfg.err.relocateExtractRequired"),
+        { row: rowNum, loc: locNum },
+        "Rule " + rowNum + " locator " + locNum + ": extract_spec must include at least one extract entry."
+      );
+    }
+    out.extract_spec = loc.extract_spec;
+
+    const pms = Array.isArray(loc.path_maps) ? loc.path_maps : [];
+    const outPms = [];
+    for (const pm of pms) {
+      const from = String((pm && pm.from) ?? "").trim();
+      const to = String((pm && pm.to) ?? "").trim();
+      if (!from.startsWith("/") || !isValidRelocateAbsDir(from) || !isValidRelocateAbsDir(to)) {
+        return failResult(
+          i18nKey("cfg.err.relocateInvalidPath"),
+          { row: rowNum },
+          "Rule " + rowNum + ": path must be an absolute directory without control characters or '..' segments."
+        );
+      }
+      outPms.push({ from, to });
+    }
+    if (outPms.length > 0) out.path_maps = outPms;
+
+    const roots = Array.isArray(loc.allowed_roots) ? loc.allowed_roots.map((r) => String(r ?? "").trim()).filter(Boolean) : [];
+    for (const rt of roots) {
+      if (!isValidRelocateAbsDir(rt)) {
+        return failResult(
+          i18nKey("cfg.err.relocateInvalidPath"),
+          { row: rowNum },
+          "Rule " + rowNum + ": path must be an absolute directory without control characters or '..' segments."
+        );
+      }
+    }
+    if (roots.length > 0) out.allowed_roots = roots;
+    if (roots.length === 0 && outPms.length === 0) {
+      return failResult(
+        i18nKey("cfg.err.relocateRootsRequired"),
+        { row: rowNum, loc: locNum },
+        "Rule " + rowNum + " locator " + locNum + ": configure at least one allowed root or path map."
+      );
+    }
+    if (loc.strip_file_suffixes === false) out.strip_file_suffixes = false;
+    return okResult(out);
+  }
+
+  function validateRelocateWireLocator(loc, locIdx, ruleId, allWireRules, serverRules, rowNum) {
+    const locNum = locIdx + 1;
+    if (!loc || typeof loc !== "object" || Array.isArray(loc)) {
+      return failResult(i18nKey("cfg.err.relocateLocatorInvalid"), { row: rowNum, loc: locNum }, "Rule " + rowNum + " locator " + locNum + ": invalid locator configuration.");
+    }
+    const type = String(loc.type || "").trim();
+    if (!RELOCATE_LOCATOR_TYPES.includes(type)) {
+      return failResult(i18nKey("cfg.err.relocateInvalidEnum"), { row: rowNum }, "Rule " + rowNum + ": invalid option value.");
+    }
+    const out = { type };
+    if (type === "path_rewrite") {
+      const fp = String(loc.from_prefix ?? "").trim();
+      const tp = String(loc.to_prefix ?? "").trim();
+      if ((fp === "") !== (tp === "")) {
+        return failResult(i18nKey("cfg.err.relocateLocatorInvalid"), { row: rowNum, loc: locNum }, "Rule " + rowNum + " locator " + locNum + ": invalid locator configuration.");
+      }
+      if (fp) {
+        if (!isValidRelocateAbsDir(fp) || !isValidRelocateAbsDir(tp)) {
+          return failResult(i18nKey("cfg.err.relocateInvalidPath"), { row: rowNum }, "Rule " + rowNum + ": path must be an absolute directory without control characters or '..' segments.");
+        }
+        out.from_prefix = fp;
+        out.to_prefix = tp;
+      }
+      const rx = String(loc.match_regex ?? "");
+      const rep = String(loc.replace ?? "");
+      if (rep && (!rx || hasAnyControlChar(rep))) {
+        return failResult(i18nKey("cfg.err.relocateLocatorInvalid"), { row: rowNum, loc: locNum }, "Rule " + rowNum + " locator " + locNum + ": invalid locator configuration.");
+      }
+      if (rx) {
+        if (utf8ByteLength(rx) > 1024) {
+          return failResult(i18nKey("cfg.err.relocateLocatorInvalid"), { row: rowNum, loc: locNum }, "Rule " + rowNum + " locator " + locNum + ": invalid locator configuration.");
+        }
+        out.match_regex = rx;
+        if (rep) out.replace = rep;
+      }
+      const dirs = Array.isArray(loc.dirs) ? loc.dirs.map((d) => String(d ?? "")).filter((d) => d.trim() !== "") : [];
+      for (const d of dirs) {
+        if (hasAnyControlChar(d)) {
+          return failResult(i18nKey("cfg.err.relocateLocatorInvalid"), { row: rowNum, loc: locNum }, "Rule " + rowNum + " locator " + locNum + ": invalid locator configuration.");
+        }
+      }
+      if (dirs.length > 0) out.dirs = dirs;
+      if (!fp && !rx && dirs.length === 0) {
+        return failResult(i18nKey("cfg.err.relocateLocatorInvalid"), { row: rowNum, loc: locNum }, "Rule " + rowNum + " locator " + locNum + ": invalid locator configuration.");
+      }
+      const roots = Array.isArray(loc.allowed_roots) ? loc.allowed_roots.map((r) => String(r ?? "").trim()).filter(Boolean) : [];
+      for (const rt of roots) {
+        if (!isValidRelocateAbsDir(rt)) {
+          return failResult(i18nKey("cfg.err.relocateInvalidPath"), { row: rowNum }, "Rule " + rowNum + ": path must be an absolute directory without control characters or '..' segments.");
+        }
+      }
+      if (roots.length > 0) out.allowed_roots = roots;
+      if (roots.length === 0 && !tp) {
+        return failResult(i18nKey("cfg.err.relocateRootsRequired"), { row: rowNum, loc: locNum }, "Rule " + rowNum + " locator " + locNum + ": configure at least one allowed root or path map.");
+      }
+      return okResult(out);
+    }
+
+    if (type === "http_json") {
+      const scope = loc.scope ? String(loc.scope).trim() : "pass";
+      if (!RELOCATE_HTTP_SCOPES.includes(scope)) {
+        return failResult(i18nKey("cfg.err.relocateInvalidEnum"), { row: rowNum }, "Rule " + rowNum + ": invalid option value.");
+      }
+      if (scope !== "pass") out.scope = scope;
+      const method = loc.method ? String(loc.method).trim().toUpperCase() : "GET";
+      if (!RELOCATE_HTTP_METHODS.includes(method)) {
+        return failResult(i18nKey("cfg.err.relocateInvalidEnum"), { row: rowNum }, "Rule " + rowNum + ": invalid option value.");
+      }
+      if (method !== "GET") out.method = method;
+      const url = String(loc.url ?? "").trim();
+      if (!isValidRelocateHttpUrl(url)) {
+        return failResult(i18nKey("cfg.err.relocateInvalidUrl"), { row: rowNum, loc: locNum }, "Rule " + rowNum + " locator " + locNum + ": enter a valid http:// or https:// URL without embedded credentials.");
+      }
+      out.url = url;
+      if (method === "GET" && loc.body_json !== undefined && loc.body_json !== null) {
+        return failResult(i18nKey("cfg.err.relocateLocatorInvalid"), { row: rowNum, loc: locNum }, "Rule " + rowNum + " locator " + locNum + ": invalid locator configuration.");
+      }
+      if (loc.body_json !== undefined && loc.body_json !== null) {
+        out.body_json = loc.body_json;
+      }
+
+      const seenQuery = new Set();
+      if (loc.query && typeof loc.query === "object" && !Array.isArray(loc.query)) {
+        const qOut = {};
+        for (const k of Object.keys(loc.query)) {
+          const v = String(loc.query[k] ?? "");
+          if (!k || hasAnyControlChar(k) || hasAnyControlChar(v)) {
+            return failResult(i18nKey("cfg.err.relocateLocatorInvalid"), { row: rowNum, loc: locNum }, "Rule " + rowNum + " locator " + locNum + ": invalid locator configuration.");
+          }
+          if (seenQuery.has(k)) {
+            return failResult(i18nKey("cfg.err.relocateDuplicateQuery"), { row: rowNum, loc: locNum }, "Rule " + rowNum + " locator " + locNum + ": duplicate or overlapping query parameter (query / query_env).");
+          }
+          seenQuery.add(k);
+          qOut[k] = v;
+        }
+        if (Object.keys(qOut).length > 0) out.query = qOut;
+      }
+      if (loc.query_env && typeof loc.query_env === "object" && !Array.isArray(loc.query_env)) {
+        const qeOut = {};
+        for (const k of Object.keys(loc.query_env)) {
+          const envName = String(loc.query_env[k] ?? "").trim();
+          if (!k || hasAnyControlChar(k)) {
+            return failResult(i18nKey("cfg.err.relocateLocatorInvalid"), { row: rowNum, loc: locNum }, "Rule " + rowNum + " locator " + locNum + ": invalid locator configuration.");
+          }
+          if (!RELOCATE_SECRET_ENV_RE.test(envName) || utf8ByteLength(envName) > MAX_RELOCATE_SECRET_ENV_BYTES) {
+            return failResult(i18nKey("cfg.err.relocateInvalidSecretEnv"), { row: rowNum, loc: locNum }, "Rule " + rowNum + " locator " + locNum + ": secret env var must match KAKERA_RELOCATE_SECRET_[A-Z0-9_]+.");
+          }
+          if (seenQuery.has(k)) {
+            return failResult(i18nKey("cfg.err.relocateDuplicateQuery"), { row: rowNum, loc: locNum }, "Rule " + rowNum + " locator " + locNum + ": duplicate or overlapping query parameter (query / query_env).");
+          }
+          seenQuery.add(k);
+          qeOut[k] = envName;
+        }
+        if (Object.keys(qeOut).length > 0) out.query_env = qeOut;
+      }
+
+      const seenHeaders = new Set();
+      if (loc.headers && typeof loc.headers === "object" && !Array.isArray(loc.headers)) {
+        const hOut = {};
+        for (const k of Object.keys(loc.headers)) {
+          const v = String(loc.headers[k] ?? "");
+          if (!k || !HEADER_NAME_RE.test(k) || hasAnyControlChar(v)) {
+            return failResult(i18nKey("cfg.err.relocateLocatorInvalid"), { row: rowNum, loc: locNum }, "Rule " + rowNum + " locator " + locNum + ": invalid locator configuration.");
+          }
+          const canon = k.toLowerCase();
+          if (seenHeaders.has(canon)) {
+            return failResult(i18nKey("cfg.err.relocateDuplicateHeader"), { row: rowNum, loc: locNum }, "Rule " + rowNum + " locator " + locNum + ": duplicate or overlapping header name (headers / header_env).");
+          }
+          seenHeaders.add(canon);
+          if (isSensitiveHeaderName(k) && v === "[REDACTED]") {
+            if (!canPreserveRelocateHeaderRedacted(k, locIdx, type, ruleId, allWireRules, serverRules, url)) {
+              return failResult(
+                i18nKey("cfg.err.relocateHeaderReenter"),
+                { row: rowNum, loc: locNum },
+                "Rule " + rowNum + " locator " + locNum + ": re-enter or clear redacted header after changing rule ID, locator position/type/URL, or header name."
+              );
+            }
+          } else if (isRedactedValue(v)) {
+            return failResult(i18nKey("cfg.err.redactedNotAllowed"), null, "Modified values must not contain [REDACTED]. Enter a real value or clear the field.");
+          }
+          hOut[k] = v;
+        }
+        if (Object.keys(hOut).length > 0) out.headers = hOut;
+      }
+      if (loc.header_env && typeof loc.header_env === "object" && !Array.isArray(loc.header_env)) {
+        const heOut = {};
+        for (const k of Object.keys(loc.header_env)) {
+          const envName = String(loc.header_env[k] ?? "").trim();
+          if (!k || !HEADER_NAME_RE.test(k)) {
+            return failResult(i18nKey("cfg.err.relocateLocatorInvalid"), { row: rowNum, loc: locNum }, "Rule " + rowNum + " locator " + locNum + ": invalid locator configuration.");
+          }
+          if (!RELOCATE_SECRET_ENV_RE.test(envName) || utf8ByteLength(envName) > MAX_RELOCATE_SECRET_ENV_BYTES) {
+            return failResult(i18nKey("cfg.err.relocateInvalidSecretEnv"), { row: rowNum, loc: locNum }, "Rule " + rowNum + " locator " + locNum + ": secret env var must match KAKERA_RELOCATE_SECRET_[A-Z0-9_]+.");
+          }
+          const canon = k.toLowerCase();
+          if (seenHeaders.has(canon)) {
+            return failResult(i18nKey("cfg.err.relocateDuplicateHeader"), { row: rowNum, loc: locNum }, "Rule " + rowNum + " locator " + locNum + ": duplicate or overlapping header name (headers / header_env).");
+          }
+          seenHeaders.add(canon);
+          heOut[k] = envName;
+        }
+        if (Object.keys(heOut).length > 0) out.header_env = heOut;
+      }
+
+      if (scope === "pass") {
+        if (
+          hasRelocateTaskPlaceholder(url) ||
+          (out.query && Object.values(out.query).some(hasRelocateTaskPlaceholder)) ||
+          (out.body_json !== undefined && jsonNodeHasRelocateTaskPlaceholder(out.body_json, 0))
+        ) {
+          return failResult(i18nKey("cfg.err.relocateLocatorInvalid"), { row: rowNum, loc: locNum }, "Rule " + rowNum + " locator " + locNum + ": invalid locator configuration.");
+        }
+      }
+      if (loc.timeout !== undefined && loc.timeout !== null && String(loc.timeout).trim() !== "") {
+        const ts = String(loc.timeout).trim();
+        const ns = parseGoDurationNs(ts);
+        if (ns === null || ns < 1e9 || ns > 5 * 60e9) {
+          return failResult(i18nKey("cfg.err.relocateInvalidDuration"), { row: rowNum }, "Rule " + rowNum + ": duration value is invalid or out of range.");
+        }
+        out.timeout = ts;
+      }
+      if (loc.max_response_bytes !== undefined && loc.max_response_bytes !== null && loc.max_response_bytes !== 0) {
+        if (typeof loc.max_response_bytes !== "number" || !Number.isSafeInteger(loc.max_response_bytes) || loc.max_response_bytes < 1 || loc.max_response_bytes > MAX_RELOCATE_RESPONSE_BYTES) {
+          return failResult(i18nKey("cfg.err.relocateLocatorInvalid"), { row: rowNum, loc: locNum }, "Rule " + rowNum + " locator " + locNum + ": invalid locator configuration.");
+        }
+        out.max_response_bytes = loc.max_response_bytes;
+      }
+      if (loc.max_requests_per_pass !== undefined && loc.max_requests_per_pass !== null && loc.max_requests_per_pass !== 0) {
+        if (typeof loc.max_requests_per_pass !== "number" || !Number.isSafeInteger(loc.max_requests_per_pass) || loc.max_requests_per_pass < 1 || loc.max_requests_per_pass > MAX_RELOCATE_TASK_HTTP_REQS) {
+          return failResult(i18nKey("cfg.err.relocateLocatorInvalid"), { row: rowNum, loc: locNum }, "Rule " + rowNum + " locator " + locNum + ": invalid locator configuration.");
+        }
+        out.max_requests_per_pass = loc.max_requests_per_pass;
+      }
+      if (loc.allow_redirects) out.allow_redirects = true;
+      return validateRelocateExtractAndRoots(loc, rowNum, locNum, out);
+    }
+
+    if (type === "file_json") {
+      const fp = String(loc.path ?? "").trim();
+      if (!isValidRelocateAbsFile(fp)) {
+        return failResult(i18nKey("cfg.err.relocateInvalidPath"), { row: rowNum }, "Rule " + rowNum + ": path must be an absolute directory without control characters or '..' segments.");
+      }
+      out.path = fp;
+      const fmt = loc.format ? String(loc.format).trim() : "json";
+      if (!RELOCATE_FILE_FORMATS.includes(fmt)) {
+        return failResult(i18nKey("cfg.err.relocateInvalidEnum"), { row: rowNum }, "Rule " + rowNum + ": invalid option value.");
+      }
+      if (fmt !== "json") out.format = fmt;
+      if (loc.max_bytes !== undefined && loc.max_bytes !== null && loc.max_bytes !== 0) {
+        if (typeof loc.max_bytes !== "number" || !Number.isSafeInteger(loc.max_bytes) || loc.max_bytes < 1 || loc.max_bytes > MAX_RELOCATE_RESPONSE_BYTES) {
+          return failResult(i18nKey("cfg.err.relocateLocatorInvalid"), { row: rowNum, loc: locNum }, "Rule " + rowNum + " locator " + locNum + ": invalid locator configuration.");
+        }
+        out.max_bytes = loc.max_bytes;
+      }
+      if (loc.max_lines !== undefined && loc.max_lines !== null && loc.max_lines !== 0) {
+        if (typeof loc.max_lines !== "number" || !Number.isSafeInteger(loc.max_lines) || loc.max_lines < 1 || loc.max_lines > MAX_RELOCATE_NDJSON_LINES) {
+          return failResult(i18nKey("cfg.err.relocateLocatorInvalid"), { row: rowNum, loc: locNum }, "Rule " + rowNum + " locator " + locNum + ": invalid locator configuration.");
+        }
+        out.max_lines = loc.max_lines;
+      }
+      return validateRelocateExtractAndRoots(loc, rowNum, locNum, out);
+    }
+
+    // local_scan
+    const roots = Array.isArray(loc.roots) ? loc.roots.map((r) => String(r ?? "").trim()).filter(Boolean) : [];
+    if (roots.length === 0) {
+      return failResult(i18nKey("cfg.err.relocateRootsRequired"), { row: rowNum, loc: locNum }, "Rule " + rowNum + " locator " + locNum + ": configure at least one allowed root or path map.");
+    }
+    for (const rt of roots) {
+      if (!isValidRelocateAbsDir(rt)) {
+        return failResult(i18nKey("cfg.err.relocateInvalidPath"), { row: rowNum }, "Rule " + rowNum + ": path must be an absolute directory without control characters or '..' segments.");
+      }
+    }
+    out.roots = roots;
+    if (loc.max_depth !== undefined && loc.max_depth !== null && loc.max_depth !== "") {
+      const n = Number(loc.max_depth);
+      if (!Number.isSafeInteger(n) || n < 0 || n > MAX_RELOCATE_SCAN_DEPTH) {
+        return failResult(i18nKey("cfg.err.relocateInvalidScanDepth"), { row: rowNum, loc: locNum }, "Rule " + rowNum + " locator " + locNum + ": max_depth must be an integer between 0 and 32.");
+      }
+      out.max_depth = n;
+    }
+    if (Array.isArray(loc.ignore_dirs) && loc.ignore_dirs.length > 0) {
+      const ig = [];
+      for (const d of loc.ignore_dirs) {
+        const t = String(d ?? "").trim();
+        if (!t || hasAnyControlChar(t) || t.includes("/") || t.includes("\\")) {
+          return failResult(i18nKey("cfg.err.relocateLocatorInvalid"), { row: rowNum, loc: locNum }, "Rule " + rowNum + " locator " + locNum + ": invalid locator configuration.");
+        }
+        ig.push(t);
+      }
+      out.ignore_dirs = ig;
+    }
+    return okResult(out);
+  }
+
+  function validateRelocateRules(rawValue, serverRules) {
+    let rawList = rawValue;
+    if (typeof rawValue === "string") {
+      const trimmed = rawValue.trim();
+      if (!trimmed) {
+        return failResult(i18nKey("cfg.err.invalidJson"), null, "Enter valid JSON.");
+      }
+      try {
+        rawList = JSON.parse(trimmed);
+      } catch (_) {
+        return failResult(i18nKey("cfg.err.invalidJson"), null, "Enter valid JSON.");
+      }
+    }
+    if (!Array.isArray(rawList)) {
+      return failResult(i18nKey("cfg.err.relocateRulesMustBeArray"), null, "Relocate rules must be a JSON array.");
+    }
+    if (rawList.length > MAX_RELOCATE_RULES) {
+      return failResult(i18nKey("cfg.err.relocateTooManyRules"), { max: MAX_RELOCATE_RULES }, "At most " + MAX_RELOCATE_RULES + " relocate rules are allowed.");
+    }
+
+    // Check raw draft JSON text fields before converting to wire objects so syntax errors are caught.
+    const wireRules = [];
+    for (let i = 0; i < rawList.length; i++) {
+      const r = rawList[i];
+      const rowNum = i + 1;
+      if (!r || typeof r !== "object" || Array.isArray(r)) {
+        return failResult(i18nKey("cfg.err.relocateInvalidRuleId"), { row: rowNum }, "Rule " + rowNum + ": ID must be non-empty (<= 64 bytes) and contain only letters, digits, '.', '_', or '-'.");
+      }
+      if (isRelocateDraftRuleShape(r)) {
+        const locs = Array.isArray(r.locators) ? r.locators : [];
+        for (let j = 0; j < locs.length; j++) {
+          const l = locs[j] || {};
+          const locNum = j + 1;
+          if ((l.type === "http_json" || l.type === "file_json") && String(l.extract_spec_text ?? "").trim() !== "") {
+            try {
+              JSON.parse(String(l.extract_spec_text));
+            } catch (_) {
+              return failResult(i18nKey("cfg.err.relocateInvalidJsonField"), { row: rowNum, loc: locNum }, "Rule " + rowNum + " locator " + locNum + ": enter valid JSON for extract_spec or body_json.");
+            }
+          }
+          if (l.type === "http_json" && String(l.method || "GET").trim().toUpperCase() === "POST" && String(l.body_json_text ?? "").trim() !== "") {
+            try {
+              JSON.parse(String(l.body_json_text));
+            } catch (_) {
+              return failResult(i18nKey("cfg.err.relocateInvalidJsonField"), { row: rowNum, loc: locNum }, "Rule " + rowNum + " locator " + locNum + ": enter valid JSON for extract_spec or body_json.");
+            }
+          }
+          if (l.type === "http_json") {
+            const seenH = new Set();
+            for (const h of Array.isArray(l.headers) ? l.headers : []) {
+              const name = String((h && h.name) ?? "").trim();
+              if (!name || h.valueMode === "clear") continue;
+              const canon = name.toLowerCase();
+              if (seenH.has(canon)) {
+                return failResult(i18nKey("cfg.err.relocateDuplicateHeader"), { row: rowNum, loc: locNum }, "Rule " + rowNum + " locator " + locNum + ": duplicate or overlapping header name (headers / header_env).");
+              }
+              seenH.add(canon);
+            }
+            for (const he of Array.isArray(l.header_env) ? l.header_env : []) {
+              const name = String((he && he.key) ?? "").trim();
+              if (!name) continue;
+              const canon = name.toLowerCase();
+              if (seenH.has(canon)) {
+                return failResult(i18nKey("cfg.err.relocateDuplicateHeader"), { row: rowNum, loc: locNum }, "Rule " + rowNum + " locator " + locNum + ": duplicate or overlapping header name (headers / header_env).");
+              }
+              seenH.add(canon);
+            }
+            const seenQ = new Set();
+            for (const q of Array.isArray(l.query) ? l.query : []) {
+              const key = String((q && q.key) ?? "").trim();
+              if (!key) continue;
+              if (seenQ.has(key)) {
+                return failResult(i18nKey("cfg.err.relocateDuplicateQuery"), { row: rowNum, loc: locNum }, "Rule " + rowNum + " locator " + locNum + ": duplicate or overlapping query parameter (query / query_env).");
+              }
+              seenQ.add(key);
+            }
+            for (const qe of Array.isArray(l.query_env) ? l.query_env : []) {
+              const key = String((qe && qe.key) ?? "").trim();
+              if (!key) continue;
+              if (seenQ.has(key)) {
+                return failResult(i18nKey("cfg.err.relocateDuplicateQuery"), { row: rowNum, loc: locNum }, "Rule " + rowNum + " locator " + locNum + ": duplicate or overlapping query parameter (query / query_env).");
+              }
+              seenQ.add(key);
+            }
+            const maxRespStr = String(l.max_response_bytes ?? "").trim();
+            if (maxRespStr !== "" && (!/^[1-9]\d*$/.test(maxRespStr) || Number(maxRespStr) > MAX_RELOCATE_RESPONSE_BYTES)) {
+              return failResult(i18nKey("cfg.err.relocateLocatorInvalid"), { row: rowNum, loc: locNum }, "Rule " + rowNum + " locator " + locNum + ": invalid locator configuration.");
+            }
+            const maxReqsStr = String(l.max_requests_per_pass ?? "").trim();
+            if (maxReqsStr !== "" && (!/^[1-9]\d*$/.test(maxReqsStr) || Number(maxReqsStr) > MAX_RELOCATE_TASK_HTTP_REQS)) {
+              return failResult(i18nKey("cfg.err.relocateLocatorInvalid"), { row: rowNum, loc: locNum }, "Rule " + rowNum + " locator " + locNum + ": invalid locator configuration.");
+            }
+          }
+          if (l.type === "file_json") {
+            const maxBytesStr = String(l.max_bytes ?? "").trim();
+            if (maxBytesStr !== "" && (!/^[1-9]\d*$/.test(maxBytesStr) || Number(maxBytesStr) > MAX_RELOCATE_RESPONSE_BYTES)) {
+              return failResult(i18nKey("cfg.err.relocateLocatorInvalid"), { row: rowNum, loc: locNum }, "Rule " + rowNum + " locator " + locNum + ": invalid locator configuration.");
+            }
+            const maxLinesStr = String(l.max_lines ?? "").trim();
+            if (maxLinesStr !== "" && (!/^[1-9]\d*$/.test(maxLinesStr) || Number(maxLinesStr) > MAX_RELOCATE_NDJSON_LINES)) {
+              return failResult(i18nKey("cfg.err.relocateLocatorInvalid"), { row: rowNum, loc: locNum }, "Rule " + rowNum + " locator " + locNum + ": invalid locator configuration.");
+            }
+          }
+          if (l.type === "local_scan" && String(l.max_depth ?? "").trim() !== "") {
+            const md = String(l.max_depth).trim();
+            if (!/^\d+$/.test(md) || Number(md) > MAX_RELOCATE_SCAN_DEPTH) {
+              return failResult(i18nKey("cfg.err.relocateInvalidScanDepth"), { row: rowNum, loc: locNum }, "Rule " + rowNum + " locator " + locNum + ": max_depth must be an integer between 0 and 32.");
+            }
+          }
+        }
+        wireRules.push(draftRuleToWire(r, false));
+      } else {
+        wireRules.push(r);
+      }
+    }
+
+    const seenIds = new Set();
+    const out = [];
+    for (let i = 0; i < wireRules.length; i++) {
+      const r = wireRules[i];
+      const rowNum = i + 1;
+      const rawId = String(r.id ?? "");
+      if (hasAnyControlChar(rawId) || rawId.trim() !== rawId || !isValidWatchDirId(rawId)) {
+        return failResult(i18nKey("cfg.err.relocateInvalidRuleId"), { row: rowNum }, "Rule " + rowNum + ": ID must be non-empty (<= 64 bytes) and contain only letters, digits, '.', '_', or '-'.");
+      }
+      if (seenIds.has(rawId)) {
+        return failResult(i18nKey("cfg.err.relocateDuplicateRuleId"), { row: rowNum }, "Rule " + rowNum + ": duplicate rule ID.");
+      }
+      seenIds.add(rawId);
+
+      const m = r.match && typeof r.match === "object" && !Array.isArray(r.match) ? r.match : {};
+      const prefixes = Array.isArray(m.source_prefixes) ? m.source_prefixes.map((s) => String(s ?? "").trim()).filter(Boolean) : [];
+      const cats = Array.isArray(m.categories) ? m.categories.map((c) => String(c ?? "")).filter((c) => c !== "") : [];
+      const tags = Array.isArray(m.tags) ? m.tags.map((tg) => String(tg ?? "")).filter((tg) => tg !== "") : [];
+      if (prefixes.length === 0 && cats.length === 0 && tags.length === 0) {
+        return failResult(i18nKey("cfg.err.relocateEmptyMatch"), { row: rowNum }, "Rule " + rowNum + ": configure at least one of source_prefixes, categories, or tags.");
+      }
+      for (const p of prefixes) {
+        if (!isValidRelocateAbsDir(p)) {
+          return failResult(i18nKey("cfg.err.relocateInvalidPath"), { row: rowNum }, "Rule " + rowNum + ": path must be an absolute directory without control characters or '..' segments.");
+        }
+      }
+      for (const c of cats) {
+        if (!isValidCategoryName(c)) {
+          return failResult(i18nKey("cfg.err.relocateInvalidEnum"), { row: rowNum }, "Rule " + rowNum + ": invalid option value.");
+        }
+      }
+      for (const tg of tags) {
+        if (!isValidTagName(tg)) {
+          return failResult(i18nKey("cfg.err.relocateInvalidEnum"), { row: rowNum }, "Rule " + rowNum + ": invalid option value.");
+        }
+      }
+      const protos = Array.isArray(m.protocols) ? m.protocols.map(String) : [];
+      for (const p of protos) {
+        if (!RELOCATE_MATCH_PROTOCOLS.includes(p)) {
+          return failResult(i18nKey("cfg.err.relocateInvalidEnum"), { row: rowNum }, "Rule " + rowNum + ": invalid option value.");
+        }
+      }
+      const states = Array.isArray(m.states) ? m.states.map(String) : [];
+      for (const st of states) {
+        if (!RELOCATE_MATCH_STATES.includes(st)) {
+          return failResult(i18nKey("cfg.err.relocateInvalidEnum"), { row: rowNum }, "Rule " + rowNum + ": invalid option value.");
+        }
+      }
+
+      const srcCheck = r.source_check ? String(r.source_check) : "any_missing";
+      if (!RELOCATE_SOURCE_CHECKS.includes(srcCheck)) {
+        return failResult(i18nKey("cfg.err.relocateInvalidEnum"), { row: rowNum }, "Rule " + rowNum + ": invalid option value.");
+      }
+      const verifyMode = r.verify_mode ? String(r.verify_mode) : "auto";
+      if (!RELOCATE_VERIFY_MODES.includes(verifyMode)) {
+        return failResult(i18nKey("cfg.err.relocateInvalidEnum"), { row: rowNum }, "Rule " + rowNum + ": invalid option value.");
+      }
+      let settleStr = "";
+      if (r.settle_delay !== undefined && r.settle_delay !== null && String(r.settle_delay).trim() !== "") {
+        settleStr = String(r.settle_delay).trim();
+        const ns = parseGoDurationNs(settleStr);
+        if (ns === null || ns < 0 || ns > 10 * 60e9) {
+          return failResult(i18nKey("cfg.err.relocateInvalidDuration"), { row: rowNum }, "Rule " + rowNum + ": duration value is invalid or out of range.");
+        }
+      }
+
+      const locs = Array.isArray(r.locators) ? r.locators : [];
+      if (locs.length === 0 || locs.length > MAX_RELOCATE_LOCATORS) {
+        return failResult(i18nKey("cfg.err.relocateNoLocators"), { row: rowNum, max: MAX_RELOCATE_LOCATORS }, "Rule " + rowNum + ": configure between 1 and " + MAX_RELOCATE_LOCATORS + " locators.");
+      }
+      const outLocs = [];
+      for (let j = 0; j < locs.length; j++) {
+        const lres = validateRelocateWireLocator(locs[j], j, rawId, wireRules, serverRules, rowNum);
+        if (!lres.ok) return lres;
+        outLocs.push(lres.value);
+      }
+
+      const matchOut = {};
+      if (prefixes.length > 0) matchOut.source_prefixes = prefixes;
+      if (protos.length > 0) matchOut.protocols = protos;
+      if (states.length > 0) matchOut.states = states;
+      if (cats.length > 0) matchOut.categories = cats;
+      if (tags.length > 0) matchOut.tags = tags;
+
+      const ruleOut = {
+        id: rawId,
+        match: matchOut,
+        locators: outLocs,
+      };
+      if (r.enabled === false) ruleOut.enabled = false;
+      if (srcCheck !== "any_missing") ruleOut.source_check = srcCheck;
+      if (verifyMode !== "auto") ruleOut.verify_mode = verifyMode;
+      if (settleStr !== "") ruleOut.settle_delay = settleStr;
+      if (r.action && typeof r.action === "object" && !Array.isArray(r.action)) {
+        const actOut = {};
+        if (r.action.auto_resume === false) actOut.auto_resume = false;
+        if (r.action.resume === false) actOut.resume = false;
+        if (r.action.dry_run === true) actOut.dry_run = true;
+        if (Object.keys(actOut).length > 0) ruleOut.action = actOut;
+      }
+      out.push(ruleOut);
+    }
+    return okResult(out);
+  }
+
   // Sparse client-side UX constraint hints (server config.Validate() remains SSOT).
-  // Uses prefix/suffix helpers to avoid maintaining a 155-key duplicate schema table.
+  // Uses prefix/suffix helpers to avoid maintaining a 163-key duplicate schema table.
   const ANTI_LEECH_BYTE_BOUNDS = Object.freeze({
     minBytes: 16 * KIB,
     maxBytes: TIB,
@@ -1681,6 +2833,18 @@
       case "automation.rss.max_items_per_feed":
         return { min: 1, max: 2000 };
       case "automation.rss.seen_retention_days":
+        return { min: 1, max: 3650 };
+      case "automation.relocate.poll_interval":
+        return { minNs: 1e9, maxNs: 24 * 3600e9, minLabel: "1s", maxLabel: "24h" };
+      case "automation.relocate.event_debounce":
+        return { allowZero: true, minNs: 0, maxNs: 5 * 60e9, minLabel: "0s", maxLabel: "5m" };
+      case "automation.relocate.settle_delay":
+        return { allowZero: true, minNs: 0, maxNs: 10 * 60e9, minLabel: "0s", maxLabel: "10m" };
+      case "automation.relocate.http_timeout":
+        return { minNs: 1e9, maxNs: 5 * 60e9, minLabel: "1s", maxLabel: "5m" };
+      case "automation.relocate.max_response_bytes":
+        return { minBytes: 1, maxBytes: 16 * MIB, minLabel: "1B", maxLabel: "16M" };
+      case "automation.relocate.history_retention_days":
         return { min: 1, max: 3650 };
       case "streaming.audio_languages":
       case "streaming.subtitle_languages":
@@ -1913,6 +3077,7 @@
       if (key === "schedule.windows") return validateScheduleWindows(rawValue);
       if (key === "hooks.webhooks") return validateWebhooks(rawValue, cfg.serverWebhooks);
       if (key === "automation.watch.dirs") return validateWatchDirs(rawValue);
+      if (key === "automation.relocate.rules") return validateRelocateRules(rawValue, cfg.serverRelocateRules);
       if (typeof rawValue === "string") {
         const trimmed = rawValue.trim();
         if (!trimmed) return failResult(i18nKey("cfg.err.invalidJson"), null, "Enter valid JSON.");
@@ -1945,6 +3110,9 @@
     if (fieldSchema.key === "hooks.webhooks" && serverValues) {
       opts.serverWebhooks = readConfigValue(serverValues, "hooks.webhooks");
     }
+    if (fieldSchema.key === "automation.relocate.rules" && serverValues) {
+      opts.serverRelocateRules = readConfigValue(serverValues, "automation.relocate.rules");
+    }
     if (fieldSchema.key === "download.header" && serverValues) {
       opts.serverHeaders = readConfigValue(serverValues, "download.header");
     }
@@ -1967,6 +3135,7 @@
       if (fieldSchema.key === "schedule.windows") return toWindowDraft(serverVal);
       if (fieldSchema.key === "hooks.webhooks") return toWebhookDraft(serverVal);
       if (fieldSchema.key === "automation.watch.dirs") return toWatchDirDraft(serverVal);
+      if (fieldSchema.key === "automation.relocate.rules") return toRelocateRulesDraft(serverVal);
       try {
         return JSON.stringify(serverVal === undefined ? [] : serverVal, null, 2);
       } catch (_) {
@@ -2051,6 +3220,12 @@
         const lb = Array.isArray(b) ? b.map(canonicalizeWatchDir) : [];
         return JSON.stringify(la) === JSON.stringify(lb);
       }
+      if (fieldSchema.key === "automation.relocate.rules") {
+        const ca = canonicalizeRelocateValue(a);
+        const cb = canonicalizeRelocateValue(b);
+        if (ca === null || cb === null) return false;
+        return JSON.stringify(ca) === JSON.stringify(cb);
+      }
       try {
         const pa = typeof a === "string" ? JSON.parse(a) : a;
         const pb = typeof b === "string" ? JSON.parse(b) : b;
@@ -2071,6 +3246,14 @@
     WATCH_ON_SUCCESS_OPTIONS,
     WATCH_ON_ERROR_OPTIONS,
     DEFAULT_WATCH_DIR_PATTERNS,
+    RELOCATE_SOURCE_CHECKS,
+    RELOCATE_VERIFY_MODES,
+    RELOCATE_LOCATOR_TYPES,
+    RELOCATE_HTTP_SCOPES,
+    RELOCATE_HTTP_METHODS,
+    RELOCATE_FILE_FORMATS,
+    RELOCATE_MATCH_PROTOCOLS,
+    RELOCATE_MATCH_STATES,
     MAX_STRING_BYTES,
     MAX_SELECTABLE_FILE_INDEX,
     makeErrDesc,
@@ -2124,6 +3307,13 @@
     toWatchDirDraft,
     canonicalizeWatchDir,
     validateWatchDirs,
+    makeEmptyRelocateRule,
+    makeEmptyRelocateLocator,
+    toRelocateRulesDraft,
+    serializeRelocateDraftToJson,
+    canPreserveRelocateHeaderRedacted,
+    isSensitiveHeaderName,
+    validateRelocateRules,
     getFieldHint,
     validateValueKind,
     validateField,

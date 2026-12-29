@@ -56,6 +56,7 @@ func cloneConfig(src *config.Config) config.Config {
 		}
 		cp.Automation.Watch.Dirs = dirs
 	}
+	cp.Automation.Relocate.Rules = config.CloneRelocateRules(src.Automation.Relocate.Rules)
 	cp.Download = src.Download.Clone()
 	return cp
 }
@@ -424,6 +425,22 @@ func automationFieldEqual(a, b *config.AutomationConfig, key string) (bool, bool
 		return a.RSS.MaxItemsPerFeed == b.RSS.MaxItemsPerFeed, true
 	case "automation.rss.seen_retention_days":
 		return a.RSS.SeenRetentionDays == b.RSS.SeenRetentionDays, true
+	case "automation.relocate.enabled":
+		return a.Relocate.Enabled == b.Relocate.Enabled, true
+	case "automation.relocate.poll_interval":
+		return a.Relocate.PollInterval.Std() == b.Relocate.PollInterval.Std(), true
+	case "automation.relocate.event_debounce":
+		return a.Relocate.EventDebounce.Std() == b.Relocate.EventDebounce.Std(), true
+	case "automation.relocate.settle_delay":
+		return a.Relocate.SettleDelay.Std() == b.Relocate.SettleDelay.Std(), true
+	case "automation.relocate.http_timeout":
+		return a.Relocate.HTTPTimeout.Std() == b.Relocate.HTTPTimeout.Std(), true
+	case "automation.relocate.max_response_bytes":
+		return a.Relocate.MaxResponseBytes.Bytes() == b.Relocate.MaxResponseBytes.Bytes(), true
+	case "automation.relocate.history_retention_days":
+		return a.Relocate.HistoryRetentionDays == b.Relocate.HistoryRetentionDays, true
+	case "automation.relocate.rules":
+		return config.RelocateRulesEqual(a.Relocate.Rules, b.Relocate.Rules), true
 	default:
 		return false, false
 	}

@@ -23,7 +23,7 @@ import (
 	"go.uber.org/goleak"
 )
 
-func TestConfigSurfaceContract_All155FieldSpecsAPISchemaCLIAndDiffBijection(t *testing.T) {
+func TestConfigSurfaceContract_All163FieldSpecsAPISchemaCLIAndDiffBijection(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	specs := config.AllFieldSpecs()
@@ -32,8 +32,8 @@ func TestConfigSurfaceContract_All155FieldSpecsAPISchemaCLIAndDiffBijection(t *t
 		wantKeys = append(wantKeys, spec.Key)
 	}
 	slices.Sort(wantKeys)
-	if len(wantKeys) != 155 {
-		t.Fatalf("config.AllFieldSpecs() count = %d, want 155", len(wantKeys))
+	if len(wantKeys) != 163 {
+		t.Fatalf("config.AllFieldSpecs() count = %d, want 163", len(wantKeys))
 	}
 
 	apiTypesPath := filepath.Join("..", "..", "internal", "entry", "api", "config_types.go")
@@ -602,7 +602,7 @@ async function main() {
       renderedKeys.add(card.getAttribute("data-cfg-key"));
     }
   }
-  assert.equal(renderedKeys.size, 155, "all 155 schema fields must render across the 15 sections");
+  assert.equal(renderedKeys.size, 163, "all 163 schema fields must render across the 15 sections");
 
   // Verify POST /kakera/api/v1/config/reload follows up with GET /kakera/api/v1/config.
   apiCalls.length = 0;

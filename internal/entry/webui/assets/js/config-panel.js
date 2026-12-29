@@ -311,6 +311,9 @@
     let activeErrorBannerEl = null;
     let activeLiveRegionEl = null;
     let webhookUiState = null;
+    if (W && typeof W.resetTransientState === "function") {
+      W.resetTransientState();
+    }
 
     function t(key, params, fallback) {
       if (kakera && typeof kakera.t === "function") {
@@ -843,6 +846,9 @@
       state.mutating = false;
       fieldHandles.clear();
       webhookUiState = null;
+      if (W && typeof W.resetTransientState === "function") {
+        W.resetTransientState();
+      }
     }
 
     function isAvailable() {
@@ -1857,6 +1863,18 @@
         if (field.key === "schedule.windows") return t("cfg.ui.windowCount", { count }, count + " window(s)");
         if (field.key === "hooks.webhooks") return t("cfg.ui.webhookCount", { count }, count + " webhook(s)");
         if (field.key === "automation.watch.dirs") return t("cfg.ui.watchDirCount", { count }, count + " watch directory(ies)");
+        if (field.key === "automation.relocate.rules") {
+          let ruleCount = count;
+          if (typeof value === "string") {
+            try {
+              const parsed = JSON.parse(value);
+              ruleCount = Array.isArray(parsed) ? parsed.length : 0;
+            } catch (_) {
+              ruleCount = 0;
+            }
+          }
+          return t("cfg.ui.relocateRuleCount", { count: ruleCount }, ruleCount + " relocate rule(s)");
+        }
         return typeof value === "string" ? value : JSON.stringify(value);
       }
       if (value === undefined || value === null || value === "") {
@@ -2282,12 +2300,16 @@
         linkBar.appendChild(btnAuto);
         container.appendChild(linkBar);
 
-        const general = fields.filter((f) => !f.key.startsWith("automation.watch.") && !f.key.startsWith("automation.rss."));
+        const general = fields.filter(
+          (f) => !f.key.startsWith("automation.watch.") && !f.key.startsWith("automation.rss.") && !f.key.startsWith("automation.relocate.")
+        );
         const watch = fields.filter((f) => f.key.startsWith("automation.watch."));
         const rss = fields.filter((f) => f.key.startsWith("automation.rss."));
+        const relocate = fields.filter((f) => f.key.startsWith("automation.relocate."));
         if (general.length > 0) container.appendChild(buildSubgroupFieldset(t("cfg.subgroup.automation.general", null, "General"), general));
         if (watch.length > 0) container.appendChild(buildSubgroupFieldset(t("cfg.subgroup.automation.watch", null, "Watch Directories"), watch));
         if (rss.length > 0) container.appendChild(buildSubgroupFieldset(t("cfg.subgroup.automation.rss", null, "RSS Subscriptions"), rss));
+        if (relocate.length > 0) container.appendChild(buildSubgroupFieldset(t("cfg.subgroup.automation.relocate", null, "Auto-Relocate"), relocate));
         return container;
       }
 
@@ -2406,7 +2428,7 @@
       topRow.append(info, actions);
       bar.appendChild(topRow);
 
-      // Global search landmark across all 155 schema fields
+      // Global search landmark across all 163 schema fields
       if (snap) {
         const searchWrap = document.createElement("search");
         searchWrap.className = "cfg-search-bar";

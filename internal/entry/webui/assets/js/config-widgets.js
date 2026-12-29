@@ -25,6 +25,12 @@
   const SPEED_PRESETS = Object.freeze(["0", "1M", "5M", "10M", "50M"]);
   const SEED_TIME_PRESETS = Object.freeze(["unlimited", "0s", "30m", "60m", "24h"]);
 
+  let relocateRawJsonMode = false;
+
+  function resetTransientState() {
+    relocateRawJsonMode = false;
+  }
+
   function i18nKey(key) {
     return key;
   }
@@ -1338,6 +1344,827 @@
     return { element: wrap, input: null, focusEl: btnAdd, hasLabelTarget: false };
   }
 
+  function buildRelocateRulesWidget(ctx) {
+    const { field, inputId, disabled, errText, t, getWorkingValue, getServerRawValue, onEdit, onEditAndRender } = ctx;
+    const rawWorking = getWorkingValue();
+    const serverRules = Array.isArray(getServerRawValue()) ? getServerRawValue() : [];
+    const wrap = makeEl("div", "rt-editor-list");
+    wrap.setAttribute("data-cfg-editor", "relocate-rules");
+
+    const modeBar = makeEl("div", "rt-editor-row-head");
+    const modeGroup = makeEl("div", "rt-editor-row-actions");
+    const btnCards = makeEl(
+      "button",
+      "btn btn-xs " + (!relocateRawJsonMode ? "btn-primary" : "btn-secondary"),
+      t("cfg.ui.relocateModeCards", null, "Structured Editor")
+    );
+    btnCards.type = "button";
+    btnCards.disabled = Boolean(disabled);
+    btnCards.setAttribute("data-cfg-relocate-mode", "cards");
+    btnCards.addEventListener("click", () => {
+      if (!relocateRawJsonMode) return;
+      const cur = getWorkingValue();
+      if (typeof cur === "string") {
+        try {
+          const parsed = JSON.parse(cur);
+          if (!Array.isArray(parsed)) {
+            onEditAndRender(cur);
+            return;
+          }
+          relocateRawJsonMode = false;
+          onEditAndRender(V.toRelocateRulesDraft(parsed, serverRules));
+          return;
+        } catch (_) {
+          onEditAndRender(cur);
+          return;
+        }
+      }
+      relocateRawJsonMode = false;
+      onEditAndRender(cur);
+    });
+
+    const btnJson = makeEl(
+      "button",
+      "btn btn-xs " + (relocateRawJsonMode ? "btn-primary" : "btn-secondary"),
+      t("cfg.ui.relocateModeRawJson", null, "Raw JSON")
+    );
+    btnJson.type = "button";
+    btnJson.disabled = Boolean(disabled);
+    btnJson.setAttribute("data-cfg-relocate-mode", "json");
+    btnJson.addEventListener("click", () => {
+      if (relocateRawJsonMode) return;
+      relocateRawJsonMode = true;
+      onEditAndRender(getWorkingValue());
+    });
+    modeGroup.append(btnCards, btnJson);
+    modeBar.appendChild(modeGroup);
+    wrap.appendChild(modeBar);
+
+    if (relocateRawJsonMode) {
+      const ta = document.createElement("textarea");
+      ta.id = inputId;
+      ta.rows = 12;
+      applyCodeTextAttrs(ta, true);
+      ta.disabled = Boolean(disabled);
+      ta.setAttribute("data-cfg-input", field.key);
+      ta.setAttribute("data-cfg-relocate-raw-json", "");
+      ta.value = typeof rawWorking === "string" ? rawWorking : V.serializeRelocateDraftToJson(rawWorking);
+      if (errText) ta.classList.add("field-invalid");
+      ta.addEventListener("input", () => onEdit(ta.value));
+      wrap.appendChild(ta);
+      wrap.appendChild(
+        makeEl(
+          "div",
+          "cfg-inline-note",
+          t(
+            "cfg.ui.relocateRawJsonNote",
+            null,
+            "Unmodified [REDACTED] sensitive headers on existing rules (matched by rule ID and locator index) are preserved on save."
+          )
+        )
+      );
+      return { element: wrap, input: ta, focusEl: ta, hasLabelTarget: true };
+    }
+
+    const rows = Array.isArray(rawWorking) ? rawWorking : [];
+    if (rows.length === 0) {
+      wrap.appendChild(makeEl("div", "rt-editor-empty", t("cfg.ui.relocateRulesEmpty", null, "No auto-relocate rules configured.")));
+    }
+
+    function cloneRules() {
+      const cur = getWorkingValue();
+      return Array.isArray(cur) ? V.cloneValue(cur) : [];
+    }
+
+    function buildKVSection(titleText, addBtnText, rowsArr, keyPlaceholder, valPlaceholder, attrPrefix, onChangeRows, isEnv) {
+      const sec = makeEl("div", "rt-editor-cell");
+      const hdr = makeEl("div", "rt-editor-row-head");
+      hdr.appendChild(makeEl("span", "rt-editor-sublabel", titleText));
+      const btnAdd = makeEl("button", "btn btn-ghost btn-xs", addBtnText);
+      btnAdd.type = "button";
+      btnAdd.disabled = Boolean(disabled);
+      btnAdd.setAttribute("data-cfg-" + attrPrefix + "-add", "");
+      btnAdd.addEventListener("click", () => {
+        const next = V.cloneValue(rowsArr);
+        next.push({ key: "", value: "" });
+        onChangeRows(next, true);
+      });
+      hdr.appendChild(btnAdd);
+      sec.appendChild(hdr);
+      if (rowsArr.length > 0) {
+        const list = makeEl("div", "rt-headers-list");
+        for (let k = 0; k < rowsArr.length; k++) {
+          const item = rowsArr[k] || {};
+          const rowEl = makeEl("div", "rt-header-row");
+          const kIn = document.createElement("input");
+          kIn.type = "text";
+          applyCodeTextAttrs(kIn, true);
+          kIn.placeholder = keyPlaceholder;
+          kIn.setAttribute("aria-label", keyPlaceholder);
+          kIn.value = String(item.key ?? "");
+          kIn.disabled = Boolean(disabled);
+          kIn.setAttribute("data-cfg-" + attrPrefix + "-key", String(k));
+          kIn.addEventListener("input", () => {
+            const next = V.cloneValue(rowsArr);
+            next[k].key = kIn.value;
+            onChangeRows(next, false);
+          });
+
+          const vIn = document.createElement("input");
+          vIn.type = "text";
+          applyCodeTextAttrs(vIn, true);
+          vIn.placeholder = valPlaceholder;
+          vIn.setAttribute("aria-label", valPlaceholder);
+          vIn.value = String(item.value ?? "");
+          vIn.disabled = Boolean(disabled);
+          vIn.setAttribute("data-cfg-" + attrPrefix + "-val", String(k));
+          if (isEnv) vIn.setAttribute("data-cfg-relocate-env-input", "true");
+          vIn.addEventListener("input", () => {
+            const next = V.cloneValue(rowsArr);
+            next[k].value = vIn.value;
+            onChangeRows(next, false);
+          });
+
+          const btnDel = makeEl("button", "btn btn-danger btn-xs", t("cfg.ui.remove", null, "Remove"));
+          btnDel.type = "button";
+          btnDel.disabled = Boolean(disabled);
+          btnDel.setAttribute("data-cfg-" + attrPrefix + "-remove", String(k));
+          btnDel.addEventListener("click", () => {
+            const next = V.cloneValue(rowsArr);
+            next.splice(k, 1);
+            onChangeRows(next, true);
+          });
+          rowEl.append(kIn, vIn, btnDel);
+          list.appendChild(rowEl);
+        }
+        sec.appendChild(list);
+      }
+      return sec;
+    }
+
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i] || {};
+      const card = makeEl("div", "rt-editor-row");
+      card.setAttribute("data-cfg-relocate-rule-row", String(i));
+
+      const head = makeEl("div", "rt-editor-row-head");
+      head.appendChild(
+        makeEl("span", "rt-editor-row-title", t("cfg.ui.relocateRuleRowTitle", { index: i + 1 }, "Relocate Rule #" + (i + 1)))
+      );
+      const acts = makeEl("div", "rt-editor-row-actions");
+
+      const btnUp = makeEl("button", "btn btn-ghost btn-xs", t("cfg.ui.moveUp", null, "Up"));
+      btnUp.type = "button";
+      btnUp.disabled = Boolean(disabled) || i === 0;
+      btnUp.setAttribute("data-cfg-relocate-rule-up", String(i));
+      btnUp.addEventListener("click", () => {
+        const next = cloneRules();
+        if (i <= 0 || i >= next.length) return;
+        const tmp = next[i - 1];
+        next[i - 1] = next[i];
+        next[i] = tmp;
+        onEditAndRender(next);
+      });
+
+      const btnDown = makeEl("button", "btn btn-ghost btn-xs", t("cfg.ui.moveDown", null, "Down"));
+      btnDown.type = "button";
+      btnDown.disabled = Boolean(disabled) || i === rows.length - 1;
+      btnDown.setAttribute("data-cfg-relocate-rule-down", String(i));
+      btnDown.addEventListener("click", () => {
+        const next = cloneRules();
+        if (i < 0 || i >= next.length - 1) return;
+        const tmp = next[i + 1];
+        next[i + 1] = next[i];
+        next[i] = tmp;
+        onEditAndRender(next);
+      });
+
+      const btnDel = makeEl("button", "btn btn-danger btn-xs", t("cfg.ui.remove", null, "Remove"));
+      btnDel.type = "button";
+      btnDel.disabled = Boolean(disabled);
+      btnDel.setAttribute("data-cfg-relocate-rule-remove", String(i));
+      btnDel.addEventListener("click", () => {
+        const next = cloneRules();
+        next.splice(i, 1);
+        onEditAndRender(next);
+      });
+      acts.append(btnUp, btnDown, btnDel);
+      head.appendChild(acts);
+      card.appendChild(head);
+
+      function makeRuleTextCell(prop, labelKey, labelFallback, placeholder, ltr) {
+        const cell = makeEl("div", "rt-editor-cell");
+        const id = "cfg-rel-" + i + "-" + prop;
+        const lbl = makeEl("label", "rt-editor-sublabel", t(labelKey, null, labelFallback));
+        lbl.setAttribute("for", id);
+        const inp = document.createElement("input");
+        inp.type = "text";
+        inp.id = id;
+        applyCodeTextAttrs(inp, ltr);
+        if (placeholder) inp.placeholder = placeholder;
+        inp.value = String(row[prop] ?? "");
+        inp.disabled = Boolean(disabled);
+        inp.setAttribute("data-cfg-relocate-rule-" + prop.replace(/_/g, "-"), String(i));
+        inp.addEventListener("input", () => {
+          const next = cloneRules();
+          next[i][prop] = inp.value;
+          onEdit(next);
+        });
+        cell.append(lbl, inp);
+        return cell;
+      }
+
+      function makeRuleSelectCell(prop, labelKey, labelFallback, options, defVal) {
+        const cell = makeEl("div", "rt-editor-cell");
+        const id = "cfg-rel-" + i + "-" + prop;
+        const lbl = makeEl("label", "rt-editor-sublabel", t(labelKey, null, labelFallback));
+        lbl.setAttribute("for", id);
+        const sel = document.createElement("select");
+        sel.className = "select-control";
+        sel.id = id;
+        sel.disabled = Boolean(disabled);
+        sel.setAttribute("data-cfg-relocate-rule-" + prop.replace(/_/g, "-"), String(i));
+        for (const optVal of options) {
+          const opt = document.createElement("option");
+          opt.value = optVal;
+          opt.textContent = optVal;
+          if (String(row[prop] || defVal) === optVal) opt.selected = true;
+          sel.appendChild(opt);
+        }
+        sel.addEventListener("change", () => {
+          const next = cloneRules();
+          next[i][prop] = sel.value;
+          onEdit(next);
+        });
+        cell.append(lbl, sel);
+        return cell;
+      }
+
+      const topGrid = makeEl("div", "rt-editor-grid-3");
+      topGrid.append(
+        makeRuleTextCell("id", i18nKey("cfg.ui.relocateRuleId"), "Rule ID", "media-sync", true),
+        makeRuleSelectCell("source_check", i18nKey("cfg.ui.relocateSourceCheck"), "Source Check", V.RELOCATE_SOURCE_CHECKS, "any_missing"),
+        makeRuleSelectCell("verify_mode", i18nKey("cfg.ui.relocateVerifyMode"), "Verify Mode", V.RELOCATE_VERIFY_MODES, "auto")
+      );
+      card.appendChild(topGrid);
+
+      const metaGrid = makeEl("div", "rt-editor-grid-3");
+      metaGrid.append(
+        makeRuleTextCell("categories", i18nKey("cfg.ui.relocateMatchCategories"), "Categories (comma-separated, optional)", "movies, tv", false),
+        makeRuleTextCell("tags", i18nKey("cfg.ui.relocateMatchTags"), "Tags (comma-separated, optional)", "4k, archive", false),
+        makeRuleTextCell("settle_delay", i18nKey("cfg.ui.relocateSettleDelay"), "Settle Delay Override (optional)", "0s", true)
+      );
+      card.appendChild(metaGrid);
+
+      const prefCell = makeEl("div", "rt-editor-cell");
+      const prefId = "cfg-rel-" + i + "-source-prefixes";
+      const prefLbl = makeEl("label", "rt-editor-sublabel", t("cfg.ui.relocateMatchSourcePrefixes", null, "Source Directory Prefixes (one per line)"));
+      prefLbl.setAttribute("for", prefId);
+      const prefTa = document.createElement("textarea");
+      prefTa.id = prefId;
+      prefTa.rows = 2;
+      applyCodeTextAttrs(prefTa, true);
+      prefTa.placeholder = "/downloads/completed";
+      prefTa.value = String(row.source_prefixes ?? "");
+      prefTa.disabled = Boolean(disabled);
+      prefTa.setAttribute("data-cfg-relocate-rule-source-prefixes", String(i));
+      prefTa.addEventListener("input", () => {
+        const next = cloneRules();
+        next[i].source_prefixes = prefTa.value;
+        onEdit(next);
+      });
+      prefCell.append(prefLbl, prefTa);
+      card.appendChild(prefCell);
+
+      const protoLbl = makeEl("div", "rt-editor-sublabel", t("cfg.ui.relocateMatchProtocols", null, "Protocols (default: bt)"));
+      const protoGrid = makeEl("div", "rt-days-grid");
+      const activeProtos = new Set(Array.isArray(row.protocols) ? row.protocols : ["bt"]);
+      for (const p of V.RELOCATE_MATCH_PROTOCOLS) {
+        const lbl = makeEl("label", "checkbox-label rt-day-chip");
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = activeProtos.has(p);
+        cb.disabled = Boolean(disabled);
+        cb.setAttribute("data-cfg-relocate-rule-protocol", i + ":" + p);
+        cb.addEventListener("change", () => {
+          const next = cloneRules();
+          const set = new Set(Array.isArray(next[i].protocols) ? next[i].protocols : []);
+          if (cb.checked) set.add(p);
+          else set.delete(p);
+          next[i].protocols = Array.from(set);
+          onEdit(next);
+        });
+        lbl.append(cb, makeEl("span", "", p));
+        protoGrid.appendChild(lbl);
+      }
+      card.append(protoLbl, protoGrid);
+
+      const stateLbl = makeEl("div", "rt-editor-sublabel", t("cfg.ui.relocateMatchStates", null, "Task States (default: seeding, error:not_found)"));
+      const stateGrid = makeEl("div", "rt-days-grid");
+      const activeStates = new Set(Array.isArray(row.states) ? row.states : ["seeding", "error:not_found"]);
+      for (const st of V.RELOCATE_MATCH_STATES) {
+        const lbl = makeEl("label", "checkbox-label rt-day-chip");
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = activeStates.has(st);
+        cb.disabled = Boolean(disabled);
+        cb.setAttribute("data-cfg-relocate-rule-state", i + ":" + st);
+        cb.addEventListener("change", () => {
+          const next = cloneRules();
+          const set = new Set(Array.isArray(next[i].states) ? next[i].states : []);
+          if (cb.checked) set.add(st);
+          else set.delete(st);
+          next[i].states = Array.from(set);
+          onEdit(next);
+        });
+        lbl.append(cb, makeEl("span", "", st));
+        stateGrid.appendChild(lbl);
+      }
+      card.append(stateLbl, stateGrid);
+
+      const actionFlags = makeEl("div", "rt-days-grid");
+      const ruleFlagDefs = [
+        { prop: "enabled", labelKey: i18nKey("cfg.ui.relocateRuleEnabled"), label: "Enabled", defTrue: true },
+        { prop: "auto_resume", labelKey: i18nKey("cfg.ui.relocateActionAutoResume"), label: "Auto Resume", defTrue: true },
+        { prop: "resume", labelKey: i18nKey("cfg.ui.relocateActionResume"), label: "Resume After Move", defTrue: true },
+        { prop: "dry_run", labelKey: i18nKey("cfg.ui.relocateActionDryRun"), label: "Dry Run", defTrue: false },
+      ];
+      for (const fd of ruleFlagDefs) {
+        const lbl = makeEl("label", "checkbox-label rt-day-chip");
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = fd.defTrue ? row[fd.prop] !== false : Boolean(row[fd.prop]);
+        cb.disabled = Boolean(disabled);
+        cb.setAttribute("data-cfg-relocate-rule-" + fd.prop.replace(/_/g, "-"), String(i));
+        cb.addEventListener("change", () => {
+          const next = cloneRules();
+          next[i][fd.prop] = Boolean(cb.checked);
+          onEdit(next);
+        });
+        lbl.append(cb, makeEl("span", "", t(fd.labelKey, null, fd.label)));
+        actionFlags.appendChild(lbl);
+      }
+      card.appendChild(actionFlags);
+
+      const locHead = makeEl("div", "rt-editor-row-head");
+      locHead.appendChild(makeEl("span", "rt-editor-sublabel", t("cfg.ui.relocateLocatorsTitle", null, "Locators")));
+      const btnAddLoc = makeEl("button", "btn btn-ghost btn-xs", t("cfg.ui.relocateAddLocator", null, "Add Locator"));
+      btnAddLoc.type = "button";
+      btnAddLoc.disabled = Boolean(disabled);
+      btnAddLoc.setAttribute("data-cfg-relocate-locator-add", String(i));
+      btnAddLoc.addEventListener("click", () => {
+        const next = cloneRules();
+        if (!Array.isArray(next[i].locators)) next[i].locators = [];
+        next[i].locators.push(V.makeEmptyRelocateLocator("local_scan"));
+        onEditAndRender(next);
+      });
+      locHead.appendChild(btnAddLoc);
+      card.appendChild(locHead);
+
+      const locators = Array.isArray(row.locators) ? row.locators : [];
+      for (let j = 0; j < locators.length; j++) {
+        const loc = locators[j] || {};
+        const locType = String(loc.type || "local_scan");
+        const locCard = makeEl("div", "rt-editor-row");
+        locCard.setAttribute("data-cfg-relocate-locator-row", i + ":" + j);
+
+        const lh = makeEl("div", "rt-editor-row-head");
+        lh.appendChild(
+          makeEl("span", "rt-editor-row-title", t("cfg.ui.relocateLocatorRowTitle", { index: j + 1 }, "Locator #" + (j + 1)))
+        );
+        const lActs = makeEl("div", "rt-editor-row-actions");
+
+        const btnLocUp = makeEl("button", "btn btn-ghost btn-xs", t("cfg.ui.moveUp", null, "Up"));
+        btnLocUp.type = "button";
+        btnLocUp.disabled = Boolean(disabled) || j === 0;
+        btnLocUp.setAttribute("data-cfg-relocate-locator-up", i + ":" + j);
+        btnLocUp.addEventListener("click", () => {
+          const next = cloneRules();
+          const arr = next[i].locators;
+          if (j <= 0 || j >= arr.length) return;
+          const tmp = arr[j - 1];
+          arr[j - 1] = arr[j];
+          arr[j] = tmp;
+          onEditAndRender(next);
+        });
+
+        const btnLocDown = makeEl("button", "btn btn-ghost btn-xs", t("cfg.ui.moveDown", null, "Down"));
+        btnLocDown.type = "button";
+        btnLocDown.disabled = Boolean(disabled) || j === locators.length - 1;
+        btnLocDown.setAttribute("data-cfg-relocate-locator-down", i + ":" + j);
+        btnLocDown.addEventListener("click", () => {
+          const next = cloneRules();
+          const arr = next[i].locators;
+          if (j < 0 || j >= arr.length - 1) return;
+          const tmp = arr[j + 1];
+          arr[j + 1] = arr[j];
+          arr[j] = tmp;
+          onEditAndRender(next);
+        });
+
+        const btnLocDel = makeEl("button", "btn btn-danger btn-xs", t("cfg.ui.remove", null, "Remove"));
+        btnLocDel.type = "button";
+        btnLocDel.disabled = Boolean(disabled);
+        btnLocDel.setAttribute("data-cfg-relocate-locator-remove", i + ":" + j);
+        btnLocDel.addEventListener("click", () => {
+          const next = cloneRules();
+          next[i].locators.splice(j, 1);
+          onEditAndRender(next);
+        });
+        lActs.append(btnLocUp, btnLocDown, btnLocDel);
+        lh.appendChild(lActs);
+        locCard.appendChild(lh);
+
+        const typeCell = makeEl("div", "rt-editor-cell");
+        const typeId = "cfg-rel-" + i + "-loc-" + j + "-type";
+        const typeLbl = makeEl("label", "rt-editor-sublabel", t("cfg.ui.relocateLocatorType", null, "Locator Type"));
+        typeLbl.setAttribute("for", typeId);
+        const typeSel = document.createElement("select");
+        typeSel.className = "select-control";
+        typeSel.id = typeId;
+        typeSel.disabled = Boolean(disabled);
+        typeSel.setAttribute("data-cfg-relocate-locator-type", i + ":" + j);
+        for (const lt of V.RELOCATE_LOCATOR_TYPES) {
+          const opt = document.createElement("option");
+          opt.value = lt;
+          opt.textContent = lt;
+          if (locType === lt) opt.selected = true;
+          typeSel.appendChild(opt);
+        }
+        typeSel.addEventListener("change", () => {
+          const next = cloneRules();
+          const fresh = V.makeEmptyRelocateLocator(typeSel.value);
+          fresh.allowed_roots = next[i].locators[j].allowed_roots || "";
+          next[i].locators[j] = fresh;
+          onEditAndRender(next);
+        });
+        typeCell.append(typeLbl, typeSel);
+        locCard.appendChild(typeCell);
+
+        function makeLocInput(prop, labelKey, labelFallback, placeholder, isTextarea, rowsCount) {
+          const cell = makeEl("div", "rt-editor-cell");
+          const id = "cfg-rel-" + i + "-loc-" + j + "-" + prop;
+          const lbl = makeEl("label", "rt-editor-sublabel", t(labelKey, null, labelFallback));
+          lbl.setAttribute("for", id);
+          const el = document.createElement(isTextarea ? "textarea" : "input");
+          if (!isTextarea) el.type = "text";
+          else el.rows = rowsCount || 3;
+          el.id = id;
+          applyCodeTextAttrs(el, true);
+          if (placeholder) el.placeholder = placeholder;
+          el.value = String(loc[prop] ?? "");
+          el.disabled = Boolean(disabled);
+          el.setAttribute("data-cfg-relocate-loc-" + prop.replace(/_/g, "-"), i + ":" + j);
+          el.addEventListener("input", () => {
+            const next = cloneRules();
+            next[i].locators[j][prop] = el.value;
+            onEdit(next);
+          });
+          cell.append(lbl, el);
+          return cell;
+        }
+
+        function makeLocSelect(prop, labelKey, labelFallback, options, defVal, rerender) {
+          const cell = makeEl("div", "rt-editor-cell");
+          const id = "cfg-rel-" + i + "-loc-" + j + "-" + prop;
+          const lbl = makeEl("label", "rt-editor-sublabel", t(labelKey, null, labelFallback));
+          lbl.setAttribute("for", id);
+          const sel = document.createElement("select");
+          sel.className = "select-control";
+          sel.id = id;
+          sel.disabled = Boolean(disabled);
+          sel.setAttribute("data-cfg-relocate-loc-" + prop.replace(/_/g, "-"), i + ":" + j);
+          for (const optVal of options) {
+            const opt = document.createElement("option");
+            opt.value = optVal;
+            opt.textContent = optVal;
+            if (String(loc[prop] || defVal) === optVal) opt.selected = true;
+            sel.appendChild(opt);
+          }
+          sel.addEventListener("change", () => {
+            const next = cloneRules();
+            next[i].locators[j][prop] = sel.value;
+            if (prop === "method" && String(sel.value).toUpperCase() !== "POST") {
+              next[i].locators[j].body_json_text = "";
+            }
+            if (rerender) onEditAndRender(next);
+            else onEdit(next);
+          });
+          cell.append(lbl, sel);
+          return cell;
+        }
+
+        function appendExtractTail() {
+          locCard.appendChild(
+            makeLocInput("extract_spec_text", i18nKey("cfg.ui.relocateExtractSpec"), "Extract Spec (JSON)", '{"extract":[{"path":"destination"}]}', true, 4)
+          );
+          const pmRows = Array.isArray(loc.path_maps) ? loc.path_maps.map((m) => ({ key: m.from || "", value: m.to || "" })) : [];
+          locCard.appendChild(
+            buildKVSection(
+              t("cfg.ui.relocatePathMaps", null, "Virtual-to-Local Path Maps"),
+              t("cfg.ui.relocateAddPathMap", null, "Add Path Map"),
+              pmRows,
+              t("cfg.ui.relocatePathMapFrom", null, "Virtual Prefix (e.g. /remote)"),
+              t("cfg.ui.relocatePathMapTo", null, "Local Root (e.g. /data)"),
+              "relocate-pm-" + i + "-" + j,
+              (updated, rerender) => {
+                const next = cloneRules();
+                next[i].locators[j].path_maps = updated.map((u) => ({ from: u.key, to: u.value }));
+                if (rerender) onEditAndRender(next);
+                else onEdit(next);
+              },
+              false
+            )
+          );
+          locCard.appendChild(makeLocInput("allowed_roots", i18nKey("cfg.ui.relocateAllowedRoots"), "Allowed Sandbox Roots (one per line)", "/data/media", true, 2));
+          const stripLbl = makeEl("label", "checkbox-label rt-day-chip");
+          const stripCb = document.createElement("input");
+          stripCb.type = "checkbox";
+          stripCb.checked = loc.strip_file_suffixes !== false;
+          stripCb.disabled = Boolean(disabled);
+          stripCb.setAttribute("data-cfg-relocate-loc-strip-suffixes", i + ":" + j);
+          stripCb.addEventListener("change", () => {
+            const next = cloneRules();
+            next[i].locators[j].strip_file_suffixes = Boolean(stripCb.checked);
+            onEdit(next);
+          });
+          stripLbl.append(stripCb, makeEl("span", "", t("cfg.ui.relocateStripFileSuffixes", null, "Strip File Suffixes")));
+          locCard.appendChild(stripLbl);
+        }
+
+        if (locType === "path_rewrite") {
+          const g1 = makeEl("div", "rt-editor-grid-3");
+          g1.append(
+            makeLocInput("from_prefix", i18nKey("cfg.ui.relocateFromPrefix"), "From Prefix", "/downloads/src", false),
+            makeLocInput("to_prefix", i18nKey("cfg.ui.relocateToPrefix"), "To Prefix", "/data/dst", false),
+            makeLocInput("match_regex", i18nKey("cfg.ui.relocateMatchRegex"), "Match Regex (optional)", "^/downloads/(.+)$", false)
+          );
+          locCard.appendChild(g1);
+          locCard.appendChild(makeLocInput("replace", i18nKey("cfg.ui.relocateReplace"), "Replace Template (optional)", "/data/${1}", false));
+          locCard.appendChild(makeLocInput("dirs", i18nKey("cfg.ui.relocateDirs"), "Candidate Directories (one per line, optional)", "/data/{{task.category}}", true, 2));
+          locCard.appendChild(makeLocInput("allowed_roots", i18nKey("cfg.ui.relocateAllowedRoots"), "Allowed Sandbox Roots (one per line)", "/data/dst", true, 2));
+        } else if (locType === "http_json") {
+          const g1 = makeEl("div", "rt-editor-grid-3");
+          g1.append(
+            makeLocSelect("scope", i18nKey("cfg.ui.relocateHttpScope"), "HTTP Scope", V.RELOCATE_HTTP_SCOPES, "pass", false),
+            makeLocSelect("method", i18nKey("cfg.ui.relocateHttpMethod"), "HTTP Method", V.RELOCATE_HTTP_METHODS, "GET", true),
+            makeLocInput("timeout", i18nKey("cfg.ui.relocateHttpTimeout"), "HTTP Timeout Override (optional)", "15s", false)
+          );
+          locCard.appendChild(g1);
+          locCard.appendChild(makeLocInput("url", i18nKey("cfg.ui.relocateHttpUrl"), "Endpoint URL", "https://api.example.local/v1/transfers", false));
+
+          const g2 = makeEl("div", "rt-editor-grid-3");
+          g2.append(
+            makeLocInput("max_response_bytes", i18nKey("cfg.ui.relocateHttpMaxRespBytes"), "Max Response Bytes (optional)", "4194304", false),
+            makeLocInput("max_requests_per_pass", i18nKey("cfg.ui.relocateHttpMaxReqs"), "Max Requests / Pass (optional)", "50", false)
+          );
+          const redirLbl = makeEl("label", "checkbox-label rt-day-chip");
+          const redirCb = document.createElement("input");
+          redirCb.type = "checkbox";
+          redirCb.checked = Boolean(loc.allow_redirects);
+          redirCb.disabled = Boolean(disabled);
+          redirCb.setAttribute("data-cfg-relocate-loc-allow-redirects", i + ":" + j);
+          redirCb.addEventListener("change", () => {
+            const next = cloneRules();
+            next[i].locators[j].allow_redirects = Boolean(redirCb.checked);
+            onEdit(next);
+          });
+          redirLbl.append(redirCb, makeEl("span", "", t("cfg.ui.relocateHttpAllowRedirects", null, "Allow Redirects")));
+          g2.appendChild(redirLbl);
+          locCard.appendChild(g2);
+
+          const hdrHead = makeEl("div", "rt-editor-row-head");
+          hdrHead.appendChild(makeEl("span", "rt-editor-sublabel", t("cfg.ui.relocateHeaders", null, "HTTP Headers")));
+          const btnAddHdr = makeEl("button", "btn btn-ghost btn-xs", t("cfg.ui.addHeader", null, "Add Header"));
+          btnAddHdr.type = "button";
+          btnAddHdr.disabled = Boolean(disabled);
+          btnAddHdr.setAttribute("data-cfg-relocate-hdr-add", i + ":" + j);
+          btnAddHdr.addEventListener("click", () => {
+            const next = cloneRules();
+            if (!Array.isArray(next[i].locators[j].headers)) next[i].locators[j].headers = [];
+            next[i].locators[j].headers.push({ name: "", origName: "", origRedacted: false, value: "", valueMode: "plain" });
+            onEditAndRender(next);
+          });
+          hdrHead.appendChild(btnAddHdr);
+          locCard.appendChild(hdrHead);
+
+          const hdrs = Array.isArray(loc.headers) ? loc.headers : [];
+          if (hdrs.length > 0) {
+            const hdrList = makeEl("div", "rt-headers-list");
+            for (let hIdx = 0; hIdx < hdrs.length; hIdx++) {
+              const hdr = hdrs[hIdx] || {};
+              const canPreserveHdr = V.canPreserveRelocateHeaderRedacted(hdr.name, j, locType, row.id, rows, serverRules, loc.url);
+              const hRow = makeEl("div", "rt-header-row");
+              const nameIn = document.createElement("input");
+              nameIn.type = "text";
+              applyCodeTextAttrs(nameIn, true);
+              nameIn.placeholder = t("cfg.ui.headerNamePlaceholder", null, "Header name");
+              nameIn.setAttribute("aria-label", t("cfg.ui.headerNamePlaceholder", null, "Header name"));
+              nameIn.value = String(hdr.name ?? "");
+              nameIn.disabled = Boolean(disabled);
+              nameIn.setAttribute("data-cfg-relocate-hdr-name", i + ":" + j + ":" + hIdx);
+              nameIn.addEventListener("input", () => {
+                const next = cloneRules();
+                next[i].locators[j].headers[hIdx].name = nameIn.value;
+                onEdit(next);
+              });
+              hRow.appendChild(nameIn);
+
+              const valWrap = makeEl("div", "rt-header-val");
+              const valId = "cfg-rel-" + i + "-loc-" + j + "-hdr-" + hIdx;
+              if (hdr.valueMode === "keep") {
+                const box = makeEl("div", "rt-secret-box" + (canPreserveHdr ? "" : " is-clearing"));
+                box.appendChild(
+                  canPreserveHdr
+                    ? makeEl("span", "proxy-saved-badge", t("cfg.ui.secretSavedBadge", null, "Saved (hidden)"))
+                    : makeEl("span", "badge badge-warn", t("cfg.ui.webhookReenterBadge", null, "Re-entry required"))
+                );
+                const hActs = makeEl("div", "rt-secret-actions");
+                const btnRep = makeEl("button", "btn btn-secondary btn-xs", t("cfg.ui.secretReplace", null, "Replace"));
+                btnRep.type = "button";
+                btnRep.disabled = Boolean(disabled);
+                btnRep.setAttribute("data-cfg-relocate-hdr-replace", i + ":" + j + ":" + hIdx);
+                btnRep.addEventListener("click", () => {
+                  const next = cloneRules();
+                  next[i].locators[j].headers[hIdx].valueMode = "replace";
+                  next[i].locators[j].headers[hIdx].value = "";
+                  onEditAndRender(next);
+                });
+                const btnClr = makeEl("button", "btn btn-danger btn-xs", t("cfg.ui.secretClear", null, "Clear"));
+                btnClr.type = "button";
+                btnClr.disabled = Boolean(disabled);
+                btnClr.setAttribute("data-cfg-relocate-hdr-clear", i + ":" + j + ":" + hIdx);
+                btnClr.addEventListener("click", () => {
+                  const next = cloneRules();
+                  next[i].locators[j].headers[hIdx].valueMode = "clear";
+                  next[i].locators[j].headers[hIdx].value = "";
+                  onEditAndRender(next);
+                });
+                hActs.append(btnRep, btnClr);
+                box.appendChild(hActs);
+                valWrap.appendChild(box);
+              } else if (hdr.valueMode === "clear") {
+                const box = makeEl("div", "rt-secret-box is-clearing");
+                box.appendChild(makeEl("span", "badge badge-warn", t("cfg.ui.secretClearingBadge", null, "Will be cleared on save")));
+                const btnKeep = makeEl("button", "btn btn-ghost btn-xs", t("cfg.ui.secretKeep", null, "Keep existing"));
+                btnKeep.type = "button";
+                btnKeep.disabled = Boolean(disabled);
+                btnKeep.setAttribute("data-cfg-relocate-hdr-keep", i + ":" + j + ":" + hIdx);
+                btnKeep.addEventListener("click", () => {
+                  const next = cloneRules();
+                  next[i].locators[j].headers[hIdx].valueMode = "keep";
+                  next[i].locators[j].headers[hIdx].value = "";
+                  onEditAndRender(next);
+                });
+                box.appendChild(btnKeep);
+                valWrap.appendChild(box);
+              } else {
+                const vRow = makeEl("div", "rt-secret-row");
+                const valIn = document.createElement("input");
+                valIn.type = hdr.valueMode === "replace" ? "password" : "text";
+                valIn.id = valId;
+                valIn.autocomplete = hdr.valueMode === "replace" ? "new-password" : "off";
+                valIn.spellcheck = false;
+                valIn.placeholder = t("cfg.ui.headerValuePlaceholder", null, "Header value");
+                valIn.setAttribute("aria-label", t("cfg.ui.headerValuePlaceholder", null, "Header value"));
+                valIn.value = String(hdr.value ?? "");
+                valIn.disabled = Boolean(disabled);
+                valIn.setAttribute("dir", "ltr");
+                valIn.setAttribute("data-cfg-relocate-hdr-value", i + ":" + j + ":" + hIdx);
+                valIn.addEventListener("input", () => {
+                  const next = cloneRules();
+                  next[i].locators[j].headers[hIdx].value = valIn.value;
+                  onEdit(next);
+                });
+                vRow.appendChild(valIn);
+                if (hdr.origRedacted) {
+                  const btnKeep = makeEl("button", "btn btn-ghost btn-xs", t("cfg.ui.secretKeep", null, "Keep existing"));
+                  btnKeep.type = "button";
+                  btnKeep.disabled = Boolean(disabled);
+                  btnKeep.setAttribute("data-cfg-relocate-hdr-keep", i + ":" + j + ":" + hIdx);
+                  btnKeep.addEventListener("click", () => {
+                    const next = cloneRules();
+                    next[i].locators[j].headers[hIdx].valueMode = "keep";
+                    next[i].locators[j].headers[hIdx].value = "";
+                    onEditAndRender(next);
+                  });
+                  vRow.appendChild(btnKeep);
+                }
+                valWrap.appendChild(vRow);
+              }
+              hRow.appendChild(valWrap);
+
+              const btnRemHdr = makeEl("button", "btn btn-danger btn-xs", t("cfg.ui.remove", null, "Remove"));
+              btnRemHdr.type = "button";
+              btnRemHdr.disabled = Boolean(disabled);
+              btnRemHdr.setAttribute("data-cfg-relocate-hdr-remove", i + ":" + j + ":" + hIdx);
+              btnRemHdr.addEventListener("click", () => {
+                const next = cloneRules();
+                next[i].locators[j].headers.splice(hIdx, 1);
+                onEditAndRender(next);
+              });
+              hRow.appendChild(btnRemHdr);
+              hdrList.appendChild(hRow);
+            }
+            locCard.appendChild(hdrList);
+          }
+
+          locCard.appendChild(
+            buildKVSection(
+              t("cfg.ui.relocateHeaderEnv", null, "Header Secret Env Vars"),
+              t("cfg.ui.relocateAddHeaderEnv", null, "Add Header Env"),
+              Array.isArray(loc.header_env) ? loc.header_env : [],
+              t("cfg.ui.headerNamePlaceholder", null, "Header name"),
+              t("cfg.ui.relocateEnvVarPlaceholder", null, "KAKERA_RELOCATE_SECRET_API"),
+              "relocate-hdrenv-" + i + "-" + j,
+              (updated, rerender) => {
+                const next = cloneRules();
+                next[i].locators[j].header_env = updated;
+                if (rerender) onEditAndRender(next);
+                else onEdit(next);
+              },
+              true
+            )
+          );
+          locCard.appendChild(
+            buildKVSection(
+              t("cfg.ui.relocateQuery", null, "Query Parameters"),
+              t("cfg.ui.relocateAddQuery", null, "Add Query"),
+              Array.isArray(loc.query) ? loc.query : [],
+              t("cfg.ui.relocateQueryKeyPlaceholder", null, "Parameter name"),
+              t("cfg.ui.relocateQueryValPlaceholder", null, "Parameter value"),
+              "relocate-qry-" + i + "-" + j,
+              (updated, rerender) => {
+                const next = cloneRules();
+                next[i].locators[j].query = updated;
+                if (rerender) onEditAndRender(next);
+                else onEdit(next);
+              },
+              false
+            )
+          );
+          locCard.appendChild(
+            buildKVSection(
+              t("cfg.ui.relocateQueryEnv", null, "Query Secret Env Vars"),
+              t("cfg.ui.relocateAddQueryEnv", null, "Add Query Env"),
+              Array.isArray(loc.query_env) ? loc.query_env : [],
+              t("cfg.ui.relocateQueryKeyPlaceholder", null, "Parameter name"),
+              t("cfg.ui.relocateEnvVarPlaceholder", null, "KAKERA_RELOCATE_SECRET_API"),
+              "relocate-qryenv-" + i + "-" + j,
+              (updated, rerender) => {
+                const next = cloneRules();
+                next[i].locators[j].query_env = updated;
+                if (rerender) onEditAndRender(next);
+                else onEdit(next);
+              },
+              true
+            )
+          );
+          if (String(loc.method || "GET").toUpperCase() === "POST") {
+            locCard.appendChild(makeLocInput("body_json_text", i18nKey("cfg.ui.relocateBodyJson"), "POST Body JSON (optional)", '{"hash":"{{task.info_hash}}"}', true, 3));
+          }
+          appendExtractTail();
+        } else if (locType === "file_json") {
+          const g1 = makeEl("div", "rt-editor-grid-3");
+          g1.append(
+            makeLocInput("path", i18nKey("cfg.ui.relocateFilePath"), "Manifest File Path", "/data/manifests/moves.jsonl", false),
+            makeLocSelect("format", i18nKey("cfg.ui.relocateFileFormat"), "File Format", V.RELOCATE_FILE_FORMATS, "json", false),
+            makeLocInput("max_lines", i18nKey("cfg.ui.relocateFileMaxLines"), "Max NDJSON Lines (optional)", "1000", false)
+          );
+          locCard.appendChild(g1);
+          locCard.appendChild(makeLocInput("max_bytes", i18nKey("cfg.ui.relocateFileMaxBytes"), "Max File Bytes (optional)", "4194304", false));
+          appendExtractTail();
+        } else {
+          locCard.appendChild(makeLocInput("roots", i18nKey("cfg.ui.relocateScanRoots"), "Scan Roots (one per line)", "/data/media", true, 2));
+          const g1 = makeEl("div", "rt-editor-grid-3");
+          g1.append(
+            makeLocInput("max_depth", i18nKey("cfg.ui.relocateScanMaxDepth"), "Max Scan Depth (0-32)", "6", false),
+            makeLocInput("ignore_dirs", i18nKey("cfg.ui.relocateScanIgnoreDirs"), "Ignore Directory Names (comma-separated)", "@eaDir, .git", false)
+          );
+          locCard.appendChild(g1);
+        }
+
+        card.appendChild(locCard);
+      }
+
+      wrap.appendChild(card);
+    }
+
+    const footer = makeEl("div", "rt-editor-footer");
+    const btnAdd = makeEl("button", "btn btn-secondary btn-sm", t("cfg.ui.addRelocateRule", null, "Add Relocate Rule"));
+    btnAdd.type = "button";
+    btnAdd.disabled = Boolean(disabled);
+    btnAdd.setAttribute("data-cfg-relocate-rule-add", "");
+    btnAdd.addEventListener("click", () => {
+      const next = cloneRules();
+      next.push(V.makeEmptyRelocateRule(next.length));
+      onEditAndRender(next);
+    });
+    footer.appendChild(btnAdd);
+    wrap.appendChild(footer);
+    return { element: wrap, input: null, focusEl: btnAdd, hasLabelTarget: false };
+  }
+
   function buildRawJsonEditor(ctx) {
     const { field, inputId, disabled, errText, currentVal, onEdit } = ctx;
     const input = document.createElement("textarea");
@@ -1357,6 +2184,7 @@
     "schedule.windows": buildScheduleWindowsWidget,
     "hooks.webhooks": buildWebhooksWidget,
     "automation.watch.dirs": buildWatchDirsWidget,
+    "automation.relocate.rules": buildRelocateRulesWidget,
   });
 
   function buildPresetRow(presets, input, currentVal, disabled, t, onSelect, labelKey, labelFallback) {
@@ -1597,5 +2425,6 @@
     SEED_TIME_PRESETS,
     formatBytesHint,
     buildFieldControl,
+    resetTransientState,
   });
 })();

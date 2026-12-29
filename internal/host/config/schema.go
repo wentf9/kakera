@@ -12,6 +12,7 @@ import (
 	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/domain/secret"
 	"github.com/wentf9/kakera/core/ports"
+	"github.com/wentf9/kakera/internal/host/automation"
 	"github.com/wentf9/kakera/internal/host/hook"
 	"github.com/wentf9/kakera/internal/host/sys"
 )
@@ -277,9 +278,21 @@ type YAMLCompatProtocolConfig struct {
 }
 
 type YAMLAutomationConfig struct {
-	Enabled *bool           `yaml:"enabled,omitempty"`
-	Watch   YAMLWatchConfig `yaml:"watch,omitempty"`
-	RSS     YAMLRSSConfig   `yaml:"rss,omitempty"`
+	Enabled  *bool              `yaml:"enabled,omitempty"`
+	Watch    YAMLWatchConfig    `yaml:"watch,omitempty"`
+	RSS      YAMLRSSConfig      `yaml:"rss,omitempty"`
+	Relocate YAMLRelocateConfig `yaml:"relocate,omitempty"`
+}
+
+type YAMLRelocateConfig struct {
+	Enabled              *bool                           `yaml:"enabled,omitempty"`
+	PollInterval         *algebraic.Duration             `yaml:"poll_interval,omitempty"`
+	EventDebounce        *algebraic.Duration             `yaml:"event_debounce,omitempty"`
+	SettleDelay          *algebraic.Duration             `yaml:"settle_delay,omitempty"`
+	HTTPTimeout          *algebraic.Duration             `yaml:"http_timeout,omitempty"`
+	MaxResponseBytes     string                          `yaml:"max_response_bytes,omitempty"`
+	HistoryRetentionDays *int                            `yaml:"history_retention_days,omitempty"`
+	Rules                []automation.RelocateRuleConfig `yaml:"rules,omitempty"`
 }
 
 type YAMLWatchConfig struct {

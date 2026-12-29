@@ -84,7 +84,7 @@ func collectDTOJSONLeafKeys(t *testing.T, dto api.RuntimeConfigDTO) []string {
 	return got
 }
 
-func TestRuntimeConfigStore_GetRedactionAndAll155Fields(t *testing.T) {
+func TestRuntimeConfigStore_GetRedactionAndAll163Fields(t *testing.T) {
 	verifyNoGoroutineLeaks(t)
 	dir := t.TempDir()
 	yamlBody := fmt.Sprintf(`
@@ -153,6 +153,33 @@ compat:
     path_prefix: "/tr"
     username: "radarr"
     password: "plain-tr-password"
+automation:
+  relocate:
+    enabled: true
+    rules:
+      - id: "media-rule"
+        enabled: true
+        match:
+          source_prefixes: ["/downloads/media"]
+          categories: ["media"]
+        locators:
+          - type: "http_json"
+            url: "https://catalog.example.com/api/item"
+            method: "GET"
+            headers:
+              Authorization: "Bearer plain-relocate-secret-tok"
+              X-Catalog: "keep-catalog"
+            header_env:
+              X-API-Key: "KAKERA_RELOCATE_SECRET_API"
+            extract_spec:
+              items_path: "items"
+              extract:
+                - path: "path"
+            path_maps:
+              - from: "/remote/media"
+                to: "/mnt/media"
+        action:
+          dry_run: false
 `, filepath.Join(dir, "done.sh"), filepath.Join(dir, "bt.sh"), filepath.Join(dir, "kh"), filepath.Join(dir, "id"))
 
 	h := newTestReloader(t, &yamlBody, nil, nil, nil)
@@ -187,6 +214,7 @@ func assertSnapshotNoLeakedSecrets(t *testing.T, snap api.RuntimeConfigSnapshotD
 		"plain-sftp-passphrase",
 		"plain-qb-password",
 		"plain-tr-password",
+		"plain-relocate-secret-tok",
 	} {
 		if strings.Contains(rawStr, leaked) {
 			t.Errorf("GetConfig JSON leaked plaintext secret %q", leaked)
@@ -204,10 +232,10 @@ func assertSnapshotMetadataMatchesSpecs(t *testing.T, snap api.RuntimeConfigSnap
 	if gotKeys := collectDTOJSONLeafKeys(t, snap.Values); !slices.Equal(gotKeys, wantKeys) {
 		t.Errorf("DTO keys mismatch: got=%v want=%v", gotKeys, wantKeys)
 	}
-	if len(snap.Sources) != 155 {
-		t.Errorf("len(Sources) = %d, want 155", len(snap.Sources))
+	if len(snap.Sources) != 163 {
+		t.Errorf("len(Sources) = %d, want 163", len(snap.Sources))
 	}
-	if snap.Schema.Version != 1 || len(snap.Schema.Fields) != 155 || len(snap.Schema.Sections) == 0 {
+	if snap.Schema.Version != 1 || len(snap.Schema.Fields) != 163 || len(snap.Schema.Sections) == 0 {
 		t.Errorf("Schema mismatch: version=%d fields=%d sections=%d",
 			snap.Schema.Version, len(snap.Schema.Fields), len(snap.Schema.Sections))
 	}
@@ -258,6 +286,15 @@ func assertSnapshotRedactedProjections(t *testing.T, snap api.RuntimeConfigSnaps
 		t.Errorf("compat secret redaction mismatch: aria2=%+v qb=%+v tr=%+v",
 			snap.Values.Compat.Aria2, snap.Values.Compat.QBittorrent, snap.Values.Compat.Transmission)
 	}
+	if len(snap.Values.Automation.Relocate.Rules) != 1 {
+		t.Fatalf("automation.relocate.rules len = %d, want 1", len(snap.Values.Automation.Relocate.Rules))
+	}
+	relLoc := snap.Values.Automation.Relocate.Rules[0].Locators[0]
+	if relLoc.Headers["Authorization"] != redact.Placeholder ||
+		relLoc.Headers["X-Catalog"] != "keep-catalog" ||
+		relLoc.HeaderEnv["X-API-Key"] != "KAKERA_RELOCATE_SECRET_API" {
+		t.Errorf("relocate locator redaction mismatch: headers=%v header_env=%v", relLoc.Headers, relLoc.HeaderEnv)
+	}
 	if snap.DBOverrides == nil || snap.RuntimeOverrides == nil || snap.PendingFields == nil {
 		t.Errorf("expected non-nil empty override slices")
 	}
@@ -272,6 +309,9 @@ func assertDefaultSnapshotEmptyCollections(t *testing.T) {
 	}
 	if defSnap.Values.Proxy.AllProxy != "" {
 		t.Errorf("default all_proxy = %q, want empty", defSnap.Values.Proxy.AllProxy)
+	}
+	if defSnap.Values.Automation.Relocate.Rules == nil || len(defSnap.Values.Automation.Relocate.Rules) != 0 {
+		t.Errorf("default automation.relocate.rules = %#v, want non-nil empty slice", defSnap.Values.Automation.Relocate.Rules)
 	}
 	defRaw, _ := jsonv2.Marshal(defSnap)
 	emptyTokens := []string{
@@ -1361,5 +1401,198 @@ func TestRuntimeConfigStore_StreamingAndNetworkAuthPatchResetAndPrivilegedGuard(
 		resetMut.Snapshot.Values.Streaming.HLSLiveFromStart {
 		t.Fatalf("unexpected state after reset: net=%+v stream=%+v",
 			resetMut.Snapshot.Values.Network, resetMut.Snapshot.Values.Streaming)
+	}
+}
+
+func TestRuntimeConfigStore_RelocatePrivilegedGuardAndTier2Scalars(t *testing.T) {
+	verifyNoGoroutineLeaks(t)
+
+	// Unauthenticated caller patching privileged automation.relocate.rules must fail closed with 403.
+	hNoSecret := newTestReloader(t, nil, nil, nil, nil)
+	storeNoSecret := newTestRuntimeConfigStore(hNoSecret.reloader)
+	_, pw, err := storeNoSecret.PatchConfig(context.Background(), rawPatchFromJSON(t, `{
+		"automation.relocate.rules": [
+			{
+				"id": "r1",
+				"match": {"source_prefixes": ["/downloads"]},
+				"locators": [{"type": "local_scan", "roots": ["/library"]}]
+			}
+		]
+	}`), false, false)
+	if pw != nil {
+		pw()
+	}
+	if !errors.Is(err, api.ErrForbidden) {
+		t.Fatalf("PatchConfig(automation.relocate.rules unauthenticated) err = %v, want api.ErrForbidden", err)
+	}
+
+	// Non-privileged Tier 2 automation.relocate.* scalar fields work unauthenticated and persist to DBOverrides.
+	mutT2, pw, err := storeNoSecret.PatchConfig(context.Background(), rawPatchFromJSON(t, `{
+		"automation": {
+			"relocate": {
+				"enabled": true,
+				"poll_interval": "30s",
+				"event_debounce": "5s",
+				"settle_delay": "10s",
+				"http_timeout": "20s",
+				"max_response_bytes": "8M",
+				"history_retention_days": 120
+			}
+		}
+	}`), false, false)
+	if pw != nil {
+		pw()
+	}
+	if err != nil {
+		t.Fatalf("PatchConfig(tier2 relocate scalars): %v", err)
+	}
+	rel := mutT2.Snapshot.Values.Automation.Relocate
+	if len(mutT2.Result.Applied) != 7 || !rel.Enabled ||
+		rel.PollInterval != "30s" || rel.EventDebounce != "5s" || rel.SettleDelay != "10s" ||
+		rel.HTTPTimeout != "20s" || rel.MaxResponseBytes != "8388608" || rel.HistoryRetentionDays != 120 {
+		t.Fatalf("unexpected tier2 relocate mutation: applied=%v rel=%+v", mutT2.Result.Applied, rel)
+	}
+	if !slices.Contains(mutT2.Snapshot.DBOverrides, "automation.relocate.poll_interval") ||
+		slices.Contains(mutT2.Snapshot.RuntimeOverrides, "automation.relocate.poll_interval") {
+		t.Fatalf("relocate scalars must persist to DBOverrides: db=%v rt=%v",
+			mutT2.Snapshot.DBOverrides, mutT2.Snapshot.RuntimeOverrides)
+	}
+}
+
+func TestRuntimeConfigStore_RelocateRulesRedactEchoAndReset(t *testing.T) {
+	verifyNoGoroutineLeaks(t)
+
+	// Authenticated caller patches all 8 relocate fields including a sensitive HTTP header in rules.
+	yamlBody := "server:\n  secret: \"relocate-secret-01\"\n"
+	h := newTestReloader(t, &yamlBody, nil, nil, nil)
+	store := newTestRuntimeConfigStore(h.reloader)
+
+	mutAll, pw, err := store.PatchConfig(context.Background(), rawPatchFromJSON(t, `{
+		"automation": {
+			"relocate": {
+				"enabled": true,
+				"poll_interval": "25s",
+				"event_debounce": "3s",
+				"settle_delay": "5s",
+				"http_timeout": "25s",
+				"max_response_bytes": "6M",
+				"history_retention_days": 60,
+				"rules": [
+					{
+						"id": "catalog-sync",
+						"enabled": true,
+						"match": {
+							"source_prefixes": ["/downloads/media"],
+							"categories": ["media"]
+						},
+						"locators": [
+							{
+								"type": "http_json",
+								"url": "https://catalog.example.com/v1/lookup",
+								"method": "GET",
+								"headers": {
+									"Authorization": "Bearer super-secret-relocate-99",
+									"X-Source": "v1"
+								},
+								"header_env": {
+									"X-API-Key": "KAKERA_RELOCATE_SECRET_API"
+								},
+								"extract_spec": {
+									"items_path": "items",
+									"extract": [{"path": "path"}]
+								},
+								"path_maps": [{"from": "/remote", "to": "/mnt/media"}]
+							}
+						],
+						"action": {
+							"dry_run": false
+						}
+					}
+				]
+			}
+		}
+	}`), false, true)
+	if pw != nil {
+		pw()
+	}
+	if err != nil {
+		t.Fatalf("PatchConfig(all 8 relocate fields): %v", err)
+	}
+	if len(mutAll.Result.Applied) != 8 ||
+		!slices.Contains(mutAll.Snapshot.DBOverrides, "automation.relocate.rules") ||
+		slices.Contains(mutAll.Snapshot.RuntimeOverrides, "automation.relocate.rules") {
+		t.Fatalf("unexpected relocate apply/tier: applied=%v db=%v rt=%v",
+			mutAll.Result.Applied, mutAll.Snapshot.DBOverrides, mutAll.Snapshot.RuntimeOverrides)
+	}
+	rawSnap, _ := jsonv2.Marshal(mutAll.Snapshot)
+	if strings.Contains(string(rawSnap), "super-secret-relocate-99") {
+		t.Fatalf("snapshot leaked plaintext relocate header secret")
+	}
+	gotLoc := mutAll.Snapshot.Values.Automation.Relocate.Rules[0].Locators[0]
+	if gotLoc.Headers["Authorization"] != redact.Placeholder ||
+		gotLoc.Headers["X-Source"] != "v1" ||
+		gotLoc.HeaderEnv["X-API-Key"] != "KAKERA_RELOCATE_SECRET_API" {
+		t.Fatalf("unexpected redacted relocate locator DTO: %+v", gotLoc)
+	}
+	assertActiveRelocateAuth := func(ctx string) {
+		t.Helper()
+		if got := h.reloader.Snapshot().Config.Automation.Relocate.Rules[0].Locators[0].Headers["Authorization"]; got != "Bearer super-secret-relocate-99" {
+			t.Fatalf("%s: active secret mismatch: got %q", ctx, got)
+		}
+	}
+	assertActiveRelocateAuth("initial patch")
+
+	// Echoing the redacted rule DTO back while editing non-secret fields preserves the active secret.
+	echoRules := mutAll.Snapshot.Values.Automation.Relocate.Rules
+	echoRules[0].Locators[0].Headers["X-Source"] = "v2"
+	echoRules[0].Action.DryRun = true
+	echoBytes, err := jsonv2.Marshal(map[string]any{"automation.relocate.rules": echoRules})
+	if err != nil {
+		t.Fatalf("marshal echo rules: %v", err)
+	}
+	mutEcho, pw, err := store.PatchConfig(context.Background(), rawPatchFromJSON(t, string(echoBytes)), false, true)
+	if pw != nil {
+		pw()
+	}
+	if err != nil {
+		t.Fatalf("redacted relocate rules echo round-trip failed: %v", err)
+	}
+	echoed := mutEcho.Snapshot.Values.Automation.Relocate.Rules[0]
+	if echoed.Locators[0].Headers["X-Source"] != "v2" ||
+		echoed.Locators[0].Headers["Authorization"] != redact.Placeholder ||
+		!echoed.Action.DryRun {
+		t.Fatalf("unexpected echoed relocate DTO: %+v", echoed)
+	}
+	assertActiveRelocateAuth("echo round-trip")
+
+	// Renaming the rule ID while leaving [REDACTED] must fail closed with ErrBadRequest without corrupting active secret.
+	echoRules[0].ID = "renamed-rule"
+	badEchoBytes, err := jsonv2.Marshal(map[string]any{"automation.relocate.rules": echoRules})
+	if err != nil {
+		t.Fatalf("marshal bad echo rules: %v", err)
+	}
+	_, pw, err = store.PatchConfig(context.Background(), rawPatchFromJSON(t, string(badEchoBytes)), false, true)
+	if pw != nil {
+		pw()
+	}
+	if !errors.Is(err, api.ErrBadRequest) {
+		t.Fatalf("renamed rule with [REDACTED] err = %v, want api.ErrBadRequest", err)
+	}
+	assertActiveRelocateAuth("after rejected rename")
+
+	// Resetting automation.relocate.* reverts all 8 fields cleanly to defaults.
+	resetMut, pw, err := store.ResetConfig(context.Background(), []string{"automation.relocate.*"}, "all", true)
+	if pw != nil {
+		pw()
+	}
+	if err != nil {
+		t.Fatalf("ResetConfig(automation.relocate.*): %v", err)
+	}
+	relAfter := resetMut.Snapshot.Values.Automation.Relocate
+	if relAfter.Enabled || relAfter.PollInterval != "15s" || relAfter.EventDebounce != "2s" ||
+		relAfter.SettleDelay != "0s" || relAfter.HTTPTimeout != "15s" ||
+		relAfter.MaxResponseBytes != "4194304" || relAfter.HistoryRetentionDays != 90 ||
+		len(relAfter.Rules) != 0 {
+		t.Fatalf("unexpected relocate state after reset: %+v", relAfter)
 	}
 }

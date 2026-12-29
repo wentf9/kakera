@@ -31,6 +31,8 @@ func ResolveRedactedPatch(current *Config, patch SparseLayer) (SparseLayer, erro
 			err = resolveRedactedScalarSecret(current, key, raw, &out)
 		case SecretComposite:
 			switch key {
+			case "automation.relocate.rules":
+				err = resolveRedactedRelocateRules(current.Automation.Relocate.Rules, raw, &out)
 			case "proxy.all_proxy":
 				err = resolveRedactedAllProxy(current.Proxy.Target, raw, &out)
 			case "proxy.rules":

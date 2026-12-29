@@ -1270,8 +1270,8 @@
         "desc": "Control Native API v1 endpoints (/kakera/api/v1/*), Prometheus /metrics, and Go pprof profiling."
       },
       "automation": {
-        "title": "Automation (Watch & RSS)",
-        "desc": "Automated task ingestion via host watch directories and RSS feed subscriptions."
+        "title": "Automation (Watch, RSS & Auto-Relocate)",
+        "desc": "Automated task ingestion via watch directories and RSS feeds, plus automatic task file relocation."
       },
       "bt": {
         "title": "BitTorrent & Anti-Leech",
@@ -1344,7 +1344,41 @@
       "automation": {
         "enabled": {
           "label": "Enable Automation",
-          "desc": "Master switch enabling automated watch directory scanning and RSS feed polling."
+          "desc": "Master switch enabling watch directory scanning, RSS feed polling, and automatic task relocation."
+        },
+        "relocate": {
+          "enabled": {
+            "label": "Enable Auto-Relocate",
+            "desc": "Automatically detect externally moved task files and update task locations without moving files."
+          },
+          "event_debounce": {
+            "label": "Event Debounce",
+            "desc": "Debounce window coalescing task error/state events before running relocation reconciliation (0s to 5m, default 2s)."
+          },
+          "history_retention_days": {
+            "label": "Relocate History Retention (Days)",
+            "desc": "Days to retain auto-relocate history records in SQLite before pruning (1 to 3650, default 90)."
+          },
+          "http_timeout": {
+            "label": "Relocate HTTP Timeout",
+            "desc": "Default HTTP timeout for http_json locators without a per-locator timeout override (1s to 5m, default 15s)."
+          },
+          "max_response_bytes": {
+            "label": "Max Relocate Response Size",
+            "desc": "Default maximum response or manifest size read by http_json and file_json locators (1B to 16M, default 4M)."
+          },
+          "poll_interval": {
+            "label": "Relocate Poll Interval",
+            "desc": "Periodic reconciliation interval for auto-relocate rules (1s to 24h, default 15s)."
+          },
+          "rules": {
+            "label": "Auto-Relocate Rules",
+            "desc": "Ordered relocation rules with match filters, locator chains, and verification policies. Privileged Tier 2 field (requires server.secret to edit remotely; sensitive HTTP headers are redacted)."
+          },
+          "settle_delay": {
+            "label": "Default File Settle Delay",
+            "desc": "Optional stability window requiring candidate file sizes and mtimes to remain unchanged before relocating (0s to 10m, default 0s)."
+          }
         },
         "rss": {
           "default_interval": {
@@ -2025,7 +2059,8 @@
       "automation": {
         "general": "General",
         "watch": "Watch Directories",
-        "rss": "RSS Subscriptions"
+        "rss": "RSS Subscriptions",
+        "relocate": "Auto-Relocate"
       }
     },
     "source": {
@@ -2164,6 +2199,67 @@
       "watchDirAutoCreateCat": "Auto-Create Category",
       "watchDirPaused": "Add Paused",
       "addWatchDir": "Add Watch Directory",
+      "relocateRuleCount": "{count} relocate rule(s)",
+      "relocateModeCards": "Structured Editor",
+      "relocateModeRawJson": "Raw JSON",
+      "relocateRawJsonNote": "Unmodified [REDACTED] sensitive headers on existing rules (matched by rule ID and locator index) are preserved on save.",
+      "relocateRulesEmpty": "No auto-relocate rules configured.",
+      "relocateRuleRowTitle": "Relocate Rule #{index}",
+      "relocateRuleId": "Rule ID",
+      "relocateRuleEnabled": "Enabled",
+      "relocateSourceCheck": "Source Check",
+      "relocateVerifyMode": "Verify Mode",
+      "relocateSettleDelay": "Settle Delay Override (optional)",
+      "relocateMatchSourcePrefixes": "Source Directory Prefixes (one per line)",
+      "relocateMatchProtocols": "Protocols (default: bt)",
+      "relocateMatchStates": "Task States (default: seeding, error:not_found)",
+      "relocateMatchCategories": "Categories (comma-separated, optional)",
+      "relocateMatchTags": "Tags (comma-separated, optional)",
+      "relocateActionAutoResume": "Auto Resume",
+      "relocateActionResume": "Resume After Move",
+      "relocateActionDryRun": "Dry Run",
+      "relocateLocatorsTitle": "Locators",
+      "relocateAddLocator": "Add Locator",
+      "relocateLocatorRowTitle": "Locator #{index}",
+      "relocateLocatorType": "Locator Type",
+      "relocateFromPrefix": "From Prefix",
+      "relocateToPrefix": "To Prefix",
+      "relocateMatchRegex": "Match Regex (optional)",
+      "relocateReplace": "Replace Template (optional)",
+      "relocateDirs": "Candidate Directories (one per line, optional)",
+      "relocateAllowedRoots": "Allowed Sandbox Roots (one per line)",
+      "relocateHttpScope": "HTTP Scope",
+      "relocateHttpMethod": "HTTP Method",
+      "relocateHttpUrl": "Endpoint URL",
+      "relocateHttpTimeout": "HTTP Timeout Override (optional)",
+      "relocateHttpMaxRespBytes": "Max Response Bytes (optional)",
+      "relocateHttpMaxReqs": "Max Requests / Pass (optional)",
+      "relocateHttpAllowRedirects": "Allow Redirects",
+      "relocateHeaders": "HTTP Headers",
+      "relocateHeaderEnv": "Header Secret Env Vars",
+      "relocateAddHeaderEnv": "Add Header Env",
+      "relocateQuery": "Query Parameters",
+      "relocateAddQuery": "Add Query",
+      "relocateQueryEnv": "Query Secret Env Vars",
+      "relocateAddQueryEnv": "Add Query Env",
+      "relocateEnvVarPlaceholder": "KAKERA_RELOCATE_SECRET_API",
+      "relocateQueryKeyPlaceholder": "Parameter name",
+      "relocateQueryValPlaceholder": "Parameter value",
+      "relocateBodyJson": "POST Body JSON (optional)",
+      "relocateExtractSpec": "Extract Spec (JSON)",
+      "relocatePathMaps": "Virtual-to-Local Path Maps",
+      "relocateAddPathMap": "Add Path Map",
+      "relocatePathMapFrom": "Virtual Prefix (e.g. /remote)",
+      "relocatePathMapTo": "Local Root (e.g. /data)",
+      "relocateStripFileSuffixes": "Strip File Suffixes",
+      "relocateFilePath": "Manifest File Path",
+      "relocateFileFormat": "File Format",
+      "relocateFileMaxBytes": "Max File Bytes (optional)",
+      "relocateFileMaxLines": "Max NDJSON Lines (optional)",
+      "relocateScanRoots": "Scan Roots (one per line)",
+      "relocateScanMaxDepth": "Max Scan Depth (0-32)",
+      "relocateScanIgnoreDirs": "Ignore Directory Names (comma-separated)",
+      "addRelocateRule": "Add Relocate Rule",
       "apiDisabled": "Native API v1 is disabled on this daemon. Enable api.enabled to edit runtime configuration.",
       "notAvailable": "Runtime configuration API is not available on this daemon.",
       "retryLoad": "Retry Loading Configuration",
@@ -2305,6 +2401,25 @@
       "watchDirInvalidOnError": "Watch Directory {row}: on_error must be rename, move, or keep.",
       "watchDirInvalidPattern": "Watch Directory {row}: each pattern must be a valid file extension starting with '.' (e.g. .torrent).",
       "watchDirTooManyPatterns": "Watch Directory {row}: at most {max} patterns are allowed.",
+      "relocateRulesMustBeArray": "Relocate rules must be a JSON array.",
+      "relocateTooManyRules": "At most {max} relocate rules are allowed.",
+      "relocateInvalidRuleId": "Rule {row}: ID must be non-empty (<= 64 bytes) and contain only letters, digits, '.', '_', or '-'.",
+      "relocateDuplicateRuleId": "Rule {row}: duplicate rule ID.",
+      "relocateEmptyMatch": "Rule {row}: configure at least one of source_prefixes, categories, or tags.",
+      "relocateInvalidPath": "Rule {row}: path must be an absolute directory without control characters or '..' segments.",
+      "relocateInvalidEnum": "Rule {row}: invalid option value.",
+      "relocateInvalidDuration": "Rule {row}: duration value is invalid or out of range.",
+      "relocateNoLocators": "Rule {row}: configure between 1 and {max} locators.",
+      "relocateLocatorInvalid": "Rule {row} locator {loc}: invalid locator configuration.",
+      "relocateInvalidUrl": "Rule {row} locator {loc}: enter a valid http:// or https:// URL without embedded credentials.",
+      "relocateInvalidSecretEnv": "Rule {row} locator {loc}: secret env var must match KAKERA_RELOCATE_SECRET_[A-Z0-9_]+.",
+      "relocateDuplicateHeader": "Rule {row} locator {loc}: duplicate or overlapping header name (headers / header_env).",
+      "relocateDuplicateQuery": "Rule {row} locator {loc}: duplicate or overlapping query parameter (query / query_env).",
+      "relocateHeaderReenter": "Rule {row} locator {loc}: re-enter or clear redacted header after changing rule ID, locator position/type/URL, or header name.",
+      "relocateInvalidJsonField": "Rule {row} locator {loc}: enter valid JSON for extract_spec or body_json.",
+      "relocateExtractRequired": "Rule {row} locator {loc}: extract_spec must include at least one extract entry.",
+      "relocateRootsRequired": "Rule {row} locator {loc}: configure at least one allowed root or path map.",
+      "relocateInvalidScanDepth": "Rule {row} locator {loc}: max_depth must be an integer between 0 and 32.",
       "apiDisabled": "Native API v1 is disabled",
       "forbidden": "Protected field change rejected (no API secret configured)",
       "unsupportedKind": "Unsupported field type: {kind}",

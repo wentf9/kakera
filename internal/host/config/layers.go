@@ -162,6 +162,7 @@ func isYAMLNonClearableStringKey(key string) bool {
 		"bt.anti_leech.stall_upload_min_bytes",
 		"automation.watch.max_file_size",
 		"automation.rss.max_feed_bytes",
+		"automation.relocate.max_response_bytes",
 		"streaming.track_selection",
 		"streaming.hls_live_max_bytes":
 		return true
