@@ -6,18 +6,22 @@ import (
 	"encoding/base64"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"io/fs"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"go.uber.org/goleak"
 
+	"github.com/wentf9/kakera/core/conc"
 	"github.com/wentf9/kakera/core/osfs"
 	"github.com/wentf9/kakera/core/ports"
 	"github.com/wentf9/kakera/internal/entry/cli"
@@ -314,5 +318,132 @@ func TestRunProcessWithContext_WatchAndRSSDispatch(t *testing.T) {
 	code, _, errOut = run("rss", "feed", "get", "missing", "--api-url", srv.URL)
 	if code != exitCodeError || !strings.Contains(errOut, "not_found") {
 		t.Fatalf("rss feed get 404 = (%d, %q)", code, errOut)
+	}
+}
+
+func TestOpenReadOnlyDirFS_ErrorNormalization(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	root := t.TempDir()
+	regFile := filepath.Join(root, "film.mkv")
+	if err := os.WriteFile(regFile, []byte("payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	subDir := filepath.Join(root, "Movies")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subDir, "ok.mkv"), []byte("1234"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Valid directory opens and stats files inside root.
+	rofs, closer, err := openReadOnlyDirFS(root)
+	if err != nil {
+		t.Fatalf("openReadOnlyDirFS(root): %v", err)
+	}
+	defer func() { _ = closer.Close() }()
+	fi, err := fs.Stat(rofs, "Movies/ok.mkv")
+	if err != nil || fi.Size() != 4 {
+		t.Fatalf("fs.Stat(Movies/ok.mkv) = (%v, %v)", fi, err)
+	}
+
+	// Missing directory maps to fs.ErrNotExist.
+	if _, _, err := openReadOnlyDirFS(filepath.Join(root, "missing")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("openReadOnlyDirFS(missing) err = %v, want fs.ErrNotExist", err)
+	}
+
+	// Existing regular file maps to fs.ErrInvalid (not raw ports.ErrInvalidArgument / ENOTDIR).
+	if _, _, err := openReadOnlyDirFS(regFile); !errors.Is(err, fs.ErrInvalid) {
+		t.Fatalf("openReadOnlyDirFS(regFile) err = %v, want fs.ErrInvalid", err)
+	}
+
+	// Child path under a regular file normalizes to fs.ErrInvalid (POSIX ENOTDIR) or fs.ErrNotExist (Windows).
+	if _, _, err := openReadOnlyDirFS(filepath.Join(regFile, "sub")); !errors.Is(err, fs.ErrInvalid) && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("openReadOnlyDirFS(regFile/sub) err = %v, want fs.ErrInvalid or fs.ErrNotExist", err)
+	}
+	if _, err := fs.Stat(rofs, "film.mkv/nested"); !errors.Is(err, fs.ErrInvalid) && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("fs.Stat(film.mkv/nested) err = %v, want fs.ErrInvalid or fs.ErrNotExist", err)
+	}
+
+	// Escaping symlink inside root normalizes to fs.ErrInvalid.
+	if runtime.GOOS != "windows" {
+		outside := t.TempDir()
+		if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		linkPath := filepath.Join(root, "escape")
+		if err := os.Symlink(outside, linkPath); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+		if _, err := fs.Stat(rofs, "escape/secret.txt"); !errors.Is(err, fs.ErrInvalid) {
+			t.Fatalf("fs.Stat(escape/secret.txt) err = %v, want fs.ErrInvalid", err)
+		}
+	}
+}
+
+func TestRunProcessWithContext_OpenListBridgeGracefulCancel(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	ctx, cancel := context.WithCancel(context.Background())
+
+	var listHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/kakera/api/v1/tasks" {
+			if listHits.Add(1) >= 2 {
+				cancel()
+			}
+			_ = jsonv2.MarshalWrite(w, cli.TaskListDTO{})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	nursery, err := conc.NewNursery(context.Background())
+	if err != nil {
+		cancel()
+		t.Fatalf("NewNursery: %v", err)
+	}
+	defer func() { _ = nursery.Close() }()
+	defer cancel()
+
+	tempPrefix := filepath.Join(t.TempDir(), "temp")
+	scanRoot := t.TempDir()
+	var stdout, stderr bytes.Buffer
+	done := make(chan int, 1)
+	if err := nursery.Go(func(context.Context) error {
+		done <- runProcessWithContext(
+			ctx,
+			[]string{
+				"openlist-bridge",
+				"--api-url", srv.URL,
+				"--temp-prefix", tempPrefix,
+				"--scan-root", scanRoot,
+				"--interval", "100ms",
+			},
+			strings.NewReader(""),
+			&stdout,
+			&stderr,
+			staticEnv{},
+			nil,
+		)
+		return nil
+	}); err != nil {
+		t.Fatalf("nursery.Go: %v", err)
+	}
+
+	select {
+	case code := <-done:
+		if code != exitCodeOK {
+			t.Fatalf("openlist-bridge daemon exit = %d, want %d (stderr=%q)", code, exitCodeOK, stderr.String())
+		}
+		if stderr.String() != "" {
+			t.Fatalf("expected clean stderr on cancellation, got %q", stderr.String())
+		}
+	case <-time.After(5 * time.Second):
+		cancel()
+		t.Fatal("timed out waiting for openlist-bridge daemon to stop on ctx cancel")
 	}
 }

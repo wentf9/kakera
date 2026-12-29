@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"math"
 	"strings"
+	"syscall"
 
 	"github.com/wentf9/kakera/core/domain/redact"
 	"github.com/wentf9/kakera/core/osfs"
@@ -47,6 +48,18 @@ func runClientSubcommand(
 	env ports.EnvPort,
 	stdout, stderr io.Writer,
 ) int {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if parsed.Kind == cli.CommandOpenListBridge {
+		router, gracefulCtx, _, err := newProcessSignalRouter(ctx)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "kakera: %s\n", redact.Error(err))
+			return exitCodeError
+		}
+		defer func() { _ = router.Close() }()
+		ctx = gracefulCtx
+	}
 	isTTY, statErr := detectTerminalWriter(stdout)
 	if statErr != nil {
 		isTTY = false
@@ -64,6 +77,7 @@ func runClientSubcommand(
 		MatchCookies: func(path string, uris []string) (string, error) {
 			return matchCookiesForCLI(sfs, clk, path, uris)
 		},
+		OpenDirFS: openReadOnlyDirFS,
 	})
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "kakera: %s\n", redact.Error(err))
@@ -73,6 +87,73 @@ func runClientSubcommand(
 		return exitCodeError
 	}
 	return exitCodeOK
+}
+
+func openReadOnlyDirFS(dir string) (fs.FS, io.Closer, error) {
+	localDir, err := osfs.ResolveLocalDir(dir)
+	if err != nil {
+		return nil, nil, normalizeReadOnlyFSErr(err)
+	}
+	rofs, closer, err := osfs.OpenReadOnlyFS(localDir)
+	if err != nil {
+		return nil, nil, normalizeReadOnlyFSErr(err)
+	}
+	return normalizedReadOnlyFS{base: rofs}, closer, nil
+}
+
+type normalizedReadOnlyFS struct {
+	base fs.FS
+}
+
+func (f normalizedReadOnlyFS) Open(name string) (fs.File, error) {
+	file, err := f.base.Open(name)
+	if err != nil {
+		return nil, normalizeReadOnlyFSErr(err)
+	}
+	return file, nil
+}
+
+func (f normalizedReadOnlyFS) Stat(name string) (fs.FileInfo, error) {
+	fi, err := fs.Stat(f.base, name)
+	if err != nil {
+		return nil, normalizeReadOnlyFSErr(err)
+	}
+	return fi, nil
+}
+
+func (f normalizedReadOnlyFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	entries, err := fs.ReadDir(f.base, name)
+	if err != nil {
+		return nil, normalizeReadOnlyFSErr(err)
+	}
+	return entries, nil
+}
+
+func normalizeReadOnlyFSErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if errors.Is(err, ports.ErrNotFound) {
+		return fmt.Errorf("%w: %w", fs.ErrNotExist, err)
+	}
+	if errors.Is(err, fs.ErrInvalid) {
+		return err
+	}
+	if errors.Is(err, ports.ErrInvalidArgument) ||
+		errors.Is(err, ports.ErrPathEscape) ||
+		errors.Is(err, syscall.ENOTDIR) ||
+		isRootEscapeErr(err) {
+		return fmt.Errorf("%w: %w", fs.ErrInvalid, err)
+	}
+	return err
+}
+
+func isRootEscapeErr(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, "path escapes from parent") || strings.Contains(msg, "escapes from parent")
 }
 
 func readScopedFileBounded(sfs *osfs.ScopedFS, rawPath string, maxBytes int64) ([]byte, error) {
