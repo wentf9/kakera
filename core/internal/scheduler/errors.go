@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 
 	"github.com/wentf9/kakera/core/domain/fsm"
 	"github.com/wentf9/kakera/core/domain/option"
@@ -176,6 +177,7 @@ func errorKindFromErr(err error) task.ErrorKind {
 		return task.ErrorInvalidInput
 	case errors.Is(err, ports.ErrPathEscape),
 		errors.Is(err, ports.ErrReadOnly),
+		errors.Is(err, fs.ErrPermission),
 		errors.Is(err, ports.ErrSinkClosed),
 		errors.Is(err, ports.ErrHandleExpired),
 		errors.Is(err, ports.ErrCrossVolume):

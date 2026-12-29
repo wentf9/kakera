@@ -376,6 +376,55 @@ func TestScopedFSSymlinkEscapeRejected(t *testing.T) {
 	if !bytes.Equal(got, []byte("top-secret")) {
 		t.Fatalf("external file modified: %q", got)
 	}
+
+	// Intra-root parent symlink must also be rejected with ErrPathEscape (parity with SimScopedFS).
+	realSub := filepath.Join(rootRaw, "real-sub")
+	requireNoErr(t, "Mkdir real-sub", os.Mkdir(realSub, 0o700))
+	requireNoErr(t, "WriteFile real-sub/data.bin", os.WriteFile(filepath.Join(realSub, "data.bin"), []byte("ok"), 0o600))
+	requireNoErr(t, "Symlink intra-sub", os.Symlink("real-sub", filepath.Join(rootRaw, "intra-sub")))
+	intraDest := mustHostDest(t, "intra-sub/data.bin")
+	_, err = sfs.OpenRandomAccessReadOnly(rootDir, intraDest)
+	requireErrIs(t, "OpenRandomAccessReadOnly(intra-root parent symlink)", err, ports.ErrPathEscape)
+	_, err = sfs.OpenRandomAccess(rootDir, intraDest, 0o600)
+	requireErrIs(t, "OpenRandomAccess(intra-root parent symlink)", err, ports.ErrPathEscape)
+	err = sfs.WithRoot(rootDir, func(root ports.RootHandle) error {
+		_, lErr := root.Lstat(intraDest)
+		requireErrIs(t, "Lstat(intra-root parent symlink)", lErr, ports.ErrPathEscape)
+		return nil
+	})
+	requireNoErr(t, "WithRoot(intra-root parent symlink)", err)
+}
+
+func TestOpenVerifiedRootRejectsTOCTOUSwap(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	origDir := t.TempDir()
+	swappedDir := t.TempDir()
+
+	// Normal open matches Lstat and dotFI.
+	okRoot, err := openVerifiedRoot(origDir)
+	requireNoErr(t, "openVerifiedRoot(origDir)", err)
+	requireNoErr(t, "okRoot.Close", okRoot.Close())
+
+	// Simulate directory swap between os.Lstat(origDir) and os.OpenRoot(origDir):
+	// openRootFn opens swappedDir instead of origDir, so os.SameFile(fi, dotFI) fails.
+	var opened *os.Root
+	gotRoot, err := openVerifiedRootWith(origDir, os.Lstat, func(string) (*os.Root, error) {
+		r, oErr := os.OpenRoot(swappedDir)
+		opened = r
+		return r, oErr
+	})
+	if gotRoot != nil {
+		_ = gotRoot.Close()
+		t.Fatalf("openVerifiedRootWith returned non-nil root on TOCTOU swap")
+	}
+	requireErrIs(t, "openVerifiedRootWith(swapped)", err, ports.ErrPathEscape)
+	if opened == nil {
+		t.Fatal("expected openRootFn to open swappedDir")
+	}
+	if _, statErr := opened.Stat("."); !errors.Is(statErr, os.ErrClosed) {
+		t.Fatalf("swapped root was not closed on mismatch: Stat(.) err = %v, want os.ErrClosed", statErr)
+	}
 }
 
 func assertSymlinkEscapeInRoot(t *testing.T, root ports.RootHandle, leafDest, dirFileDest pathalg.LocalRootedDest) {

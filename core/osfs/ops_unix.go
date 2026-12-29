@@ -136,6 +136,39 @@ func renameatBetweenDirFiles(srcParent *os.File, srcBase string, dstParent *os.F
 	return mapOSError(renameErr)
 }
 
+func fstatfsRootUnix(root *os.Root) (st unix.Statfs_t, retErr error) {
+	dirFile, err := root.Open(".")
+	if err != nil {
+		return unix.Statfs_t{}, mapOSError(err)
+	}
+	defer func() {
+		if closeErr := dirFile.Close(); closeErr != nil && !errors.Is(closeErr, os.ErrClosed) {
+			st = unix.Statfs_t{}
+			retErr = errors.Join(retErr, mapOSError(closeErr))
+		}
+	}()
+	conn, err := dirFile.SyscallConn()
+	if err != nil {
+		return unix.Statfs_t{}, mapOSError(err)
+	}
+	var statErr error
+	ctrlErr := conn.Control(func(fd uintptr) {
+		for {
+			statErr = unix.Fstatfs(int(fd), &st)
+			if !errors.Is(statErr, unix.EINTR) {
+				break
+			}
+		}
+	})
+	if ctrlErr != nil {
+		return unix.Statfs_t{}, mapOSError(ctrlErr)
+	}
+	if statErr != nil {
+		return unix.Statfs_t{}, mapOSError(statErr)
+	}
+	return st, nil
+}
+
 func mulUint64Sat(a, b uint64) uint64 {
 	hi, lo := bits.Mul64(a, b)
 	if hi != 0 {

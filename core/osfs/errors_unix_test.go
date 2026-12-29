@@ -25,6 +25,10 @@ func TestMapPlatformOSErrorUnix(t *testing.T) {
 		{name: "ENOSPC", in: unix.ENOSPC, want: ports.ErrInsufficientSpace},
 		{name: "EDQUOT", in: unix.EDQUOT, want: ports.ErrInsufficientSpace},
 		{name: "EROFS", in: unix.EROFS, want: ports.ErrReadOnly},
+		{name: "EISDIR", in: unix.EISDIR, want: ports.ErrInvalidArgument},
+		{name: "EISDIR PathError", in: &os.PathError{Op: "open", Path: "/tmp/dir", Err: unix.EISDIR}, want: ports.ErrInvalidArgument},
+		{name: "ENXIO", in: unix.ENXIO, want: ports.ErrInvalidArgument},
+		{name: "ENXIO PathError", in: &os.PathError{Op: "open", Path: "/tmp/s.sock", Err: unix.ENXIO}, want: ports.ErrInvalidArgument},
 	}
 	for _, tc := range cases {
 		got := mapOSError(tc.in)

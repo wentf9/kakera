@@ -11,10 +11,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func statSpaceOS(nativeDir string) (ports.DiskSpaceInfo, error) {
-	var st unix.Statfs_t
-	if err := unix.Statfs(nativeDir, &st); err != nil {
-		return ports.DiskSpaceInfo{}, mapOSError(err)
+func statSpaceOS(_ string, root *os.Root) (ports.DiskSpaceInfo, error) {
+	st, err := fstatfsRootUnix(root)
+	if err != nil {
+		return ports.DiskSpaceInfo{}, err
 	}
 	bsize := toNonNegativeUint64(st.Frsize)
 	if bsize == 0 {

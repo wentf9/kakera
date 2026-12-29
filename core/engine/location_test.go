@@ -184,6 +184,33 @@ func assertMoveLocationPermissionErrors(t *testing.T, ctx context.Context, h *te
 	}
 	synctest.Wait()
 
+	// Existing regular file at target Dir maps to ErrInvalidPath (not ErrInvalidOption) for both MoveFiles=true and MoveFiles=false.
+	existingParent, err := pathalg.ParseLocalDirFor("/mnt/existing-file-parent", pathalg.LocalPathFlavorPOSIX)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.fs.EnsureRoot(existingParent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	regularDest, err := pathalg.ParseLocalRootedDestFor("notadir.bin", pathalg.LocalPathFlavorPOSIX)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.fs.WithRoot(existingParent, func(root ports.RootHandle) error {
+		return root.AtomicReplace(regularDest, []byte("file-payload"), 0o644)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, moveFiles := range []bool{false, true} {
+		_, err := eng.Tasks().MoveLocation(ctx, id, engine.MoveLocationRequest{
+			Dir:       "/mnt/existing-file-parent/notadir.bin",
+			MoveFiles: moveFiles,
+		})
+		if !errors.Is(err, engine.ErrInvalidPath) || !errors.Is(err, ports.ErrInvalidArgument) || errors.Is(err, engine.ErrInvalidOption) {
+			t.Fatalf("MoveLocation(regular file, MoveFiles=%v) err = %v, want ErrInvalidPath + ErrInvalidArgument (and not ErrInvalidOption)", moveFiles, err)
+		}
+	}
+
 	h.fs.SetFaultHook(func(op sim.FSOp, _ pathalg.LocalDir, _ pathalg.LocalRootedDest) error {
 		if op == sim.FSOpEnsureRoot {
 			return ports.ErrReadOnly

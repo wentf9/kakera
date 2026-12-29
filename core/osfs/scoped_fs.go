@@ -53,21 +53,46 @@ func (s *ScopedFS) EnsureRoot(dir pathalg.LocalDir, perm fs.FileMode) error {
 }
 
 func openVerifiedRoot(nativeDir string) (*os.Root, error) {
-	fi, err := os.Lstat(nativeDir)
+	return openVerifiedRootWith(nativeDir, os.Lstat, os.OpenRoot)
+}
+
+func openVerifiedRootWith(
+	nativeDir string,
+	lstatFn func(string) (fs.FileInfo, error),
+	openRootFn func(string) (*os.Root, error),
+) (*os.Root, error) {
+	fi, err := lstatFn(nativeDir)
 	if err != nil {
 		return nil, mapOSError(err)
 	}
 	if err := verifyRootDirInfo(nativeDir, fi); err != nil {
 		return nil, err
 	}
-	osRoot, err := os.OpenRoot(nativeDir)
+	osRoot, err := openRootFn(nativeDir)
 	if err != nil {
 		return nil, mapRootOpenError(nativeDir, err)
+	}
+	dotFI, err := osRoot.Stat(".")
+	if err != nil {
+		return nil, closeRootOnErr(osRoot, mapOSError(err))
+	}
+	if !os.SameFile(fi, dotFI) {
+		return nil, closeRootOnErr(osRoot, fmt.Errorf("%w: root directory %q changed during open", ports.ErrPathEscape, nativeDir))
 	}
 	return osRoot, nil
 }
 
-func (s *ScopedFS) StatSpace(dir pathalg.LocalDir) (ports.DiskSpaceInfo, error) {
+func closeRootOnErr(osRoot *os.Root, err error) error {
+	if osRoot == nil {
+		return err
+	}
+	if closeErr := osRoot.Close(); closeErr != nil && !errors.Is(closeErr, os.ErrClosed) {
+		return errors.Join(err, mapOSError(closeErr))
+	}
+	return err
+}
+
+func (s *ScopedFS) StatSpace(dir pathalg.LocalDir) (info ports.DiskSpaceInfo, retErr error) {
 	if err := s.validateDir(dir); err != nil {
 		return ports.DiskSpaceInfo{}, err
 	}
@@ -75,8 +100,13 @@ func (s *ScopedFS) StatSpace(dir pathalg.LocalDir) (ports.DiskSpaceInfo, error) 
 	if err != nil {
 		return ports.DiskSpaceInfo{}, err
 	}
-	_ = osRoot.Close()
-	return statSpaceOS(dir.Raw())
+	defer func() {
+		if closeErr := osRoot.Close(); closeErr != nil && !errors.Is(closeErr, os.ErrClosed) {
+			info = ports.DiskSpaceInfo{}
+			retErr = errors.Join(retErr, mapOSError(closeErr))
+		}
+	}()
+	return statSpaceOS(dir.Raw(), osRoot)
 }
 
 //kakera:syncclosure

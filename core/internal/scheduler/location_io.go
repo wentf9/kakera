@@ -63,10 +63,10 @@ func ExecuteFileMovePlan(ctx context.Context, fs ports.ScopedRootFS, plan FileMo
 		return res, verifyExistingDstDir(fs, plan.DstDir)
 	}
 	if err := fs.EnsureRoot(plan.DstDir, defaultDirPerm); err != nil {
-		return res, err
+		return res, mapLocationDirErr(err)
 	}
 	if !plan.MoveFiles {
-		return res, SyncMovedDirs(fs, plan.DstDir, nil)
+		return res, mapLocationDirErr(SyncMovedDirs(fs, plan.DstDir, nil))
 	}
 	items, err := collectFileMoveItems(fs, plan)
 	if err != nil {
@@ -93,9 +93,12 @@ func ExecuteFileMovePlan(ctx context.Context, fs ports.ScopedRootFS, plan FileMo
 }
 
 func verifyExistingDstDir(fs ports.ScopedRootFS, dstDir pathalg.LocalDir) error {
-	err := fs.WithRoot(dstDir, func(ports.RootHandle) error { return nil })
-	if err == nil {
-		return nil
+	return mapLocationDirErr(fs.WithRoot(dstDir, func(ports.RootHandle) error { return nil }))
+}
+
+func mapLocationDirErr(err error) error {
+	if err == nil || errors.Is(err, ErrInvalidPath) {
+		return err
 	}
 	if errors.Is(err, ports.ErrPathEscape) || errors.Is(err, ports.ErrFlavorMismatch) || errors.Is(err, ports.ErrInvalidArgument) {
 		return fmt.Errorf("%w: %w", ErrInvalidPath, err)

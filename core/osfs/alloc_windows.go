@@ -11,7 +11,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func statSpaceOS(nativeDir string) (ports.DiskSpaceInfo, error) {
+func statSpaceOS(nativeDir string, _ *os.Root) (ports.DiskSpaceInfo, error) {
 	pathPtr, err := windows.UTF16PtrFromString(normalizeWin32LongPath(nativeDir))
 	if err != nil {
 		return ports.DiskSpaceInfo{}, mapOSError(err)

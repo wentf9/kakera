@@ -3,8 +3,11 @@ package rangesteal
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"math"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1278,6 +1281,12 @@ func TestRegression_G6_ErrorKindPrecedenceAndMapping(t *testing.T) {
 		{"ErrFetcherClosed", ports.ErrFetcherClosed, task.ErrorNetwork},
 		{"DiskIO_SinkClosed", ports.ErrSinkClosed, task.ErrorDiskIO},
 		{"DiskIO_FlushIncomplete", ErrFlushIncomplete, task.ErrorDiskIO},
+		{"DiskIO_ReadOnly", ports.ErrReadOnly, task.ErrorDiskIO},
+		{"DiskIO_Permission", fs.ErrPermission, task.ErrorDiskIO},
+		{"DiskIO_PermissionWrapped", fmt.Errorf("open part: %w", &os.PathError{Op: "open", Path: "/dl/a.part", Err: fs.ErrPermission}), task.ErrorDiskIO},
+		{"Precedence_InsufficientSpaceOverPermission", errors.Join(ports.ErrInsufficientSpace, fs.ErrPermission), task.ErrorInsufficientSpace},
+		{"Precedence_LinkExpiredOverPermission", errors.Join(ports.ErrLinkExpired, fs.ErrPermission), task.ErrorAuthFailed},
+		{"Precedence_Remote403OverPermissionCause", &ports.RemoteError{HTTPStatus: 403, Cause: fs.ErrPermission}, task.ErrorAuthFailed},
 		{"ErrFlavorMismatch", ports.ErrFlavorMismatch, task.ErrorInvalidInput},
 		{"PathAlgError", pathalg.ErrPathTraversal, task.ErrorInvalidInput},
 		{"Unknown", errors.New("opaque failure"), task.ErrorUnknown},

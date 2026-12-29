@@ -395,25 +395,44 @@ func TestLocationIO_MoveFilesFalseRejectsFileSymlinkAndPreservesPermissionErrors
 	flavor := pathalg.LocalPathFlavorPOSIX
 	baseFS, srcDir, _ := newLocationIOTestFS(t, flavor)
 
-	// Regular file at dstDir -> ErrInvalidPath wrapping ports.ErrInvalidArgument.
+	// Regular file at dstDir -> ErrInvalidPath wrapping ports.ErrInvalidArgument (both MoveFiles=false and MoveFiles=true).
 	fileDest := mustDest(t, "notadir.mkv", flavor)
 	writeDurableFile(t, baseFS, srcDir, fileDest, []byte("payload"))
 	fileAsDir := mustDir(t, "/mnt/src/notadir.mkv", flavor)
-	if _, err := scheduler.ExecuteFileMovePlan(ctx, baseFS, scheduler.FileMovePlan{
-		DstDir: fileAsDir, MoveFiles: false,
-	}); !errors.Is(err, scheduler.ErrInvalidPath) || !errors.Is(err, ports.ErrInvalidArgument) {
-		t.Fatalf("regular file dstDir err = %v, want ErrInvalidPath + ports.ErrInvalidArgument", err)
+	for _, tc := range []struct {
+		name         string
+		moveFiles    bool
+		createDstDir bool
+	}{
+		{name: "MoveFiles=false,CreateDstDir=false", moveFiles: false, createDstDir: false},
+		{name: "MoveFiles=false,CreateDstDir=true", moveFiles: false, createDstDir: true},
+		{name: "MoveFiles=true,CreateDstDir=true", moveFiles: true, createDstDir: true},
+	} {
+		if _, err := scheduler.ExecuteFileMovePlan(ctx, baseFS, scheduler.FileMovePlan{
+			SrcDir: srcDir, DstDir: fileAsDir, MoveFiles: tc.moveFiles, CreateDstDir: tc.createDstDir,
+		}); !errors.Is(err, scheduler.ErrInvalidPath) || !errors.Is(err, ports.ErrInvalidArgument) {
+			t.Fatalf("regular file dstDir (%s) err = %v, want ErrInvalidPath + ports.ErrInvalidArgument", tc.name, err)
+		}
 	}
 
-	// Symlink directory at dstDir -> ErrInvalidPath wrapping ports.ErrPathEscape.
+	// Symlink directory at dstDir -> ErrInvalidPath wrapping ports.ErrPathEscape (both MoveFiles=false and MoveFiles=true).
 	if err := baseFS.InjectSymlink(srcDir, mustDest(t, "linkdir", flavor), "/mnt/outside"); err != nil {
 		t.Fatalf("InjectSymlink: %v", err)
 	}
 	linkDir := mustDir(t, "/mnt/src/linkdir", flavor)
-	if _, err := scheduler.ExecuteFileMovePlan(ctx, baseFS, scheduler.FileMovePlan{
-		DstDir: linkDir, MoveFiles: false,
-	}); !errors.Is(err, scheduler.ErrInvalidPath) || !errors.Is(err, ports.ErrPathEscape) {
-		t.Fatalf("symlink dstDir err = %v, want ErrInvalidPath + ports.ErrPathEscape", err)
+	for _, tc := range []struct {
+		name         string
+		moveFiles    bool
+		createDstDir bool
+	}{
+		{name: "MoveFiles=false,CreateDstDir=false", moveFiles: false, createDstDir: false},
+		{name: "MoveFiles=true,CreateDstDir=true", moveFiles: true, createDstDir: true},
+	} {
+		if _, err := scheduler.ExecuteFileMovePlan(ctx, baseFS, scheduler.FileMovePlan{
+			SrcDir: srcDir, DstDir: linkDir, MoveFiles: tc.moveFiles, CreateDstDir: tc.createDstDir,
+		}); !errors.Is(err, scheduler.ErrInvalidPath) || !errors.Is(err, ports.ErrPathEscape) {
+			t.Fatalf("symlink dstDir (%s) err = %v, want ErrInvalidPath + ports.ErrPathEscape", tc.name, err)
+		}
 	}
 
 	// Permission denied on WithRoot (MoveFiles=false) and ErrReadOnly on EnsureRoot (MoveFiles=true) propagate intact.

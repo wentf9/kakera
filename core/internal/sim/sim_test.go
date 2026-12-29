@@ -1713,6 +1713,135 @@ func TestSim_ScopedFSSymlinkEscapeSyncDirAndRenameAcrossDirs(t *testing.T) {
 	}
 }
 
+func TestSim_ScopedFSRejectsIntraRootParentSymlinksParity(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	for _, flavor := range []pathalg.LocalPathFlavor{pathalg.LocalPathFlavorPOSIX, pathalg.LocalPathFlavorWindows} {
+		t.Run(flavor.String(), func(t *testing.T) {
+			runIntraRootParentSymlinkParity(t, flavor)
+		})
+	}
+}
+
+func runIntraRootParentSymlinkParity(t *testing.T, flavor pathalg.LocalPathFlavor) {
+	t.Helper()
+	sfs, dirA, dirB, realFile, seedFile := seedIntraRootSymlinkFixture(t, flavor)
+	viaLink := mustDest(t, "sub-link/data.bin", flavor)
+	newViaLink := mustDest(t, "sub-link/new.bin", flavor)
+	childDirViaLink := mustDest(t, "sub-link/child", flavor)
+
+	assertIntraRootFSSymlinkOpsRejected(t, sfs, dirA, dirB, viaLink, newViaLink, seedFile)
+	if err := sfs.WithRoot(dirA, func(root ports.RootHandle) error {
+		assertIntraRootHandleSymlinkOpsRejected(t, root, flavor, viaLink, newViaLink, childDirViaLink, realFile)
+		return nil
+	}); err != nil {
+		t.Fatalf("WithRoot: %v", err)
+	}
+	if _, err := sfs.ReadFileDurable(dirA, viaLink); !errors.Is(err, ports.ErrPathEscape) {
+		t.Fatalf("ReadFileDurable(intra parent symlink) = %v, want ErrPathEscape", err)
+	}
+}
+
+func seedIntraRootSymlinkFixture(
+	t *testing.T, flavor pathalg.LocalPathFlavor,
+) (*sim.SimScopedFS, pathalg.LocalDir, pathalg.LocalDir, pathalg.LocalRootedDest, pathalg.LocalRootedDest) {
+	t.Helper()
+	sfs := sim.NewSimScopedFS(flavor)
+	rootRaw, otherRaw := "/intra-a", "/intra-b"
+	if flavor == pathalg.LocalPathFlavorWindows {
+		rootRaw, otherRaw = `C:\IntraA`, `C:\IntraB`
+	}
+	dirA := mustDir(t, rootRaw, flavor)
+	dirB := mustDir(t, otherRaw, flavor)
+	if err := sfs.EnsureRoot(dirA, 0o755); err != nil {
+		t.Fatalf("EnsureRoot(dirA): %v", err)
+	}
+	if err := sfs.EnsureRoot(dirB, 0o755); err != nil {
+		t.Fatalf("EnsureRoot(dirB): %v", err)
+	}
+	realSub := mustDest(t, "real-sub", flavor)
+	realFile := mustDest(t, "real-sub/data.bin", flavor)
+	seedFile := mustDest(t, "seed.bin", flavor)
+	if err := sfs.WithRoot(dirA, func(root ports.RootHandle) error {
+		if err := root.MkdirAll(realSub, 0o755); err != nil {
+			return err
+		}
+		if err := root.AtomicReplace(realFile, []byte("intra-payload"), 0o644); err != nil {
+			return err
+		}
+		return root.AtomicReplace(seedFile, []byte("seed"), 0o644)
+	}); err != nil {
+		t.Fatalf("seed dirA: %v", err)
+	}
+	if err := sfs.InjectSymlink(dirA, mustDest(t, "sub-link", flavor), "real-sub"); err != nil {
+		t.Fatalf("InjectSymlink(sub-link): %v", err)
+	}
+	return sfs, dirA, dirB, realFile, seedFile
+}
+
+func assertIntraRootFSSymlinkOpsRejected(
+	t *testing.T, sfs *sim.SimScopedFS, dirA, dirB pathalg.LocalDir,
+	viaLink, newViaLink, seedFile pathalg.LocalRootedDest,
+) {
+	t.Helper()
+	if raf, err := sfs.OpenRandomAccessReadOnly(dirA, viaLink); !errors.Is(err, ports.ErrPathEscape) {
+		closeIfNonNil(raf)
+		t.Fatalf("OpenRandomAccessReadOnly(intra parent symlink) = %v, want ErrPathEscape", err)
+	}
+	if raf, err := sfs.OpenRandomAccess(dirA, viaLink, 0o644); !errors.Is(err, ports.ErrPathEscape) {
+		closeIfNonNil(raf)
+		t.Fatalf("OpenRandomAccess(intra parent symlink) = %v, want ErrPathEscape", err)
+	}
+	if err := sfs.TightenFileOwnerOnly(dirA, viaLink); !errors.Is(err, ports.ErrPathEscape) {
+		t.Fatalf("TightenFileOwnerOnly(intra parent symlink) = %v, want ErrPathEscape", err)
+	}
+	if err := sfs.RenameAcrossDirs(dirA, viaLink, dirB, seedFile); !errors.Is(err, ports.ErrPathEscape) {
+		t.Fatalf("RenameAcrossDirs(src intra parent symlink) = %v, want ErrPathEscape", err)
+	}
+	if err := sfs.RenameAcrossDirs(dirA, seedFile, dirA, newViaLink); !errors.Is(err, ports.ErrPathEscape) {
+		t.Fatalf("RenameAcrossDirs(dst intra parent symlink) = %v, want ErrPathEscape", err)
+	}
+}
+
+func assertIntraRootHandleSymlinkOpsRejected(
+	t *testing.T, root ports.RootHandle, flavor pathalg.LocalPathFlavor,
+	viaLink, newViaLink, childDirViaLink, realFile pathalg.LocalRootedDest,
+) {
+	t.Helper()
+	assertErrPathEscape := func(label string, err error) {
+		t.Helper()
+		if !errors.Is(err, ports.ErrPathEscape) {
+			t.Errorf("%s(intra parent symlink) = %v, want ErrPathEscape", label, err)
+		}
+	}
+	_, err := root.Lstat(viaLink)
+	assertErrPathEscape("Lstat", err)
+	_, err = root.ReadFile(viaLink)
+	assertErrPathEscape("ReadFile", err)
+	rc, err := root.OpenRead(viaLink)
+	closeIfNonNil(rc)
+	assertErrPathEscape("OpenRead", err)
+	w, err := root.OpenWriteNew(newViaLink, 0o644)
+	closeIfNonNil(w)
+	assertErrPathEscape("OpenWriteNew", err)
+	assertErrPathEscape("AtomicReplace", root.AtomicReplace(newViaLink, []byte("x"), 0o644))
+	assertErrPathEscape("MkdirAll", root.MkdirAll(childDirViaLink, 0o755))
+	assertErrPathEscape("Rename", root.Rename(viaLink, mustDest(t, "moved.bin", flavor)))
+	assertErrPathEscape("Remove", root.Remove(viaLink))
+	assertErrPathEscape("SyncDir", root.SyncDir(algebraic.Some(childDirViaLink)))
+
+	got, err := root.ReadFile(realFile)
+	if err != nil || string(got) != "intra-payload" {
+		t.Errorf("ReadFile(realFile) = (%q, %v), want (%q, nil)", got, err, "intra-payload")
+	}
+}
+
+func closeIfNonNil(c io.Closer) {
+	if c != nil {
+		_ = c.Close()
+	}
+}
+
 func TestSim_RangeFetcherExpectedValidatorsAndCOW(t *testing.T) {
 	defer goleak.VerifyNone(t)
 

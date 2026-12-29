@@ -170,14 +170,7 @@ func (h *simRootHandle) MkdirAll(dest pathalg.LocalRootedDest, perm fs.FileMode)
 			continue
 		}
 		if next.kind == inodeSymlink {
-			if next.symlinkEscape {
-				return fmt.Errorf("%w: symlink %q escapes root", ports.ErrPathEscape, seg)
-			}
-			resolved, err := h.fs.followSymlinkLocked(h.rootNode, cur, next, 0)
-			if err != nil {
-				return err
-			}
-			next = resolved
+			return fmt.Errorf("%w: directory component %q is a symlink", ports.ErrPathEscape, seg)
 		}
 		if next.kind != inodeDir {
 			return fmt.Errorf("%w: %q is not a directory", ports.ErrInvalidArgument, seg)

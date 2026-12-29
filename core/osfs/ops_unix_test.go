@@ -103,4 +103,35 @@ func TestOpenReadOnlyRejectsFIFOAndSocketWithoutBlocking(t *testing.T) {
 		return rErr
 	})
 	requireErrIs(t, "WithRoot/OpenRead(socket)", err, ports.ErrInvalidArgument)
+
+	// Defense-in-depth TOCTOU check: bypassing rejectNonRegularLeaf on a directory (O_WRONLY -> EISDIR)
+	// or Unix socket (ENXIO on Linux / EOPNOTSUPP on BSD/macOS) still maps EISDIR/ENXIO cleanly.
+	subDirDest := mustHostDest(t, "subdir")
+	requireNoErr(t, "Mkdir subdir", os.Mkdir(filepath.Join(rootRaw, "subdir"), 0o700))
+	_, err = openFileNoFollowInRootOS(osRoot, subDirDest, os.O_WRONLY, 0)
+	requireErrIs(t, "openFileNoFollowInRootOS(dir, O_WRONLY)", err, ports.ErrInvalidArgument)
+	requireErrIs(t, "openFileNoFollowInRootOS(dir, O_WRONLY) preserves EISDIR", err, unix.EISDIR)
+}
+
+func TestStatSpaceUsesVerifiedRootFDUnix(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	parent := t.TempDir()
+	origPath := filepath.Join(parent, "live-root")
+	movedPath := filepath.Join(parent, "moved-root")
+	requireNoErr(t, "Mkdir origPath", os.Mkdir(origPath, 0o700))
+
+	osRoot, err := openVerifiedRoot(origPath)
+	requireNoErr(t, "openVerifiedRoot", err)
+	defer func() { _ = osRoot.Close() }()
+
+	// Move origPath away after openVerifiedRoot; unix.Statfs(origPath) would fail with ENOENT,
+	// whereas unix.Fstatfs on the verified root fd must continue succeeding.
+	requireNoErr(t, "Rename origPath -> movedPath", os.Rename(origPath, movedPath))
+
+	info, err := statSpaceOS(origPath, osRoot)
+	requireNoErr(t, "statSpaceOS after path rename", err)
+	if info.TotalBytes == 0 || info.AvailableBytes > info.TotalBytes {
+		t.Fatalf("unexpected DiskSpaceInfo via Fstatfs: %+v", info)
+	}
 }

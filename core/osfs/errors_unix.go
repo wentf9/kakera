@@ -19,6 +19,8 @@ func mapPlatformOSError(err error) error {
 		return wrapSentinel(ports.ErrInsufficientSpace, err)
 	case errors.Is(err, unix.EROFS):
 		return wrapSentinel(ports.ErrReadOnly, err)
+	case errors.Is(err, unix.EISDIR), errors.Is(err, unix.ENXIO):
+		return wrapSentinel(ports.ErrInvalidArgument, err)
 	default:
 		return nil
 	}

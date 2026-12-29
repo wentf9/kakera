@@ -367,14 +367,7 @@ func (s *SimScopedFS) ensureParentDirsLocked(rootNode *simInode, dest pathalg.Lo
 			continue
 		}
 		if next.kind == inodeSymlink {
-			if next.symlinkEscape {
-				return nil, "", fmt.Errorf("%w: symlink %q escapes root", ports.ErrPathEscape, seg)
-			}
-			resolved, err := s.followSymlinkLocked(rootNode, cur, next, 0)
-			if err != nil {
-				return nil, "", err
-			}
-			next = resolved
+			return nil, "", fmt.Errorf("%w: directory component %q is a symlink", ports.ErrPathEscape, seg)
 		}
 		if next.kind != inodeDir {
 			return nil, "", fmt.Errorf("%w: %q is not a directory", ports.ErrInvalidArgument, seg)
@@ -393,14 +386,7 @@ func (s *SimScopedFS) resolveParentLocked(rootNode *simInode, dest pathalg.Local
 			return nil, "", fmt.Errorf("%w: missing parent %q", ports.ErrNotFound, seg)
 		}
 		if next.kind == inodeSymlink {
-			if next.symlinkEscape {
-				return nil, "", fmt.Errorf("%w: symlink %q escapes root", ports.ErrPathEscape, seg)
-			}
-			resolved, err := s.followSymlinkLocked(rootNode, cur, next, 0)
-			if err != nil {
-				return nil, "", err
-			}
-			next = resolved
+			return nil, "", fmt.Errorf("%w: parent component %q is a symlink", ports.ErrPathEscape, seg)
 		}
 		if next.kind != inodeDir {
 			return nil, "", fmt.Errorf("%w: %q is not a directory", ports.ErrInvalidArgument, seg)
@@ -435,7 +421,7 @@ func (s *SimScopedFS) resolveNodeDurableLocked(rootNode *simInode, dest pathalg.
 		if !ok {
 			return nil, fmt.Errorf("%w: %s", ports.ErrNotFound, dest.SlashPath())
 		}
-		if next.kind == inodeSymlink && next.symlinkEscape {
+		if next.kind == inodeSymlink {
 			return nil, fmt.Errorf("%w: %s", ports.ErrPathEscape, dest.SlashPath())
 		}
 		if next.kind != inodeDir {
