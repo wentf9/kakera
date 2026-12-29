@@ -124,18 +124,47 @@
     }
   }
 
+  function isCurrentDrawer(epoch, targetTaskId) {
+    return dState.open && dState.drawerEpoch === epoch && dState.taskId === targetTaskId;
+  }
+
+  function isOverviewInteractiveFocus() {
+    if (typeof document === "undefined" || !document.activeElement) return false;
+    const active = document.activeElement;
+    if (
+      active.id === "detail-relocate-dir" ||
+      active.id === "detail-relocate-move-files" ||
+      active.id === "detail-relocate-auto-resume" ||
+      active.id === "detail-category-select" ||
+      active.id === "detail-tag-input"
+    ) {
+      return true;
+    }
+    if (typeof active.getAttribute === "function" && active.getAttribute("data-detail-relocate-submit") === "true") {
+      return true;
+    }
+    if (typeof active.closest === "function") {
+      return Boolean(active.closest('[data-detail-relocate="true"], [data-detail-taxonomy="true"]'));
+    }
+    let cur = active;
+    while (cur) {
+      if (
+        typeof cur.getAttribute === "function" &&
+        (cur.getAttribute("data-detail-relocate") === "true" || cur.getAttribute("data-detail-taxonomy") === "true")
+      ) {
+        return true;
+      }
+      cur = cur.parentNode || null;
+    }
+    return false;
+  }
+
   function startRefreshTimer() {
     stopRefreshTimer();
     dState.refreshTimer = setInterval(() => {
       if (!dState.open || !dState.taskId || (typeof document !== "undefined" && document.hidden)) return;
       if (dState.task && STOPPED_STATES.has(dState.task.state)) return;
-      if (dState.activeTab === "overview" && (dState.relocateDirty || dState.relocateSaving)) return;
-      if (
-        dState.activeTab === "overview" &&
-        typeof document !== "undefined" &&
-        document.activeElement &&
-        document.activeElement.id === "detail-relocate-dir"
-      ) {
+      if (dState.activeTab === "overview" && (dState.relocateDirty || dState.relocateSaving || isOverviewInteractiveFocus())) {
         return;
       }
       if (dState.activeTab === "options" && (dState.optionsDraft.size > 0 || dState.optionsCleared.size > 0)) return;
@@ -148,10 +177,13 @@
   function resetDrafts() {
     dState.optionsDraft = new Map();
     dState.optionsCleared = new Set();
+    dState.optionsSaving = false;
     dState.filesDraftSelected = new Map();
     dState.filesDirty = false;
+    dState.filesSaving = false;
     dState.hotswapUris = "";
     dState.hotswapHeaders = "";
+    dState.hotswapSaving = false;
     dState.hotswapError = null;
     dState.relocateDir = "";
     dState.relocateDirty = false;
@@ -159,6 +191,7 @@
     dState.relocateAutoResume = true;
     dState.relocateSaving = false;
     dState.relocateError = null;
+    dState.reannouncing = false;
     dState.tagInput = "";
   }
 
@@ -320,6 +353,22 @@
     return Math.min(99.9, Math.floor((c / n) * 1000) / 10).toFixed(1);
   }
 
+  function computeProgressPct(completed, total, completedFallback) {
+    const n = Number(total) || 0;
+    const c = Number(completed) || 0;
+    if (n <= 0) return completedFallback ? 100 : 0;
+    if (c <= 0) return 0;
+    if (c >= n) return 100;
+    return Math.min(99.9, Math.floor((c / n) * 1000) / 10);
+  }
+
+  function formatProgressPct(completed, total, completedFallback) {
+    const n = Number(total) || 0;
+    const c = Number(completed) || 0;
+    if (n <= 0) return completedFallback ? "100" : "0";
+    return formatPiecePct(c, n);
+  }
+
   function bitfieldProgressPct(hexStr, totalPieces) {
     const clean = String(hexStr || "").trim();
     if (!clean) return "0";
@@ -369,7 +418,9 @@
   async function runDetailAction(action) {
     const task = dState.task;
     if (!task || !task.id) return;
-    const encId = encodeURIComponent(task.id);
+    const targetTaskId = task.id;
+    const epoch = dState.drawerEpoch;
+    const encId = encodeURIComponent(targetTaskId);
     const name = kakera.deriveTaskName(task);
 
     try {
@@ -424,13 +475,17 @@
           kakera.showToast("detail.actionSuccess", null, "success");
         }
         if (action === "removeResult" || action === "purge") {
-          closeDrawer();
+          if (isCurrentDrawer(epoch, targetTaskId)) {
+            closeDrawer();
+          }
           kakera.refreshAll(true);
           return;
         }
       }
       kakera.refreshAll(true);
-      loadTaskDetail(true);
+      if (isCurrentDrawer(epoch, targetTaskId)) {
+        loadTaskDetail(true);
+      }
     } catch (err) {
       if (action === "recheck") {
         kakera.showError("toast.recheckFailed", null, err);
@@ -475,19 +530,25 @@
       sel.value = task.category || "";
       sel.addEventListener("change", async () => {
         const nextCat = sel.value || null;
+        const targetTaskId = task.id;
+        const epoch = dState.drawerEpoch;
         try {
-          const updated = await kakera.taxonomy.setTaskCategory(task.id, nextCat);
-          dState.task = updated || dState.task;
+          const updated = await kakera.taxonomy.setTaskCategory(targetTaskId, nextCat);
           if (nextCat) {
             kakera.showToast("detail.taxonomy.categoryUpdated", { name: nextCat }, "success");
           } else {
             kakera.showToast("detail.taxonomy.categoryCleared", null, "info");
           }
           kakera.refreshAll(true);
-          renderDrawer();
+          if (isCurrentDrawer(epoch, targetTaskId)) {
+            dState.task = updated || dState.task;
+            renderDrawer();
+          }
         } catch (err) {
           kakera.showError("detail.taxonomy.categoryFailed", null, err);
-          sel.value = task.category || "";
+          if (isCurrentDrawer(epoch, targetTaskId)) {
+            sel.value = task.category || "";
+          }
         }
       });
       catField.append(catLbl, sel);
@@ -510,12 +571,16 @@
             kakera.taxonomy.createTagChip(tg, {
               disabled: locked,
               onRemove: async () => {
+                const targetTaskId = task.id;
+                const epoch = dState.drawerEpoch;
                 try {
-                  const updated = await kakera.taxonomy.removeTaskTag(task.id, tg);
-                  dState.task = updated || dState.task;
+                  const updated = await kakera.taxonomy.removeTaskTag(targetTaskId, tg);
                   kakera.showToast("detail.taxonomy.tagRemoved", { name: tg }, "info");
                   kakera.refreshAll(true);
-                  renderDrawer();
+                  if (isCurrentDrawer(epoch, targetTaskId)) {
+                    dState.task = updated || dState.task;
+                    renderDrawer();
+                  }
                 } catch (err) {
                   kakera.showError("detail.taxonomy.tagsFailed", null, err);
                 }
@@ -541,13 +606,17 @@
           return;
         }
         if (parsed.tags.length === 0) return;
+        const targetTaskId = task.id;
+        const epoch = dState.drawerEpoch;
         try {
-          const updated = await kakera.taxonomy.addTaskTags(task.id, parsed.tags);
-          dState.task = updated || dState.task;
-          dState.tagInput = "";
+          const updated = await kakera.taxonomy.addTaskTags(targetTaskId, parsed.tags);
           kakera.showToast("detail.taxonomy.tagsAdded", null, "success");
           kakera.refreshAll(true);
-          renderDrawer();
+          if (isCurrentDrawer(epoch, targetTaskId)) {
+            dState.task = updated || dState.task;
+            dState.tagInput = "";
+            renderDrawer();
+          }
         } catch (err) {
           kakera.showError("detail.taxonomy.tagsFailed", null, err);
         }
@@ -772,7 +841,7 @@
         );
         kakera.showToast("toast.relocateSuccess", null, "success", "Task directory relocated.");
         kakera.refreshAll(true);
-        if (dState.open && dState.drawerEpoch === epoch && dState.taskId === targetTaskId) {
+        if (isCurrentDrawer(epoch, targetTaskId)) {
           dState.task = updated || dState.task;
           dState.relocateDir = dState.task && typeof dState.task.dir === "string" ? dState.task.dir : nextDir;
           dState.relocateDirty = false;
@@ -785,7 +854,7 @@
         }
       } catch (err) {
         kakera.showError("toast.relocateFailed", null, err, "Failed to relocate directory: {message}");
-        if (dState.open && dState.drawerEpoch === epoch && dState.taskId === targetTaskId) {
+        if (isCurrentDrawer(epoch, targetTaskId)) {
           dState.relocateSaving = false;
           dState.relocateError = {
             key: i18nKey("toast.relocateFailed"),
@@ -809,7 +878,7 @@
     const total = Number(prog.total_length) || 0;
     const completed = Number(prog.completed_length) || 0;
     const uploaded = Number(prog.uploaded_length) || 0;
-    const pct = total > 0 ? Math.min(100, (completed / total) * 100) : (task.state === "completed" ? 100 : 0);
+    const pct = computeProgressPct(completed, total, task.state === "completed");
 
     // Error section
     if (task.state === "error" && (task.error_kind || task.error_message)) {
@@ -839,9 +908,9 @@
 
     if (task.state === "verifying") {
       const vLen = Number(met.verified_length) || 0;
-      const vPct = total > 0 ? Math.min(100, (vLen / total) * 100) : 0;
+      const vPctText = formatProgressPct(vLen, total, false);
       progCard.appendChild(
-        makeEl("p", "field-hint", t("detail.overview.verifying", null, "Verifying Integrity") + ": " + kakera.formatBytes(vLen) + " (" + vPct.toFixed(1) + "%)")
+        makeEl("p", "field-hint", t("detail.overview.verifying", null, "Verifying Integrity") + ": " + kakera.formatBytes(vLen) + " (" + vPctText + "%)")
       );
     }
 
@@ -1043,10 +1112,13 @@
         renderDrawer();
       }, !dState.filesDirty);
       mkBtn(t("detail.files.apply", null, "Apply File Selection"), "btn-primary", async () => {
+        if (dState.filesSaving) return;
         if (selectedIndices.length === 0) {
           kakera.showToast("detail.files.noneSelectedError", null, "error", "Select at least one file before applying.");
           return;
         }
+        const targetTaskId = task.id;
+        const epoch = dState.drawerEpoch;
         dState.filesSaving = true;
         renderDrawer();
         try {
@@ -1054,20 +1126,24 @@
             index: f.index,
             selected: Boolean(dState.filesDraftSelected.get(f.index)),
           }));
-          const updated = await kakera.apiFetch("/kakera/api/v1/tasks/" + encodeURIComponent(task.id) + "/files", {
+          const updated = await kakera.apiFetch("/kakera/api/v1/tasks/" + encodeURIComponent(targetTaskId) + "/files", {
             method: "PATCH",
             body: { files: patchFiles },
           });
-          dState.task = updated || dState.task;
-          dState.filesDirty = false;
-          dState.filesSaving = false;
           kakera.showToast("detail.files.saved", { expr }, "success", "File selection updated (" + expr + ").");
           kakera.refreshAll(true);
-          renderDrawer();
+          if (isCurrentDrawer(epoch, targetTaskId)) {
+            dState.task = updated || dState.task;
+            dState.filesDirty = false;
+            dState.filesSaving = false;
+            renderDrawer();
+          }
         } catch (err) {
-          dState.filesSaving = false;
           kakera.showError("detail.files.saveFailed", null, err);
-          renderDrawer();
+          if (isCurrentDrawer(epoch, targetTaskId)) {
+            dState.filesSaving = false;
+            renderDrawer();
+          }
         }
       }, !dState.filesDirty);
       bar.appendChild(btns);
@@ -1123,8 +1199,7 @@
       const tdPath = makeEl("td", "table-mono", String(f.path || ""));
       const len = Number(f.length) || 0;
       const comp = Number(f.completed_length) || 0;
-      const pct = len > 0 ? Math.min(100, (comp / len) * 100) : 0;
-      const tdProg = makeEl("td", "table-num", pct.toFixed(1) + "%");
+      const tdProg = makeEl("td", "table-num", formatProgressPct(comp, len, false) + "%");
       const tdSize = makeEl("td", "table-num", kakera.formatBytes(comp) + " / " + kakera.formatBytes(len));
 
       tr.append(tdSel, tdIdx, tdPath, tdProg, tdSize);
@@ -1144,17 +1219,23 @@
         pSel.value = String(Number(f.priority) || 0);
         pSel.addEventListener("change", async () => {
           const nextPrio = Number.parseInt(pSel.value, 10);
+          const targetTaskId = task.id;
+          const epoch = dState.drawerEpoch;
           try {
-            const updated = await kakera.apiFetch("/kakera/api/v1/tasks/" + encodeURIComponent(task.id) + "/files", {
+            const updated = await kakera.apiFetch("/kakera/api/v1/tasks/" + encodeURIComponent(targetTaskId) + "/files", {
               method: "PATCH",
               body: { files: [{ index: f.index, priority: nextPrio }] },
             });
-            dState.task = updated || dState.task;
             kakera.showToast("detail.files.prioritySaved", null, "success", "File priority updated.");
-            renderDrawer();
+            if (isCurrentDrawer(epoch, targetTaskId)) {
+              dState.task = updated || dState.task;
+              renderDrawer();
+            }
           } catch (err) {
             kakera.showError("detail.files.prioritySaveFailed", null, err);
-            pSel.value = String(Number(f.priority) || 0);
+            if (isCurrentDrawer(epoch, targetTaskId)) {
+              pSel.value = String(Number(f.priority) || 0);
+            }
           }
         });
         tdPrio.appendChild(pSel);
@@ -1298,25 +1379,31 @@
       if (nextUris.length > 0) payload.uris = nextUris;
       if (rawHeaderLines.length > 0) payload.header = rawHeaderLines;
 
+      const targetTaskId = task.id;
+      const epoch = dState.drawerEpoch;
       dState.hotswapSaving = true;
       dState.hotswapError = null;
       renderDrawer();
       try {
-        const updated = await kakera.apiFetch("/kakera/api/v1/tasks/" + encodeURIComponent(task.id) + "/hotswap", {
+        const updated = await kakera.apiFetch("/kakera/api/v1/tasks/" + encodeURIComponent(targetTaskId) + "/hotswap", {
           method: "POST",
           body: payload,
         });
-        dState.task = updated || dState.task;
-        dState.hotswapUris = "";
-        dState.hotswapHeaders = "";
-        dState.hotswapSaving = false;
         kakera.showToast("detail.hotswap.success", null, "success", "Task URIs / headers hot-swapped.");
         kakera.refreshAll(true);
-        renderDrawer();
+        if (isCurrentDrawer(epoch, targetTaskId)) {
+          dState.task = updated || dState.task;
+          dState.hotswapUris = "";
+          dState.hotswapHeaders = "";
+          dState.hotswapSaving = false;
+          renderDrawer();
+        }
       } catch (err) {
-        dState.hotswapSaving = false;
-        dState.hotswapError = { key: i18nKey("detail.hotswap.failed"), err, fallback: "Hot-Swap failed." };
-        renderDrawer();
+        if (isCurrentDrawer(epoch, targetTaskId)) {
+          dState.hotswapSaving = false;
+          dState.hotswapError = { key: i18nKey("detail.hotswap.failed"), err, fallback: "Hot-Swap failed." };
+          renderDrawer();
+        }
       }
     });
 
@@ -1499,17 +1586,24 @@
     btnReannounce.disabled = dState.reannouncing || STOPPED_STATES.has(task.state);
     btnReannounce.addEventListener("click", async () => {
       if (dState.reannouncing) return;
+      const targetTaskId = task.id;
+      const epoch = dState.drawerEpoch;
       dState.reannouncing = true;
       renderDrawer();
       try {
-        await kakera.apiFetch("/kakera/api/v1/tasks/" + encodeURIComponent(task.id) + "/reannounce", { method: "POST" });
+        await kakera.apiFetch("/kakera/api/v1/tasks/" + encodeURIComponent(targetTaskId) + "/reannounce", { method: "POST" });
         kakera.showToast("toast.reannounceSuccess", null, "success", "Tracker reannounce requested.");
-        dState.reannouncing = false;
-        loadTaskDetail(true);
+        if (isCurrentDrawer(epoch, targetTaskId)) {
+          dState.reannouncing = false;
+          renderDrawer();
+          loadTaskDetail(true);
+        }
       } catch (err) {
-        dState.reannouncing = false;
         kakera.showError("toast.reannounceFailed", null, err, "Tracker reannounce failed: {message}");
-        renderDrawer();
+        if (isCurrentDrawer(epoch, targetTaskId)) {
+          dState.reannouncing = false;
+          renderDrawer();
+        }
       }
     });
     bar.appendChild(btnReannounce);
@@ -1995,24 +2089,31 @@
       }
       if (Object.keys(patch).length === 0) return;
 
+      const targetTaskId = task.id;
+      const epoch = dState.drawerEpoch;
       dState.optionsSaving = true;
       renderDrawer();
       try {
-        const res = await kakera.apiFetch("/kakera/api/v1/tasks/" + encodeURIComponent(task.id) + "/options", {
+        const res = await kakera.apiFetch("/kakera/api/v1/tasks/" + encodeURIComponent(targetTaskId) + "/options", {
           method: "PATCH",
           body: patch,
         });
-        dState.optionsEffective = res && res.effective ? res.effective : dState.optionsEffective;
-        dState.optionsOverrides = res && res.overrides ? res.overrides : dState.optionsOverrides;
-        dState.optionsDraft.clear();
-        dState.optionsCleared.clear();
-        dState.optionsSaving = false;
         kakera.showToast("detail.options.saved", null, "success", "Task options updated.");
-        loadTaskDetail(true);
+        if (isCurrentDrawer(epoch, targetTaskId)) {
+          dState.optionsEffective = res && res.effective ? res.effective : dState.optionsEffective;
+          dState.optionsOverrides = res && res.overrides ? res.overrides : dState.optionsOverrides;
+          dState.optionsDraft.clear();
+          dState.optionsCleared.clear();
+          dState.optionsSaving = false;
+          renderDrawer();
+          loadTaskDetail(true);
+        }
       } catch (err) {
-        dState.optionsSaving = false;
         kakera.showError("detail.options.saveFailed", null, err);
-        renderDrawer();
+        if (isCurrentDrawer(epoch, targetTaskId)) {
+          dState.optionsSaving = false;
+          renderDrawer();
+        }
       }
     });
 

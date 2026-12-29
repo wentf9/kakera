@@ -967,6 +967,11 @@ func TestWebUI_LocationAndPiecesRuntimeNode(t *testing.T) {
 	runWebUINodeHarness(t, locationAndPiecesRuntimeNodeHarness)
 }
 
+func TestWebUI_HistoricalDebtRuntimeNode(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	runWebUINodeHarness(t, historicalDebtRuntimeNodeHarness)
+}
+
 func TestWebUI_CompatPrefixPartialSyntaxAndCollisionNode(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
@@ -3430,6 +3435,9 @@ async function main() {
 
   const ctx = {
     console,
+    TextEncoder,
+    TextDecoder,
+    URL,
     URLSearchParams,
     encodeURIComponent,
     Date, Math, Object, Array, Set, Map, JSON, Error, Number, String, Boolean, Promise,
@@ -3768,6 +3776,688 @@ async function main() {
   await slowRejectPromise;
   await flushMicrotasks();
   assert.equal(findNode(detailMount, (n) => n.classList.contains("alert")), null, "stale epoch rejection must not render alert in reopened drawer");
+
+  detailMod.close();
+}
+
+main().then(() => process.exit(0)).catch((err) => { console.error(err); process.exit(1); });
+`
+
+const historicalDebtRuntimeNodeHarness = `
+"use strict";
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const assetsDir = process.argv[2];
+
+function makeFakeNode(tag) {
+  const attrs = new Map();
+  const classSet = new Set();
+  const node = {
+    tagName: String(tag || "DIV").toUpperCase(),
+    nodeType: 1,
+    id: "",
+    type: "",
+    name: "",
+    value: "",
+    checked: false,
+    disabled: false,
+    hidden: false,
+    textContent: "",
+    style: {},
+    children: [],
+    parentNode: null,
+    listeners: {},
+    get innerHTML() { throw new Error("unexpected innerHTML read"); },
+    set innerHTML(_v) { throw new Error("forbidden innerHTML write"); },
+    get className() { return Array.from(classSet).join(" "); },
+    set className(v) {
+      classSet.clear();
+      for (const tok of String(v || "").split(/\s+/)) if (tok) classSet.add(tok);
+    },
+    classList: {
+      add(...xs) { for (const x of xs) if (x) classSet.add(x); },
+      remove(...xs) { for (const x of xs) classSet.delete(x); },
+      toggle(x, force) {
+        if (force === undefined) {
+          if (classSet.has(x)) { classSet.delete(x); return false; }
+          classSet.add(x);
+          return true;
+        }
+        if (force) classSet.add(x); else classSet.delete(x);
+        return Boolean(force);
+      },
+      contains(x) { return classSet.has(x); },
+    },
+    setAttribute(k, v) {
+      attrs.set(k, String(v));
+      if (k === "id") node.id = String(v);
+      if (k === "class") node.className = String(v);
+    },
+    getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+    removeAttribute(k) { attrs.delete(k); },
+    appendChild(ch) {
+      if (!ch) return ch;
+      if (ch.nodeType === 11 && Array.isArray(ch.children)) {
+        for (const sub of ch.children.slice()) node.appendChild(sub);
+        return ch;
+      }
+      ch.parentNode = node;
+      node.children.push(ch);
+      return ch;
+    },
+    append(...items) { for (const it of items) node.appendChild(it); },
+    removeChild(ch) {
+      const idx = node.children.indexOf(ch);
+      if (idx >= 0) {
+        node.children.splice(idx, 1);
+        ch.parentNode = null;
+      }
+      return ch;
+    },
+    replaceChildren(...items) {
+      for (const ch of node.children) ch.parentNode = null;
+      node.children = [];
+      for (const it of items) node.appendChild(it);
+    },
+    addEventListener(ev, fn) {
+      if (!node.listeners[ev]) node.listeners[ev] = [];
+      node.listeners[ev].push(fn);
+    },
+    dispatch(ev, evtObj) {
+      const list = (node.listeners[ev] || []).slice();
+      const event = evtObj || { preventDefault() {}, stopPropagation() {}, target: node };
+      const results = [];
+      for (const fn of list) results.push(fn(event));
+      return Promise.all(results);
+    },
+    querySelector(sel) {
+      if (sel.startsWith("#")) return findNode(node, (n) => n.id === sel.slice(1));
+      if (sel.startsWith(".")) return findNode(node, (n) => n.classList.contains(sel.slice(1)));
+      return findNode(node, (n) => n.tagName === sel.toUpperCase());
+    },
+    querySelectorAll(sel) {
+      if (sel.startsWith(".")) return findAllNodes(node, (n) => n.classList.contains(sel.slice(1)));
+      return findAllNodes(node, (n) => n.tagName === sel.toUpperCase());
+    },
+  };
+  return node;
+}
+
+function findNode(root, pred) {
+  if (!root) return null;
+  if (pred(root)) return root;
+  for (const ch of root.children || []) {
+    const hit = findNode(ch, pred);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function findAllNodes(root, pred, out = []) {
+  if (!root) return out;
+  if (pred(root)) out.push(root);
+  for (const ch of root.children || []) findAllNodes(ch, pred, out);
+  return out;
+}
+
+function collectText(root) {
+  if (!root) return "";
+  let s = root.textContent ? String(root.textContent) : "";
+  for (const ch of root.children || []) s += " " + collectText(ch);
+  return s;
+}
+
+function formatTemplate(tpl, params) {
+  let out = String(tpl || "");
+  if (params && typeof params === "object") {
+    for (const [k, v] of Object.entries(params)) {
+      out = out.replaceAll("{" + k + "}", String(v));
+    }
+  }
+  return out;
+}
+
+async function flushMicrotasks() {
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+  await new Promise((r) => setTimeout(r, 15));
+}
+
+async function main() {
+  const detailMount = makeFakeNode("div");
+  detailMount.id = "detail-drawer-mount";
+  const tasksMount = makeFakeNode("div");
+  tasksMount.id = "tasks-mount";
+  let activeElement = null;
+  const intervals = new Map();
+  let nextIntervalId = 1;
+  const registered = new Map();
+  const busListeners = new Map();
+  const toasts = [];
+
+  const tasksById = new Map();
+  const trackersById = new Map();
+  const optionsById = new Map();
+  let taskGetCount = 0;
+
+  let nextFilesPatchHandler = null;
+  let nextHotswapHandler = null;
+  let nextReannounceHandler = null;
+  let nextOptionsPatchHandler = null;
+  let nextDeleteHandler = null;
+  let nextSetCatHandler = null;
+  let nextAddTagsHandler = null;
+  let nextRemoveTagHandler = null;
+
+  const t = (key, params, fallback) => formatTemplate(fallback !== undefined ? fallback : key, params);
+
+  const ctx = {
+    console,
+    TextEncoder,
+    TextDecoder,
+    URL,
+    URLSearchParams,
+    encodeURIComponent,
+    Date, Math, Object, Array, Set, Map, JSON, Error, Number, String, Boolean, Promise,
+    setTimeout,
+    clearTimeout,
+    setInterval(fn) {
+      const id = nextIntervalId++;
+      intervals.set(id, fn);
+      return id;
+    },
+    clearInterval(id) {
+      intervals.delete(id);
+    },
+    document: {
+      hidden: false,
+      get activeElement() { return activeElement; },
+      createElement: makeFakeNode,
+      createDocumentFragment() {
+        return {
+          nodeType: 11,
+          children: [],
+          appendChild(c) { if (c) this.children.push(c); return c; },
+          append(...items) { for (const it of items) this.appendChild(it); },
+        };
+      },
+      getElementById(id) {
+        if (id === "detail-drawer-mount") return detailMount;
+        if (id === "tasks-mount") return tasksMount;
+        return null;
+      },
+      addEventListener() {},
+    },
+  };
+  ctx.globalThis = ctx;
+
+  ctx.kakera = {
+    t,
+    i18nKey: (k) => k,
+    renderMessage(desc) {
+      if (!desc) return "";
+      if (typeof desc === "string") return desc;
+      return t(desc.key || "", desc.params || null, desc.fallback !== undefined ? desc.fallback : desc.key);
+    },
+    formatBytes: (n) => String(n) + " B",
+    formatSpeed: (n) => String(n) + " B/s",
+    formatETA: () => "--",
+    formatTimestamp: (v) => String(v || "--"),
+    formatProtocol: (p) => String(p || "bt"),
+    normalizeProtocol: (p) => String(p || "bt"),
+    formatState: (s) => String(s || "active"),
+    formatErrorKind: (k) => String(k || ""),
+    formatErrorDetail: (e) => String(e && e.message ? e.message : e || ""),
+    deriveTaskName: (tk) => tk.name || tk.id,
+    confirm: async () => ({ confirmed: true, deleteFiles: false }),
+    toast(msg, kind) { toasts.push({ msg: String(msg), kind }); },
+    showToast(key, params, kind, fallback) { toasts.push({ key, kind, msg: t(key, params, fallback) }); },
+    showError(key, params, err, fallback) {
+      const merged = Object.assign({ message: String(err && err.message ? err.message : err || "") }, params || {});
+      toasts.push({ key, kind: "err", msg: t(key, merged, fallback) });
+    },
+    refreshAll: () => Promise.resolve(true),
+    register(name, mod) { registered.set(name, mod); },
+    state: {
+      tasks: [],
+      tasksTotal: 0,
+      tasksById,
+      capabilities: { apiV1: true, hasCategories: true, hasTags: true, hasBT: true, hasTrackers: true },
+    },
+    bus: {
+      on(ev, fn) {
+        if (!busListeners.has(ev)) busListeners.set(ev, []);
+        busListeners.get(ev).push(fn);
+        return () => {};
+      },
+      emit(ev, payload) {
+        for (const fn of busListeners.get(ev) || []) fn(payload);
+      },
+    },
+    taxonomy: {
+      isAvailable: () => true,
+      hasCategories: () => true,
+      hasTags: () => true,
+      getCategories: () => [{ name: "movies" }, { name: "anime" }, { name: "stale-cat" }],
+      getTags: () => [{ name: "hd" }, { name: "4k" }, { name: "keep" }],
+      parseTagInput: (raw) => ({ ok: true, tags: String(raw || "").split(",").map((s) => s.trim()).filter(Boolean) }),
+      formatValidationError: () => "invalid tag",
+      createCategoryBadge(name) {
+        return makeFakeNode("span");
+      },
+      createTagChip(name, opts) {
+        const chip = makeFakeNode("span");
+        chip.className = "chip";
+        chip.setAttribute("data-tag-chip", name);
+        chip.appendChild(Object.assign(makeFakeNode("span"), { textContent: name }));
+        if (opts && typeof opts.onRemove === "function") {
+          const rm = makeFakeNode("button");
+          rm.type = "button";
+          rm.setAttribute("data-tag-remove", name);
+          rm.addEventListener("click", () => opts.onRemove());
+          chip.appendChild(rm);
+        }
+        return chip;
+      },
+      async setTaskCategory(id, cat) {
+        if (nextSetCatHandler) return nextSetCatHandler(id, cat);
+        const cur = tasksById.get(id);
+        return Object.assign({}, cur, { category: cat || "" });
+      },
+      async removeTaskTag(id, tg) {
+        if (nextRemoveTagHandler) return nextRemoveTagHandler(id, tg);
+        const cur = tasksById.get(id);
+        return Object.assign({}, cur, { tags: (cur.tags || []).filter((x) => x !== tg) });
+      },
+      async addTaskTags(id, tags) {
+        if (nextAddTagsHandler) return nextAddTagsHandler(id, tags);
+        const cur = tasksById.get(id);
+        return Object.assign({}, cur, { tags: (cur.tags || []).concat(tags) });
+      },
+    },
+    apiFetch: async (url, init) => {
+      const method = (init && init.method) || "GET";
+      if (method === "PATCH" && url.endsWith("/files")) {
+        if (nextFilesPatchHandler) return nextFilesPatchHandler(url, init);
+        const id = decodeURIComponent(url.slice("/kakera/api/v1/tasks/".length, -"/files".length));
+        return tasksById.get(id);
+      }
+      if (method === "POST" && url.endsWith("/hotswap")) {
+        if (nextHotswapHandler) return nextHotswapHandler(url, init);
+        const id = decodeURIComponent(url.slice("/kakera/api/v1/tasks/".length, -"/hotswap".length));
+        return tasksById.get(id);
+      }
+      if (method === "POST" && url.endsWith("/reannounce")) {
+        if (nextReannounceHandler) return nextReannounceHandler(url, init);
+        return { status: "ok" };
+      }
+      if (method === "PATCH" && url.endsWith("/options")) {
+        if (nextOptionsPatchHandler) return nextOptionsPatchHandler(url, init);
+        return { effective: { split: 8 }, overrides: { split: 8 } };
+      }
+      if (method === "DELETE" && url.startsWith("/kakera/api/v1/tasks/")) {
+        if (nextDeleteHandler) return nextDeleteHandler(url, init);
+        return { status: "ok" };
+      }
+      if (url.endsWith("/options")) {
+        const id = decodeURIComponent(url.slice("/kakera/api/v1/tasks/".length, -"/options".length));
+        return optionsById.get(id) || { effective: { split: 4 }, overrides: {} };
+      }
+      if (url.endsWith("/trackers")) {
+        const id = decodeURIComponent(url.slice("/kakera/api/v1/tasks/".length, -"/trackers".length));
+        return { task_id: id, trackers: trackersById.get(id) || [] };
+      }
+      if (url.startsWith("/kakera/api/v1/tasks/")) {
+        taskGetCount++;
+        const id = decodeURIComponent(url.slice("/kakera/api/v1/tasks/".length));
+        const tk = tasksById.get(id);
+        if (!tk) throw Object.assign(new Error("not found"), { status: 404 });
+        return tk;
+      }
+      return {};
+    },
+  };
+
+  vm.runInNewContext(fs.readFileSync(path.join(assetsDir, "js", "config-validators.js"), "utf8"), ctx, { filename: "js/config-validators.js" });
+  vm.runInNewContext(fs.readFileSync(path.join(assetsDir, "js", "task-options.js"), "utf8"), ctx, { filename: "js/task-options.js" });
+  vm.runInNewContext(fs.readFileSync(path.join(assetsDir, "js", "detail.js"), "utf8"), ctx, { filename: "js/detail.js" });
+  vm.runInNewContext(fs.readFileSync(path.join(assetsDir, "js", "tasks.js"), "utf8"), ctx, { filename: "js/tasks.js" });
+
+  const detailMod = registered.get("detail");
+  const tasksMod = registered.get("tasks");
+  assert.ok(detailMod && tasksMod, "detail and tasks modules must register");
+  detailMod.mount();
+  tasksMod.mount();
+
+  function mkTask(id, overrides) {
+    return Object.assign({
+      id,
+      name: "task-" + id,
+      protocol: "bt",
+      state: "active",
+      dir: "/downloads",
+      category: "movies",
+      tags: ["hd", "keep"],
+      uris: ["https://example.com/" + id + ".bin"],
+      files: [
+        { index: 0, path: "a.bin", length: 10000, completed_length: 9996, selected: true, priority: 0 },
+        { index: 1, path: "b.bin", length: 10000, completed_length: 10000, selected: true, priority: 0 },
+        { index: 2, path: "c.bin", length: 10000, completed_length: 0, selected: false, priority: 0 },
+        { index: 3, path: "d.bin", length: 10000, completed_length: 5000, selected: true, priority: 0 },
+      ],
+      progress: { total_length: 10000, completed_length: 9996, uploaded_length: 0 },
+      metrics: { download_speed: 100, upload_speed: 0, connections: 2, num_seeders: 1, verified_length: 0 },
+    }, overrides || {});
+  }
+
+  // === Debt 3B: Incomplete byte progress capped at 99.9% in detail.js & tasks.js ===
+  const tIncomplete = mkTask("0000000000000001");
+  const tComplete = mkTask("0000000000000002", {
+    state: "completed",
+    progress: { total_length: 10000, completed_length: 10000, uploaded_length: 0 },
+  });
+  const tCompleteZero = mkTask("0000000000000003", {
+    state: "completed",
+    progress: { total_length: 0, completed_length: 0, uploaded_length: 0 },
+  });
+  const tVerifying9996 = mkTask("0000000000000004", {
+    state: "verifying",
+    progress: { total_length: 10000, completed_length: 10000, uploaded_length: 0 },
+    metrics: { download_speed: 0, upload_speed: 0, connections: 0, num_seeders: 0, verified_length: 9996 },
+  });
+  const tVerifyingFull = mkTask("0000000000000005", {
+    state: "verifying",
+    progress: { total_length: 10000, completed_length: 10000, uploaded_length: 0 },
+    metrics: { download_speed: 0, upload_speed: 0, connections: 0, num_seeders: 0, verified_length: 10000 },
+  });
+  for (const tk of [tIncomplete, tComplete, tCompleteZero, tVerifying9996, tVerifyingFull]) {
+    tasksById.set(tk.id, tk);
+  }
+  ctx.kakera.state.tasks = [tIncomplete, tComplete, tCompleteZero, tVerifying9996, tVerifyingFull];
+  ctx.kakera.state.tasksTotal = ctx.kakera.state.tasks.length;
+  tasksMod.onStateChange(ctx.kakera.state);
+
+  function taskCard(id) {
+    return findNode(tasksMount, (n) => n.getAttribute("data-task-id") === id);
+  }
+  assert.equal(findNode(taskCard(tIncomplete.id), (n) => n.classList.contains("task-progress-pct")).textContent, "99.9%");
+  assert.equal(findNode(taskCard(tIncomplete.id), (n) => n.classList.contains("progress-fill")).style.width, "99.90%");
+  assert.equal(findNode(taskCard(tComplete.id), (n) => n.classList.contains("task-progress-pct")).textContent, "100%");
+  assert.equal(findNode(taskCard(tComplete.id), (n) => n.classList.contains("progress-fill")).style.width, "100.00%");
+  assert.equal(findNode(taskCard(tCompleteZero.id), (n) => n.classList.contains("task-progress-pct")).textContent, "100%");
+  assert.equal(findNode(taskCard(tVerifying9996.id), (n) => n.classList.contains("task-progress-pct")).textContent, "99.9%");
+  assert.ok(collectText(findNode(taskCard(tVerifying9996.id), (n) => n.classList.contains("task-meta-verifying"))).includes("(99.9%)"));
+  assert.equal(findNode(taskCard(tVerifyingFull.id), (n) => n.classList.contains("task-progress-pct")).textContent, "100%");
+  assert.ok(collectText(findNode(taskCard(tVerifyingFull.id), (n) => n.classList.contains("task-meta-verifying"))).includes("(100%)"));
+
+  // Live SSE progress update in tasks.js caps 99.99% at 99.9% and shows 100% when complete.
+  ctx.kakera.bus.emit("task:progress", {
+    task_id: tIncomplete.id,
+    progress: { total_length: 10000, completed_length: 9999 },
+    metrics: { download_speed: 50, upload_speed: 0, connections: 1 },
+  });
+  assert.equal(findNode(taskCard(tIncomplete.id), (n) => n.classList.contains("task-progress-pct")).textContent, "99.9%");
+  assert.equal(findNode(taskCard(tIncomplete.id), (n) => n.classList.contains("progress-fill")).style.width, "99.90%");
+  ctx.kakera.bus.emit("task:progress", {
+    task_id: tIncomplete.id,
+    progress: { total_length: 10000, completed_length: 10000 },
+    metrics: { download_speed: 0, upload_speed: 0, connections: 0 },
+  });
+  assert.equal(findNode(taskCard(tIncomplete.id), (n) => n.classList.contains("task-progress-pct")).textContent, "100%");
+  assert.equal(findNode(taskCard(tIncomplete.id), (n) => n.classList.contains("progress-fill")).style.width, "100.00%");
+
+  // detail.js overview bar + verifying text + files tab cells cap 99.96% at 99.9%.
+  detailMod.open(tIncomplete.id);
+  await flushMicrotasks();
+  assert.equal(findNode(detailMount, (n) => n.classList.contains("progress-fill")).style.width, "99.90%");
+  findNode(detailMount, (n) => n.getAttribute("data-detail-tab") === "files").dispatch("click");
+  await flushMicrotasks();
+  const fileRows = findAllNodes(findNode(detailMount, (n) => n.tagName === "TBODY"), (n) => n.tagName === "TR");
+  assert.deepEqual(
+    fileRows.map((tr) => tr.children[3].textContent),
+    ["99.9%", "100%", "0%", "50.0%"],
+    "detail.js Files tab must cap 99.96% at 99.9% and render exact 100%/0%/50.0%"
+  );
+
+  detailMod.open(tVerifying9996.id);
+  await flushMicrotasks();
+  assert.ok(collectText(detailMount).includes("(99.9%)"), "detail.js verifying hint must cap 99.96% at 99.9%");
+  detailMod.open(tVerifyingFull.id);
+  await flushMicrotasks();
+  assert.ok(collectText(detailMount).includes("(100%)"), "detail.js verifying hint must render 100% when complete");
+
+  // === Debt 3C: Overview focus preservation during 2s polling refresh ===
+  detailMod.open(tIncomplete.id);
+  await flushMicrotasks();
+  const focusTargets = [
+    findNode(detailMount, (n) => n.id === "detail-category-select"),
+    findNode(detailMount, (n) => n.id === "detail-tag-input"),
+    findNode(detailMount, (n) => n.id === "detail-relocate-dir"),
+    findNode(detailMount, (n) => n.id === "detail-relocate-move-files"),
+    findNode(detailMount, (n) => n.id === "detail-relocate-auto-resume"),
+    findNode(detailMount, (n) => n.getAttribute("data-detail-relocate-submit") === "true"),
+    findNode(detailMount, (n) => n.getAttribute("data-tag-remove") === "hd"),
+  ];
+  for (const el of focusTargets) {
+    assert.ok(el, "expected interactive focus target on Overview tab");
+    const before = taskGetCount;
+    activeElement = el;
+    for (const fn of intervals.values()) fn();
+    await flushMicrotasks();
+    assert.equal(taskGetCount, before, "polling must pause when focus is on " + (el.id || el.getAttribute("data-detail-relocate-submit") || el.getAttribute("data-tag-remove")));
+  }
+  const beforeUnfocused = taskGetCount;
+  activeElement = null;
+  for (const fn of intervals.values()) fn();
+  await flushMicrotasks();
+  assert.ok(taskGetCount > beforeUnfocused, "polling must resume once overview inputs lose focus");
+
+  // === Debt 3A: Stale drawerEpoch / task-switch ABA guards across all remaining async mutations ===
+  const taskA = mkTask("00000000000000a1", { name: "TaskA", category: "movies", tags: ["hd", "keep"] });
+  const taskB = mkTask("00000000000000b1", { name: "TaskB", category: "anime", tags: ["4k"] });
+  tasksById.set(taskA.id, taskA);
+  tasksById.set(taskB.id, taskB);
+  trackersById.set(taskA.id, [{ tier: 0, url: "http://t.example/a", status: "working", announce_success: true }]);
+  trackersById.set(taskB.id, [{ tier: 0, url: "http://t.example/b", status: "working", announce_success: true }]);
+  optionsById.set(taskA.id, { effective: { split: 4 }, overrides: {} });
+  optionsById.set(taskB.id, { effective: { split: 4 }, overrides: {} });
+
+  // 3A-1: Taxonomy setTaskCategory stale resolve must not overwrite reopened drawer's category.
+  detailMod.open(taskA.id);
+  await flushMicrotasks();
+  let resolveCat;
+  nextSetCatHandler = () => new Promise((r) => { resolveCat = r; });
+  const catSel = findNode(detailMount, (n) => n.id === "detail-category-select");
+  catSel.value = "stale-cat";
+  const catP = catSel.dispatch("change");
+  await flushMicrotasks();
+  detailMod.open(taskB.id);
+  await flushMicrotasks();
+  detailMod.open(taskA.id);
+  await flushMicrotasks();
+  resolveCat(Object.assign({}, taskA, { category: "stale-cat" }));
+  await catP;
+  await flushMicrotasks();
+  nextSetCatHandler = null;
+  assert.equal(findNode(detailMount, (n) => n.id === "detail-category-select").value, "movies", "stale setTaskCategory must not overwrite reopened drawer");
+
+  // 3A-2: Taxonomy addTaskTags stale resolve must not wipe fresh tagInput draft.
+  let resolveAddTag;
+  nextAddTagsHandler = () => new Promise((r) => { resolveAddTag = r; });
+  const tagInp = findNode(detailMount, (n) => n.id === "detail-tag-input");
+  tagInp.value = "old-tag";
+  tagInp.dispatch("input");
+  const addTagP = tagInp.dispatch("keydown", { key: "Enter", preventDefault() {} });
+  await flushMicrotasks();
+  detailMod.open(taskB.id);
+  await flushMicrotasks();
+  detailMod.open(taskA.id);
+  await flushMicrotasks();
+  const freshTagInp = findNode(detailMount, (n) => n.id === "detail-tag-input");
+  freshTagInp.value = "fresh-draft";
+  freshTagInp.dispatch("input");
+  resolveAddTag(Object.assign({}, taskA, { tags: ["hd", "keep", "old-tag"] }));
+  await addTagP;
+  await flushMicrotasks();
+  nextAddTagsHandler = null;
+  assert.equal(findNode(detailMount, (n) => n.id === "detail-tag-input").value, "fresh-draft", "stale addTaskTags must not clear reopened drawer tagInput");
+
+  // 3A-3: Taxonomy removeTaskTag stale resolve must not overwrite reopened drawer's tags.
+  let resolveRmTag;
+  nextRemoveTagHandler = () => new Promise((r) => { resolveRmTag = r; });
+  const rmBtn = findNode(detailMount, (n) => n.getAttribute("data-tag-remove") === "hd");
+  const rmTagP = rmBtn.dispatch("click");
+  await flushMicrotasks();
+  detailMod.open(taskB.id);
+  await flushMicrotasks();
+  detailMod.open(taskA.id);
+  await flushMicrotasks();
+  resolveRmTag(Object.assign({}, taskA, { tags: [] }));
+  await rmTagP;
+  await flushMicrotasks();
+  nextRemoveTagHandler = null;
+  assert.ok(findNode(detailMount, (n) => n.getAttribute("data-tag-chip") === "hd"), "stale removeTaskTag must not wipe reopened drawer tag chips");
+
+  // 3A-4: Files tab Apply & priority PATCH stale responses must not clobber reopened drawer or stick filesSaving.
+  findNode(detailMount, (n) => n.getAttribute("data-detail-tab") === "files").dispatch("click");
+  await flushMicrotasks();
+  const firstCb = findNode(findNode(detailMount, (n) => n.tagName === "TBODY"), (n) => n.type === "checkbox");
+  firstCb.checked = false;
+  firstCb.dispatch("change");
+  let resolveFilesApply;
+  nextFilesPatchHandler = () => new Promise((r) => { resolveFilesApply = r; });
+  const applyBtn = findNode(detailMount, (n) => n.tagName === "BUTTON" && n.textContent === "Apply File Selection");
+  const filesApplyP = applyBtn.dispatch("click");
+  await flushMicrotasks();
+  detailMod.open(taskB.id);
+  await flushMicrotasks();
+  detailMod.open(taskA.id);
+  await flushMicrotasks();
+  findNode(detailMount, (n) => n.getAttribute("data-detail-tab") === "files").dispatch("click");
+  await flushMicrotasks();
+  const freshCb = findNode(findNode(detailMount, (n) => n.tagName === "TBODY"), (n) => n.type === "checkbox");
+  assert.equal(freshCb.disabled, false, "switching back after in-flight filesSaving must reset filesSaving");
+  freshCb.checked = false;
+  freshCb.dispatch("change");
+  resolveFilesApply(taskA);
+  await filesApplyP;
+  await flushMicrotasks();
+  nextFilesPatchHandler = null;
+  const afterStaleCb = findNode(findNode(detailMount, (n) => n.tagName === "TBODY"), (n) => n.type === "checkbox");
+  assert.equal(afterStaleCb.checked, false, "stale files PATCH must not clear fresh filesDirty selection");
+
+  let resolvePrio;
+  nextFilesPatchHandler = () => new Promise((r) => { resolvePrio = r; });
+  const prioSel = findNode(findNode(detailMount, (n) => n.tagName === "TBODY"), (n) => n.tagName === "SELECT");
+  prioSel.value = "2";
+  const prioP = prioSel.dispatch("change");
+  await flushMicrotasks();
+  detailMod.open(taskB.id);
+  await flushMicrotasks();
+  detailMod.open(taskA.id);
+  await flushMicrotasks();
+  findNode(detailMount, (n) => n.getAttribute("data-detail-tab") === "files").dispatch("click");
+  await flushMicrotasks();
+  resolvePrio(Object.assign({}, taskA, { files: taskA.files.map((f, idx) => idx === 0 ? Object.assign({}, f, { priority: 2 }) : f) }));
+  await prioP;
+  await flushMicrotasks();
+  nextFilesPatchHandler = null;
+  const freshPrioSel = findNode(findNode(detailMount, (n) => n.tagName === "TBODY"), (n) => n.tagName === "SELECT");
+  assert.equal(freshPrioSel.value, "0", "stale priority PATCH must not overwrite reopened drawer");
+
+  // 3A-5: Hot-Swap stale resolve & reject must not clobber fresh draft or show stale alert.
+  findNode(detailMount, (n) => n.getAttribute("data-detail-tab") === "uris").dispatch("click");
+  await flushMicrotasks();
+  let rejectHotSwap;
+  nextHotswapHandler = () => new Promise((_r, rej) => { rejectHotSwap = rej; });
+  const hsInp = findNode(detailMount, (n) => n.id === "detail-hotswap-uris");
+  hsInp.value = "https://stale.example/a.bin";
+  hsInp.dispatch("input");
+  const hsForm = findNode(detailMount, (n) => n.classList.contains("detail-hotswap-form"));
+  const hsP = hsForm.dispatch("submit");
+  await flushMicrotasks();
+  detailMod.open(taskB.id);
+  await flushMicrotasks();
+  detailMod.open(taskA.id);
+  await flushMicrotasks();
+  findNode(detailMount, (n) => n.getAttribute("data-detail-tab") === "uris").dispatch("click");
+  await flushMicrotasks();
+  const freshHsInp = findNode(detailMount, (n) => n.id === "detail-hotswap-uris");
+  assert.equal(freshHsInp.disabled, false, "switching back after in-flight hotswapSaving must reset hotswapSaving");
+  freshHsInp.value = "https://fresh.example/a.bin";
+  freshHsInp.dispatch("input");
+  rejectHotSwap(new Error("stale hotswap failure"));
+  await hsP;
+  await flushMicrotasks();
+  nextHotswapHandler = null;
+  assert.equal(findNode(detailMount, (n) => n.id === "detail-hotswap-uris").value, "https://fresh.example/a.bin");
+  assert.equal(findNode(detailMount, (n) => n.classList.contains("alert")), null, "stale hotswap rejection must not render alert in reopened drawer");
+
+  // 3A-6: Reannounce stale resolve must not leave Task B disabled or trigger stale reload on reopened Task A.
+  findNode(detailMount, (n) => n.getAttribute("data-detail-tab") === "trackers").dispatch("click");
+  await flushMicrotasks();
+  let resolveReann;
+  nextReannounceHandler = () => new Promise((r) => { resolveReann = r; });
+  const reannBtn = findNode(detailMount, (n) => n.getAttribute("data-detail-reannounce") === "true");
+  const reannP = reannBtn.dispatch("click");
+  await flushMicrotasks();
+  detailMod.open(taskB.id);
+  await flushMicrotasks();
+  findNode(detailMount, (n) => n.getAttribute("data-detail-tab") === "trackers").dispatch("click");
+  await flushMicrotasks();
+  assert.equal(findNode(detailMount, (n) => n.getAttribute("data-detail-reannounce") === "true").disabled, false, "Task B reannounce button must not stay disabled");
+  const getsBeforeStaleReann = taskGetCount;
+  resolveReann({ status: "ok" });
+  await reannP;
+  await flushMicrotasks();
+  nextReannounceHandler = null;
+  assert.equal(taskGetCount, getsBeforeStaleReann, "stale reannounce resolve must not trigger loadTaskDetail on Task B");
+
+  // 3A-7: Options PATCH stale resolve must not wipe reopened drawer draft or optionsEffective.
+  detailMod.open(taskA.id);
+  await flushMicrotasks();
+  findNode(detailMount, (n) => n.getAttribute("data-detail-tab") === "options").dispatch("click");
+  await flushMicrotasks();
+  let resolveOpts;
+  nextOptionsPatchHandler = () => new Promise((r) => { resolveOpts = r; });
+  const splitInp = findNode(detailMount, (n) => n.id === "detail-opt-split");
+  splitInp.value = "8";
+  splitInp.dispatch("input");
+  const optForm = findNode(detailMount, (n) => n.classList.contains("detail-options-form"));
+  const optP = optForm.dispatch("submit");
+  await flushMicrotasks();
+  detailMod.open(taskB.id);
+  await flushMicrotasks();
+  detailMod.open(taskA.id);
+  await flushMicrotasks();
+  findNode(detailMount, (n) => n.getAttribute("data-detail-tab") === "options").dispatch("click");
+  await flushMicrotasks();
+  const freshSplitInp = findNode(detailMount, (n) => n.id === "detail-opt-split");
+  assert.equal(freshSplitInp.disabled, false, "switching back after in-flight optionsSaving must reset optionsSaving");
+  freshSplitInp.value = "12";
+  freshSplitInp.dispatch("input");
+  resolveOpts({ effective: { split: 8 }, overrides: { split: 8 } });
+  await optP;
+  await flushMicrotasks();
+  nextOptionsPatchHandler = null;
+  assert.equal(findNode(detailMount, (n) => n.id === "detail-opt-split").value, "12", "stale options PATCH must not overwrite reopened drawer draft");
+
+  // 3A-8: runDetailAction purge on Task A while switched to Task B must NOT close Task B's drawer.
+  detailMod.open(taskA.id);
+  await flushMicrotasks();
+  let resolvePurge;
+  nextDeleteHandler = () => new Promise((r) => { resolvePurge = r; });
+  const purgeBtn = findNode(detailMount, (n) => n.tagName === "BUTTON" && n.textContent === "Purge");
+  const purgeP = purgeBtn.dispatch("click");
+  await flushMicrotasks();
+  detailMod.open(taskB.id);
+  await flushMicrotasks();
+  resolvePurge({ status: "ok" });
+  await purgeP;
+  await flushMicrotasks();
+  nextDeleteHandler = null;
+  assert.ok(findNode(detailMount, (n) => n.classList.contains("detail-title") && n.textContent === "TaskB"), "stale purge on Task A must not close Task B's drawer");
 
   detailMod.close();
 }

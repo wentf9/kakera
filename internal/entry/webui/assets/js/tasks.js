@@ -76,23 +76,33 @@
     return (task && task.metrics) || {};
   }
 
+  function computeBytePct(completed, total, completedFallback) {
+    const n = Number(total) || 0;
+    const c = Number(completed) || 0;
+    if (n <= 0) return completedFallback ? 100 : 0;
+    if (c <= 0) return 0;
+    if (c >= n) return 100;
+    return Math.min(99.9, Math.floor((c / n) * 1000) / 10);
+  }
+
+  function formatBytePct(completed, total, completedFallback) {
+    const n = Number(total) || 0;
+    const c = Number(completed) || 0;
+    if (n <= 0) return completedFallback ? "100" : "0";
+    if (c <= 0) return "0";
+    if (c >= n) return "100";
+    return Math.min(99.9, Math.floor((c / n) * 1000) / 10).toFixed(1);
+  }
+
   function getProgressPct(task) {
     const p = taskProgress(task);
-    const total = Number(p.total_length) || 0;
-    const completed = Number(p.completed_length) || 0;
-    if (total <= 0) {
-      return task && task.state === "completed" ? 100 : 0;
-    }
-    return Math.max(0, Math.min(100, (completed / total) * 100));
+    return computeBytePct(p.completed_length, p.total_length, Boolean(task && task.state === "completed"));
   }
 
   function getVerifyPct(task) {
     const p = taskProgress(task);
     const m = taskMetrics(task);
-    const total = Number(p.total_length) || 0;
-    const verified = Number(m.verified_length) || 0;
-    if (total <= 0) return 0;
-    return Math.max(0, Math.min(100, (verified / total) * 100));
+    return computeBytePct(m.verified_length, p.total_length, false);
   }
 
   function isLiveRecordingTask(task) {
@@ -742,7 +752,10 @@
     progressFill.style.width = pct.toFixed(2) + "%";
     progressTrack.appendChild(progressFill);
 
-    const progressPctEl = makeEl("span", "task-progress-pct", pct.toFixed(1) + "%");
+    const pctText = isVerifying
+      ? formatBytePct(met.verified_length, prog.total_length, false)
+      : formatBytePct(prog.completed_length, prog.total_length, task.state === "completed");
+    const progressPctEl = makeEl("span", "task-progress-pct", pctText + "%");
     progressWrap.append(progressTrack, progressPctEl);
     card.appendChild(progressWrap);
 
@@ -771,7 +784,7 @@
         makeEl(
           "span",
           "task-meta-item task-meta-verifying",
-          t("task.meta.verified", { verified: kakera.formatBytes(vLen), pct: pct.toFixed(1) }, "Verified " + kakera.formatBytes(vLen) + " (" + pct.toFixed(1) + "%)")
+          t("task.meta.verified", { verified: kakera.formatBytes(vLen), pct: pctText }, "Verified " + kakera.formatBytes(vLen) + " (" + pctText + "%)")
         )
       );
     }
@@ -868,10 +881,11 @@
     const met = payload.metrics || {};
     const total = Number(prog.total_length) || 0;
     const completed = Number(prog.completed_length) || 0;
-    const pct = total > 0 ? Math.max(0, Math.min(100, (completed / total) * 100)) : 0;
+    const pct = computeBytePct(completed, total, false);
+    const pctText = formatBytePct(completed, total, false);
 
     refs.progressFill.style.width = pct.toFixed(2) + "%";
-    refs.progressPctEl.textContent = pct.toFixed(1) + "%";
+    refs.progressPctEl.textContent = pctText + "%";
     refs.sizeEl.textContent = kakera.formatBytes(completed) + " / " + kakera.formatBytes(total);
     refs.dlEl.textContent = t("task.meta.download", { speed: kakera.formatSpeed(met.download_speed || 0) }, "DL " + kakera.formatSpeed(met.download_speed || 0));
     refs.ulEl.textContent = t("task.meta.upload", { speed: kakera.formatSpeed(met.upload_speed || 0) }, "UL " + kakera.formatSpeed(met.upload_speed || 0));
