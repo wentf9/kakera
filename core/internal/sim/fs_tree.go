@@ -299,6 +299,9 @@ func (s *SimScopedFS) ensureDirChainLocked(dir pathalg.LocalDir, mode fs.FileMod
 			cur = child
 			continue
 		}
+		if child.kind == inodeSymlink {
+			return nil, fmt.Errorf("%w: %q is a symlink", ports.ErrPathEscape, seg)
+		}
 		if child.kind != inodeDir {
 			return nil, fmt.Errorf("%w: %q is not a directory", ports.ErrInvalidArgument, seg)
 		}
@@ -318,25 +321,6 @@ func (s *SimScopedFS) lookupDirLocked(dir pathalg.LocalDir) (*simInode, error) {
 		if !exists {
 			return nil, fmt.Errorf("%w: %s", ports.ErrNotFound, dir.Raw())
 		}
-		if child.kind != inodeDir {
-			return nil, fmt.Errorf("%w: %s is not a directory", ports.ErrInvalidArgument, dir.Raw())
-		}
-		cur = child
-	}
-	return cur, nil
-}
-
-func (s *SimScopedFS) lookupDirNoFollowLocked(dir pathalg.LocalDir) (*simInode, error) {
-	rootKey, segs := dirKeyAndSegments(dir)
-	cur, ok := s.roots[rootKey]
-	if !ok {
-		return nil, fmt.Errorf("%w: %s", ports.ErrNotFound, dir.Raw())
-	}
-	for _, seg := range segs {
-		child, exists := cur.entries[seg]
-		if !exists {
-			return nil, fmt.Errorf("%w: %s", ports.ErrNotFound, dir.Raw())
-		}
 		if child.kind == inodeSymlink {
 			return nil, fmt.Errorf("%w: %s is a symlink", ports.ErrPathEscape, dir.Raw())
 		}
@@ -346,6 +330,10 @@ func (s *SimScopedFS) lookupDirNoFollowLocked(dir pathalg.LocalDir) (*simInode, 
 		cur = child
 	}
 	return cur, nil
+}
+
+func (s *SimScopedFS) lookupDirNoFollowLocked(dir pathalg.LocalDir) (*simInode, error) {
+	return s.lookupDirLocked(dir)
 }
 
 func (s *SimScopedFS) lookupDirDurableLocked(dir pathalg.LocalDir) (*simInode, error) {

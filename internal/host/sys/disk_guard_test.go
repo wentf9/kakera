@@ -62,6 +62,9 @@ func (f *fakeSpaceFS) WithRoot(pathalg.LocalDir, func(ports.RootHandle) error) e
 func (f *fakeSpaceFS) OpenRandomAccess(pathalg.LocalDir, pathalg.LocalRootedDest, fs.FileMode) (ports.RandomAccessFile, error) {
 	return nil, errors.New("unsupported")
 }
+func (f *fakeSpaceFS) OpenRandomAccessReadOnly(pathalg.LocalDir, pathalg.LocalRootedDest) (ports.RandomAccessFile, error) {
+	return nil, errors.New("unsupported")
+}
 func (f *fakeSpaceFS) RenameAcrossDirs(pathalg.LocalDir, pathalg.LocalRootedDest, pathalg.LocalDir, pathalg.LocalRootedDest) error {
 	return errors.New("unsupported")
 }

@@ -4,7 +4,9 @@ package osfs
 
 import (
 	"errors"
+	"io/fs"
 	"math"
+	"os"
 	"testing"
 
 	"github.com/wentf9/kakera/core/ports"
@@ -31,6 +33,21 @@ func TestMapPlatformOSErrorUnix(t *testing.T) {
 		}
 		if !errors.Is(got, tc.in) {
 			t.Errorf("mapOSError(%s) dropped original cause %v", tc.name, tc.in)
+		}
+	}
+
+	for _, permErr := range []error{
+		fs.ErrPermission,
+		unix.EACCES,
+		unix.EPERM,
+		&os.PathError{Op: "open", Path: "/denied", Err: unix.EACCES},
+	} {
+		got := mapOSError(permErr)
+		if !errors.Is(got, fs.ErrPermission) {
+			t.Errorf("mapOSError(%v) = %v, lost fs.ErrPermission", permErr, got)
+		}
+		if errors.Is(got, ports.ErrReadOnly) {
+			t.Errorf("mapOSError(%v) = %v, must not misclassify permission error as ErrReadOnly", permErr, got)
 		}
 	}
 }

@@ -52,13 +52,28 @@ func (s *ScopedFS) EnsureRoot(dir pathalg.LocalDir, perm fs.FileMode) error {
 	return ensureRootOS(dir.Raw(), sanitizePerm(perm, defaultDirPerm))
 }
 
+func openVerifiedRoot(nativeDir string) (*os.Root, error) {
+	fi, err := os.Lstat(nativeDir)
+	if err != nil {
+		return nil, mapOSError(err)
+	}
+	if err := verifyRootDirInfo(nativeDir, fi); err != nil {
+		return nil, err
+	}
+	osRoot, err := os.OpenRoot(nativeDir)
+	if err != nil {
+		return nil, mapRootOpenError(nativeDir, err)
+	}
+	return osRoot, nil
+}
+
 func (s *ScopedFS) StatSpace(dir pathalg.LocalDir) (ports.DiskSpaceInfo, error) {
 	if err := s.validateDir(dir); err != nil {
 		return ports.DiskSpaceInfo{}, err
 	}
-	osRoot, err := os.OpenRoot(dir.Raw())
+	osRoot, err := openVerifiedRoot(dir.Raw())
 	if err != nil {
-		return ports.DiskSpaceInfo{}, mapRootOpenError(dir.Raw(), err)
+		return ports.DiskSpaceInfo{}, err
 	}
 	_ = osRoot.Close()
 	return statSpaceOS(dir.Raw())
@@ -76,9 +91,9 @@ func (s *ScopedFS) WithRoot(dir pathalg.LocalDir, fn func(root ports.RootHandle)
 	if err := validateDirFlavor(dir, HostLocalPathFlavor()); err != nil {
 		return err
 	}
-	osRoot, err := os.OpenRoot(dir.Raw())
+	osRoot, err := openVerifiedRoot(dir.Raw())
 	if err != nil {
-		return mapRootOpenError(dir.Raw(), err)
+		return err
 	}
 	handle := &rootHandle{
 		root:   osRoot,
@@ -98,13 +113,82 @@ func (s *ScopedFS) OpenRandomAccess(dir pathalg.LocalDir, dest pathalg.LocalRoot
 	if err := s.validateDirAndDest(dir, dest); err != nil {
 		return nil, err
 	}
-	osRoot, err := os.OpenRoot(dir.Raw())
+	osRoot, err := openVerifiedRoot(dir.Raw())
 	if err != nil {
-		return nil, mapRootOpenError(dir.Raw(), err)
+		return nil, err
 	}
 	defer func() { _ = osRoot.Close() }()
 
 	return openRandomAccessInRoot(osRoot, dest, perm, syncRootDirOS)
+}
+
+func (s *ScopedFS) OpenRandomAccessReadOnly(dir pathalg.LocalDir, dest pathalg.LocalRootedDest) (ports.RandomAccessFile, error) {
+	if err := s.validateDirAndDest(dir, dest); err != nil {
+		return nil, err
+	}
+	osRoot, err := openVerifiedRoot(dir.Raw())
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = osRoot.Close() }()
+
+	return openRandomAccessReadOnlyInRoot(osRoot, dest)
+}
+
+// rejectNonRegularLeaf rejects directories and POSIX special files (FIFOs,
+// sockets, devices) before open so O_RDONLY cannot block indefinitely on a
+// FIFO or invoke device/socket open. fs.ModeIrregular is intentionally excluded
+// so Windows NTFS leaf junctions/mount points still reach os.Root's
+// O_NOFOLLOW_ANY and map to ports.ErrPathEscape.
+func rejectNonRegularLeaf(fi fs.FileInfo, dest pathalg.LocalRootedDest) error {
+	if fi == nil {
+		return nil
+	}
+	if fi.IsDir() {
+		return fmt.Errorf("%w: %q is a directory", ports.ErrInvalidArgument, dest.SlashPath())
+	}
+	if fi.Mode()&(fs.ModeNamedPipe|fs.ModeSocket|fs.ModeDevice) != 0 {
+		return fmt.Errorf("%w: %q is not a regular file", ports.ErrInvalidArgument, dest.SlashPath())
+	}
+	return nil
+}
+
+func openReadOnlyRegularFileInRoot(osRoot *os.Root, dest pathalg.LocalRootedDest) (*os.File, error) {
+	if err := rejectParentSymlinks(osRoot, dest, false); err != nil {
+		return nil, err
+	}
+	fi, err := rejectLeafSymlink(osRoot, dest, false)
+	if err != nil {
+		return nil, err
+	}
+	if err := rejectNonRegularLeaf(fi, dest); err != nil {
+		return nil, err
+	}
+	f, err := openFileNoFollowInRootOS(osRoot, dest, os.O_RDONLY, 0)
+	if err != nil {
+		return nil, err
+	}
+	st, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, mapOSError(err)
+	}
+	if !st.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, fmt.Errorf("%w: %q is not a regular file", ports.ErrInvalidArgument, dest.SlashPath())
+	}
+	return f, nil
+}
+
+func openRandomAccessReadOnlyInRoot(
+	osRoot *os.Root,
+	dest pathalg.LocalRootedDest,
+) (ports.RandomAccessFile, error) {
+	f, err := openReadOnlyRegularFileInRoot(osRoot, dest)
+	if err != nil {
+		return nil, err
+	}
+	return newReadOnlyRandomAccessFile(f), nil
 }
 
 func openRandomAccessInRoot(
@@ -120,8 +204,8 @@ func openRandomAccessInRoot(
 	if err != nil {
 		return nil, err
 	}
-	if fi != nil && fi.IsDir() {
-		return nil, fmt.Errorf("%w: %q is a directory", ports.ErrInvalidArgument, dest.SlashPath())
+	if err := rejectNonRegularLeaf(fi, dest); err != nil {
+		return nil, err
 	}
 
 	f, err := openFileNoFollowInRootOS(osRoot, dest, os.O_RDWR|os.O_CREATE, sanitizePerm(perm, defaultFilePerm))
@@ -163,15 +247,15 @@ func (s *ScopedFS) RenameAcrossDirs(
 			return root.Rename(srcDest, dstDest)
 		})
 	}
-	srcRoot, err := os.OpenRoot(srcDir.Raw())
+	srcRoot, err := openVerifiedRoot(srcDir.Raw())
 	if err != nil {
-		return mapRootOpenError(srcDir.Raw(), err)
+		return err
 	}
 	defer func() { _ = srcRoot.Close() }()
 
-	dstRoot, err := os.OpenRoot(dstDir.Raw())
+	dstRoot, err := openVerifiedRoot(dstDir.Raw())
 	if err != nil {
-		return mapRootOpenError(dstDir.Raw(), err)
+		return err
 	}
 	defer func() { _ = dstRoot.Close() }()
 
@@ -323,30 +407,7 @@ func (h *rootHandle) OpenRead(dest pathalg.LocalRootedDest) (io.ReadCloser, erro
 	if err := h.checkActiveDest(dest); err != nil {
 		return nil, err
 	}
-	if err := rejectParentSymlinks(h.root, dest, false); err != nil {
-		return nil, err
-	}
-	fi, err := rejectLeafSymlink(h.root, dest, false)
-	if err != nil {
-		return nil, err
-	}
-	if fi.IsDir() {
-		return nil, fmt.Errorf("%w: %q is a directory", ports.ErrInvalidArgument, dest.SlashPath())
-	}
-	f, err := openFileNoFollowInRootOS(h.root, dest, os.O_RDONLY, 0)
-	if err != nil {
-		return nil, err
-	}
-	st, err := f.Stat()
-	if err != nil {
-		_ = f.Close()
-		return nil, mapOSError(err)
-	}
-	if !st.Mode().IsRegular() {
-		_ = f.Close()
-		return nil, fmt.Errorf("%w: %q is not a regular file", ports.ErrInvalidArgument, dest.SlashPath())
-	}
-	return f, nil
+	return openReadOnlyRegularFileInRoot(h.root, dest)
 }
 
 func (h *rootHandle) OpenWriteNew(dest pathalg.LocalRootedDest, perm fs.FileMode) (ports.SyncWriteCloser, error) {

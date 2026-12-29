@@ -116,6 +116,16 @@ func fsFlavorMismatch(t *testing.T, f ScopedRootFSFactory) {
 		_ = raf.Close()
 	}
 	expectIs(t, "OpenRandomAccess(foreign dir)", err, ports.ErrFlavorMismatch)
+	raf, err = fx.FS.OpenRandomAccessReadOnly(fx.RootA, fdest)
+	if raf != nil {
+		_ = raf.Close()
+	}
+	expectIs(t, "OpenRandomAccessReadOnly(foreign dest)", err, ports.ErrFlavorMismatch)
+	raf, err = fx.FS.OpenRandomAccessReadOnly(fdir, good)
+	if raf != nil {
+		_ = raf.Close()
+	}
+	expectIs(t, "OpenRandomAccessReadOnly(foreign dir)", err, ports.ErrFlavorMismatch)
 	expectIs(t, "RenameAcrossDirs(foreign src dest)", fx.FS.RenameAcrossDirs(fx.RootA, fdest, fx.RootB, good), ports.ErrFlavorMismatch)
 	expectIs(t, "RenameAcrossDirs(foreign dst dest)", fx.FS.RenameAcrossDirs(fx.RootA, good, fx.RootB, fdest), ports.ErrFlavorMismatch)
 	expectIs(t, "RenameAcrossDirs(foreign src dir)", fx.FS.RenameAcrossDirs(fdir, good, fx.RootB, good), ports.ErrFlavorMismatch)
@@ -238,6 +248,12 @@ func checkEscapeRandomAccess(t *testing.T, fx ScopedRootFSFixture, targets ...pa
 			_ = raf.Close()
 		}
 		expectIs(t, "OpenRandomAccess("+dest.SlashPath()+") through escaping symlink", err, ports.ErrPathEscape)
+
+		ro, err := fx.FS.OpenRandomAccessReadOnly(fx.RootA, dest)
+		if ro != nil {
+			_ = ro.Close()
+		}
+		expectIs(t, "OpenRandomAccessReadOnly("+dest.SlashPath()+") through escaping symlink", err, ports.ErrPathEscape)
 	}
 }
 

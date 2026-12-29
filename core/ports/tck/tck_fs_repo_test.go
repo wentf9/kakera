@@ -199,6 +199,35 @@ func (m *memFS) OpenRandomAccess(dir pathalg.LocalDir, dest pathalg.LocalRootedD
 	return &memRAF{fs: m, ent: ent}, nil
 }
 
+func (m *memFS) OpenRandomAccessReadOnly(dir pathalg.LocalDir, dest pathalg.LocalRootedDest) (ports.RandomAccessFile, error) {
+	if err := m.checkDir(dir); err != nil {
+		return nil, err
+	}
+	if err := m.checkDest(dest); err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	entries, ok := m.rootsByRawDir[dir.Raw()]
+	if !ok {
+		return nil, ports.ErrNotFound
+	}
+	if err := m.checkEscapeLocked(entries, dest, true); err != nil {
+		return nil, err
+	}
+	ent, exists := entries[dest.SlashPath()]
+	if !exists {
+		return nil, ports.ErrNotFound
+	}
+	if ent.kind == memDir {
+		return nil, ports.ErrInvalidArgument
+	}
+	if ent.kind != memFile {
+		return nil, ports.ErrPathEscape
+	}
+	return &memRAF{fs: m, ent: ent, readOnly: true}, nil
+}
+
 func (m *memFS) RenameAcrossDirs(srcDir pathalg.LocalDir, srcDest pathalg.LocalRootedDest, dstDir pathalg.LocalDir, dstDest pathalg.LocalRootedDest) error {
 	if err := m.checkDir(srcDir); err != nil {
 		return err
@@ -459,9 +488,10 @@ func (w *memWriter) Sync() error  { return nil }
 func (w *memWriter) Close() error { return nil }
 
 type memRAF struct {
-	fs     *memFS
-	ent    *memEntry
-	closed atomic.Bool
+	fs       *memFS
+	ent      *memEntry
+	readOnly bool
+	closed   atomic.Bool
 }
 
 func (f *memRAF) ReadAt(p []byte, off int64) (int, error) {
@@ -490,6 +520,9 @@ func (f *memRAF) WriteAt(p []byte, off int64) (int, error) {
 	if off < 0 {
 		return 0, ports.ErrInvalidArgument
 	}
+	if f.readOnly {
+		return 0, ports.ErrReadOnly
+	}
 	f.fs.mu.Lock()
 	defer f.fs.mu.Unlock()
 	end := int(off) + len(p)
@@ -508,6 +541,9 @@ func (f *memRAF) Preallocate(size int64) error {
 	if size < 0 {
 		return ports.ErrInvalidArgument
 	}
+	if f.readOnly {
+		return ports.ErrReadOnly
+	}
 	f.fs.mu.Lock()
 	defer f.fs.mu.Unlock()
 	if int(size) > len(f.ent.data) {
@@ -521,6 +557,9 @@ func (f *memRAF) Preallocate(size int64) error {
 func (f *memRAF) Sync() error {
 	if f.closed.Load() {
 		return errors.New("closed")
+	}
+	if f.readOnly {
+		return ports.ErrReadOnly
 	}
 	return nil
 }

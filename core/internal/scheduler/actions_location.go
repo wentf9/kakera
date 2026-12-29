@@ -285,7 +285,7 @@ func (s *Scheduler) buildFileMovePlan(t *task.Task, dstDir pathalg.LocalDir, mov
 		(postFin || (t.TempDir.IsNone() && (hasAnyTaskProgress(t) || t.CompletedAt.IsSome())))
 	plan := FileMovePlan{
 		TaskID: t.ID, SrcDir: t.TargetDir, DstDir: dstDir,
-		PartSuffix: s.cfg.partSuffix, PostFinalize: postFin, MoveFiles: needsDiskMove, Files: slices.Clone(t.Files),
+		PartSuffix: s.cfg.partSuffix, PostFinalize: postFin, MoveFiles: needsDiskMove, CreateDstDir: moveFiles, Files: slices.Clone(t.Files),
 	}
 	if !needsDiskMove {
 		return plan, nil

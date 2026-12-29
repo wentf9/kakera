@@ -48,7 +48,7 @@ func (f *blockingMoveFS) arm(entered, release chan struct{}, err error) {
 	f.mu.Unlock()
 }
 
-func (f *blockingMoveFS) EnsureRoot(dir pathalg.LocalDir, perm fs.FileMode) error {
+func (f *blockingMoveFS) blockIfArmed() error {
 	f.mu.Lock()
 	armed := f.armed
 	entered, release, retErr := f.entered, f.release, f.err
@@ -63,7 +63,21 @@ func (f *blockingMoveFS) EnsureRoot(dir pathalg.LocalDir, perm fs.FileMode) erro
 			return retErr
 		}
 	}
+	return nil
+}
+
+func (f *blockingMoveFS) EnsureRoot(dir pathalg.LocalDir, perm fs.FileMode) error {
+	if err := f.blockIfArmed(); err != nil {
+		return err
+	}
 	return f.moveHookFS.EnsureRoot(dir, perm)
+}
+
+func (f *blockingMoveFS) WithRoot(dir pathalg.LocalDir, fn func(root ports.RootHandle) error) error {
+	if err := f.blockIfArmed(); err != nil {
+		return err
+	}
+	return f.moveHookFS.WithRoot(dir, fn)
 }
 
 func TestMoveLocation_CompletedSameVolumeSameDirAndGuards(t *testing.T) {
@@ -373,9 +387,6 @@ func TestMoveLocation_ConflictConcurrentExclusionAndShutdown(t *testing.T) {
 			func(base *sim.SimScopedFS) ports.ScopedRootFS {
 				gateFS = &blockingMoveFS{
 					moveHookFS: &moveHookFS{base: base},
-					entered:    entered,
-					release:    release,
-					armed:      true,
 				}
 				return gateFS
 			},
@@ -407,6 +418,10 @@ func TestMoveLocation_ConflictConcurrentExclusionAndShutdown(t *testing.T) {
 		}
 
 		moveDst := mustDir(t, "/mnt/in-flight-dst", flavor)
+		if err := env.fs.EnsureRoot(moveDst, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		gateFS.arm(entered, release, nil)
 		moveDone := make(chan error, 1)
 		n := spawnTest(t, func(c context.Context) error {
 			_, err := env.sched.MoveLocation(c, paused.ID, scheduler.MoveLocationRequest{
@@ -562,10 +577,6 @@ func TestMoveLocation_PendingFailureAndPauseReleasesQueueSlot(t *testing.T) {
 		env := newDeleteTestEnv(t, flavor, nil, func(base *sim.SimScopedFS) ports.ScopedRootFS {
 			gateFS = &blockingMoveFS{
 				moveHookFS: &moveHookFS{base: base},
-				entered:    entered,
-				release:    release,
-				armed:      true,
-				err:        moveFault,
 			}
 			return gateFS
 		}, eng)
@@ -585,6 +596,10 @@ func TestMoveLocation_PendingFailureAndPauseReleasesQueueSlot(t *testing.T) {
 		waitTaskState(t, env.sched, env.clk, t1.ID, task.StateResolving)
 		synctest.Wait()
 
+		if err := env.fs.EnsureRoot(mustDir(t, "/mnt/fail-pending", flavor), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		gateFS.arm(entered, release, moveFault)
 		// Start a move on pending t2 (blocked mid-worker), then pause t1 so t2 reserves the open slot.
 		moveErrCh := make(chan error, 1)
 		nMove := spawnTest(t, func(c context.Context) error {
@@ -631,6 +646,9 @@ func assertFailedPendingMoveWakesQueue(
 	t.Helper()
 	t4 := env.seedPersistedTask(t, 63, task.StatePending, false, []string{"fail-pend.bin"}, nil)
 	if err := env.sched.Bootstrap(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.fs.EnsureRoot(mustDir(t, "/mnt/pend-fail", pathalg.LocalPathFlavorPOSIX), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	entered2, release2 := make(chan struct{}), make(chan struct{})
@@ -858,6 +876,9 @@ func assertAtomicResumeErrorTasks(t *testing.T, ctx context.Context, env *delete
 	t.Helper()
 	// Error -> new dir + Resume=true
 	dstErr := mustDir(t, "/mnt/err-resumed", flavor)
+	if err := env.fs.EnsureRoot(dstErr, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	gotErr, err := env.sched.MoveLocation(ctx, errMissingID, scheduler.MoveLocationRequest{
 		Dir: dstErr.Raw(), MoveFiles: false, AutoResume: true, Resume: true,
 	})
@@ -892,6 +913,9 @@ func assertAtomicResumePausedTasks(t *testing.T, ctx context.Context, env *delet
 	t.Helper()
 	// Paused -> new dir + Resume=true
 	dstPaused := mustDir(t, "/mnt/paused-resumed", flavor)
+	if err := env.fs.EnsureRoot(dstPaused, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	gotPaused, err := env.sched.MoveLocation(ctx, pausedNewID, scheduler.MoveLocationRequest{
 		Dir: dstPaused.Raw(), MoveFiles: false, AutoResume: true, Resume: true,
 	})
@@ -931,6 +955,9 @@ func assertAtomicResumeNoOpAndStayStopped(
 		{"pending", pendingID, "/mnt/pending-moved", true, task.StatePending},
 	} {
 		dst := mustDir(t, tc.dst, flavor)
+		if err := env.fs.EnsureRoot(dst, 0o755); err != nil {
+			t.Fatal(err)
+		}
 		got, err := env.sched.MoveLocation(ctx, tc.id, scheduler.MoveLocationRequest{
 			Dir: dst.Raw(), MoveFiles: false, AutoResume: true, Resume: tc.resume,
 		})
@@ -985,6 +1012,9 @@ func TestMoveLocation_ConcurrentPauseOverridesAtomicResume(t *testing.T) {
 
 		// 1. Seeding task moving with AutoResume=true, Resume=true: explicit Pause(id) while draining must keep task Paused.
 		dstSeed := mustDir(t, "/mnt/seed-paused", flavor)
+		if err := env.fs.EnsureRoot(dstSeed, 0o755); err != nil {
+			t.Fatal(err)
+		}
 		type moveRes struct {
 			tk  *task.Task
 			err error
@@ -1015,9 +1045,12 @@ func TestMoveLocation_ConcurrentPauseOverridesAtomicResume(t *testing.T) {
 		}
 
 		// 2. Paused task moving with Resume=true blocked mid-worker: explicit Pause(id) clears resumeAfter.
+		dstPaused := mustDir(t, "/mnt/paused-cancelled-resume", flavor)
+		if err := env.fs.EnsureRoot(dstPaused, 0o755); err != nil {
+			t.Fatal(err)
+		}
 		entered2, release2 := make(chan struct{}), make(chan struct{})
 		gateFS.arm(entered2, release2, nil)
-		dstPaused := mustDir(t, "/mnt/paused-cancelled-resume", flavor)
 		pausedCh := make(chan moveRes, 1)
 		n2 := spawnTest(t, func(c context.Context) error {
 			tk, err := env.sched.MoveLocation(c, paused.ID, scheduler.MoveLocationRequest{
@@ -1064,5 +1097,30 @@ func TestMoveLocation_ConcurrentPauseOverridesAtomicResume(t *testing.T) {
 		}
 		assertFileExists(t, env.fs, dstErr, mustDest(t, "e.mkv", flavor), true)
 		assertFileExists(t, env.fs, env.target, mustDest(t, "e.mkv", flavor), false)
+	})
+}
+
+func TestMoveLocation_MoveFilesFalseMissingDirDoesNotCreate(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		flavor := pathalg.LocalPathFlavorPOSIX
+		env := newDeleteTestEnv(t, flavor, nil, nil, nil)
+		defer env.close(t)
+
+		tk := env.seedPersistedTask(t, 110, task.StateError, true, []string{"ep.mkv"}, nil)
+		missingDst := mustDir(t, "/mnt/typo-missing", flavor)
+		if _, err := env.sched.MoveLocation(ctx, tk.ID, scheduler.MoveLocationRequest{
+			Dir: missingDst.Raw(), MoveFiles: false, Resume: true,
+		}); !errors.Is(err, ports.ErrNotFound) {
+			t.Fatalf("MoveLocation missing dir err = %v, want ports.ErrNotFound", err)
+		}
+		if err := env.fs.WithRoot(missingDst, func(ports.RootHandle) error { return nil }); !errors.Is(err, ports.ErrNotFound) {
+			t.Fatalf("MoveFiles=false created missing dir: WithRoot err = %v", err)
+		}
+		got, err := env.sched.GetTask(ctx, tk.ID)
+		if err != nil || !got.TargetDir.Equal(env.target) || got.State != task.StateError {
+			t.Fatalf("task mutated after failed move: dir=%q state=%v err=%v", got.TargetDir.Raw(), got.State, err)
+		}
 	})
 }

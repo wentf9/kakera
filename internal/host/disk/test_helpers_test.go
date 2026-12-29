@@ -223,6 +223,15 @@ func (h *hookedFS) OpenRandomAccess(dir pathalg.LocalDir, dest pathalg.LocalRoot
 	return &hookedFile{fs: h, base: base}, nil
 }
 
+func (h *hookedFS) OpenRandomAccessReadOnly(dir pathalg.LocalDir, dest pathalg.LocalRootedDest) (ports.RandomAccessFile, error) {
+	base, err := h.ScopedRootFS.OpenRandomAccessReadOnly(dir, dest)
+	if err != nil {
+		return nil, err
+	}
+	h.openCount.Add(1)
+	return &hookedFile{fs: h, base: base}, nil
+}
+
 type hookedFile struct {
 	fs     *hookedFS
 	base   ports.RandomAccessFile

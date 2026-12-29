@@ -86,6 +86,77 @@ func fsRandomAccess(t *testing.T, f ScopedRootFSFactory) {
 	expectFile(t, fx.FS, fx.RootA, dest, payload)
 }
 
+func fsRandomAccessReadOnly(t *testing.T, f ScopedRootFSFactory) {
+	fx := newFSFixture(t, f)
+	flavor := fx.FS.LocalPathFlavor()
+
+	ghost := mustDest(t, "ro-missing/sub/ghost.bin", flavor)
+	ghostParent := mustDest(t, "ro-missing", flavor)
+	if ro, err := fx.FS.OpenRandomAccessReadOnly(fx.RootA, ghost); ro != nil {
+		_ = ro.Close()
+		t.Fatal("tck: OpenRandomAccessReadOnly(missing) returned non-nil handle")
+	} else {
+		expectIs(t, "OpenRandomAccessReadOnly(missing)", err, ports.ErrNotFound)
+	}
+	expectAbsent(t, fx.FS, fx.RootA, ghost)
+	expectAbsent(t, fx.FS, fx.RootA, ghostParent)
+
+	dirTarget := mustDest(t, "ro-dir", flavor)
+	if err := fx.FS.WithRoot(fx.RootA, func(root ports.RootHandle) error {
+		return root.MkdirAll(dirTarget, tckDirPerm)
+	}); err != nil {
+		t.Fatalf("tck: MkdirAll(ro-dir): %v", err)
+	}
+	if ro, err := fx.FS.OpenRandomAccessReadOnly(fx.RootA, dirTarget); ro != nil {
+		_ = ro.Close()
+		t.Fatal("tck: OpenRandomAccessReadOnly(dir) returned non-nil handle")
+	} else {
+		expectIs(t, "OpenRandomAccessReadOnly(dir)", err, ports.ErrInvalidArgument)
+	}
+
+	dest := mustDest(t, "ro/nested/seed.bin", flavor)
+	payload := DeterministicPayload(16, 8192)
+	writeFile(t, fx.FS, fx.RootA, dest, payload)
+
+	ro, err := fx.FS.OpenRandomAccessReadOnly(fx.RootA, dest)
+	if err != nil {
+		t.Fatalf("tck: OpenRandomAccessReadOnly(%q): %v", dest.SlashPath(), err)
+	}
+	defer func() { _ = ro.Close() }()
+
+	sz, err := ro.Size()
+	if err != nil || sz != int64(len(payload)) {
+		t.Fatalf("tck: read-only Size() = (%d, %v), want (%d, nil)", sz, err, len(payload))
+	}
+	verifyRandomReadAt(t, ro, payload)
+
+	if _, err := ro.WriteAt([]byte("nope"), 0); !errors.Is(err, ports.ErrReadOnly) {
+		t.Errorf("tck: read-only WriteAt = %v, want ErrReadOnly", err)
+	}
+	if err := ro.Preallocate(16384); !errors.Is(err, ports.ErrReadOnly) {
+		t.Errorf("tck: read-only Preallocate(16384) = %v, want ErrReadOnly", err)
+	}
+	if err := ro.Preallocate(0); !errors.Is(err, ports.ErrReadOnly) {
+		t.Errorf("tck: read-only Preallocate(0) = %v, want ErrReadOnly", err)
+	}
+	if err := ro.Sync(); !errors.Is(err, ports.ErrReadOnly) {
+		t.Errorf("tck: read-only Sync = %v, want ErrReadOnly", err)
+	}
+	if err := ro.Close(); err != nil {
+		t.Fatalf("tck: read-only Close: %v", err)
+	}
+	if err := ro.Close(); err != nil {
+		t.Errorf("tck: read-only second Close must be idempotent: %v", err)
+	}
+	if _, err := ro.ReadAt(make([]byte, 8), 0); err == nil {
+		t.Error("tck: read-only ReadAt after Close must fail")
+	}
+	if _, err := ro.Size(); err == nil {
+		t.Error("tck: read-only Size after Close must fail")
+	}
+	expectFile(t, fx.FS, fx.RootA, dest, payload)
+}
+
 func verifyRandomReadAt(t *testing.T, raf ports.RandomAccessFile, payload []byte) {
 	t.Helper()
 	got := make([]byte, len(payload))

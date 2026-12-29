@@ -734,6 +734,15 @@ func (f *syncCountingScopedFS) OpenRandomAccess(dir pathalg.LocalDir, dest patha
 	return &syncCountingRAF{RandomAccessFile: raf, counter: &f.partSyncCount, countSync: isPart}, nil
 }
 
+func (f *syncCountingScopedFS) OpenRandomAccessReadOnly(dir pathalg.LocalDir, dest pathalg.LocalRootedDest) (ports.RandomAccessFile, error) {
+	raf, err := f.ScopedRootFS.OpenRandomAccessReadOnly(dir, dest)
+	if err != nil {
+		return nil, err
+	}
+	isPart := strings.HasSuffix(dest.Base(), f.partSuffix)
+	return &syncCountingRAF{RandomAccessFile: raf, counter: &f.partSyncCount, countSync: isPart}, nil
+}
+
 type syncCountingRAF struct {
 	ports.RandomAccessFile
 	counter   *atomic.Int64

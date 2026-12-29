@@ -535,6 +535,17 @@ func (f *failingSyncScopedFS) OpenRandomAccess(
 	return &failingSyncRAF{RandomAccessFile: raf, syncErr: f.syncErr}, nil
 }
 
+func (f *failingSyncScopedFS) OpenRandomAccessReadOnly(
+	dir pathalg.LocalDir,
+	dest pathalg.LocalRootedDest,
+) (ports.RandomAccessFile, error) {
+	raf, err := f.ScopedRootFS.OpenRandomAccessReadOnly(dir, dest)
+	if err != nil {
+		return nil, err
+	}
+	return &failingSyncRAF{RandomAccessFile: raf, syncErr: f.syncErr}, nil
+}
+
 type failingSyncRAF struct {
 	ports.RandomAccessFile
 	syncErr error

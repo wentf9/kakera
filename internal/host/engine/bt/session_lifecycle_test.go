@@ -45,6 +45,17 @@ func (f *failingCloseScopedFS) OpenRandomAccess(
 	return &failingCloseRAF{RandomAccessFile: raf, closeErr: f.closeErr, closeCalls: &f.closeCalls}, nil
 }
 
+func (f *failingCloseScopedFS) OpenRandomAccessReadOnly(
+	dir pathalg.LocalDir,
+	dest pathalg.LocalRootedDest,
+) (ports.RandomAccessFile, error) {
+	raf, err := f.ScopedRootFS.OpenRandomAccessReadOnly(dir, dest)
+	if err != nil {
+		return nil, err
+	}
+	return &failingCloseRAF{RandomAccessFile: raf, closeErr: f.closeErr, closeCalls: &f.closeCalls}, nil
+}
+
 type failingCloseRAF struct {
 	ports.RandomAccessFile
 	closeErr   error

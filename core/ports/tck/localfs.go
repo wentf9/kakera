@@ -57,6 +57,7 @@ func RunScopedRootFSSuite(t *testing.T, f ScopedRootFSFactory) {
 		{"FlavorMismatch", fsFlavorMismatch},
 		{"SymlinkEscape", fsSymlinkEscape},
 		{"RandomAccess", fsRandomAccess},
+		{"RandomAccessReadOnly", fsRandomAccessReadOnly},
 		{"RandomAccessCloseAndReopen", fsRandomAccessCloseAndReopen},
 		{"RenameAcrossDirs", fsRenameAcrossDirs},
 		{"RenameCrossVolume", fsRenameCrossVolume},

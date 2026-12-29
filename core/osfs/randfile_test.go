@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/wentf9/kakera/core/conc"
@@ -120,4 +121,49 @@ func TestRandomAccessFileRejectsDirectoryTarget(t *testing.T) {
 	}))
 	_, err := sfs.OpenRandomAccess(dir, sub, 0o600)
 	requireErrIs(t, "OpenRandomAccess(dir)", err, ports.ErrInvalidArgument)
+	_, err = sfs.OpenRandomAccessReadOnly(dir, sub)
+	requireErrIs(t, "OpenRandomAccessReadOnly(dir)", err, ports.ErrInvalidArgument)
+}
+
+func TestRandomAccessReadOnlyNoCreateAndReadOnlyPermissions(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	sfs := NewScopedFS()
+	rootRaw := t.TempDir()
+	dir := mustHostDir(t, rootRaw)
+
+	missing := mustHostDest(t, "phantom/sub/missing.bin")
+	_, err := sfs.OpenRandomAccessReadOnly(dir, missing)
+	requireErrIs(t, "OpenRandomAccessReadOnly(missing)", err, ports.ErrNotFound)
+	if _, statErr := os.Lstat(filepath.Join(rootRaw, "phantom")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("OpenRandomAccessReadOnly created phantom dir: %v", statErr)
+	}
+
+	roPath := filepath.Join(rootRaw, "media.bin")
+	payload := []byte("read-only-media-content")
+	requireNoErr(t, "WriteFile", os.WriteFile(roPath, payload, 0o600))
+	requireNoErr(t, "Chmod 0444", os.Chmod(roPath, 0o444))
+	t.Cleanup(func() { _ = os.Chmod(roPath, 0o600) })
+
+	raf, err := sfs.OpenRandomAccessReadOnly(dir, mustHostDest(t, "media.bin"))
+	requireNoErr(t, "OpenRandomAccessReadOnly(0444)", err)
+	defer func() { _ = raf.Close() }()
+
+	sz, err := raf.Size()
+	requireNoErr(t, "Size", err)
+	if sz != int64(len(payload)) {
+		t.Fatalf("Size = %d, want %d", sz, len(payload))
+	}
+	buf := make([]byte, len(payload))
+	n, err := raf.ReadAt(buf, 0)
+	requireNoErr(t, "ReadAt", err)
+	if n != len(payload) || !bytes.Equal(buf, payload) {
+		t.Fatalf("ReadAt = (%d, %q), want (%d, %q)", n, buf, len(payload), payload)
+	}
+	_, err = raf.WriteAt([]byte("x"), 0)
+	requireErrIs(t, "WriteAt on read-only", err, ports.ErrReadOnly)
+	requireErrIs(t, "Preallocate(16) on read-only", raf.Preallocate(16), ports.ErrReadOnly)
+	requireErrIs(t, "Preallocate(0) on read-only", raf.Preallocate(0), ports.ErrReadOnly)
+	requireErrIs(t, "Sync on read-only", raf.Sync(), ports.ErrReadOnly)
+	assertRandomAccessClosedAndInvalidArgs(t, raf)
 }

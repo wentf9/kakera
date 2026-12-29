@@ -46,6 +46,9 @@ func (f *stubMaintFS) WithRoot(pathalg.LocalDir, func(ports.RootHandle) error) e
 func (f *stubMaintFS) OpenRandomAccess(pathalg.LocalDir, pathalg.LocalRootedDest, fs.FileMode) (ports.RandomAccessFile, error) {
 	return nil, ports.ErrNotFound
 }
+func (f *stubMaintFS) OpenRandomAccessReadOnly(pathalg.LocalDir, pathalg.LocalRootedDest) (ports.RandomAccessFile, error) {
+	return nil, ports.ErrNotFound
+}
 func (f *stubMaintFS) RenameAcrossDirs(pathalg.LocalDir, pathalg.LocalRootedDest, pathalg.LocalDir, pathalg.LocalRootedDest) error {
 	return ports.ErrNotFound
 }

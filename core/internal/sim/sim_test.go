@@ -479,6 +479,93 @@ func TestSim_ScopedFSPartialCrashDeterminismAndProcessCrash(t *testing.T) {
 	}
 }
 
+func TestSim_ScopedFSReadOnlyOpenFaultHookAndSymlinkRoot(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	sfs := sim.NewSimScopedFS(pathalg.LocalPathFlavorPOSIX)
+	dir := mustDir(t, "/data", pathalg.LocalPathFlavorPOSIX)
+	if err := sfs.EnsureRoot(dir, 0o755); err != nil {
+		t.Fatalf("EnsureRoot: %v", err)
+	}
+
+	missing := mustDest(t, "ghost/sub/file.bin", pathalg.LocalPathFlavorPOSIX)
+	if _, err := sfs.OpenRandomAccessReadOnly(dir, missing); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("OpenRandomAccessReadOnly(missing) = %v, want ErrNotFound", err)
+	}
+	if err := sfs.WithRoot(dir, func(root ports.RootHandle) error {
+		_, lerr := root.Lstat(mustDest(t, "ghost", pathalg.LocalPathFlavorPOSIX))
+		return lerr
+	}); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("OpenRandomAccessReadOnly created ghost parent dir: %v", err)
+	}
+
+	existing := mustDest(t, "media/video.bin", pathalg.LocalPathFlavorPOSIX)
+	if err := sfs.WithRoot(dir, func(root ports.RootHandle) error {
+		if err := root.MkdirAll(mustDest(t, "media", pathalg.LocalPathFlavorPOSIX), 0o755); err != nil {
+			return err
+		}
+		return root.AtomicReplace(existing, []byte("seed-bytes"), 0o644)
+	}); err != nil {
+		t.Fatalf("seed existing file: %v", err)
+	}
+
+	injected := errors.New("injected open-ro fault")
+	sfs.SetFaultHook(func(op sim.FSOp, _ pathalg.LocalDir, _ pathalg.LocalRootedDest) error {
+		if op == sim.FSOpOpenRandomAccessReadOnly {
+			return injected
+		}
+		return nil
+	})
+	if _, err := sfs.OpenRandomAccessReadOnly(dir, existing); !errors.Is(err, injected) {
+		t.Fatalf("OpenRandomAccessReadOnly fault hook = %v, want %v", err, injected)
+	}
+	sfs.SetFaultHook(nil)
+
+	raf, err := sfs.OpenRandomAccessReadOnly(dir, existing)
+	if err != nil {
+		t.Fatalf("OpenRandomAccessReadOnly(existing): %v", err)
+	}
+	if sfs.OpenHandleCount() != 1 {
+		t.Fatalf("OpenHandleCount = %d, want 1", sfs.OpenHandleCount())
+	}
+	buf := make([]byte, 10)
+	if n, rerr := raf.ReadAt(buf, 0); rerr != nil || n != 10 || string(buf) != "seed-bytes" {
+		t.Fatalf("ReadAt = (%d, %q, %v)", n, buf, rerr)
+	}
+	if _, werr := raf.WriteAt([]byte("x"), 0); !errors.Is(werr, ports.ErrReadOnly) {
+		t.Fatalf("WriteAt on read-only = %v, want ErrReadOnly", werr)
+	}
+	if perr := raf.Preallocate(16); !errors.Is(perr, ports.ErrReadOnly) {
+		t.Fatalf("Preallocate on read-only = %v, want ErrReadOnly", perr)
+	}
+	if serr := raf.Sync(); !errors.Is(serr, ports.ErrReadOnly) {
+		t.Fatalf("Sync on read-only = %v, want ErrReadOnly", serr)
+	}
+	if cerr := raf.Close(); cerr != nil {
+		t.Fatalf("Close: %v", cerr)
+	}
+	if sfs.OpenHandleCount() != 0 {
+		t.Fatalf("OpenHandleCount after Close = %d, want 0", sfs.OpenHandleCount())
+	}
+
+	if err := sfs.InjectSymlink(dir, mustDest(t, "root-link", pathalg.LocalPathFlavorPOSIX), "/elsewhere"); err != nil {
+		t.Fatalf("InjectSymlink(root-link): %v", err)
+	}
+	linkDir := mustDir(t, "/data/root-link", pathalg.LocalPathFlavorPOSIX)
+	if err := sfs.EnsureRoot(linkDir, 0o755); !errors.Is(err, ports.ErrPathEscape) {
+		t.Fatalf("EnsureRoot(symlink root) = %v, want ErrPathEscape", err)
+	}
+	if err := sfs.WithRoot(linkDir, func(ports.RootHandle) error { return nil }); !errors.Is(err, ports.ErrPathEscape) {
+		t.Fatalf("WithRoot(symlink root) = %v, want ErrPathEscape", err)
+	}
+	if _, err := sfs.StatSpace(linkDir); !errors.Is(err, ports.ErrPathEscape) {
+		t.Fatalf("StatSpace(symlink root) = %v, want ErrPathEscape", err)
+	}
+	if _, err := sfs.OpenRandomAccessReadOnly(linkDir, mustDest(t, "x.bin", pathalg.LocalPathFlavorPOSIX)); !errors.Is(err, ports.ErrPathEscape) {
+		t.Fatalf("OpenRandomAccessReadOnly(symlink root) = %v, want ErrPathEscape", err)
+	}
+}
+
 func TestSim_DiskSinkOutOfOrderAndBudgetCeiling(t *testing.T) {
 	defer goleak.VerifyNone(t)
 

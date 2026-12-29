@@ -45,6 +45,7 @@ const (
 	FSOpRemove
 	FSOpSyncDir
 	FSOpOpenRandomAccess
+	FSOpOpenRandomAccessReadOnly
 	FSOpReadAt
 	FSOpWriteAt
 	FSOpPreallocate
@@ -82,6 +83,8 @@ func (op FSOp) String() string {
 		return "sync-dir"
 	case FSOpOpenRandomAccess:
 		return "open-random-access"
+	case FSOpOpenRandomAccessReadOnly:
+		return "open-random-access-read-only"
 	case FSOpReadAt:
 		return "read-at"
 	case FSOpWriteAt:
@@ -401,6 +404,40 @@ func (s *SimScopedFS) OpenRandomAccess(dir pathalg.LocalDir, dest pathalg.LocalR
 		dir:   dir,
 		dest:  dest,
 		inode: inode,
+	}
+	s.openHandles[raf] = struct{}{}
+	return raf, nil
+}
+
+func (s *SimScopedFS) OpenRandomAccessReadOnly(dir pathalg.LocalDir, dest pathalg.LocalRootedDest) (ports.RandomAccessFile, error) {
+	if err := s.validateDirAndDest(dir, dest); err != nil {
+		return nil, err
+	}
+	if err := s.runFaultHook(FSOpOpenRandomAccessReadOnly, dir, dest); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rootNode, err := s.lookupDirLocked(dir)
+	if err != nil {
+		return nil, err
+	}
+	node, err := s.resolveNodeLocked(rootNode, dest, false)
+	if err != nil {
+		return nil, err
+	}
+	if node.kind == inodeSymlink {
+		return nil, fmt.Errorf("%w: %s is a symlink", ports.ErrPathEscape, dest.SlashPath())
+	}
+	if node.kind != inodeFile {
+		return nil, fmt.Errorf("%w: %s is not a regular file", ports.ErrInvalidArgument, dest.SlashPath())
+	}
+	raf := &simRandomAccessFile{
+		fs:       s,
+		dir:      dir,
+		dest:     dest,
+		inode:    node,
+		readOnly: true,
 	}
 	s.openHandles[raf] = struct{}{}
 	return raf, nil

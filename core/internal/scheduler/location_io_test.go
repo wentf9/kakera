@@ -34,6 +34,9 @@ func (f *moveHookFS) StatSpace(dir pathalg.LocalDir) (ports.DiskSpaceInfo, error
 func (f *moveHookFS) OpenRandomAccess(dir pathalg.LocalDir, dest pathalg.LocalRootedDest, perm fs.FileMode) (ports.RandomAccessFile, error) {
 	return f.base.OpenRandomAccess(dir, dest, perm)
 }
+func (f *moveHookFS) OpenRandomAccessReadOnly(dir pathalg.LocalDir, dest pathalg.LocalRootedDest) (ports.RandomAccessFile, error) {
+	return f.base.OpenRandomAccessReadOnly(dir, dest)
+}
 func (f *moveHookFS) RenameAcrossDirs(srcDir pathalg.LocalDir, srcDest pathalg.LocalRootedDest, dstDir pathalg.LocalDir, dstDest pathalg.LocalRootedDest) error {
 	if f.renameAcrossErr != nil {
 		if err := f.renameAcrossErr(srcDir, srcDest, dstDir, dstDest); err != nil {
@@ -351,13 +354,25 @@ func TestLocationIO_PartialPartsMetadataOnlyAndFailClosed(t *testing.T) {
 	assertFileExists(t, baseFS, srcDir, part1, false)
 	assertFileExists(t, baseFS, srcDir, step0Part2, false)
 
-	// Metadata-only mode creates dstDir without touching files.
+	// Metadata-only mode requires dstDir to exist and must NOT create missing directories.
 	metaDst := mustDir(t, `C:\MetaOnly`, flavor)
+	if _, err := scheduler.ExecuteFileMovePlan(ctx, baseFS, scheduler.FileMovePlan{
+		DstDir: metaDst, MoveFiles: false,
+	}); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("meta-only missing dstDir err = %v, want ports.ErrNotFound", err)
+	}
+	if err := baseFS.WithRoot(metaDst, func(ports.RootHandle) error { return nil }); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("meta-only unexpectedly created missing dstDir: WithRoot err = %v", err)
+	}
+
+	if err := baseFS.EnsureRoot(metaDst, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	metaRes, err := scheduler.ExecuteFileMovePlan(ctx, baseFS, scheduler.FileMovePlan{
 		DstDir: metaDst, MoveFiles: false,
 	})
 	if err != nil || metaRes.HasDiskChanges() {
-		t.Fatalf("meta-only res=%+v err=%v", metaRes, err)
+		t.Fatalf("meta-only existing dstDir res=%+v err=%v", metaRes, err)
 	}
 
 	// Fail-closed validation checks.
@@ -371,5 +386,55 @@ func TestLocationIO_PartialPartsMetadataOnlyAndFailClosed(t *testing.T) {
 	cancel()
 	if _, err := scheduler.ExecuteFileMovePlan(canceledCtx, baseFS, scheduler.FileMovePlan{DstDir: metaDst}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled ctx err = %v, want context.Canceled", err)
+	}
+}
+
+func TestLocationIO_MoveFilesFalseRejectsFileSymlinkAndPreservesPermissionErrors(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	ctx := context.Background()
+	flavor := pathalg.LocalPathFlavorPOSIX
+	baseFS, srcDir, _ := newLocationIOTestFS(t, flavor)
+
+	// Regular file at dstDir -> ErrInvalidPath wrapping ports.ErrInvalidArgument.
+	fileDest := mustDest(t, "notadir.mkv", flavor)
+	writeDurableFile(t, baseFS, srcDir, fileDest, []byte("payload"))
+	fileAsDir := mustDir(t, "/mnt/src/notadir.mkv", flavor)
+	if _, err := scheduler.ExecuteFileMovePlan(ctx, baseFS, scheduler.FileMovePlan{
+		DstDir: fileAsDir, MoveFiles: false,
+	}); !errors.Is(err, scheduler.ErrInvalidPath) || !errors.Is(err, ports.ErrInvalidArgument) {
+		t.Fatalf("regular file dstDir err = %v, want ErrInvalidPath + ports.ErrInvalidArgument", err)
+	}
+
+	// Symlink directory at dstDir -> ErrInvalidPath wrapping ports.ErrPathEscape.
+	if err := baseFS.InjectSymlink(srcDir, mustDest(t, "linkdir", flavor), "/mnt/outside"); err != nil {
+		t.Fatalf("InjectSymlink: %v", err)
+	}
+	linkDir := mustDir(t, "/mnt/src/linkdir", flavor)
+	if _, err := scheduler.ExecuteFileMovePlan(ctx, baseFS, scheduler.FileMovePlan{
+		DstDir: linkDir, MoveFiles: false,
+	}); !errors.Is(err, scheduler.ErrInvalidPath) || !errors.Is(err, ports.ErrPathEscape) {
+		t.Fatalf("symlink dstDir err = %v, want ErrInvalidPath + ports.ErrPathEscape", err)
+	}
+
+	// Permission denied on WithRoot (MoveFiles=false) and ErrReadOnly on EnsureRoot (MoveFiles=true) propagate intact.
+	baseFS.SetFaultHook(func(op sim.FSOp, _ pathalg.LocalDir, _ pathalg.LocalRootedDest) error {
+		switch op {
+		case sim.FSOpWithRoot:
+			return fs.ErrPermission
+		case sim.FSOpEnsureRoot:
+			return ports.ErrReadOnly
+		default:
+			return nil
+		}
+	})
+	if _, err := scheduler.ExecuteFileMovePlan(ctx, baseFS, scheduler.FileMovePlan{
+		DstDir: srcDir, MoveFiles: false,
+	}); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("WithRoot permission err = %v, want fs.ErrPermission", err)
+	}
+	if _, err := scheduler.ExecuteFileMovePlan(ctx, baseFS, scheduler.FileMovePlan{
+		SrcDir: srcDir, DstDir: mustDir(t, "/mnt/ro", flavor), MoveFiles: true,
+	}); !errors.Is(err, ports.ErrReadOnly) {
+		t.Fatalf("EnsureRoot read-only err = %v, want ports.ErrReadOnly", err)
 	}
 }

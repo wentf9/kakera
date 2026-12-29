@@ -13,13 +13,18 @@ import (
 var _ ports.RandomAccessFile = (*randomAccessFile)(nil)
 
 type randomAccessFile struct {
-	mu     sync.RWMutex
-	file   *os.File
-	closed bool
+	mu       sync.RWMutex
+	file     *os.File
+	readOnly bool
+	closed   bool
 }
 
 func newRandomAccessFile(f *os.File) *randomAccessFile {
 	return &randomAccessFile{file: f}
+}
+
+func newReadOnlyRandomAccessFile(f *os.File) *randomAccessFile {
+	return &randomAccessFile{file: f, readOnly: true}
 }
 
 func (r *randomAccessFile) ReadAt(p []byte, off int64) (int, error) {
@@ -47,6 +52,9 @@ func (r *randomAccessFile) WriteAt(p []byte, off int64) (int, error) {
 	if r.closed || r.file == nil {
 		return 0, os.ErrClosed
 	}
+	if r.readOnly {
+		return 0, ports.ErrReadOnly
+	}
 	n, err := r.file.WriteAt(p, off)
 	if err != nil {
 		return n, mapOSError(err)
@@ -63,6 +71,9 @@ func (r *randomAccessFile) Preallocate(size int64) error {
 	if r.closed || r.file == nil {
 		return os.ErrClosed
 	}
+	if r.readOnly {
+		return ports.ErrReadOnly
+	}
 	if size == 0 {
 		return nil
 	}
@@ -74,6 +85,9 @@ func (r *randomAccessFile) Sync() error {
 	defer r.mu.RUnlock()
 	if r.closed || r.file == nil {
 		return os.ErrClosed
+	}
+	if r.readOnly {
+		return ports.ErrReadOnly
 	}
 	return mapOSError(r.file.Sync())
 }

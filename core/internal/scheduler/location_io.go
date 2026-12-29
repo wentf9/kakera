@@ -19,6 +19,7 @@ type FileMovePlan struct {
 	PartSuffix   string
 	PostFinalize bool
 	MoveFiles    bool
+	CreateDstDir bool
 	Files        []task.TaskFile
 }
 
@@ -58,6 +59,9 @@ func ExecuteFileMovePlan(ctx context.Context, fs ports.ScopedRootFS, plan FileMo
 	if err := ctx.Err(); err != nil {
 		return res, err
 	}
+	if !plan.MoveFiles && !plan.CreateDstDir {
+		return res, verifyExistingDstDir(fs, plan.DstDir)
+	}
 	if err := fs.EnsureRoot(plan.DstDir, defaultDirPerm); err != nil {
 		return res, err
 	}
@@ -86,6 +90,17 @@ func ExecuteFileMovePlan(ctx context.Context, fs ports.ScopedRootFS, plan FileMo
 		return FileMoveExecResult{}, err
 	}
 	return res, nil
+}
+
+func verifyExistingDstDir(fs ports.ScopedRootFS, dstDir pathalg.LocalDir) error {
+	err := fs.WithRoot(dstDir, func(ports.RootHandle) error { return nil })
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, ports.ErrPathEscape) || errors.Is(err, ports.ErrFlavorMismatch) || errors.Is(err, ports.ErrInvalidArgument) {
+		return fmt.Errorf("%w: %w", ErrInvalidPath, err)
+	}
+	return err
 }
 
 func moveSingleFileItem(ctx context.Context, fs ports.ScopedRootFS, plan FileMovePlan, it fileMoveItem, res *FileMoveExecResult) error {

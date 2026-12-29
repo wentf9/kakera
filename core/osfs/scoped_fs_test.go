@@ -120,6 +120,8 @@ func assertUninitializedScopedFS(t *testing.T, fsInst *ScopedFS, dir pathalg.Loc
 	requireErrIs(t, "WithRoot", fsInst.WithRoot(dir, func(ports.RootHandle) error { return nil }), ports.ErrInvalidArgument)
 	_, err = fsInst.OpenRandomAccess(dir, dest, 0o600)
 	requireErrIs(t, "OpenRandomAccess", err, ports.ErrInvalidArgument)
+	_, err = fsInst.OpenRandomAccessReadOnly(dir, dest)
+	requireErrIs(t, "OpenRandomAccessReadOnly", err, ports.ErrInvalidArgument)
 	requireErrIs(t, "RenameAcrossDirs", fsInst.RenameAcrossDirs(dir, dest, dir, dest), ports.ErrInvalidArgument)
 	requireErrIs(t, "TightenDirOwnerOnly", fsInst.TightenDirOwnerOnly(dir), ports.ErrInvalidArgument)
 	requireErrIs(t, "TightenFileOwnerOnly", fsInst.TightenFileOwnerOnly(dir, dest), ports.ErrInvalidArgument)
@@ -150,6 +152,12 @@ func TestScopedFSFlavorMismatch(t *testing.T) {
 	requireErrIs(t, "OpenRandomAccess(wrongDest)", err, ports.ErrFlavorMismatch)
 	_, err = sfs.OpenRandomAccess(validDir, zeroDest, 0o600)
 	requireErrIs(t, "OpenRandomAccess(zeroDest)", err, ports.ErrInvalidArgument)
+	_, err = sfs.OpenRandomAccessReadOnly(validDir, wrongDest)
+	requireErrIs(t, "OpenRandomAccessReadOnly(wrongDest)", err, ports.ErrFlavorMismatch)
+	_, err = sfs.OpenRandomAccessReadOnly(validDir, zeroDest)
+	requireErrIs(t, "OpenRandomAccessReadOnly(zeroDest)", err, ports.ErrInvalidArgument)
+	_, err = sfs.OpenRandomAccessReadOnly(wrongDir, validDest)
+	requireErrIs(t, "OpenRandomAccessReadOnly(wrongDir)", err, ports.ErrFlavorMismatch)
 	requireErrIs(t, "RenameAcrossDirs(wrongDest)", sfs.RenameAcrossDirs(validDir, validDest, validDir, wrongDest), ports.ErrFlavorMismatch)
 
 	err = sfs.WithRoot(validDir, func(root ports.RootHandle) error {
@@ -324,12 +332,20 @@ func TestScopedFSSymlinkEscapeRejected(t *testing.T) {
 	requireNoErr(t, "Symlink dir", os.Symlink(outsideDir, filepath.Join(rootRaw, "dir-escape")))
 	requireNoErr(t, "Symlink root-link", os.Symlink(outsideDir, filepath.Join(rootRaw, "root-link")))
 
-	requireErrIs(t, "EnsureRoot(symlink)", sfs.EnsureRoot(mustHostDir(t, filepath.Join(rootRaw, "root-link")), 0o700), ports.ErrPathEscape)
+	rootLinkDir := mustHostDir(t, filepath.Join(rootRaw, "root-link"))
+	requireErrIs(t, "EnsureRoot(symlink)", sfs.EnsureRoot(rootLinkDir, 0o700), ports.ErrPathEscape)
+	requireErrIs(t, "WithRoot(symlink)", sfs.WithRoot(rootLinkDir, func(ports.RootHandle) error { return nil }), ports.ErrPathEscape)
+	_, err := sfs.StatSpace(rootLinkDir)
+	requireErrIs(t, "StatSpace(symlink)", err, ports.ErrPathEscape)
+	_, err = sfs.OpenRandomAccess(rootLinkDir, mustHostDest(t, "secret.txt"), 0o600)
+	requireErrIs(t, "OpenRandomAccess(symlink root)", err, ports.ErrPathEscape)
+	_, err = sfs.OpenRandomAccessReadOnly(rootLinkDir, mustHostDest(t, "secret.txt"))
+	requireErrIs(t, "OpenRandomAccessReadOnly(symlink root)", err, ports.ErrPathEscape)
 
 	leafDest := mustHostDest(t, "leaf-escape")
 	dirFileDest := mustHostDest(t, "dir-escape/secret.txt")
 
-	err := sfs.WithRoot(rootDir, func(root ports.RootHandle) error {
+	err = sfs.WithRoot(rootDir, func(root ports.RootHandle) error {
 		assertSymlinkEscapeInRoot(t, root, leafDest, dirFileDest)
 		return nil
 	})
@@ -338,12 +354,16 @@ func TestScopedFSSymlinkEscapeRejected(t *testing.T) {
 	for _, dest := range []pathalg.LocalRootedDest{leafDest, dirFileDest, mustHostDest(t, "dir-escape/new.txt")} {
 		_, err := sfs.OpenRandomAccess(rootDir, dest, 0o600)
 		requireErrIs(t, "OpenRandomAccess("+dest.SlashPath()+")", err, ports.ErrPathEscape)
+		_, err = sfs.OpenRandomAccessReadOnly(rootDir, dest)
+		requireErrIs(t, "OpenRandomAccessReadOnly("+dest.SlashPath()+")", err, ports.ErrPathEscape)
 	}
 	otherRoot := mustHostDir(t, t.TempDir())
 	otherFile := mustHostDest(t, "seed.txt")
 	requireNoErr(t, "seed otherRoot", sfs.WithRoot(otherRoot, func(root ports.RootHandle) error {
 		return root.AtomicReplace(otherFile, []byte("seed"), 0o600)
 	}))
+	requireErrIs(t, "RenameAcrossDirs(srcDir=symlink)", sfs.RenameAcrossDirs(rootLinkDir, mustHostDest(t, "secret.txt"), otherRoot, mustHostDest(t, "out.txt")), ports.ErrPathEscape)
+	requireErrIs(t, "RenameAcrossDirs(dstDir=symlink)", sfs.RenameAcrossDirs(otherRoot, otherFile, rootLinkDir, mustHostDest(t, "out.txt")), ports.ErrPathEscape)
 	requireErrIs(t, "RenameAcrossDirs(src=leaf-escape)", sfs.RenameAcrossDirs(rootDir, leafDest, otherRoot, mustHostDest(t, "out.txt")), ports.ErrPathEscape)
 	requireErrIs(t, "RenameAcrossDirs(src=dir-escape/secret.txt)", sfs.RenameAcrossDirs(rootDir, dirFileDest, otherRoot, mustHostDest(t, "out.txt")), ports.ErrPathEscape)
 	requireErrIs(t, "RenameAcrossDirs(dst=leaf-escape)", sfs.RenameAcrossDirs(otherRoot, otherFile, rootDir, leafDest), ports.ErrPathEscape)

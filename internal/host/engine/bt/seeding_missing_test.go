@@ -49,6 +49,19 @@ func (f *openHandleTrackingFS) OpenRandomAccess(
 	return &openHandleTrackingRAF{RandomAccessFile: raf, openCount: &f.openCount}, nil
 }
 
+func (f *openHandleTrackingFS) OpenRandomAccessReadOnly(
+	dir pathalg.LocalDir,
+	dest pathalg.LocalRootedDest,
+) (ports.RandomAccessFile, error) {
+	raf, err := f.ScopedRootFS.OpenRandomAccessReadOnly(dir, dest)
+	if err != nil {
+		return nil, err
+	}
+	f.openCount.Add(1)
+	f.totalOpen.Add(1)
+	return &openHandleTrackingRAF{RandomAccessFile: raf, openCount: &f.openCount}, nil
+}
+
 type openHandleTrackingRAF struct {
 	ports.RandomAccessFile
 	openCount *atomic.Int64

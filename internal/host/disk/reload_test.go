@@ -822,6 +822,10 @@ func (g *pathGateFS) OpenRandomAccess(dir pathalg.LocalDir, dest pathalg.LocalRo
 	return &pathGateFile{gate: g, base: raf}, nil
 }
 
+func (g *pathGateFS) OpenRandomAccessReadOnly(dir pathalg.LocalDir, dest pathalg.LocalRootedDest) (ports.RandomAccessFile, error) {
+	return g.ScopedRootFS.OpenRandomAccessReadOnly(dir, dest)
+}
+
 type pathGateFile struct {
 	gate *pathGateFS
 	base ports.RandomAccessFile

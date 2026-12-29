@@ -333,11 +333,12 @@ func (h *simRootHandle) SyncDir(dest algebraic.Option[pathalg.LocalRootedDest]) 
 }
 
 type simRandomAccessFile struct {
-	fs     *SimScopedFS
-	dir    pathalg.LocalDir
-	dest   pathalg.LocalRootedDest
-	inode  *simInode
-	closed atomic.Bool
+	fs       *SimScopedFS
+	dir      pathalg.LocalDir
+	dest     pathalg.LocalRootedDest
+	inode    *simInode
+	readOnly bool
+	closed   atomic.Bool
 }
 
 func (f *simRandomAccessFile) forceClose() {
@@ -380,6 +381,9 @@ func (f *simRandomAccessFile) WriteAt(p []byte, off int64) (int, error) {
 	if off < 0 {
 		return 0, fmt.Errorf("%w: negative offset %d", ports.ErrInvalidArgument, off)
 	}
+	if f.readOnly {
+		return 0, ports.ErrReadOnly
+	}
 	if err := f.fs.runFaultHook(FSOpWriteAt, f.dir, f.dest); err != nil {
 		return 0, err
 	}
@@ -400,6 +404,9 @@ func (f *simRandomAccessFile) Preallocate(size int64) error {
 	}
 	if size < 0 {
 		return fmt.Errorf("%w: negative preallocate size %d", ports.ErrInvalidArgument, size)
+	}
+	if f.readOnly {
+		return ports.ErrReadOnly
 	}
 	if err := f.fs.runFaultHook(FSOpPreallocate, f.dir, f.dest); err != nil {
 		return err
@@ -423,6 +430,9 @@ func (f *simRandomAccessFile) Preallocate(size int64) error {
 func (f *simRandomAccessFile) Sync() error {
 	if f.closed.Load() {
 		return fs.ErrClosed
+	}
+	if f.readOnly {
+		return ports.ErrReadOnly
 	}
 	if err := f.fs.runFaultHook(FSOpSync, f.dir, f.dest); err != nil {
 		return err

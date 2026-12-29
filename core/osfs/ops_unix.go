@@ -43,7 +43,12 @@ func verifyRootDirInfo(nativeDir string, fi fs.FileInfo) error {
 }
 
 func openFileNoFollowInRootOS(root *os.Root, dest pathalg.LocalRootedDest, flag int, perm fs.FileMode) (*os.File, error) {
-	f, err := root.OpenFile(dest.SlashPath(), flag|unix.O_NOFOLLOW, perm)
+	openFlag := flag | unix.O_NOFOLLOW
+	if flag&(os.O_WRONLY|os.O_RDWR) == 0 {
+		// Prevent O_RDONLY open from blocking indefinitely on a TOCTOU-swapped FIFO.
+		openFlag |= unix.O_NONBLOCK
+	}
+	f, err := root.OpenFile(dest.SlashPath(), openFlag, perm)
 	if err != nil {
 		return nil, mapOSError(err)
 	}

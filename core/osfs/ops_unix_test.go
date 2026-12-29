@@ -5,8 +5,11 @@ package osfs
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 
+	"github.com/wentf9/kakera/core/ports"
+	"go.uber.org/goleak"
 	"golang.org/x/sys/unix"
 )
 
@@ -41,4 +44,59 @@ func TestSyncDirErrorMappingUnix(t *testing.T) {
 	if err := syncDirFileUnix(dirFile); err != nil {
 		t.Fatalf("syncDirFileUnix(real dir): unexpected error: %v", err)
 	}
+}
+
+func TestOpenReadOnlyRejectsFIFOAndSocketWithoutBlocking(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	sfs := NewScopedFS()
+	rootRaw := t.TempDir()
+	rootDir := mustHostDir(t, rootRaw)
+	fifoDest := mustHostDest(t, "pipe.fifo")
+	fifoPath := filepath.Join(rootRaw, "pipe.fifo")
+	requireNoErr(t, "Mkfifo", unix.Mkfifo(fifoPath, 0o600))
+
+	_, err := sfs.OpenRandomAccessReadOnly(rootDir, fifoDest)
+	requireErrIs(t, "OpenRandomAccessReadOnly(fifo)", err, ports.ErrInvalidArgument)
+	_, err = sfs.OpenRandomAccess(rootDir, fifoDest, 0o600)
+	requireErrIs(t, "OpenRandomAccess(fifo)", err, ports.ErrInvalidArgument)
+	err = sfs.WithRoot(rootDir, func(root ports.RootHandle) error {
+		_, rErr := root.OpenRead(fifoDest)
+		return rErr
+	})
+	requireErrIs(t, "WithRoot/OpenRead(fifo)", err, ports.ErrInvalidArgument)
+
+	// Defense-in-depth TOCTOU check: even bypassing rejectNonRegularLeaf, O_NONBLOCK prevents open hang.
+	osRoot, err := os.OpenRoot(rootRaw)
+	requireNoErr(t, "os.OpenRoot", err)
+	defer func() { _ = osRoot.Close() }()
+	f, err := openFileNoFollowInRootOS(osRoot, fifoDest, os.O_RDONLY, 0)
+	requireNoErr(t, "openFileNoFollowInRootOS(fifo, O_RDONLY)", err)
+	st, err := f.Stat()
+	requireNoErr(t, "fifo f.Stat", err)
+	requireNoErr(t, "fifo f.Close", f.Close())
+	if st.Mode().IsRegular() {
+		t.Fatalf("expected non-regular mode for FIFO, got %v", st.Mode())
+	}
+
+	sockDir, err := os.MkdirTemp("", "k-sock-*")
+	requireNoErr(t, "MkdirTemp(sock)", err)
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "s.sock")
+	sockFD, err := unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+	requireNoErr(t, "unix.Socket(AF_UNIX)", err)
+	defer func() { _ = unix.Close(sockFD) }()
+	requireNoErr(t, "unix.Bind(unix)", unix.Bind(sockFD, &unix.SockaddrUnix{Name: sockPath}))
+
+	sockLocalDir := mustHostDir(t, sockDir)
+	sockDest := mustHostDest(t, "s.sock")
+	_, err = sfs.OpenRandomAccessReadOnly(sockLocalDir, sockDest)
+	requireErrIs(t, "OpenRandomAccessReadOnly(socket)", err, ports.ErrInvalidArgument)
+	_, err = sfs.OpenRandomAccess(sockLocalDir, sockDest, 0o600)
+	requireErrIs(t, "OpenRandomAccess(socket)", err, ports.ErrInvalidArgument)
+	err = sfs.WithRoot(sockLocalDir, func(root ports.RootHandle) error {
+		_, rErr := root.OpenRead(sockDest)
+		return rErr
+	})
+	requireErrIs(t, "WithRoot/OpenRead(socket)", err, ports.ErrInvalidArgument)
 }

@@ -46,6 +46,17 @@ func (f *hookScopedFS) OpenRandomAccess(
 	return &hookRAF{RandomAccessFile: raf, onClose: f.onClose, onSync: f.onSync}, nil
 }
 
+func (f *hookScopedFS) OpenRandomAccessReadOnly(
+	dir pathalg.LocalDir,
+	dest pathalg.LocalRootedDest,
+) (ports.RandomAccessFile, error) {
+	raf, err := f.ScopedRootFS.OpenRandomAccessReadOnly(dir, dest)
+	if err != nil {
+		return nil, err
+	}
+	return &hookRAF{RandomAccessFile: raf, onClose: f.onClose, onSync: f.onSync}, nil
+}
+
 type hookRAF struct {
 	ports.RandomAccessFile
 	onClose func()

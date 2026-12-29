@@ -63,6 +63,8 @@ type ScopedRootFS interface {
 	//kakera:borrowed
 	WithRoot(dir pathalg.LocalDir, fn func(root RootHandle) error) error
 	OpenRandomAccess(dir pathalg.LocalDir, dest pathalg.LocalRootedDest, perm fs.FileMode) (RandomAccessFile, error)
+	// OpenRandomAccessReadOnly opens an existing regular file strictly read-only without creating missing files or parent directories; WriteAt, Preallocate, and Sync must fail with ErrReadOnly.
+	OpenRandomAccessReadOnly(dir pathalg.LocalDir, dest pathalg.LocalRootedDest) (RandomAccessFile, error)
 	// RenameAcrossDirs MUST return ErrCrossVolume across volumes (never copy+delete) so the Finalizer runs crash-idempotent cross-volume recovery.
 	RenameAcrossDirs(srcDir pathalg.LocalDir, srcDest pathalg.LocalRootedDest, dstDir pathalg.LocalDir, dstDest pathalg.LocalRootedDest) error
 }
