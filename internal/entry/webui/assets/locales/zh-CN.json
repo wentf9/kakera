@@ -619,6 +619,20 @@
       "statusDisabled": "已禁用",
       "statusNotContacted": "未连接",
       "nextPrefix": "下次：{time}"
+    },
+    "relocate": {
+      "title": "重定位目录",
+      "desc": "将此任务指向新的目标目录，或同时移动磁盘上的文件。",
+      "dirLabel": "新目标目录",
+      "dirPlaceholder": "/path/to/directory",
+      "moveFilesLabel": "同时移动磁盘文件",
+      "moveFilesHint": "不勾选时仅更新 Kakera 记录的目录路径，适用于文件已由外部工具（如 OpenList）移动的场景，可直接继续做种而不重复复制文件。",
+      "resumeLabel": "重定位后自动恢复",
+      "resumeHint": "目录更新后自动恢复下载、做种、已暂停或出错状态的任务。",
+      "lockedReason": "任务处于“{state}”状态时无法重定位目录。",
+      "emptyDir": "请输入目标目录路径。",
+      "submit": "重定位目录",
+      "submitting": "正在重定位..."
     }
   },
   "settings": {
@@ -1145,7 +1159,9 @@
     "finishRecordingNotLive": "当前任务并非活跃中的直播录制任务。",
     "finishRecordingFailed": "结束直播录制失败：{message}",
     "reannounceSuccess": "已请求重新向 Tracker 汇报。",
-    "reannounceFailed": "重新向 Tracker 汇报失败：{message}"
+    "reannounceFailed": "重新向 Tracker 汇报失败：{message}",
+    "relocateSuccess": "任务目录已重定位。",
+    "relocateFailed": "重定位目录失败：{message}"
   },
   "cookies": {
     "title": "HTTP Cookie（内存管理）",

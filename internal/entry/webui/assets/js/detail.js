@@ -20,6 +20,7 @@
   const STOPPED_STATES = new Set(["completed", "error", "removed"]);
   const FILE_EDIT_BLOCKED_STATES = new Set(["seeding", "verifying", "finalizing", "completed", "removed"]);
   const HOTSWAP_BLOCKED_STATES = new Set(["finalizing", "completed", "removed"]);
+  const RELOCATE_BLOCKED_STATES = new Set(["finalizing", "verifying", "removed"]);
   const REDACTED_OPT_KEYS = new Set(["referer", "header", "proxy_override"]);
   const DETAIL_REFRESH_MS = 2000;
 
@@ -48,9 +49,16 @@
     hotswapHeaders: "",
     hotswapSaving: false,
     hotswapError: null,
+    relocateDir: "",
+    relocateDirty: false,
+    relocateMoveFiles: false,
+    relocateAutoResume: true,
+    relocateSaving: false,
+    relocateError: null,
     reannouncing: false,
     tagInput: "",
     loadSeq: 0,
+    drawerEpoch: 0,
     refreshTimer: null,
   };
 
@@ -121,6 +129,15 @@
     dState.refreshTimer = setInterval(() => {
       if (!dState.open || !dState.taskId || (typeof document !== "undefined" && document.hidden)) return;
       if (dState.task && STOPPED_STATES.has(dState.task.state)) return;
+      if (dState.activeTab === "overview" && (dState.relocateDirty || dState.relocateSaving)) return;
+      if (
+        dState.activeTab === "overview" &&
+        typeof document !== "undefined" &&
+        document.activeElement &&
+        document.activeElement.id === "detail-relocate-dir"
+      ) {
+        return;
+      }
       if (dState.activeTab === "options" && (dState.optionsDraft.size > 0 || dState.optionsCleared.size > 0)) return;
       if (dState.activeTab === "files" && dState.filesDirty) return;
       if (dState.activeTab === "uris" && (dState.hotswapUris || dState.hotswapHeaders)) return;
@@ -136,6 +153,12 @@
     dState.hotswapUris = "";
     dState.hotswapHeaders = "";
     dState.hotswapError = null;
+    dState.relocateDir = "";
+    dState.relocateDirty = false;
+    dState.relocateMoveFiles = false;
+    dState.relocateAutoResume = true;
+    dState.relocateSaving = false;
+    dState.relocateError = null;
     dState.tagInput = "";
   }
 
@@ -148,6 +171,7 @@
     dState.notFound = false;
     dState.error = null;
     if (!isSame) {
+      dState.drawerEpoch++;
       dState.activeTab = "overview";
       dState.task = kakera.state.tasksById.get(id) || null;
       dState.servers = [];
@@ -156,6 +180,9 @@
       dState.optionsEffective = null;
       dState.optionsOverrides = null;
       resetDrafts();
+      if (dState.task && typeof dState.task.dir === "string") {
+        dState.relocateDir = dState.task.dir;
+      }
     }
     renderDrawer();
     loadTaskDetail(false);
@@ -166,6 +193,7 @@
     dState.open = false;
     dState.taskId = "";
     dState.loadSeq++;
+    dState.drawerEpoch++;
     stopRefreshTimer();
     if (mountEl) {
       mountEl.replaceChildren();
@@ -200,6 +228,9 @@
         for (let i = 0; i < dto.files.length; i++) {
           dState.filesDraftSelected.set(dto.files[i].index, Boolean(dto.files[i].selected));
         }
+      }
+      if (!dState.relocateDirty) {
+        dState.relocateDir = typeof dto.dir === "string" ? dto.dir : "";
       }
 
       const proto = kakera.normalizeProtocol(dto.protocol, dto);
@@ -281,18 +312,32 @@
     return bits;
   }
 
-  function bitfieldProgressPct(hexStr) {
+  function formatPiecePct(completed, total) {
+    const n = Number(total) || 0;
+    const c = Number(completed) || 0;
+    if (n <= 0 || c <= 0) return "0";
+    if (c >= n) return "100";
+    return Math.min(99.9, Math.floor((c / n) * 1000) / 10).toFixed(1);
+  }
+
+  function bitfieldProgressPct(hexStr, totalPieces) {
     const clean = String(hexStr || "").trim();
-    if (!clean) return 0;
+    if (!clean) return "0";
+    const limit = Number(totalPieces) > 0 ? Number(totalPieces) : 0;
     let total = 0;
     let set = 0;
     for (let i = 0; i < clean.length; i++) {
       const nibble = Number.parseInt(clean[i], 16);
       if (!Number.isFinite(nibble)) continue;
-      total += 4;
-      set += ((nibble >> 3) & 1) + ((nibble >> 2) & 1) + ((nibble >> 1) & 1) + (nibble & 1);
+      for (let b = 3; b >= 0; b--) {
+        if (limit > 0 && total >= limit) break;
+        total++;
+        if (((nibble >> b) & 1) === 1) set++;
+      }
+      if (limit > 0 && total >= limit) break;
     }
-    return total > 0 ? Math.round((set / total) * 100) : 0;
+    const denom = limit > 0 ? limit : total;
+    return formatPiecePct(set, denom);
   }
 
   function compressZeroBasedIndices(indices) {
@@ -545,6 +590,217 @@
     return box;
   }
 
+  function renderRelocateCard(task) {
+    const card = makeEl("section", "detail-card detail-relocate-card");
+    card.setAttribute("data-detail-relocate", "true");
+    card.appendChild(makeEl("h4", "detail-card-title", t("detail.relocate.title", null, "Relocate Directory")));
+    card.appendChild(
+      makeEl(
+        "p",
+        "field-hint",
+        t(
+          "detail.relocate.desc",
+          null,
+          "Point this task to a new target directory or move its files on disk."
+        )
+      )
+    );
+
+    const locked = RELOCATE_BLOCKED_STATES.has(task.state);
+    if (locked) {
+      card.appendChild(
+        makeEl(
+          "div",
+          "detail-notice",
+          t(
+            "detail.relocate.lockedReason",
+            { state: kakera.formatState(task.state) },
+            'Directory cannot be relocated while the task is in "' + task.state + '" state.'
+          )
+        )
+      );
+    }
+
+    const form = makeEl("form", "detail-relocate-form");
+    form.noValidate = true;
+
+    const dirField = makeEl("div", "field");
+    const dirLbl = makeEl("label", "field-label", t("detail.relocate.dirLabel", null, "New Target Directory"));
+    dirLbl.setAttribute("for", "detail-relocate-dir");
+    const dirInput = document.createElement("input");
+    dirInput.id = "detail-relocate-dir";
+    dirInput.type = "text";
+    dirInput.className = "table-mono";
+    dirInput.spellcheck = false;
+    dirInput.autocomplete = "off";
+    dirInput.placeholder = t("detail.relocate.dirPlaceholder", null, "/path/to/directory");
+    const currentDir = dState.relocateDirty ? dState.relocateDir : String(task.dir || "");
+    dirInput.value = currentDir;
+    dirInput.disabled = locked || dState.relocateSaving;
+    dirField.append(dirLbl, dirInput);
+
+    const optionsWrap = makeEl("div", "detail-relocate-options");
+
+    const moveGroup = makeEl("div", "detail-relocate-option");
+    const moveLbl = makeEl("label", "checkbox-label");
+    moveLbl.setAttribute("for", "detail-relocate-move-files");
+    const moveCb = document.createElement("input");
+    moveCb.id = "detail-relocate-move-files";
+    moveCb.type = "checkbox";
+    moveCb.checked = Boolean(dState.relocateMoveFiles);
+    moveCb.disabled = locked || dState.relocateSaving;
+    moveCb.addEventListener("change", () => {
+      dState.relocateMoveFiles = Boolean(moveCb.checked);
+    });
+    moveLbl.append(moveCb, makeEl("span", "", t("detail.relocate.moveFilesLabel", null, "Move files on disk")));
+    moveGroup.append(
+      moveLbl,
+      makeEl(
+        "p",
+        "field-hint detail-relocate-hint",
+        t(
+          "detail.relocate.moveFilesHint",
+          null,
+          "Leave unchecked to repoint Kakera to files already moved externally (e.g. by OpenList) so seeding can continue without duplicating files."
+        )
+      )
+    );
+
+    const resumeGroup = makeEl("div", "detail-relocate-option");
+    const resumeLbl = makeEl("label", "checkbox-label");
+    resumeLbl.setAttribute("for", "detail-relocate-auto-resume");
+    const resumeCb = document.createElement("input");
+    resumeCb.id = "detail-relocate-auto-resume";
+    resumeCb.type = "checkbox";
+    resumeCb.checked = Boolean(dState.relocateAutoResume);
+    resumeCb.disabled = locked || dState.relocateSaving;
+    resumeCb.addEventListener("change", () => {
+      dState.relocateAutoResume = Boolean(resumeCb.checked);
+    });
+    resumeLbl.append(resumeCb, makeEl("span", "", t("detail.relocate.resumeLabel", null, "Resume after relocating")));
+    resumeGroup.append(
+      resumeLbl,
+      makeEl(
+        "p",
+        "field-hint detail-relocate-hint",
+        t(
+          "detail.relocate.resumeHint",
+          null,
+          "Automatically resume active, seeding, paused, or errored tasks once the directory is updated."
+        )
+      )
+    );
+
+    optionsWrap.append(moveGroup, resumeGroup);
+    form.append(dirField, optionsWrap);
+
+    let errBox = null;
+    if (dState.relocateError) {
+      const errText = renderErrorDescriptor(dState.relocateError);
+      if (errText) {
+        errBox = makeEl("div", "alert", errText);
+        errBox.setAttribute("role", "alert");
+        form.appendChild(errBox);
+      }
+    }
+
+    const actions = makeEl("div", "detail-relocate-actions");
+    const submitBtn = makeEl(
+      "button",
+      "btn btn-primary btn-sm",
+      dState.relocateSaving
+        ? t("detail.relocate.submitting", null, "Relocating...")
+        : t("detail.relocate.submit", null, "Relocate Directory")
+    );
+    submitBtn.type = "submit";
+    submitBtn.setAttribute("data-detail-relocate-submit", "true");
+
+    const syncSubmitDisabled = () => {
+      submitBtn.disabled = locked || dState.relocateSaving || String(dirInput.value || "").trim() === "";
+    };
+    syncSubmitDisabled();
+
+    dirInput.addEventListener("input", () => {
+      dState.relocateDir = dirInput.value;
+      dState.relocateDirty = dirInput.value !== String(task.dir || "");
+      if (dState.relocateError) {
+        dState.relocateError = null;
+        if (errBox && errBox.parentNode) {
+          errBox.parentNode.removeChild(errBox);
+          errBox = null;
+        }
+      }
+      syncSubmitDisabled();
+    });
+
+    actions.appendChild(submitBtn);
+    form.appendChild(actions);
+
+    form.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      if (locked || dState.relocateSaving) return;
+      const nextDir = String(dirInput.value || "").trim();
+      if (!nextDir) {
+        dState.relocateError = {
+          key: i18nKey("detail.relocate.emptyDir"),
+          fallback: "Please enter a target directory path.",
+        };
+        renderDrawer();
+        return;
+      }
+
+      const wantResume = Boolean(dState.relocateAutoResume);
+      const payload = {
+        dir: nextDir,
+        move_files: Boolean(dState.relocateMoveFiles),
+        auto_resume: wantResume,
+        resume: wantResume,
+      };
+
+      const targetTaskId = task.id;
+      const epoch = dState.drawerEpoch;
+      dState.relocateSaving = true;
+      dState.relocateError = null;
+      renderDrawer();
+      try {
+        const updated = await kakera.apiFetch(
+          "/kakera/api/v1/tasks/" + encodeURIComponent(targetTaskId) + "/location",
+          {
+            method: "POST",
+            body: payload,
+          }
+        );
+        kakera.showToast("toast.relocateSuccess", null, "success", "Task directory relocated.");
+        kakera.refreshAll(true);
+        if (dState.open && dState.drawerEpoch === epoch && dState.taskId === targetTaskId) {
+          dState.task = updated || dState.task;
+          dState.relocateDir = dState.task && typeof dState.task.dir === "string" ? dState.task.dir : nextDir;
+          dState.relocateDirty = false;
+          dState.relocateMoveFiles = false;
+          dState.relocateAutoResume = true;
+          dState.relocateSaving = false;
+          dState.relocateError = null;
+          renderDrawer();
+          loadTaskDetail(true);
+        }
+      } catch (err) {
+        kakera.showError("toast.relocateFailed", null, err, "Failed to relocate directory: {message}");
+        if (dState.open && dState.drawerEpoch === epoch && dState.taskId === targetTaskId) {
+          dState.relocateSaving = false;
+          dState.relocateError = {
+            key: i18nKey("toast.relocateFailed"),
+            err,
+            fallback: "Failed to relocate directory: {message}",
+          };
+          renderDrawer();
+        }
+      }
+    });
+
+    card.appendChild(form);
+    return card;
+  }
+
   function renderOverviewTab(task) {
     const wrap = makeEl("div", "detail-tab-panel");
     const prog = task.progress || {};
@@ -626,6 +882,9 @@
     addInfo(t("detail.overview.dir", null, "Target Directory"), task.dir || "--", true);
     infoCard.appendChild(infoKv);
     wrap.appendChild(infoCard);
+
+    // Relocate directory card
+    wrap.appendChild(renderRelocateCard(task));
 
     // Timestamps card
     const tsCard = makeEl("section", "detail-card");
@@ -1147,6 +1406,7 @@
     }
     thead.appendChild(hr);
 
+    const numPieces = dState.task && dState.task.progress ? Number(dState.task.progress.num_pieces) || 0 : 0;
     const tbody = document.createElement("tbody");
     for (let i = 0; i < peers.length; i++) {
       const p = peers[i];
@@ -1154,7 +1414,7 @@
       const addr = (p.ip && String(p.ip).includes(":") ? "[" + p.ip + "]" : String(p.ip || "")) + (p.port ? ":" + p.port : "");
       tr.appendChild(makeEl("td", "table-mono", addr));
       tr.appendChild(makeEl("td", "table-mono", String(p.peer_id || "--")));
-      tr.appendChild(makeEl("td", "table-num", p.bitfield ? bitfieldProgressPct(p.bitfield) + "%" : "--"));
+      tr.appendChild(makeEl("td", "table-num", p.bitfield ? bitfieldProgressPct(p.bitfield, numPieces) + "%" : "--"));
       tr.appendChild(
         makeEl(
           "td",
@@ -1331,7 +1591,7 @@
     for (let i = 0; i < bits.length; i++) {
       if (bits[i]) completed++;
     }
-    const pct = numPieces > 0 ? Math.round((completed / numPieces) * 100) : 0;
+    const pct = formatPiecePct(completed, numPieces);
 
     const head = makeEl("div", "detail-pieces-head");
     head.appendChild(makeEl("span", "", t("detail.pieces.completedStats", { completed, total: numPieces, pct }, "Pieces: " + completed + " / " + numPieces + " (" + pct + "%)")));

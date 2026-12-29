@@ -962,6 +962,11 @@ func TestWebUI_RealI18nAndStoppedCountRegressionNode(t *testing.T) {
 	runWebUINodeHarness(t, realI18nAndStoppedCountRegressionNodeHarness)
 }
 
+func TestWebUI_LocationAndPiecesRuntimeNode(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	runWebUINodeHarness(t, locationAndPiecesRuntimeNodeHarness)
+}
+
 func TestWebUI_CompatPrefixPartialSyntaxAndCollisionNode(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
@@ -3277,6 +3282,494 @@ async function main() {
     await p.clickSave();
     assert.equal(p.patchCalls.length, 0);
   }
+}
+
+main().then(() => process.exit(0)).catch((err) => { console.error(err); process.exit(1); });
+`
+
+const locationAndPiecesRuntimeNodeHarness = `
+"use strict";
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const assetsDir = process.argv[2];
+
+function makeFakeNode(tag) {
+  const attrs = new Map();
+  const classSet = new Set();
+  const node = {
+    tagName: String(tag || "DIV").toUpperCase(),
+    nodeType: 1,
+    id: "",
+    type: "",
+    name: "",
+    value: "",
+    checked: false,
+    disabled: false,
+    hidden: false,
+    textContent: "",
+    style: {},
+    children: [],
+    parentNode: null,
+    listeners: {},
+    get innerHTML() { throw new Error("unexpected innerHTML read"); },
+    set innerHTML(_v) { throw new Error("forbidden innerHTML write"); },
+    get className() { return Array.from(classSet).join(" "); },
+    set className(v) {
+      classSet.clear();
+      for (const tok of String(v || "").split(/\s+/)) if (tok) classSet.add(tok);
+    },
+    classList: {
+      add(...xs) { for (const x of xs) if (x) classSet.add(x); },
+      remove(...xs) { for (const x of xs) classSet.delete(x); },
+      contains(x) { return classSet.has(x); },
+    },
+    setAttribute(k, v) {
+      attrs.set(k, String(v));
+      if (k === "id") node.id = String(v);
+      if (k === "class") node.className = String(v);
+    },
+    getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+    removeAttribute(k) { attrs.delete(k); },
+    appendChild(ch) {
+      if (!ch) return ch;
+      if (ch.nodeType === 11 && Array.isArray(ch.children)) {
+        for (const sub of ch.children.slice()) node.appendChild(sub);
+        return ch;
+      }
+      ch.parentNode = node;
+      node.children.push(ch);
+      return ch;
+    },
+    append(...items) { for (const it of items) node.appendChild(it); },
+    removeChild(ch) {
+      const idx = node.children.indexOf(ch);
+      if (idx >= 0) {
+        node.children.splice(idx, 1);
+        ch.parentNode = null;
+      }
+      return ch;
+    },
+    replaceChildren(...items) {
+      for (const ch of node.children) ch.parentNode = null;
+      node.children = [];
+      for (const it of items) node.appendChild(it);
+    },
+    addEventListener(ev, fn) {
+      if (!node.listeners[ev]) node.listeners[ev] = [];
+      node.listeners[ev].push(fn);
+    },
+    dispatch(ev, evtObj) {
+      const list = (node.listeners[ev] || []).slice();
+      const event = evtObj || { preventDefault() {}, stopPropagation() {}, target: node };
+      const results = [];
+      for (const fn of list) results.push(fn(event));
+      return Promise.all(results);
+    },
+  };
+  return node;
+}
+
+function findNode(root, pred) {
+  if (!root) return null;
+  if (pred(root)) return root;
+  for (const ch of root.children || []) {
+    const hit = findNode(ch, pred);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function findAllNodes(root, pred, out = []) {
+  if (!root) return out;
+  if (pred(root)) out.push(root);
+  for (const ch of root.children || []) findAllNodes(ch, pred, out);
+  return out;
+}
+
+function collectText(root) {
+  if (!root) return "";
+  let s = root.textContent ? String(root.textContent) : "";
+  for (const ch of root.children || []) s += " " + collectText(ch);
+  return s;
+}
+
+function formatTemplate(tpl, params) {
+  let out = String(tpl || "");
+  if (params && typeof params === "object") {
+    for (const [k, v] of Object.entries(params)) {
+      out = out.replaceAll("{" + k + "}", String(v));
+    }
+  }
+  return out;
+}
+
+async function flushMicrotasks() {
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+  await new Promise((r) => setTimeout(r, 15));
+}
+
+async function main() {
+  const detailMount = makeFakeNode("div");
+  detailMount.id = "detail-drawer-mount";
+  let activeElement = null;
+  const intervals = new Map();
+  let nextIntervalId = 1;
+  const registered = new Map();
+  const toasts = [];
+  let refreshAllCount = 0;
+
+  const tasksById = new Map();
+  const peersById = new Map();
+  const locationCalls = [];
+  let locationHandler = null;
+  let taskGetCount = 0;
+
+  const t = (key, params, fallback) => formatTemplate(fallback !== undefined ? fallback : key, params);
+
+  const ctx = {
+    console,
+    URLSearchParams,
+    encodeURIComponent,
+    Date, Math, Object, Array, Set, Map, JSON, Error, Number, String, Boolean, Promise,
+    setTimeout,
+    clearTimeout,
+    setInterval(fn) {
+      const id = nextIntervalId++;
+      intervals.set(id, fn);
+      return id;
+    },
+    clearInterval(id) {
+      intervals.delete(id);
+    },
+    document: {
+      hidden: false,
+      get activeElement() { return activeElement; },
+      createElement: makeFakeNode,
+      createDocumentFragment() {
+        return {
+          nodeType: 11,
+          children: [],
+          appendChild(c) { if (c) this.children.push(c); return c; },
+          append(...items) { for (const it of items) this.appendChild(it); },
+        };
+      },
+      getElementById(id) { return id === "detail-drawer-mount" ? detailMount : null; },
+      addEventListener() {},
+    },
+  };
+  ctx.globalThis = ctx;
+  ctx.kakera = {
+    t,
+    i18nKey: (k) => k,
+    renderMessage(desc) {
+      if (!desc) return "";
+      if (typeof desc === "string") return desc;
+      return t(desc.key || "", desc.params || null, desc.fallback !== undefined ? desc.fallback : desc.key);
+    },
+    formatBytes: (n) => String(n) + " B",
+    formatSpeed: (n) => String(n) + " B/s",
+    formatETA: () => "--",
+    formatTimestamp: (v) => String(v || "--"),
+    formatProtocol: (p) => String(p || "bt"),
+    normalizeProtocol: (p) => String(p || "bt"),
+    formatState: (s) => String(s || "unknown"),
+    formatErrorKind: (k) => String(k || ""),
+    formatErrorDetail: (e) => String(e && e.message ? e.message : e || ""),
+    deriveTaskName: (tk) => tk.name || tk.id,
+    showToast(key, params, kind, fallback) {
+      toasts.push({ key, kind, msg: t(key, params, fallback) });
+    },
+    showError(key, params, err, fallback) {
+      const merged = Object.assign({ message: String(err && err.message ? err.message : err || "") }, params || {});
+      toasts.push({ key, kind: "err", msg: t(key, merged, fallback) });
+    },
+    refreshAll() {
+      refreshAllCount++;
+      return Promise.resolve(true);
+    },
+    register(name, mod) { registered.set(name, mod); },
+    state: {
+      tasksById,
+      capabilities: { apiV1: true, hasBT: true, hasTrackers: true },
+    },
+    bus: { on() { return () => {}; } },
+    apiFetch: async (url, init) => {
+      const method = (init && init.method) || "GET";
+      if (method === "POST" && url.endsWith("/location")) {
+        const call = { url, method, body: init && init.body ? Object.assign({}, init.body) : null };
+        locationCalls.push(call);
+        if (locationHandler) return locationHandler(call);
+        const id = decodeURIComponent(url.slice("/kakera/api/v1/tasks/".length, -"/location".length));
+        const cur = tasksById.get(id);
+        const next = Object.assign({}, cur, { dir: call.body.dir, state: call.body.resume ? "pending" : cur.state });
+        tasksById.set(id, next);
+        return next;
+      }
+      if (url.endsWith("/options")) return { effective: {}, overrides: {} };
+      if (url.endsWith("/peers")) {
+        const id = decodeURIComponent(url.slice("/kakera/api/v1/tasks/".length, -"/peers".length));
+        return { task_id: id, peers: peersById.get(id) || [] };
+      }
+      if (url.startsWith("/kakera/api/v1/tasks/")) {
+        taskGetCount++;
+        const id = decodeURIComponent(url.slice("/kakera/api/v1/tasks/".length));
+        const tk = tasksById.get(id);
+        if (!tk) throw Object.assign(new Error("not found"), { status: 404 });
+        return tk;
+      }
+      return {};
+    },
+  };
+
+  vm.runInNewContext(fs.readFileSync(path.join(assetsDir, "js", "detail.js"), "utf8"), ctx, { filename: "js/detail.js" });
+  const detailMod = registered.get("detail");
+  assert.ok(detailMod, "detail module must register");
+  detailMod.mount();
+
+  function mkTask(id, overrides) {
+    return Object.assign({
+      id,
+      name: "task-" + id,
+      protocol: "bt",
+      state: "seeding",
+      dir: "/downloads/seed",
+      files: [],
+      progress: { total_length: 10000, completed_length: 9990, uploaded_length: 0, num_pieces: 1000, piece_length: 10, bitfield: "ff".repeat(124) + "fe" },
+      metrics: { download_speed: 0, upload_speed: 0, connections: 1, num_seeders: 1 },
+    }, overrides || {});
+  }
+
+  // 1) Pieces percentage rounding (never rounds <100% up to 100%; exact 0% and 100%; trims padding bits).
+  const piecesCases = [
+    { id: "00000000000000a1", numPieces: 1000, bitfield: "ff".repeat(124) + "fe", want: "Pieces: 999 / 1000 (99.9%)" },
+    { id: "00000000000000a2", numPieces: 1000, bitfield: "ff".repeat(125), want: "Pieces: 1000 / 1000 (100%)" },
+    { id: "00000000000000a3", numPieces: 1000, bitfield: "00".repeat(125), want: "Pieces: 0 / 1000 (0%)" },
+    { id: "00000000000000a4", numPieces: 5, bitfield: "f8", want: "Pieces: 5 / 5 (100%)" },
+    { id: "00000000000000a5", numPieces: 5, bitfield: "f0", want: "Pieces: 4 / 5 (80.0%)" },
+    { id: "00000000000000a6", numPieces: 10000, bitfield: "80" + "00".repeat(1249), want: "Pieces: 1 / 10000 (0.0%)" },
+  ];
+  for (const tc of piecesCases) {
+    tasksById.set(tc.id, mkTask(tc.id, {
+      progress: { total_length: tc.numPieces * 16, completed_length: tc.numPieces * 16, num_pieces: tc.numPieces, piece_length: 16, bitfield: tc.bitfield },
+    }));
+    detailMod.open(tc.id);
+    await flushMicrotasks();
+    const piecesTab = findNode(detailMount, (n) => n.getAttribute("data-detail-tab") === "pieces");
+    assert.ok(piecesTab, "expected Pieces tab for " + tc.id);
+    piecesTab.dispatch("click");
+    await flushMicrotasks();
+    const head = findNode(detailMount, (n) => n.classList.contains("detail-pieces-head"));
+    assert.ok(head, "expected detail-pieces-head for " + tc.id);
+    assert.ok(collectText(head).includes(tc.want), "Pieces head mismatch for " + tc.id + ": got " + JSON.stringify(collectText(head)) + ", want substring " + JSON.stringify(tc.want));
+  }
+
+  // 2) Peers tab bitfieldProgressPct trims trailing padding bits using num_pieces and never rounds <100% up to 100%.
+  tasksById.set("00000000000000b1", mkTask("00000000000000b1", {
+    state: "active",
+    progress: { total_length: 80, completed_length: 64, num_pieces: 5, piece_length: 16, bitfield: "f0" },
+  }));
+  peersById.set("00000000000000b1", [
+    { ip: "198.51.100.1", port: 6881, peer_id: "seeder-pad", bitfield: "f8", seeder: true },
+    { ip: "198.51.100.2", port: 6882, peer_id: "spare-bits", bitfield: "ff", seeder: true },
+    { ip: "198.51.100.3", port: 6883, peer_id: "four-of-five", bitfield: "f0", seeder: false },
+    { ip: "198.51.100.4", port: 6884, peer_id: "truncated", bitfield: "80", seeder: false },
+    { ip: "198.51.100.5", port: 6885, peer_id: "empty-bf", bitfield: "", seeder: false },
+  ]);
+  detailMod.open("00000000000000b1");
+  await flushMicrotasks();
+  findNode(detailMount, (n) => n.getAttribute("data-detail-tab") === "peers").dispatch("click");
+  await flushMicrotasks();
+  const peerRows5 = findAllNodes(findNode(detailMount, (n) => n.tagName === "TBODY"), (n) => n.tagName === "TR");
+  assert.deepEqual(
+    peerRows5.map((tr) => tr.children[2].textContent),
+    ["100%", "100%", "80.0%", "20.0%", "--"],
+    "5-piece peer bitfield percentages must trim padding bits and honor num_pieces"
+  );
+
+  tasksById.set("00000000000000b2", mkTask("00000000000000b2", {
+    state: "active",
+    progress: { total_length: 16000, completed_length: 15984, num_pieces: 1000, piece_length: 16, bitfield: "ff".repeat(124) + "fe" },
+  }));
+  peersById.set("00000000000000b2", [
+    { ip: "198.51.100.9", port: 6889, peer_id: "almost-done", bitfield: "ff".repeat(124) + "fe", seeder: false },
+  ]);
+  detailMod.open("00000000000000b2");
+  await flushMicrotasks();
+  findNode(detailMount, (n) => n.getAttribute("data-detail-tab") === "peers").dispatch("click");
+  await flushMicrotasks();
+  const peerRow1000 = findNode(findNode(detailMount, (n) => n.tagName === "TBODY"), (n) => n.tagName === "TR");
+  assert.equal(peerRow1000.children[2].textContent, "99.9%", "999/1000 peer bitfield must render 99.9%, never 100%");
+
+  // 3) Relocate card: seeding task sends resume: true unconditionally when checked (fixing stale client task.state bug).
+  tasksById.set("00000000000000c1", mkTask("00000000000000c1", { state: "seeding", dir: "/downloads/seed" }));
+  detailMod.open("00000000000000c1");
+  await flushMicrotasks();
+  const card = findNode(detailMount, (n) => n.getAttribute("data-detail-relocate") === "true");
+  assert.ok(card, "expected relocate card on overview tab");
+  let dirInput = findNode(detailMount, (n) => n.id === "detail-relocate-dir");
+  let moveCb = findNode(detailMount, (n) => n.id === "detail-relocate-move-files");
+  let resumeCb = findNode(detailMount, (n) => n.id === "detail-relocate-auto-resume");
+  let submitBtn = findNode(detailMount, (n) => n.getAttribute("data-detail-relocate-submit") === "true");
+  let form = findNode(card, (n) => n.tagName === "FORM");
+  assert.equal(dirInput.value, "/downloads/seed");
+  assert.equal(moveCb.checked, false);
+  assert.equal(resumeCb.checked, true);
+  assert.equal(submitBtn.disabled, false);
+
+  // Focus & dirty guards pause polling refresh.
+  const tickBefore = taskGetCount;
+  activeElement = dirInput;
+  for (const fn of intervals.values()) fn();
+  await flushMicrotasks();
+  assert.equal(taskGetCount, tickBefore, "polling must pause while #detail-relocate-dir is focused");
+
+  activeElement = null;
+  dirInput.value = "  /mnt/archive/seed  ";
+  await dirInput.dispatch("input");
+  for (const fn of intervals.values()) fn();
+  await flushMicrotasks();
+  assert.equal(taskGetCount, tickBefore, "polling must pause while relocate dir draft is dirty");
+
+  toasts.length = 0;
+  locationCalls.length = 0;
+  const refreshBefore = refreshAllCount;
+  await form.dispatch("submit");
+  await flushMicrotasks();
+  assert.equal(locationCalls.length, 1);
+  assert.equal(locationCalls[0].url, "/kakera/api/v1/tasks/00000000000000c1/location");
+  assert.deepEqual(locationCalls[0].body, {
+    dir: "/mnt/archive/seed",
+    move_files: false,
+    auto_resume: true,
+    resume: true,
+  });
+  assert.ok(toasts.some((x) => x.key === "toast.relocateSuccess"), "expected relocateSuccess toast");
+  assert.ok(refreshAllCount > refreshBefore, "expected refreshAll after relocate");
+  assert.equal(findNode(detailMount, (n) => n.id === "detail-relocate-dir").value, "/mnt/archive/seed");
+
+  // Explicit move_files: true and unchecked resumeCb -> auto_resume: false, resume: false.
+  dirInput = findNode(detailMount, (n) => n.id === "detail-relocate-dir");
+  moveCb = findNode(detailMount, (n) => n.id === "detail-relocate-move-files");
+  resumeCb = findNode(detailMount, (n) => n.id === "detail-relocate-auto-resume");
+  form = findNode(detailMount, (n) => n.classList.contains("detail-relocate-form"));
+  dirInput.value = "/mnt/archive/moved";
+  await dirInput.dispatch("input");
+  moveCb.checked = true;
+  await moveCb.dispatch("change");
+  resumeCb.checked = false;
+  await resumeCb.dispatch("change");
+  locationCalls.length = 0;
+  await form.dispatch("submit");
+  await flushMicrotasks();
+  assert.equal(locationCalls.length, 1);
+  assert.deepEqual(locationCalls[0].body, {
+    dir: "/mnt/archive/moved",
+    move_files: true,
+    auto_resume: false,
+    resume: false,
+  });
+
+  // Empty/whitespace dir disables submit and programmatic submit shows emptyDir alert without API call.
+  dirInput = findNode(detailMount, (n) => n.id === "detail-relocate-dir");
+  submitBtn = findNode(detailMount, (n) => n.getAttribute("data-detail-relocate-submit") === "true");
+  form = findNode(detailMount, (n) => n.classList.contains("detail-relocate-form"));
+  dirInput.value = "   ";
+  await dirInput.dispatch("input");
+  assert.equal(submitBtn.disabled, true, "blank dir must disable relocate submit");
+  locationCalls.length = 0;
+  await form.dispatch("submit");
+  await flushMicrotasks();
+  assert.equal(locationCalls.length, 0, "blank dir submit must not call /location");
+  const emptyAlert = findNode(detailMount, (n) => n.classList.contains("alert") && n.getAttribute("role") === "alert");
+  assert.ok(emptyAlert && collectText(emptyAlert).includes("Please enter a target directory path."), "expected emptyDir inline alert");
+
+  // 4) Blocked states lock all relocate inputs and ignore submit.
+  for (const st of ["finalizing", "verifying", "removed"]) {
+    const id = "00000000000000d" + st[0];
+    tasksById.set(id, mkTask(id, { state: st, dir: "/downloads/locked" }));
+    detailMod.open(id);
+    await flushMicrotasks();
+    const lockedCard = findNode(detailMount, (n) => n.getAttribute("data-detail-relocate") === "true");
+    assert.ok(lockedCard, "expected relocate card in blocked state " + st);
+    assert.ok(findNode(lockedCard, (n) => n.classList.contains("detail-notice")), "expected locked notice for " + st);
+    assert.equal(findNode(lockedCard, (n) => n.id === "detail-relocate-dir").disabled, true);
+    assert.equal(findNode(lockedCard, (n) => n.id === "detail-relocate-move-files").disabled, true);
+    assert.equal(findNode(lockedCard, (n) => n.id === "detail-relocate-auto-resume").disabled, true);
+    assert.equal(findNode(lockedCard, (n) => n.getAttribute("data-detail-relocate-submit") === "true").disabled, true);
+    locationCalls.length = 0;
+    await findNode(lockedCard, (n) => n.tagName === "FORM").dispatch("submit");
+    await flushMicrotasks();
+    assert.equal(locationCalls.length, 0, "blocked state " + st + " must not call /location");
+  }
+
+  // 5) Error banner renders server error safely via textContent and preserves draft dir for retry.
+  tasksById.set("00000000000000e1", mkTask("00000000000000e1", { state: "error", dir: "/downloads/old" }));
+  detailMod.open("00000000000000e1");
+  await flushMicrotasks();
+  dirInput = findNode(detailMount, (n) => n.id === "detail-relocate-dir");
+  form = findNode(detailMount, (n) => n.classList.contains("detail-relocate-form"));
+  dirInput.value = "/bad/<img onerror=alert(1)>";
+  await dirInput.dispatch("input");
+  toasts.length = 0;
+  locationHandler = async () => { throw new Error("disk <script>boom</script>"); };
+  await form.dispatch("submit");
+  await flushMicrotasks();
+  locationHandler = null;
+  const errAlert = findNode(detailMount, (n) => n.classList.contains("alert") && n.getAttribute("role") === "alert");
+  assert.ok(errAlert, "expected inline relocate error alert");
+  assert.ok(collectText(errAlert).includes("disk <script>boom</script>"), "error alert must render message via textContent");
+  assert.ok(toasts.some((x) => x.key === "toast.relocateFailed" && x.msg.includes("disk <script>boom</script>")));
+  assert.equal(findNode(detailMount, (n) => n.id === "detail-relocate-dir").value, "/bad/<img onerror=alert(1)>", "failed relocate must preserve user draft dir");
+  assert.equal(findNode(detailMount, (n) => n.getAttribute("data-detail-relocate-submit") === "true").disabled, false, "submit button must re-enable after error");
+
+  // 6) drawerEpoch guard ignores stale in-flight POST /location responses after task switch / close-reopen (ABA).
+  tasksById.set("00000000000000f1", mkTask("00000000000000f1", { state: "paused", dir: "/dir/a" }));
+  tasksById.set("00000000000000f2", mkTask("00000000000000f2", { state: "paused", dir: "/dir/b" }));
+  detailMod.open("00000000000000f1");
+  await flushMicrotasks();
+
+  let resolveSlowA;
+  locationHandler = () => new Promise((resolve) => { resolveSlowA = resolve; });
+  dirInput = findNode(detailMount, (n) => n.id === "detail-relocate-dir");
+  form = findNode(detailMount, (n) => n.classList.contains("detail-relocate-form"));
+  dirInput.value = "/dir/a-stale";
+  await dirInput.dispatch("input");
+  const slowSubmitPromise = form.dispatch("submit");
+  await flushMicrotasks();
+  assert.equal(findNode(detailMount, (n) => n.getAttribute("data-detail-relocate-submit") === "true").disabled, true, "submit must stay disabled while relocate in-flight");
+
+  // Switch A -> B -> A while slow POST from first A epoch is still pending.
+  detailMod.open("00000000000000f2");
+  await flushMicrotasks();
+  detailMod.open("00000000000000f1");
+  await flushMicrotasks();
+  dirInput = findNode(detailMount, (n) => n.id === "detail-relocate-dir");
+  dirInput.value = "/dir/a-fresh";
+  await dirInput.dispatch("input");
+
+  // Now settle stale first-epoch request; fresh ABA draft must NOT be overwritten.
+  resolveSlowA(Object.assign({}, tasksById.get("00000000000000f1"), { dir: "/dir/a-stale" }));
+  await slowSubmitPromise;
+  await flushMicrotasks();
+  assert.equal(findNode(detailMount, (n) => n.id === "detail-relocate-dir").value, "/dir/a-fresh", "stale epoch resolve must not overwrite reopened drawer draft");
+
+  // Repeat ABA check for stale rejection (must not show error banner on reopened drawer).
+  let rejectSlowA;
+  locationHandler = () => new Promise((_resolve, reject) => { rejectSlowA = reject; });
+  form = findNode(detailMount, (n) => n.classList.contains("detail-relocate-form"));
+  const slowRejectPromise = form.dispatch("submit");
+  await flushMicrotasks();
+  detailMod.close();
+  detailMod.open("00000000000000f1");
+  await flushMicrotasks();
+  rejectSlowA(new Error("stale failure"));
+  await slowRejectPromise;
+  await flushMicrotasks();
+  assert.equal(findNode(detailMount, (n) => n.classList.contains("alert")), null, "stale epoch rejection must not render alert in reopened drawer");
+
+  detailMod.close();
 }
 
 main().then(() => process.exit(0)).catch((err) => { console.error(err); process.exit(1); });

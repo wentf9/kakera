@@ -1200,6 +1200,36 @@
   margin-block-start: 0.45rem;
 }
 
+.detail-relocate-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.72rem;
+}
+
+.detail-relocate-options {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.detail-relocate-option {
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+}
+
+.detail-relocate-hint {
+  margin: 0;
+  padding-inline-start: 1.46rem;
+}
+
+.detail-relocate-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
 .detail-summary-row,
 .detail-pieces-head,
 .detail-pieces-legend {

@@ -619,6 +619,20 @@
       "statusDisabled": "已停用",
       "statusNotContacted": "未連線",
       "nextPrefix": "下次：{time}"
+    },
+    "relocate": {
+      "title": "重新定位目錄",
+      "desc": "將此任務指向新的目標目錄，或同時移動磁碟上的檔案。",
+      "dirLabel": "新目標目錄",
+      "dirPlaceholder": "/path/to/directory",
+      "moveFilesLabel": "同時移動磁碟檔案",
+      "moveFilesHint": "不勾選時僅更新 Kakera 記錄的目錄路徑，適用於檔案已由外部工具（如 OpenList）移動的情境，可直接繼續做種而不重複複製檔案。",
+      "resumeLabel": "重新定位後自動恢復",
+      "resumeHint": "目錄更新後自動恢復下載、做種、已暫停或錯誤狀態的任務。",
+      "lockedReason": "任務處於「{state}」狀態時無法重新定位目錄。",
+      "emptyDir": "請輸入目標目錄路徑。",
+      "submit": "重新定位目錄",
+      "submitting": "正在重新定位..."
     }
   },
   "settings": {
@@ -1145,7 +1159,9 @@
     "finishRecordingNotLive": "目前任務並非進行中的直播錄製任務。",
     "finishRecordingFailed": "結束直播錄製失敗：{message}",
     "reannounceSuccess": "已請求重新向 Tracker 回報。",
-    "reannounceFailed": "重新向 Tracker 回報失敗：{message}"
+    "reannounceFailed": "重新向 Tracker 回報失敗：{message}",
+    "relocateSuccess": "任務目錄已重新定位。",
+    "relocateFailed": "重新定位目錄失敗：{message}"
   },
   "cookies": {
     "title": "HTTP Cookie（記憶體管理）",

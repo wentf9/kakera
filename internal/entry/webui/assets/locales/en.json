@@ -635,6 +635,20 @@
       "statusDisabled": "Disabled",
       "statusNotContacted": "Not Contacted",
       "nextPrefix": "Next: {time}"
+    },
+    "relocate": {
+      "title": "Relocate Directory",
+      "desc": "Point this task to a new target directory or move its files on disk.",
+      "dirLabel": "New Target Directory",
+      "dirPlaceholder": "/path/to/directory",
+      "moveFilesLabel": "Move files on disk",
+      "moveFilesHint": "Leave unchecked to repoint Kakera to files already moved externally (e.g. by OpenList) so seeding can continue without duplicating files.",
+      "resumeLabel": "Resume after relocating",
+      "resumeHint": "Automatically resume active, seeding, paused, or errored tasks once the directory is updated.",
+      "lockedReason": "Directory cannot be relocated while the task is in \"{state}\" state.",
+      "emptyDir": "Please enter a target directory path.",
+      "submit": "Relocate Directory",
+      "submitting": "Relocating..."
     }
   },
   "settings": {
@@ -1165,7 +1179,9 @@
     "finishRecordingNotLive": "This task is not an active live recording.",
     "finishRecordingFailed": "Failed to finish recording: {message}",
     "reannounceSuccess": "Requested tracker reannounce.",
-    "reannounceFailed": "Tracker reannounce failed: {message}"
+    "reannounceFailed": "Tracker reannounce failed: {message}",
+    "relocateSuccess": "Task directory relocated.",
+    "relocateFailed": "Failed to relocate directory: {message}"
   },
   "cookies": {
     "title": "HTTP Cookies (In-Memory)",
