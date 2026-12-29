@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -27,6 +26,8 @@ var (
 	_ ports.ProtocolSession       = (*Session)(nil)
 	_ ports.FinalizedAwareSession = (*Session)(nil)
 )
+
+const seedingHealthInterval = 5 * time.Second
 
 //kakera:opaque
 //kakera:failclosed
@@ -90,6 +91,7 @@ func newSession(
 	optsCopy := opts.Clone()
 	workDir := taskCopy.TempDir.OrElse(taskCopy.TargetDir)
 	initialSeed := taskCopy.State == task.StateSeeding || taskCopy.CompletedAt.IsSome()
+	initMetrics := initialSeedMetrics(initialSeed, taskCopy.Files)
 
 	s := &Session{
 		engine:       eng,
@@ -109,6 +111,7 @@ func newSession(
 		ulEWMA:       newEWMAMeter(eng.cfg.Clock, defaultSpeedWindow),
 		opts:         optsCopy,
 		progress:     taskCopy.Progress.Clone(),
+		metrics:      initMetrics,
 	}
 	if err := eng.registerSession(parentCtx, s); err != nil {
 		_ = nursery.Close()
@@ -384,14 +387,28 @@ func (s *Session) runSeedingPhase(ctx context.Context, transitionedFromDownload 
 		s.cleanupIfUnstopped(ctx)
 		return
 	}
+	s.mu.RLock()
+	st := s.storage
+	s.mu.RUnlock()
+	if err := st.VerifySeedingFilesPresent(); err != nil {
+		s.abortSeedingOnError(ctx, err)
+		return
+	}
 
 	seedingStarted := s.engine.cfg.Clock.Now()
 	timer := s.engine.cfg.Clock.NewTimer(defaultTickInterval)
 	defer timer.Stop()
+	healthTimer := s.engine.cfg.Clock.NewTimer(seedingHealthInterval)
+	defer healthTimer.Stop()
+	missingCh := st.SeedingMissingCh()
 
 	for {
 		if ctx.Err() != nil || s.stopped.Load() {
 			s.cleanupIfUnstopped(ctx)
+			return
+		}
+		if err := st.SeedingMissingErr(); err != nil {
+			s.abortSeedingOnError(ctx, err)
 			return
 		}
 		snap, _ := s.refreshSnapshot(true)
@@ -409,9 +426,30 @@ func (s *Session) runSeedingPhase(ctx context.Context, transitionedFromDownload 
 		case <-ctx.Done():
 			s.cleanupIfUnstopped(ctx)
 			return
+		case <-missingCh:
+		case <-healthTimer.C():
+			if ctx.Err() != nil || s.stopped.Load() {
+				s.cleanupIfUnstopped(ctx)
+				return
+			}
+			if err := st.VerifySeedingFilesPresent(); err != nil {
+				s.abortSeedingOnError(ctx, err)
+				return
+			}
+			healthTimer.Reset(seedingHealthInterval)
 		case <-timer.C():
 			timer.Reset(defaultTickInterval)
 		}
+	}
+}
+
+func (s *Session) abortSeedingOnError(ctx context.Context, err error) {
+	s.markClosed()
+	if !s.stopped.Load() {
+		s.cleanupOnExit(ctx)
+	}
+	if ctx.Err() == nil && !s.stopped.Load() {
+		s.cb.OnError(errorKindForBT(err), err)
 	}
 }
 
@@ -553,9 +591,11 @@ func (s *Session) refreshSnapshotWithCompletion(emit bool) (task.TaskProgress, t
 	phase := s.currentPhase()
 	downloadActive := phase == phaseInitializing || phase == phaseDownloading
 	uploadActive := phase == phaseInitializing || phase == phaseDownloading || phase == phaseSeeding
+	seedingMissing := st != nil && st.SeedingMissingErr() != nil
 
 	s.mu.Lock()
-	if hasSample && !s.stopped.Load() && s.currentPhase() != phaseClosed {
+	curPhase := s.currentPhase()
+	if hasSample && !s.stopped.Load() && curPhase != phaseClosed {
 		uploaded := s.baseUploaded + max(stats.BytesWrittenData.Int64(), 0)
 		readBytes := max(stats.BytesReadUsefulData.Int64(), 0)
 
@@ -566,12 +606,10 @@ func (s *Session) refreshSnapshotWithCompletion(emit bool) (task.TaskProgress, t
 		ulSpeed := s.updateUploadMeterLocked(uploadActive, sampleAt, uploaded)
 
 		s.progress.TotalLength = totalLen
-		s.progress.CompletedLength = completed
 		s.progress.UploadedLength = uploaded
 		s.progress.PieceLength = pieceLen
 		s.progress.NumPieces = numPieces
-		s.progress.Bitfield = bf
-		s.metrics.FileCompletedLengths = perFile
+		s.applyCompletionProgressLocked(curPhase, seedingMissing, completed, bf, perFile)
 		s.metrics.DownloadSpeed = dlSpeed
 		s.metrics.UploadSpeed = ulSpeed
 		s.metrics.Connections = max(stats.ActivePeers, 0)
@@ -812,36 +850,4 @@ func (s *Session) currentOptions() option.EffectiveTaskOptions {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.opts.Clone()
-}
-
-func clampInt64(v, lo, hi int64) int64 {
-	if v < lo {
-		return lo
-	}
-	if hi >= lo && v > hi {
-		return hi
-	}
-	return v
-}
-
-func (s *Session) isGracefulSetupAbortErr(err error) bool {
-	if err == nil {
-		return false
-	}
-	if errors.Is(err, ErrEngineClosed) && s.engine != nil && s.engine.closed.Load() {
-		return true
-	}
-	if errors.Is(err, ErrIllegalState) ||
-		errors.Is(err, fsm.ErrIllegalTransition) ||
-		errors.Is(err, fsm.ErrAlreadyPaused) ||
-		errors.Is(err, fsm.ErrTerminalState) {
-		return true
-	}
-	var cbErr *metadataCallbackError
-	if errors.As(err, &cbErr) {
-		msg := cbErr.Error()
-		return strings.Contains(msg, "scheduler: illegal task state") ||
-			strings.Contains(msg, "scheduler: closed")
-	}
-	return false
 }

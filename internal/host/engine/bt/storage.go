@@ -12,6 +12,7 @@ import (
 	"github.com/anacrolix/torrent/storage"
 
 	"github.com/wentf9/kakera/core/domain/pathalg"
+	"github.com/wentf9/kakera/core/domain/redact"
 	"github.com/wentf9/kakera/core/domain/task"
 	"github.com/wentf9/kakera/core/ports"
 )
@@ -171,8 +172,12 @@ type scopedTorrentStorage struct {
 	globalDownloadLim func() ports.RateLimiter
 	sessionCtx        context.Context
 
+	missingOnce sync.Once
+	missingCh   chan struct{}
+
 	mu               sync.RWMutex
 	mode             storageMode
+	missingErr       error
 	syncOnClose      bool
 	pieceLength      int64
 	numPieces        int
@@ -227,6 +232,7 @@ func newScopedTorrentStorageWithSink(
 		dlLimiter:         dlLimiter,
 		globalDownloadLim: globalDownloadLim,
 		sessionCtx:        sessionCtx,
+		missingCh:         make(chan struct{}),
 		mode:              mode,
 		pieceLength:       layout.pieceLength,
 		numPieces:         layout.numPieces,
@@ -243,6 +249,80 @@ func (s *scopedTorrentStorage) fallbackSessionCtx() context.Context {
 		return s.sessionCtx
 	}
 	return context.Background()
+}
+
+func seedingMissingErr(relPath pathalg.LocalRootedDest) error {
+	return fmt.Errorf("%w: %s", ErrSeedingFileMissing, redact.Text(relPath.SlashPath()))
+}
+
+func (s *scopedTorrentStorage) recordSeedingMissingLocked(err error) {
+	if err == nil {
+		return
+	}
+	if s.missingErr == nil {
+		s.missingErr = err
+	}
+	if s.missingCh != nil {
+		s.missingOnce.Do(func() { close(s.missingCh) })
+	}
+}
+
+func (s *scopedTorrentStorage) recordSeedingMissing(err error) {
+	s.mu.Lock()
+	s.recordSeedingMissingLocked(err)
+	s.mu.Unlock()
+}
+
+func (s *scopedTorrentStorage) SeedingMissingCh() <-chan struct{} {
+	if s == nil {
+		return nil
+	}
+	return s.missingCh
+}
+
+func (s *scopedTorrentStorage) SeedingMissingErr() error {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.missingErr
+}
+
+func (s *scopedTorrentStorage) VerifySeedingFilesPresent() error {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	closed, missingErr, fs, targetDir := s.mode == storageModeClosed, s.missingErr, s.fs, s.targetDir
+	var checks []layoutFile
+	if !closed && missingErr == nil {
+		checks = make([]layoutFile, 0, len(s.files))
+		for _, f := range s.files {
+			if f.selected && !f.isPadding {
+				checks = append(checks, f.layoutFile)
+			}
+		}
+	}
+	s.mu.RUnlock()
+	if closed {
+		return ErrStorageClosed
+	}
+	if missingErr != nil {
+		return missingErr
+	}
+	for _, f := range checks {
+		sz, exists, err := statFileSizeAt(fs, targetDir, f.relPath)
+		if err != nil {
+			return err
+		}
+		if !exists || (f.length > 0 && sz < f.length) {
+			missingErr = seedingMissingErr(f.relPath)
+			s.recordSeedingMissing(missingErr)
+			return missingErr
+		}
+	}
+	return nil
 }
 
 func (s *scopedTorrentStorage) OpenTorrent(ctx context.Context, _ *metainfo.Info, _ metainfo.Hash) (storage.TorrentImpl, error) {
@@ -645,19 +725,25 @@ func (s *scopedTorrentStorage) openFileForReadLocked(idx int) (ports.RandomAcces
 		dir = s.targetDir
 		dest = f.relPath
 	}
-	// Never create missing files on read; return io.EOF so anacrolix/torrent treats them as incomplete.
+	// Never create missing files on read; return io.EOF while downloading so anacrolix/torrent treats them as incomplete,
+	// or ErrSeedingFileMissing while seeding so completed pieces are never downgraded.
 	exists, err := fileExistsAt(s.fs, dir, dest)
 	if err != nil {
 		return nil, err
 	}
-	if !exists {
+	var raf ports.RandomAccessFile
+	if exists {
+		raf, err = s.fs.OpenRandomAccess(dir, dest, defaultFilePerm)
+	}
+	if !exists || errors.Is(err, ports.ErrNotFound) {
+		if s.mode == storageModeSeeding {
+			missingErr := seedingMissingErr(f.relPath)
+			s.recordSeedingMissingLocked(missingErr)
+			return nil, missingErr
+		}
 		return nil, io.EOF
 	}
-	raf, err := s.fs.OpenRandomAccess(dir, dest, defaultFilePerm)
 	if err != nil {
-		if errors.Is(err, ports.ErrNotFound) {
-			return nil, io.EOF
-		}
 		return nil, err
 	}
 	f.raf = raf

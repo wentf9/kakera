@@ -229,6 +229,9 @@ func (sp *scopedPiece) ReadAt(dst []byte, off int64) (int, error) {
 	}
 
 	if n, handled, err := sp.tryReadFastRLocked(pieceOff, off, dst); handled {
+		if errors.Is(err, ErrSeedingFileMissing) {
+			sp.s.recordSeedingMissing(err)
+		}
 		return n, err
 	}
 
@@ -279,6 +282,9 @@ func (sp *scopedPiece) tryReadFastRLocked(pieceOff, off int64, dst []byte) (int,
 
 		n, err := sp.readFileSegmentFastRLocked(f, absPos-pieceOff, fileOff, target)
 		totalRead += n
+		if missingErr, ok := sp.seedingMissingOnReadErr(f, n, segLen, err); ok {
+			return totalRead, true, missingErr
+		}
 		if err != nil && (!errors.Is(err, io.EOF) || int64(n) < segLen) {
 			return totalRead, true, err
 		}
@@ -356,6 +362,10 @@ func (sp *scopedPiece) readAcrossFilesLocked(pieceOff, off int64, dst []byte) (i
 
 		n, err := sp.readFileSegmentLocked(idx, absPos-pieceOff, fileOff, target)
 		totalRead += n
+		if missingErr, ok := sp.seedingMissingOnReadErr(f, n, segLen, err); ok {
+			sp.s.recordSeedingMissingLocked(missingErr)
+			return totalRead, missingErr
+		}
 		if err != nil && (!errors.Is(err, io.EOF) || int64(n) < segLen) {
 			return totalRead, err
 		}
@@ -397,6 +407,16 @@ func (sp *scopedPiece) readFileSegmentLocked(fileIdx int, pieceRelOff, fileOff i
 	return raf.ReadAt(target, fileOff)
 }
 
+func (sp *scopedPiece) seedingMissingOnReadErr(f *scopedFileState, n int, segLen int64, err error) (error, bool) {
+	if sp.s.mode != storageModeSeeding || f.isPadding || !f.selected {
+		return nil, false
+	}
+	if (int64(n) < segLen && (err == nil || errors.Is(err, io.EOF))) || errors.Is(err, ports.ErrNotFound) {
+		return seedingMissingErr(f.relPath), true
+	}
+	return nil, false
+}
+
 func (sp *scopedPiece) MarkComplete() error {
 	sp.s.mu.Lock()
 	defer sp.s.mu.Unlock()
@@ -418,36 +438,47 @@ func (sp *scopedPiece) MarkNotComplete() error {
 	}
 	idx := sp.p.Index()
 	if idx >= 0 && idx < len(sp.s.completed) {
+		if sp.s.mode == storageModeSeeding && sp.s.completed[idx] == pieceCompletionComplete {
+			return nil
+		}
 		sp.s.completed[idx] = pieceCompletionIncomplete
 	}
 	return nil
 }
 
 func (sp *scopedPiece) Completion() storage.Completion {
+	comp, missingErr := sp.completionRLocked()
+	if missingErr != nil {
+		sp.s.recordSeedingMissing(missingErr)
+	}
+	return comp
+}
+
+func (sp *scopedPiece) completionRLocked() (storage.Completion, error) {
 	sp.s.mu.RLock()
 	defer sp.s.mu.RUnlock()
 	if sp.s.mode == storageModeClosed {
-		return storage.Completion{Err: ErrStorageClosed}
+		return storage.Completion{Err: ErrStorageClosed}, nil
 	}
 	idx := sp.p.Index()
 	if idx < 0 || idx >= len(sp.s.completed) {
-		return storage.Completion{Ok: true, Complete: false}
+		return storage.Completion{Ok: true, Complete: false}, nil
 	}
 	switch sp.s.completed[idx] {
 	case pieceCompletionComplete:
-		return storage.Completion{Ok: true, Complete: true}
+		return storage.Completion{Ok: true, Complete: true}, nil
 	case pieceCompletionIncomplete:
-		return storage.Completion{Ok: true, Complete: false}
+		return storage.Completion{Ok: true, Complete: false}, nil
 	default:
-		return sp.probeInitialCompletionLocked()
+		return sp.probeInitialCompletionRLocked()
 	}
 }
 
-func (sp *scopedPiece) probeInitialCompletionLocked() storage.Completion {
+func (sp *scopedPiece) probeInitialCompletionRLocked() (storage.Completion, error) {
 	pStart := sp.p.Offset()
 	pEnd := pStart + sp.p.Length()
 	if pEnd <= pStart {
-		return storage.Completion{Ok: true, Complete: true}
+		return storage.Completion{Ok: true, Complete: true}, nil
 	}
 	idx := sp.s.firstFileIndexLocked(pStart)
 	hasSelected := false
@@ -462,7 +493,7 @@ func (sp *scopedPiece) probeInitialCompletionLocked() storage.Completion {
 		}
 		if !f.selected {
 			if _, ok := sp.s.boundaryPieces[sp.p.Index()]; !ok {
-				return storage.Completion{Ok: true, Complete: false}
+				return storage.Completion{Ok: true, Complete: false}, nil
 			}
 			continue
 		}
@@ -470,17 +501,21 @@ func (sp *scopedPiece) probeInitialCompletionLocked() storage.Completion {
 		needEnd := min(pEnd, f.offset+f.length) - f.offset
 		sz, exists, err := sp.s.statSelectedFileLocked(i)
 		if err != nil {
-			return storage.Completion{Err: err}
+			return storage.Completion{Err: err}, nil
 		}
 		if !exists || sz < needEnd {
-			return storage.Completion{Ok: true, Complete: false}
+			if sp.s.mode == storageModeSeeding {
+				missingErr := seedingMissingErr(f.relPath)
+				return storage.Completion{Err: missingErr}, missingErr
+			}
+			return storage.Completion{Ok: true, Complete: false}, nil
 		}
 	}
 	if !hasSelected {
-		return storage.Completion{Ok: true, Complete: false}
+		return storage.Completion{Ok: true, Complete: false}, nil
 	}
 	// anacrolix/torrent contract: Ok=false triggers automatic SHA-1 verification of candidate on-disk data.
-	return storage.Completion{Ok: false}
+	return storage.Completion{Ok: false}, nil
 }
 
 func fileExistsAt(fs ports.ScopedRootFS, dir pathalg.LocalDir, dest pathalg.LocalRootedDest) (bool, error) {

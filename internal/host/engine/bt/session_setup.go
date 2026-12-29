@@ -2,12 +2,16 @@ package bt
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"math/bits"
 	"slices"
+	"strings"
 
 	"github.com/anacrolix/torrent"
 
 	"github.com/wentf9/kakera/core/domain/algebraic"
+	"github.com/wentf9/kakera/core/domain/fsm"
 	"github.com/wentf9/kakera/core/domain/option"
 	"github.com/wentf9/kakera/core/domain/task"
 	"github.com/wentf9/kakera/core/ports"
@@ -48,6 +52,11 @@ func (s *Session) setupFromMetaBlob(ctx context.Context) error {
 		s.workDir, s.targetDir, layout, s.initialSeed, s.dlLimiter,
 		s.engine.currentGlobalDownloadLimiter,
 	)
+	if s.initialSeed {
+		if err := st.VerifySeedingFilesPresent(); err != nil {
+			return errors.Join(err, st.Close())
+		}
+	}
 
 	spec, err := torrent.TorrentSpecFromMetaInfoErr(parsed.metaInfo)
 	if err != nil {
@@ -182,6 +191,12 @@ func (s *Session) setupFromMagnet(ctx context.Context) error {
 		s.workDir, s.targetDir, layout, s.initialSeed, s.dlLimiter,
 		s.engine.currentGlobalDownloadLimiter,
 	)
+	if s.initialSeed {
+		if err := st.VerifySeedingFilesPresent(); err != nil {
+			s.abortSetupTorrent(ctx, pubClient, tor, st, magTrackers)
+			return err
+		}
+	}
 
 	if isPrivate {
 		// Private magnet upgrade: drop from publicClient and send event=stopped under publicClient's PeerID to avoid a ghost peer before moving to privateClient.
@@ -483,6 +498,11 @@ func (s *Session) reconcileAndPublishMetadata(
 	if err != nil {
 		return ports.ResolvedMetadata{}, algebraic.None[option.FileSelection](), err
 	}
+	if s.initialSeed {
+		if err := p.st.VerifySeedingFilesPresent(); err != nil {
+			return ports.ResolvedMetadata{}, algebraic.None[option.FileSelection](), err
+		}
+	}
 
 	s.dlLimiter.SetLimit(latestOpts.MaxDownloadLimit.BytesPerSec())
 	setUploadRateLimiter(s.ulLimiter, latestOpts.MaxUploadLimit.BytesPerSec())
@@ -492,6 +512,7 @@ func (s *Session) reconcileAndPublishMetadata(
 	bf := buildBitfieldFromMask(complete)
 	completed, perFile := p.st.SelectedCompletedBytesByFile(complete)
 	completed = clampInt64(completed, 0, p.layout.totalLength)
+	seedingMissing := p.st.SeedingMissingErr() != nil
 
 	s.mu.Lock()
 	if ctx.Err() != nil || s.stopped.Load() || s.currentPhase() == phaseClosed {
@@ -522,11 +543,9 @@ func (s *Session) reconcileAndPublishMetadata(
 		}
 	}
 	s.progress.TotalLength = p.layout.totalLength
-	s.progress.CompletedLength = completed
 	s.progress.PieceLength = p.layout.pieceLength
 	s.progress.NumPieces = p.layout.numPieces
-	s.progress.Bitfield = bf
-	s.metrics.FileCompletedLengths = perFile
+	s.applyCompletionProgressLocked(s.currentPhase(), seedingMissing, completed, bf, perFile)
 	s.mu.Unlock()
 
 	if !s.initialSeed {
@@ -675,4 +694,90 @@ func singleTrackerTiers(trackers []string) [][]string {
 		tiers[i] = []string{tr}
 	}
 	return tiers
+}
+
+func (s *Session) isGracefulSetupAbortErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrEngineClosed) && s.engine != nil && s.engine.closed.Load() {
+		return true
+	}
+	if errors.Is(err, ErrIllegalState) ||
+		errors.Is(err, fsm.ErrIllegalTransition) ||
+		errors.Is(err, fsm.ErrAlreadyPaused) ||
+		errors.Is(err, fsm.ErrTerminalState) {
+		return true
+	}
+	var cbErr *metadataCallbackError
+	if errors.As(err, &cbErr) {
+		msg := cbErr.Error()
+		return strings.Contains(msg, "scheduler: illegal task state") ||
+			strings.Contains(msg, "scheduler: closed")
+	}
+	return false
+}
+
+func initialSeedMetrics(initialSeed bool, files []task.TaskFile) task.TaskLiveMetrics {
+	if !initialSeed || len(files) == 0 {
+		return task.TaskLiveMetrics{}
+	}
+	perFile := make([]int64, len(files))
+	hasAny := false
+	for i, f := range files {
+		if f.Selected && f.CompletedLength > 0 {
+			perFile[i] = f.CompletedLength
+			hasAny = true
+		}
+	}
+	if !hasAny {
+		return task.TaskLiveMetrics{}
+	}
+	return task.TaskLiveMetrics{FileCompletedLengths: perFile}
+}
+
+func (s *Session) applyCompletionProgressLocked(
+	curPhase btSessionPhase,
+	seedingMissing bool,
+	completed int64,
+	bf []byte,
+	perFile []int64,
+) {
+	if curPhase != phaseSeeding && !s.initialSeed {
+		s.progress.CompletedLength = completed
+		s.progress.Bitfield = bf
+		s.metrics.FileCompletedLengths = perFile
+		return
+	}
+	if seedingMissing {
+		return
+	}
+	if completed > s.progress.CompletedLength ||
+		(completed == s.progress.CompletedLength && bitfieldPopCount(bf) >= bitfieldPopCount(s.progress.Bitfield)) {
+		s.progress.CompletedLength = completed
+		s.progress.Bitfield = bf
+		s.metrics.FileCompletedLengths = perFile
+		return
+	}
+	if len(s.progress.Bitfield) != len(bf) {
+		s.progress.Bitfield = bf
+	}
+}
+
+func bitfieldPopCount(bf []byte) int {
+	n := 0
+	for _, b := range bf {
+		n += bits.OnesCount8(b)
+	}
+	return n
+}
+
+func clampInt64(v, lo, hi int64) int64 {
+	if v < lo {
+		return lo
+	}
+	if hi >= lo && v > hi {
+		return hi
+	}
+	return v
 }

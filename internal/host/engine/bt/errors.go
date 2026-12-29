@@ -11,15 +11,16 @@ import (
 )
 
 var (
-	ErrInvalidConfig  = errors.New("bt: invalid engine config")
-	ErrInvalidEngine  = errors.New("bt: uninitialized engine")
-	ErrEngineClosed   = errors.New("bt: engine closed")
-	ErrInvalidSession = errors.New("bt: uninitialized session")
-	ErrInvalidTorrent = errors.New("bt: invalid torrent metainfo")
-	ErrInvalidMagnet  = errors.New("bt: invalid magnet URI")
-	ErrEmptySelection = errors.New("bt: select-file matches no files in torrent")
-	ErrStorageClosed  = errors.New("bt: storage closed")
-	ErrIllegalState   = errors.New("bt: illegal session state")
+	ErrInvalidConfig      = errors.New("bt: invalid engine config")
+	ErrInvalidEngine      = errors.New("bt: uninitialized engine")
+	ErrEngineClosed       = errors.New("bt: engine closed")
+	ErrInvalidSession     = errors.New("bt: uninitialized session")
+	ErrInvalidTorrent     = errors.New("bt: invalid torrent metainfo")
+	ErrInvalidMagnet      = errors.New("bt: invalid magnet URI")
+	ErrEmptySelection     = errors.New("bt: select-file matches no files in torrent")
+	ErrStorageClosed      = errors.New("bt: storage closed")
+	ErrIllegalState       = errors.New("bt: illegal session state")
+	ErrSeedingFileMissing = errors.New("bt: seeding file missing")
 )
 
 type redactedError struct {
@@ -68,6 +69,8 @@ func errorKindForBT(err error) task.ErrorKind {
 		errors.Is(err, ErrEmptySelection), errors.Is(err, ports.ErrInvalidArgument),
 		errors.Is(err, ports.ErrFlavorMismatch):
 		return task.ErrorInvalidInput
+	case errors.Is(err, ErrSeedingFileMissing), errors.Is(err, ports.ErrNotFound):
+		return task.ErrorNotFound
 	case errors.Is(err, ports.ErrInsufficientSpace):
 		return task.ErrorInsufficientSpace
 	case errors.Is(err, context.DeadlineExceeded):

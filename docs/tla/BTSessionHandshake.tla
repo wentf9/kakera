@@ -44,6 +44,9 @@
  *   RunEnterSeeding       <-> enterSeedingPhase
  *   SeedingGoal*          <-> runSeedingPhase seedingGoalReached +
  *                             stopTorrentAndAnnounce (context.WithoutCancel)
+ *   SeedingMissing*       <-> runSeedingPhase missing-file abortSeedingOnError
+ *                             (markClosed -> cleanupOnExit -> OnError) and
+ *                             initialSeed VerifySeedingFilesPresent failure
  *   UpdateOptions*        <-> Session.UpdateOptions (prepareSelectionUpdate /
  *                             commitOptionsUpdate)
  *   TrackerSubTick        <-> trackerSubscriber -> applySubscribedTrackers
@@ -102,7 +105,8 @@ OnFinPCs      == {"Idle", "PreCommit"}
 RunPCs        == {"SetupStart", "MagAddedPub", "MagWaitInfo", "MagPubStorageOpened", "MagDetachPub",
                   "MagAttachPriv", "PrivOrMetaAdded", "ReconcileChecked", "EmitMetadata", "EmitMetadataCheck",
                   "ErrNotify", "Downloading", "FinalizingSync", "FinalizingNotify", "WaitFinalized",
-                  "EnterSeeding", "Seeding", "SeedingStopClaimed", "SeedingNotifyDone", "RunExited"}
+                  "EnterSeeding", "Seeding", "SeedingStopClaimed", "SeedingNotifyDone",
+                  "SeedingMissingClosed", "SeedingMissingStopClaimed", "SeedingMissingNotify", "RunExited"}
 
 IdleCB == [kind |-> "None", initStopped |-> FALSE, metaVer |-> 0]
 PhaseRank(p) == CASE p = "Initializing" -> 0 [] p = "Downloading" -> 1
@@ -217,6 +221,12 @@ SetupMetaAddTorrent ==
             /\ runPC' = "PrivOrMetaAdded" /\ UNCHANGED phase
     /\ UNCHANGED <<cfg, subTrackers, sessVars, actorVars, tailVars>>
 
+SetupInitialSeedVerifyMissing ==
+    /\ runPC = "SetupStart" /\ initialSeed /\ ~isMagnet /\ cb.kind = "None" /\ ~canceled /\ ~stopped
+    /\ phase' = "Closed" /\ storage' = [storage EXCEPT !.mode = "Closed", !.openPart = FALSE]
+    /\ StartCallback("Error", 0) /\ runPC' = "ErrNotify"
+    /\ UNCHANGED <<cfg, clientVars, sessVars, sel, onFin, coreState, shut, tailVars>>
+
 SetupMagnetAddPublic ==
     /\ runPC = "SetupStart" /\ isMagnet
     /\ IF canceled \/ stopped THEN phase' = "Closed" /\ runPC' = "RunExited" /\ UNCHANGED torVars
@@ -268,6 +278,12 @@ SetupReconcilePreCheck ==
     /\ runPC = "PrivOrMetaAdded" /\ ~sel.inFlight
     /\ IF canceled \/ stopped \/ phase = "Closed" \/ ~targetLive THEN AbortSetupToExitOrError(targetClient, TRUE, TRUE)
        ELSE runPC' = "ReconcileChecked" /\ UNCHANGED <<phase, storage, torVars, sess, cb, obs>>
+    /\ UNCHANGED setupVars
+
+SetupReconcileInitialSeedMissing ==
+    /\ runPC = "PrivOrMetaAdded" /\ initialSeed /\ ~sel.inFlight /\ cb.kind = "None"
+    /\ ~canceled /\ ~stopped /\ phase # "Closed" /\ targetLive
+    /\ AbortSetupToExitOrError(targetClient, TRUE, FALSE)
     /\ UNCHANGED setupVars
 
 SetupReconcilePublish ==
@@ -398,6 +414,33 @@ SeedingGoalEmitCompleted ==
        ELSE StartCallback("SeedingCompleted", 0) /\ UNCHANGED runPC
     /\ UNCHANGED <<cfg, phase, storage, clientVars, sessVars, sel, onFin, coreState, shut, tailVars>>
 
+SeedingMissingMarkClosed ==
+    /\ runPC = "Seeding" /\ cb.kind = "None" /\ ~stopped /\ ~canceled
+    /\ phase' = "Closed" /\ runPC' = "SeedingMissingClosed"
+    /\ UNCHANGED <<cfg, storage, clientVars, sessVars, actorVars, tailVars>>
+
+SeedingMissingCleanupClaim ==
+    /\ runPC = "SeedingMissingClosed"
+    /\ IF ~stopped THEN
+         LET hadCl == sess.client  canAnn == hadCl # "None" /\ ~sess.stoppedSent IN
+         /\ DropClient(hadCl, FALSE) /\ runPC' = "SeedingMissingStopClaimed"
+         /\ storage' = [storage EXCEPT !.mode = IF @ # "Unopened" THEN "Closed" ELSE @, !.openPart = FALSE]
+         /\ sess' = [sess EXCEPT !.client = "None", !.stoppedSent = IF canAnn THEN TRUE ELSE @,
+                                 !.seedAnnCl = IF canAnn THEN hadCl ELSE "None"]
+       ELSE runPC' = "SeedingMissingNotify" /\ UNCHANGED <<storage, torVars, sess>>
+    /\ UNCHANGED <<cfg, phase, subTrackers, stopped, canceled, actorVars, tailVars>>
+
+SeedingMissingSendAnnounce ==
+    /\ runPC = "SeedingMissingStopClaimed" /\ DropClient(sess.seedAnnCl, TRUE) \* context.WithoutCancel
+    /\ sess' = [sess EXCEPT !.seedAnnCl = "None"] /\ runPC' = "SeedingMissingNotify"
+    /\ UNCHANGED <<cfg, phase, storage, subTrackers, stopped, canceled, actorVars, tailVars>>
+
+SeedingMissingNotify ==
+    /\ runPC = "SeedingMissingNotify" /\ cb.kind = "None"
+    /\ IF stopped \/ canceled THEN runPC' = "RunExited" /\ UNCHANGED cb
+       ELSE StartCallback("Error", 0) /\ runPC' = "ErrNotify"
+    /\ UNCHANGED <<cfg, phase, storage, clientVars, sessVars, sel, onFin, coreState, shut, tailVars>>
+
 DeliverCallback ==
     LET k == cb.kind IN
     /\ k # "None" /\ cb' = IdleCB
@@ -463,16 +506,19 @@ TrackerSubTick ==
 StutterTerminal == SessionTerminated /\ UNCHANGED vars
 
 Next ==
-    \/ SetupMetaAddTorrent \/ SetupMagnetAddPublic \/ SetupMagnetPublishPublic \/ SetupMagnetWaitInfoCanceled
-    \/ SetupMagnetGotInfo \/ SetupMagnetPubOpenPost \/ SetupMagnetDetachPublic \/ SetupMagnetAttachPrivate
-    \/ SetupReconcilePreCheck \/ SetupReconcilePublish \/ SetupEmitMetadata \/ SetupEmitMetadataCheck
+    \/ SetupMetaAddTorrent \/ SetupInitialSeedVerifyMissing \/ SetupMagnetAddPublic \/ SetupMagnetPublishPublic
+    \/ SetupMagnetWaitInfoCanceled \/ SetupMagnetGotInfo \/ SetupMagnetPubOpenPost \/ SetupMagnetDetachPublic
+    \/ SetupMagnetAttachPrivate \/ SetupReconcilePreCheck \/ SetupReconcileInitialSeedMissing
+    \/ SetupReconcilePublish \/ SetupEmitMetadata \/ SetupEmitMetadataCheck
     \/ DeliverCallback \/ DeliverCallbackMetaErr \/ PeerWriteDownloading \/ DownloadPiecesComplete
     \/ RunExitOnStop \/ FinishDownloadBegin \/ FinishDownloadSyncOK \/ FinishDownloadSyncErr
     \/ FinishDownloadEmitCompleted \/ CoreFinalizeSeedPrep \/ CoreFinalizeSeedCommit \/ CoreFinalizeSucceedNoSeed
     \/ CoreFinalizeFail \/ RunWaitFinalizedWake \/ RunEnterSeeding \/ SeedingGoalReachedClaim
-    \/ SeedingGoalSendAnnounce \/ SeedingGoalEmitCompleted \/ StartShutdown \/ ShutdownFinishInit
-    \/ ShutdownCallerCtxExpires \/ ShutdownFinishOnDone \/ ParentCtxCancel \/ UpdateOptionsSelectFileBegin
-    \/ UpdateOptionsSelectFileCommit \/ TrackerSubTick \/ StutterTerminal
+    \/ SeedingGoalSendAnnounce \/ SeedingGoalEmitCompleted \/ SeedingMissingMarkClosed
+    \/ SeedingMissingCleanupClaim \/ SeedingMissingSendAnnounce \/ SeedingMissingNotify
+    \/ StartShutdown \/ ShutdownFinishInit \/ ShutdownCallerCtxExpires \/ ShutdownFinishOnDone
+    \/ ParentCtxCancel \/ UpdateOptionsSelectFileBegin \/ UpdateOptionsSelectFileCommit
+    \/ TrackerSubTick \/ StutterTerminal
 
 InternalFairness ==
     /\ WF_vars(SetupMetaAddTorrent) /\ WF_vars(SetupMagnetAddPublic) /\ WF_vars(SetupMagnetPublishPublic)
@@ -482,8 +528,9 @@ InternalFairness ==
     /\ WF_vars(RunExitOnStop) /\ WF_vars(FinishDownloadBegin) /\ WF_vars(FinishDownloadEmitCompleted)
     /\ WF_vars(FinishDownloadSyncOK)
     /\ WF_vars(CoreFinalizeSeedCommit) /\ WF_vars(RunWaitFinalizedWake) /\ WF_vars(RunEnterSeeding)
-    /\ WF_vars(SeedingGoalSendAnnounce) /\ WF_vars(SeedingGoalEmitCompleted) /\ WF_vars(ShutdownFinishInit)
-    /\ WF_vars(ShutdownFinishOnDone) /\ WF_vars(UpdateOptionsSelectFileCommit)
+    /\ WF_vars(SeedingGoalSendAnnounce) /\ WF_vars(SeedingGoalEmitCompleted)
+    /\ WF_vars(SeedingMissingCleanupClaim) /\ WF_vars(SeedingMissingSendAnnounce) /\ WF_vars(SeedingMissingNotify)
+    /\ WF_vars(ShutdownFinishInit) /\ WF_vars(ShutdownFinishOnDone) /\ WF_vars(UpdateOptionsSelectFileCommit)
 
 CrossModuleFinalizerFairness == WF_vars(CoreFinalizeSeedPrep) /\ WF_vars(CoreFinalizeSucceedNoSeed)
 
