@@ -6,6 +6,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"slices"
 	"strconv"
@@ -287,6 +288,7 @@ type ClientExecOptions struct {
 	LookupEnv    func(string) (string, bool)
 	ReadFile     func(path string, maxBytes int64) ([]byte, error)
 	MatchCookies func(path string, uris []string) (string, error)
+	OpenDirFS    func(dir string) (fs.FS, io.Closer, error)
 	HTTPClient   *http.Client
 }
 
@@ -342,7 +344,7 @@ func RunClientCommandWithOptions(
 	defer client.Close()
 
 	styler := termstyle.NewStyler(clientFlags.ResolveColorEnabled(opts.IsTTY, opts.LookupEnv))
-	return dispatchClientCommand(ctx, client, parsed, clientFlags.JSON, opts.ReadFile, opts.MatchCookies, out, errOut, styler)
+	return dispatchClientCommand(ctx, client, parsed, clientFlags.JSON, opts, out, errOut, styler)
 }
 
 func (c ParsedCommand) clientFlags() (ClientFlags, bool) {
@@ -367,6 +369,10 @@ func (c ParsedCommand) clientFlags() (ClientFlags, bool) {
 		return c.Recheck.Client, true
 	case CommandFinish:
 		return c.Finish.Client, true
+	case CommandRelocate:
+		return c.Relocate.Client, true
+	case CommandOpenListBridge:
+		return c.OpenListBridge.Client, true
 	case CommandRM:
 		return c.RM.Client, true
 	case CommandHotSwap:
@@ -395,11 +401,11 @@ func dispatchClientCommand(
 	client *APIClient,
 	parsed ParsedCommand,
 	jsonMode bool,
-	readFile func(path string, maxBytes int64) ([]byte, error),
-	matchCookies func(path string, uris []string) (string, error),
+	opts ClientExecOptions,
 	out, errOut io.Writer,
 	styler termstyle.Styler,
 ) error {
+	readFile, matchCookies := opts.ReadFile, opts.MatchCookies
 	switch parsed.Kind {
 	case CommandAdd:
 		return runAddCommand(ctx, client, parsed.Add, jsonMode, matchCookies, out, styler)
@@ -421,6 +427,10 @@ func dispatchClientCommand(
 		return runRecheckCommand(ctx, client, parsed.Recheck, jsonMode, out, styler)
 	case CommandFinish:
 		return runFinishCommand(ctx, client, parsed.Finish, jsonMode, out, styler)
+	case CommandRelocate:
+		return runRelocateCommand(ctx, client, parsed.Relocate, jsonMode, out, styler)
+	case CommandOpenListBridge:
+		return runOpenListBridgeCommand(ctx, client, parsed.OpenListBridge, jsonMode, opts, out, errOut, styler)
 	case CommandRM:
 		return runRMCommand(ctx, client, parsed.RM, jsonMode, out, errOut, styler)
 	case CommandHotSwap:

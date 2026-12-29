@@ -36,6 +36,8 @@ const (
 	CommandRetry
 	CommandRecheck
 	CommandFinish
+	CommandRelocate
+	CommandOpenListBridge
 	CommandRM
 	CommandHotSwap
 	CommandConfig
@@ -65,6 +67,8 @@ func (k CommandKind) IsValid() bool {
 		CommandRetry,
 		CommandRecheck,
 		CommandFinish,
+		CommandRelocate,
+		CommandOpenListBridge,
 		CommandRM,
 		CommandHotSwap,
 		CommandConfig,
@@ -110,6 +114,10 @@ func (k CommandKind) String() string {
 		return "recheck"
 	case CommandFinish:
 		return "finish"
+	case CommandRelocate:
+		return "relocate"
+	case CommandOpenListBridge:
+		return "openlist-bridge"
 	case CommandRM:
 		return "rm"
 	case CommandHotSwap:
@@ -173,6 +181,7 @@ type ParsedCommand struct {
 	Retry         RetryFlags
 	Recheck       RecheckFlags
 	Finish        FinishFlags
+	Relocate      RelocateFlags
 	RM            RMFlags
 	HotSwap       HotSwapFlags
 	Config        ConfigFlags
@@ -185,6 +194,8 @@ type ParsedCommand struct {
 	TUI           TUIFlags
 	Download      DirectFlags
 	HelpTopic     string
+
+	OpenListBridge OpenListBridgeFlags
 }
 
 func (c ParsedCommand) Usage(progName string) string {
@@ -213,6 +224,10 @@ func (c ParsedCommand) Usage(progName string) string {
 		return FormatRecheckUsage(progName)
 	case "finish":
 		return FormatFinishUsage(progName)
+	case "relocate":
+		return FormatRelocateUsage(progName)
+	case "openlist-bridge":
+		return FormatOpenListBridgeUsage(progName)
 	case "rm":
 		return FormatRMUsage(progName)
 	case "hotswap":
@@ -270,6 +285,10 @@ func ParseArgs(args []string) (ParsedCommand, error) {
 		return parseRecheckArgs(args[1:])
 	case "finish":
 		return parseFinishArgs(args[1:])
+	case "relocate":
+		return parseRelocateArgs(args[1:])
+	case "openlist-bridge":
+		return parseOpenListBridgeArgs(args[1:])
 	case "rm":
 		return parseRMArgs(args[1:])
 	case "hotswap":
@@ -302,6 +321,17 @@ func ParseArgs(args []string) (ParsedCommand, error) {
 		}
 		return ParsedCommand{Kind: CommandInvalid}, fmt.Errorf("%w: %q", ErrUnknownCommand, redactFlagError(args[0]))
 	}
+}
+
+func parseRelocateArgs(args []string) (ParsedCommand, error) {
+	f, helpReq, err := parseRelocateFlags(args)
+	if err != nil {
+		return ParsedCommand{Kind: CommandInvalid}, err
+	}
+	if helpReq {
+		return ParsedCommand{Kind: CommandHelp, HelpTopic: "relocate"}, nil
+	}
+	return ParsedCommand{Kind: CommandRelocate, Relocate: f}, nil
 }
 
 func parseVersionArgs(cmd string, rest []string) (ParsedCommand, error) {
@@ -340,7 +370,7 @@ func parseHelpArgs(cmd string, rest []string) (ParsedCommand, error) {
 	}
 	switch rest[0] {
 	case "serve", "import-session", "add", "add-torrent", "add-metalink",
-		"ls", "status", "pause", "resume", "retry", "recheck", "finish",
+		"ls", "status", "pause", "resume", "retry", "recheck", "finish", "relocate", "openlist-bridge",
 		"rm", "hotswap", "config", "cookies", "bt-bans", "category", "tag",
 		"watch", "rss", "tui", "get":
 		return ParsedCommand{Kind: CommandHelp, HelpTopic: rest[0]}, nil
@@ -632,6 +662,8 @@ func matchSecretFlagKeyEq(s string, start int) (int, bool) {
 	keys := []string{
 		"secret",
 		"token",
+		"openlist-token",
+		"openlist_token",
 		"proxy-override",
 		"proxy_override",
 		"header",
