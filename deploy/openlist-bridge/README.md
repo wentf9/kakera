@@ -8,11 +8,11 @@ Because it calls `POST /kakera/api/v1/tasks/{id}/location` with `move_files: fal
 
 1. When OpenList moves a finished BitTorrent download out of `/tmp/temp/aria2/<uuid>`, Kakera's seeding health check detects the missing file, releases any unlinked file handles (preventing `.fuse_hidden` leaks), and transitions the task to `error` (`error_kind: "not_found"`) without losing completion progress.
 2. `kakera openlist-bridge` polls Kakera for BT tasks in `seeding` or `error` (`not_found`) whose `dir` is under `--temp-prefix`.
-3. It verifies that the task is ready to repoint (either `not_found`, or at least one selected file is already gone from the temp directory — never relocating prematurely while files are still in temp).
+3. It verifies that the task is ready to repoint (either `error` (`not_found`), or at least one selected file is already gone from the temp directory — never relocating prematurely while all files are still in temp). For multi-file torrents, matching starts as soon as `error(not_found)` or any selected file leaves temp, so avoid preallocating destination files with their final sizes before the move completes.
 4. It locates the destination directory:
    - **O(1) fast path** (when `--openlist-url` and `--storage-map` are set): queries `GET <openlist-url>/api/task/offline_download_transfer/done` and maps OpenList virtual paths to local paths.
    - **Fallback bounded scan** (when `--scan-root` is set): walks up to `--max-depth` levels under each scan root.
-5. **Fail-closed verification**: every selected file of the torrent must exist at the candidate directory with the exact relative path and exact byte size. If `0` or `>1` distinct directories match, the bridge skips the task and logs a warning rather than guessing.
+5. **Fail-closed verification**: every selected file of the torrent must exist at the candidate directory with the exact relative path and exact byte size. If `0` directories match, the bridge silently skips the task for retry on a later poll; if `>1` distinct directories match (ambiguous), it logs a warning and skips rather than guessing.
 6. On a unique match, it repoints Kakera (`move_files: false, auto_resume: true, resume: true`) so seeding resumes immediately from the final storage directory.
 
 ## Unraid / Docker Volume Mapping
@@ -66,7 +66,7 @@ kakera relocate --dir /data/Movies --resume <task-id>
 services:
   kakera:
     image: ghcr.io/example/kakera:latest
-    command: ["serve", "--listen-addr", "0.0.0.0", "--listen-port", "6800", "--secret", "${KAKERA_SECRET}"]
+    command: ["serve", "--state-dir", "/state", "--listen-addr", "0.0.0.0", "--listen-port", "6800", "--secret", "${KAKERA_SECRET}"]
     volumes:
       - /mnt/user/appdata/kakera:/state
       - /mnt/cache/openlist/temp:/tmp/temp/aria2

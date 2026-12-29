@@ -17,11 +17,11 @@ import (
 func FormatOpenListBridgeUsage(progName string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Usage:\n  %s openlist-bridge [flags]\n\nFlags:\n"+
-		"      --temp-prefix <paths>    Comma-separated temp prefixes (default %s)\n"+
-		"      --scan-root <paths>      Comma-separated local roots to scan\n"+
+		"      --temp-prefix <paths>    Temp prefixes, repeatable or comma-separated (default %s)\n"+
+		"      --scan-root <paths>      Local roots to scan, repeatable or comma-separated\n"+
 		"      --openlist-url <url>     OpenList server base URL for O(1) transfer lookup\n"+
 		"      --openlist-token <tok>   OpenList API token (env %s)\n"+
-		"      --storage-map <spec>     Comma-separated virtualPrefix=localDir mappings\n"+
+		"      --storage-map <spec>     virtualPrefix=localDir mappings, repeatable or comma-separated\n"+
 		"      --interval <duration>    Reconciliation polling interval (default %s)\n"+
 		"      --max-depth <n>          Maximum walk depth under --scan-root (default %d)\n"+
 		"      --once                   Run one reconciliation pass and exit\n"+
@@ -31,18 +31,52 @@ func FormatOpenListBridgeUsage(progName string) string {
 	return b.String()
 }
 
+type bridgeMultiCSVFlag struct {
+	values       []string
+	defaultValue string
+	set          bool
+}
+
+func (f *bridgeMultiCSVFlag) String() string {
+	if f == nil {
+		return ""
+	}
+	if !f.set {
+		return f.defaultValue
+	}
+	return strings.Join(f.values, ",")
+}
+
+func (f *bridgeMultiCSVFlag) Set(raw string) error {
+	f.set = true
+	f.values = append(f.values, raw)
+	return nil
+}
+
+func (f *bridgeMultiCSVFlag) rawEntries() []string {
+	if !f.set {
+		if f.defaultValue == "" {
+			return nil
+		}
+		return []string{f.defaultValue}
+	}
+	return f.values
+}
+
 func parseOpenListBridgeArgs(args []string) (ParsedCommand, error) {
 	var f OpenListBridgeFlags
 	var deferred clientDeferredErrs
-	var tempRaw, scanRaw, mapRaw string
+	tempFlag := &bridgeMultiCSVFlag{defaultValue: DefaultOpenListTempPrefix}
+	scanFlag := &bridgeMultiCSVFlag{}
+	mapFlag := &bridgeMultiCSVFlag{}
 	fs := flag.NewFlagSet("openlist-bridge", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	registerClientFlags(fs, &f.Client, &deferred)
-	fs.StringVar(&tempRaw, "temp-prefix", DefaultOpenListTempPrefix, "")
-	fs.StringVar(&scanRaw, "scan-root", "", "")
+	fs.Var(tempFlag, "temp-prefix", "")
+	fs.Var(scanFlag, "scan-root", "")
 	fs.StringVar(&f.OpenListURL, "openlist-url", "", "")
 	fs.StringVar(&f.OpenListToken, "openlist-token", "", "")
-	fs.StringVar(&mapRaw, "storage-map", "", "")
+	fs.Var(mapFlag, "storage-map", "")
 	fs.DurationVar(&f.Interval, "interval", DefaultOpenListInterval, "")
 	fs.IntVar(&f.MaxDepth, "max-depth", DefaultOpenListMaxDepth, "")
 	fs.BoolVar(&f.Once, "once", false, "")
@@ -54,17 +88,31 @@ func parseOpenListBridgeArgs(args []string) (ParsedCommand, error) {
 	if helpReq {
 		return ParsedCommand{Kind: CommandHelp, HelpTopic: "openlist-bridge"}, nil
 	}
-	if err := validateBridgeFlags(&f, posArgs, tempRaw, scanRaw, mapRaw); err != nil {
+	if err := validateBridgeFlags(&f, posArgs, tempFlag.rawEntries(), scanFlag.rawEntries(), mapFlag.rawEntries()); err != nil {
 		return ParsedCommand{Kind: CommandInvalid}, err
 	}
 	return ParsedCommand{Kind: CommandOpenListBridge, OpenListBridge: f}, nil
 }
 
-func validateBridgeFlags(f *OpenListBridgeFlags, posArgs []string, tempRaw, scanRaw, mapRaw string) error {
+func hasBridgeControlChars(openListURL, openListToken string, groups ...[]string) bool {
+	if strings.ContainsAny(openListURL+openListToken, "\x00\r\n") {
+		return true
+	}
+	for _, g := range groups {
+		for _, raw := range g {
+			if strings.ContainsAny(raw, "\x00\r\n") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func validateBridgeFlags(f *OpenListBridgeFlags, posArgs, tempRaw, scanRaw, mapRaw []string) error {
 	if len(posArgs) > 0 {
 		return fmt.Errorf("%w: unexpected positional argument %q for openlist-bridge", ErrInvalidArgs, redactFlagError(posArgs[0]))
 	}
-	if strings.ContainsAny(f.OpenListURL+f.OpenListToken+tempRaw+scanRaw+mapRaw, "\x00\r\n") || f.Interval < minAPITimeout || f.Interval > 24*time.Hour || f.MaxDepth < 0 || f.MaxDepth > 32 {
+	if hasBridgeControlChars(f.OpenListURL, f.OpenListToken, tempRaw, scanRaw, mapRaw) || f.Interval < minAPITimeout || f.Interval > 24*time.Hour || f.MaxDepth < 0 || f.MaxDepth > 32 {
 		return fmt.Errorf("%w: invalid openlist-bridge flag value", ErrInvalidFlag)
 	}
 	if f.OpenListURL != "" {
@@ -75,10 +123,10 @@ func validateBridgeFlags(f *OpenListBridgeFlags, posArgs []string, tempRaw, scan
 		f.OpenListURL = u
 	}
 	var err error
-	if f.TempPrefixes, err = parseBridgeLocalDirCSV("--temp-prefix", tempRaw); err != nil {
+	if f.TempPrefixes, err = parseBridgeLocalDirList("--temp-prefix", tempRaw); err != nil {
 		return err
 	}
-	if f.ScanRoots, err = parseBridgeLocalDirCSV("--scan-root", scanRaw); err != nil {
+	if f.ScanRoots, err = parseBridgeLocalDirList("--scan-root", scanRaw); err != nil {
 		return err
 	}
 	if err := parseStorageMapFlag(f, mapRaw); err != nil {
@@ -93,20 +141,22 @@ func validateBridgeFlags(f *OpenListBridgeFlags, posArgs []string, tempRaw, scan
 	return nil
 }
 
-func parseStorageMapFlag(f *OpenListBridgeFlags, mapRaw string) error {
-	for entry := range strings.SplitSeq(mapRaw, ",") {
-		if strings.TrimSpace(entry) == "" {
-			continue
+func parseStorageMapFlag(f *OpenListBridgeFlags, rawValues []string) error {
+	for _, mapRaw := range rawValues {
+		for entry := range strings.SplitSeq(mapRaw, ",") {
+			if strings.TrimSpace(entry) == "" {
+				continue
+			}
+			v, l, ok := strings.Cut(entry, "=")
+			vp, vErr := parseBridgeVirtualPrefix(v)
+			lp, lErr := parseBridgeLocalDir(l)
+			if !ok || vErr != nil || lErr != nil {
+				return fmt.Errorf("%w: --storage-map entry %q must use /virtualPrefix=/absoluteLocalDir", ErrInvalidFlag, redactFlagError(strings.TrimSpace(entry)))
+			}
+			f.StorageMap = append(f.StorageMap, StorageMapping{VirtualPrefix: vp, LocalDir: lp})
 		}
-		v, l, ok := strings.Cut(entry, "=")
-		vp, vErr := parseBridgeVirtualPrefix(v)
-		lp, lErr := parseBridgeLocalDir(l)
-		if !ok || vErr != nil || lErr != nil {
-			return fmt.Errorf("%w: --storage-map entry %q must use /virtualPrefix=/absoluteLocalDir", ErrInvalidFlag, redactFlagError(strings.TrimSpace(entry)))
-		}
-		f.StorageMap = append(f.StorageMap, StorageMapping{VirtualPrefix: vp, LocalDir: lp})
 	}
-	slices.SortFunc(f.StorageMap, func(a, b StorageMapping) int { return len(b.VirtualPrefix) - len(a.VirtualPrefix) })
+	slices.SortStableFunc(f.StorageMap, func(a, b StorageMapping) int { return len(b.VirtualPrefix) - len(a.VirtualPrefix) })
 	return nil
 }
 

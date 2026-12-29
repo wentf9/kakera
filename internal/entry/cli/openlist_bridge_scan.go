@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"bytes"
 	"context"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
@@ -9,10 +11,10 @@ import (
 	"io/fs"
 	"net/http"
 	"path"
-	"slices"
 	"strings"
 	"time"
 
+	"github.com/wentf9/kakera/core/domain/pathalg"
 	"github.com/wentf9/kakera/core/domain/redact"
 )
 
@@ -50,17 +52,19 @@ type bridgeRunner struct {
 }
 
 func (r *bridgeRunner) findMatches(ctx context.Context, taskDir string, selected []TaskFileDTO, olDirs []openListDir) ([]string, error) {
-	cleanSrc, relDir, firstRel := cleanSlash(taskDir), path.Dir(selected[0].Path), selected[0].Path
-	firstTop, _, hasSlash := strings.Cut(firstRel, "/")
-	var matches, seen []string
+	cleanSrc := cleanSlash(taskDir)
+	firstTop, _, _ := strings.Cut(selected[0].Path, "/")
+	suffixes := openListCandidateSuffixes(selected)
+	var matches []string
+	seenKeys := make(map[string]struct{})
 	for _, base := range olDirs {
-		for _, cand := range openListCandidates(base, relDir, firstRel, firstTop, hasSlash) {
-			if err := r.testCandidateDir(ctx, cand, cleanSrc, selected, &seen, &matches); err != nil {
+		for _, cand := range openListCandidates(base, suffixes) {
+			if err := r.testCandidateDir(ctx, cand, cleanSrc, selected, seenKeys, &matches); err != nil {
 				return nil, err
 			}
-		}
-		if len(matches) > 1 {
-			return matches, nil
+			if len(matches) > 1 {
+				return matches, nil
+			}
 		}
 	}
 	if len(matches) > 0 {
@@ -74,15 +78,19 @@ func (r *bridgeRunner) findMatches(ctx context.Context, taskDir string, selected
 	return matches, nil
 }
 
-func (r *bridgeRunner) testCandidateDir(ctx context.Context, raw, cleanSrc string, selected []TaskFileDTO, seen, matches *[]string) error {
+func (r *bridgeRunner) testCandidateDir(ctx context.Context, raw, cleanSrc string, selected []TaskFileDTO, seenKeys map[string]struct{}, matches *[]string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	cand := cleanSlash(raw)
-	if cand == "" || cand == cleanSrc || withinPrefixes(cand, r.f.TempPrefixes) || len(*matches) > 1 || slices.Contains(*seen, cand) {
+	cand, flavor := cleanLocalDir(raw)
+	if cand == "" || sameLocalDir(cand, cleanSrc) || withinPrefixes(cand, r.f.TempPrefixes) || len(*matches) > 1 {
 		return nil
 	}
-	*seen = append(*seen, cand)
+	candKey := localPathKey(cand, flavor)
+	if _, dup := seenKeys[candKey]; dup {
+		return nil
+	}
+	seenKeys[candKey] = struct{}{}
 	rofs, closer, err := r.openDirFS(cand)
 	if err != nil {
 		return r.handleCandidateFSErr(cand, err)
@@ -99,15 +107,29 @@ func (r *bridgeRunner) scanRoot(ctx context.Context, root, cleanSrc, firstTop st
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	rofs, closer, err := r.openDirFS(root)
+	cleanRoot, rootFlavor := cleanLocalDir(root)
+	if cleanRoot == "" {
+		return nil
+	}
+	rofs, closer, err := r.openDirFS(cleanRoot)
 	if err != nil {
-		return r.handleCandidateFSErr(root, err)
+		return r.handleCandidateFSErr(cleanRoot, err)
 	}
 	defer func() { _ = closer.Close() }()
-	return r.walkScanDir(ctx, rofs, root, ".", 0, cleanSrc, firstTop, selected, matches)
+	return r.walkScanDir(ctx, rofs, cleanRoot, rootFlavor, ".", 0, cleanSrc, firstTop, selected, matches)
 }
 
-func (r *bridgeRunner) walkScanDir(ctx context.Context, rofs fs.FS, root, relDir string, depth int, cleanSrc, firstTop string, selected []TaskFileDTO, matches *[]string) error {
+func (r *bridgeRunner) walkScanDir(
+	ctx context.Context,
+	rofs fs.FS,
+	root string,
+	rootFlavor pathalg.LocalPathFlavor,
+	relDir string,
+	depth int,
+	cleanSrc, firstTop string,
+	selected []TaskFileDTO,
+	matches *[]string,
+) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -118,7 +140,7 @@ func (r *bridgeRunner) walkScanDir(ctx context.Context, rofs fs.FS, root, relDir
 		}
 		return nil
 	}
-	if err := r.matchScanDirEntries(ctx, rofs, root, relDir, entries, cleanSrc, firstTop, selected, matches); err != nil {
+	if err := r.matchScanDirEntries(ctx, rofs, root, rootFlavor, relDir, entries, cleanSrc, firstTop, selected, matches); err != nil {
 		return err
 	}
 	if depth >= r.f.MaxDepth || len(*matches) > 1 {
@@ -126,7 +148,7 @@ func (r *bridgeRunner) walkScanDir(ctx context.Context, rofs fs.FS, root, relDir
 	}
 	for _, e := range entries {
 		if e.IsDir() && e.Type()&fs.ModeSymlink == 0 {
-			if err := r.walkScanDir(ctx, rofs, root, path.Join(relDir, e.Name()), depth+1, cleanSrc, firstTop, selected, matches); err != nil || len(*matches) > 1 {
+			if err := r.walkScanDir(ctx, rofs, root, rootFlavor, path.Join(relDir, e.Name()), depth+1, cleanSrc, firstTop, selected, matches); err != nil || len(*matches) > 1 {
 				return err
 			}
 		}
@@ -134,16 +156,26 @@ func (r *bridgeRunner) walkScanDir(ctx context.Context, rofs fs.FS, root, relDir
 	return nil
 }
 
-func (r *bridgeRunner) matchScanDirEntries(ctx context.Context, rofs fs.FS, root, relDir string, entries []fs.DirEntry, cleanSrc, firstTop string, selected []TaskFileDTO, matches *[]string) error {
+func (r *bridgeRunner) matchScanDirEntries(
+	ctx context.Context,
+	rofs fs.FS,
+	root string,
+	rootFlavor pathalg.LocalPathFlavor,
+	relDir string,
+	entries []fs.DirEntry,
+	cleanSrc, firstTop string,
+	selected []TaskFileDTO,
+	matches *[]string,
+) error {
 	for _, e := range entries {
-		if e.Name() != firstTop {
+		if !samePathSegment(e.Name(), firstTop, rootFlavor) {
 			continue
 		}
 		if e.Type()&fs.ModeSymlink != 0 {
-			return nil
+			continue
 		}
 		cand := joinSlashDir(root, relDir)
-		if cand == cleanSrc || withinPrefixes(cand, r.f.TempPrefixes) || slices.Contains(*matches, cand) {
+		if sameLocalDir(cand, cleanSrc) || withinPrefixes(cand, r.f.TempPrefixes) || containsLocalDir(*matches, cand) {
 			return nil
 		}
 		ok, mErr := r.matchesAllFiles(ctx, rofs, relDir, cand, selected)
@@ -233,9 +265,7 @@ func (r *bridgeRunner) openListHTTPClient() *http.Client {
 	if r.client != nil && r.client.httpClient != nil {
 		cloned = *r.client.httpClient
 	}
-	cloned.CheckRedirect = func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}
+	cloned.CheckRedirect = rejectAPIRedirect
 	return &cloned
 }
 
@@ -273,41 +303,69 @@ func (r *bridgeRunner) fetchOpenListDirs(ctx context.Context) ([]openListDir, er
 	return r.decodeOpenListDirs(body)
 }
 
+type openListTransferItem struct {
+	Name        string `json:"name"`
+	Status      string `json:"status"`
+	Error       string `json:"error"`
+	Destination string `json:"destination"`
+	Dst         string `json:"dst"`
+}
+
+type openListDirKey struct {
+	dir       string
+	localRoot string
+}
+
 func (r *bridgeRunner) decodeOpenListDirs(body []byte) ([]openListDir, error) {
-	var parsed struct {
-		Code *int `json:"code"`
-		Data []struct {
-			Name        string `json:"name"`
-			Status      string `json:"status"`
-			Error       string `json:"error"`
-			Destination string `json:"destination"`
-			Dst         string `json:"dst"`
-		} `json:"data"`
+	var envelope struct {
+		Code *int           `json:"code"`
+		Data jsontext.Value `json:"data"`
 	}
-	if err := jsonv2.Unmarshal(body, &parsed); err != nil {
+	if err := jsonv2.Unmarshal(body, &envelope); err != nil {
 		return nil, fmt.Errorf("%w: decode openlist response: %s", ErrAPIRequest, r.redactOL(err.Error()))
 	}
-	if parsed.Code == nil {
+	if envelope.Code == nil {
 		return nil, fmt.Errorf("%w: openlist response missing code", ErrAPIStatus)
 	}
-	if *parsed.Code != 0 && *parsed.Code != http.StatusOK {
-		return nil, fmt.Errorf("%w: openlist code %d", ErrAPIStatus, *parsed.Code)
+	// OpenList uses HTTP-style code 200 on success; fail closed on any other code (including 0)
+	// before decoding data, because error payloads may carry null, string, or object data.
+	if *envelope.Code != http.StatusOK {
+		return nil, fmt.Errorf("%w: openlist code %d", ErrAPIStatus, *envelope.Code)
+	}
+	trimmedData := bytes.TrimSpace(envelope.Data)
+	if len(trimmedData) == 0 || bytes.Equal(trimmedData, []byte("null")) {
+		return nil, nil
+	}
+	var items []openListTransferItem
+	if err := jsonv2.Unmarshal(trimmedData, &items); err != nil {
+		return nil, fmt.Errorf("%w: decode openlist data: %s", ErrAPIRequest, r.redactOL(err.Error()))
 	}
 	var dirs []openListDir
-	for _, it := range parsed.Data {
-		if strings.TrimSpace(it.Error) != "" {
-			continue
-		}
-		for _, vp := range append([]string{it.Destination, it.Dst}, append(parseTransferText(it.Name), parseTransferText(it.Status)...)...) {
-			if local, localRoot, ok := mapVirtualPath(vp, r.f.StorageMap); ok {
-				cand := openListDir{dir: local, localRoot: localRoot}
-				if !slices.Contains(dirs, cand) {
-					dirs = append(dirs, cand)
-				}
-			}
-		}
+	seen := make(map[openListDirKey]struct{})
+	for _, it := range items {
+		r.appendOpenListItemDirs(it, seen, &dirs)
 	}
 	return dirs, nil
+}
+
+func (r *bridgeRunner) appendOpenListItemDirs(it openListTransferItem, seen map[openListDirKey]struct{}, dirs *[]openListDir) {
+	if strings.TrimSpace(it.Error) != "" {
+		return
+	}
+	for _, vp := range append([]string{it.Destination, it.Dst}, append(parseTransferText(it.Name), parseTransferText(it.Status)...)...) {
+		local, localRoot, ok := mapVirtualPath(vp, r.f.StorageMap)
+		if !ok {
+			continue
+		}
+		key := openListDirKey{dir: localDirKey(local), localRoot: localDirKey(localRoot)}
+		if key.dir == "" || key.localRoot == "" {
+			continue
+		}
+		if _, dup := seen[key]; !dup {
+			seen[key] = struct{}{}
+			*dirs = append(*dirs, openListDir{dir: local, localRoot: localRoot})
+		}
+	}
 }
 
 func (r *bridgeRunner) redactOL(raw string) string {

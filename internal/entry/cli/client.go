@@ -192,6 +192,10 @@ type APIClient struct {
 	httpClient *http.Client
 }
 
+func rejectAPIRedirect(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
 func NewAPIClient(cfg APIClientConfig) (*APIClient, error) {
 	rawURL := strings.TrimSpace(cfg.BaseURL)
 	if rawURL == "" {
@@ -208,13 +212,20 @@ func NewAPIClient(cfg APIClientConfig) (*APIClient, error) {
 	if timeout <= 0 {
 		timeout = DefaultAPITimeout
 	}
-	hc := cfg.HTTPClient
-	if hc == nil {
+	var hc *http.Client
+	if cfg.HTTPClient == nil {
 		var transport http.RoundTripper
 		if dt, ok := http.DefaultTransport.(*http.Transport); ok && dt != nil {
 			transport = dt.Clone()
 		}
-		hc = &http.Client{Transport: transport}
+		hc = &http.Client{
+			Transport:     transport,
+			CheckRedirect: rejectAPIRedirect,
+		}
+	} else {
+		cloned := *cfg.HTTPClient
+		cloned.CheckRedirect = rejectAPIRedirect
+		hc = &cloned
 	}
 	return &APIClient{
 		valid:      true,

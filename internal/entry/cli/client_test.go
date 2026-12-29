@@ -1053,3 +1053,141 @@ func assertNormalizedAPIURLRequests(t *testing.T) {
 		}
 	}
 }
+
+type apiRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (fn apiRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return fn(req) }
+
+func TestAPIClient_RejectsRedirectsWithoutSecretLeak(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	const apiSecret = "KAKERA_SECRET_REDIRECT_CANARY_777"
+
+	// 1. Default NewAPIClient (HTTPClient == nil) must reject cross-host/port 302 without leaking Authorization.
+	var sinkHits int
+	var sinkAuth string
+	httpSink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sinkHits++
+		sinkAuth = r.Header.Get("Authorization")
+		_, _ = w.Write([]byte(`{"download_speed":0,"upload_speed":0,"counts":{}}`))
+	}))
+	defer httpSink.Close()
+
+	redirectSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, httpSink.URL+"/stolen?secret="+apiSecret, http.StatusFound)
+	}))
+	defer redirectSrv.Close()
+
+	defaultClient, err := cli.NewAPIClient(cli.APIClientConfig{
+		BaseURL: redirectSrv.URL,
+		Token:   apiSecret,
+	})
+	if err != nil {
+		t.Fatalf("NewAPIClient(default): %v", err)
+	}
+	defer defaultClient.Close()
+
+	if _, err := defaultClient.GetStats(context.Background()); !errors.Is(err, cli.ErrAPIStatus) {
+		t.Fatalf("defaultClient.GetStats redirect err = %v, want ErrAPIStatus", err)
+	} else if strings.Contains(err.Error(), apiSecret) {
+		t.Fatalf("GetStats redirect error leaked secret: %q", err.Error())
+	}
+	if err := defaultClient.StreamEvents(context.Background(), func(cli.SSEEvent) error { return nil }); !errors.Is(err, cli.ErrAPIStatus) {
+		t.Fatalf("defaultClient.StreamEvents redirect err = %v, want ErrAPIStatus", err)
+	} else if strings.Contains(err.Error(), apiSecret) {
+		t.Fatalf("StreamEvents redirect error leaked secret: %q", err.Error())
+	}
+	if sinkHits != 0 || sinkAuth != "" {
+		t.Fatalf("default APIClient followed redirect: hits=%d auth=%q", sinkHits, sinkAuth)
+	}
+
+	// 2. Real TLS -> HTTP downgrade with injected HTTPClient (CheckRedirect == nil) must not follow or mutate caller's client.
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, httpSink.URL+"/downgrade", http.StatusFound)
+	}))
+	defer tlsSrv.Close()
+
+	injected := tlsSrv.Client()
+	tlsClient, err := cli.NewAPIClient(cli.APIClientConfig{
+		BaseURL:    tlsSrv.URL,
+		Token:      apiSecret,
+		HTTPClient: injected,
+	})
+	if err != nil {
+		t.Fatalf("NewAPIClient(tls): %v", err)
+	}
+	defer tlsClient.Close()
+
+	if injected.CheckRedirect != nil {
+		t.Fatalf("NewAPIClient mutated caller's HTTPClient.CheckRedirect")
+	}
+	if _, err := tlsClient.GetStats(context.Background()); !errors.Is(err, cli.ErrAPIStatus) {
+		t.Fatalf("TLS->HTTP downgrade err = %v, want ErrAPIStatus", err)
+	}
+	if sinkHits != 0 || sinkAuth != "" {
+		t.Fatalf("TLS->HTTP downgrade followed redirect: hits=%d auth=%q", sinkHits, sinkAuth)
+	}
+
+	// 3. Transport-level tests for HTTPS->HTTP same-host downgrade, subdomain redirect, and cross-host SSRF.
+	for _, tc := range []struct {
+		name     string
+		status   int
+		location string
+	}{
+		{name: "https_to_http_same_host_downgrade", status: http.StatusFound, location: "http://kakera.example.com/stolen"},
+		{name: "subdomain_redirect", status: http.StatusFound, location: "https://evil.kakera.example.com/stolen"},
+		{name: "cross_host_ssrf_redirect", status: http.StatusTemporaryRedirect, location: "http://169.254.169.254/latest/meta-data/"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertAPIClientRejectsTransportRedirect(t, apiSecret, tc.status, tc.location)
+		})
+	}
+}
+
+func assertAPIClientRejectsTransportRedirect(t *testing.T, apiSecret string, status int, location string) {
+	t.Helper()
+	var calls int
+	var leakedAuth string
+	client, err := cli.NewAPIClient(cli.APIClientConfig{
+		BaseURL: "https://kakera.example.com",
+		Token:   apiSecret,
+		HTTPClient: &http.Client{
+			Transport: apiRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				calls++
+				if calls > 1 {
+					leakedAuth = req.Header.Get("Authorization")
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     make(http.Header),
+						Body:       io.NopCloser(strings.NewReader(`{"download_speed":0,"upload_speed":0,"counts":{}}`)),
+					}, nil
+				}
+				h := make(http.Header)
+				h.Set("Location", location)
+				return &http.Response{
+					StatusCode: status,
+					Header:     h,
+					Body:       io.NopCloser(strings.NewReader("redirecting with " + apiSecret)),
+				}, nil
+			}),
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewAPIClient: %v", err)
+	}
+	defer client.Close()
+
+	_, err = client.GetStats(context.Background())
+	if !errors.Is(err, cli.ErrAPIStatus) {
+		t.Fatalf("GetStats err = %v, want ErrAPIStatus", err)
+	}
+	if calls != 1 {
+		t.Fatalf("redirect followed: total HTTP calls = %d, want 1 (leakedAuth=%q)", calls, leakedAuth)
+	}
+	if leakedAuth != "" {
+		t.Fatalf("Authorization / KAKERA_SECRET leaked to redirect target: %q", leakedAuth)
+	}
+	if strings.Contains(err.Error(), apiSecret) {
+		t.Fatalf("error leaked KAKERA_SECRET: %q", err.Error())
+	}
+}

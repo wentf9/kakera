@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
-	"slices"
 	"strings"
 
 	"github.com/wentf9/kakera/core/domain/pathalg"
@@ -34,17 +33,19 @@ func parseBridgeLocalDir(raw string) (string, error) {
 	return "", fmt.Errorf("%w: %w", ErrInvalidFlag, errors.Join(posixErr, winErr))
 }
 
-func parseBridgeLocalDirCSV(flagName, raw string) ([]string, error) {
+func parseBridgeLocalDirList(flagName string, rawValues []string) ([]string, error) {
 	var out []string
-	for part := range strings.SplitSeq(raw, ",") {
-		if strings.TrimSpace(part) == "" {
-			continue
+	for _, raw := range rawValues {
+		for part := range strings.SplitSeq(raw, ",") {
+			if strings.TrimSpace(part) == "" {
+				continue
+			}
+			p, err := parseBridgeLocalDir(part)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %s entry %q must be an absolute directory path", ErrInvalidFlag, flagName, redactFlagError(strings.TrimSpace(part)))
+			}
+			out = append(out, p)
 		}
-		p, err := parseBridgeLocalDir(part)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %s entry %q must be an absolute directory path", ErrInvalidFlag, flagName, redactFlagError(strings.TrimSpace(part)))
-		}
-		out = append(out, p)
 	}
 	return out, nil
 }
@@ -114,42 +115,93 @@ func mapVirtualPath(vpath string, mappings []StorageMapping) (string, string, bo
 	return "", "", false
 }
 
-func openListCandidates(ol openListDir, relDir, firstRel, firstTop string, hasSlash bool) []string {
-	raw := []string{ol.dir}
-	for _, suf := range []string{"/" + relDir, "/" + firstRel} {
-		if suf != "/." {
-			if t, ok := cutCandidateSuffix(ol.dir, suf); ok {
-				raw = append(raw, t)
+func openListCandidateSuffixes(selected []TaskFileDTO) []string {
+	seen := make(map[string]struct{}, len(selected)*2)
+	out := make([]string, 0, len(selected)*2)
+	for _, sf := range selected {
+		for p := sf.Path; p != "" && p != "." && p != "/"; p = path.Dir(p) {
+			if _, dup := seen[p]; dup {
+				continue
 			}
-		}
-	}
-	if hasSlash {
-		if t, ok := cutCandidateSuffix(ol.dir, "/"+firstTop); ok {
-			raw = append(raw, t)
-		}
-	}
-	roots := []string{ol.localRoot}
-	out := make([]string, 0, len(raw))
-	for _, c := range raw {
-		if withinPrefixes(c, roots) && !slices.Contains(out, c) {
-			out = append(out, c)
+			seen[p] = struct{}{}
+			out = append(out, p)
 		}
 	}
 	return out
 }
 
-func cutCandidateSuffix(base, suf string) (string, bool) {
-	t, ok := strings.CutSuffix(base, suf)
+func openListCandidates(ol openListDir, suffixes []string) []string {
+	dir, flavor := cleanLocalDir(ol.dir)
+	if dir == "" {
+		return nil
+	}
+	raw := make([]string, 0, 1+len(suffixes))
+	raw = append(raw, dir)
+	for _, suf := range suffixes {
+		if t, ok := cutCandidateSuffix(dir, flavor, suf); ok {
+			raw = append(raw, t)
+		}
+	}
+	roots := []string{ol.localRoot}
+	out := make([]string, 0, len(raw))
+	seen := make(map[string]struct{}, len(raw))
+	for _, c := range raw {
+		if !withinPrefixes(c, roots) {
+			continue
+		}
+		key := localDirKey(c)
+		if key == "" {
+			continue
+		}
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, c)
+	}
+	return out
+}
+
+func cutCandidateSuffix(base string, flavor pathalg.LocalPathFlavor, relSuffix string) (string, bool) {
+	if relSuffix == "" || relSuffix == "." {
+		return "", false
+	}
+	if flavor == pathalg.LocalPathFlavorWindows {
+		return cutWindowsCandidateSuffix(base, relSuffix)
+	}
+	t, ok := strings.CutSuffix(base, "/"+relSuffix)
 	if !ok {
 		return "", false
 	}
 	if t == "" && strings.HasPrefix(base, "/") {
 		return "/", true
 	}
-	if len(t) == 2 && isASCIIAlphaByte(t[0]) && t[1] == ':' {
-		return t + "/", true
-	}
 	return t, t != ""
+}
+
+func cutWindowsCandidateSuffix(base, relSuffix string) (string, bool) {
+	if len(base) < 3 {
+		return "", false
+	}
+	rest := base[3:]
+	if rest == "" {
+		return "", false
+	}
+	baseSegs := strings.Split(rest, "/")
+	sufSegs := strings.Split(relSuffix, "/")
+	if len(baseSegs) < len(sufSegs) {
+		return "", false
+	}
+	keep := len(baseSegs) - len(sufSegs)
+	for i, seg := range sufSegs {
+		if !samePathSegment(baseSegs[keep+i], seg, pathalg.LocalPathFlavorWindows) {
+			return "", false
+		}
+	}
+	if keep == 0 {
+		return base[:3], true
+	}
+	return base[:3] + strings.Join(baseSegs[:keep], "/"), true
 }
 
 func extractSelectedFiles(tk TaskDTO) []TaskFileDTO {
@@ -163,7 +215,7 @@ func extractSelectedFiles(tk TaskDTO) []TaskFileDTO {
 		if !f.Selected {
 			continue
 		}
-		rel, err := extractSelectedFileRelPath(f.Path, prefix, flavor)
+		rel, err := extractSelectedFileRelPath(f.Path, dir, prefix, flavor)
 		if f.Length < 0 || err != nil {
 			return nil
 		}
@@ -173,7 +225,7 @@ func extractSelectedFiles(tk TaskDTO) []TaskFileDTO {
 	return out
 }
 
-func extractSelectedFileRelPath(rawPath, dirPrefix string, flavor pathalg.LocalPathFlavor) (string, error) {
+func extractSelectedFileRelPath(rawPath, cleanDir, dirPrefix string, flavor pathalg.LocalPathFlavor) (string, error) {
 	if rawPath == "" {
 		return "", pathalg.ErrEmptyPath
 	}
@@ -181,7 +233,7 @@ func extractSelectedFileRelPath(rawPath, dirPrefix string, flavor pathalg.LocalP
 	case pathalg.LocalPathFlavorPOSIX:
 		return extractPOSIXSelectedRelPath(rawPath, dirPrefix)
 	case pathalg.LocalPathFlavorWindows:
-		return extractWindowsSelectedRelPath(rawPath, dirPrefix)
+		return extractWindowsSelectedRelPath(rawPath, cleanDir)
 	default:
 		return "", pathalg.ErrInvalidFlavor
 	}
@@ -208,7 +260,7 @@ func extractPOSIXSelectedRelPath(rawPath, dirPrefix string) (string, error) {
 	return validateSelectedRelPath(rawPath, pathalg.LocalPathFlavorPOSIX)
 }
 
-func extractWindowsSelectedRelPath(rawPath, dirPrefix string) (string, error) {
+func extractWindowsSelectedRelPath(rawPath, cleanDir string) (string, error) {
 	if isWindowsDrivePath(rawPath) {
 		if strings.HasSuffix(rawPath, "/") || strings.HasSuffix(rawPath, `\`) {
 			return "", pathalg.ErrPathTraversal
@@ -218,7 +270,7 @@ func extractWindowsSelectedRelPath(rawPath, dirPrefix string) (string, error) {
 			return "", err
 		}
 		cf := strings.ReplaceAll(d.Raw(), `\`, "/")
-		rel, ok := strings.CutPrefix(cf, dirPrefix)
+		rel, ok := cutWindowsDirPrefix(cf, cleanDir)
 		if !ok {
 			return "", pathalg.ErrInvalidDir
 		}
@@ -228,6 +280,30 @@ func extractWindowsSelectedRelPath(rawPath, dirPrefix string) (string, error) {
 		return "", pathalg.ErrInvalidDir
 	}
 	return validateSelectedRelPath(rawPath, pathalg.LocalPathFlavorWindows)
+}
+
+func cutWindowsDirPrefix(filePath, cleanDir string) (string, bool) {
+	if len(filePath) < 3 || len(cleanDir) < 3 {
+		return "", false
+	}
+	if !samePathSegment(filePath[:3], cleanDir[:3], pathalg.LocalPathFlavorWindows) {
+		return "", false
+	}
+	fileRest, dirRest := filePath[3:], cleanDir[3:]
+	if dirRest == "" {
+		return fileRest, fileRest != ""
+	}
+	fileSegs := strings.Split(fileRest, "/")
+	dirSegs := strings.Split(dirRest, "/")
+	if len(fileSegs) <= len(dirSegs) {
+		return "", false
+	}
+	for i, seg := range dirSegs {
+		if !samePathSegment(fileSegs[i], seg, pathalg.LocalPathFlavorWindows) {
+			return "", false
+		}
+	}
+	return strings.Join(fileSegs[len(dirSegs):], "/"), true
 }
 
 func validateSelectedRelPath(rel string, flavor pathalg.LocalPathFlavor) (string, error) {
@@ -247,13 +323,62 @@ func isBridgeEligibleTask(tk TaskDTO, tempPrefixes []string) bool {
 }
 
 func withinPrefixes(dir string, prefixes []string) bool {
-	cd := cleanSlash(dir)
+	cd, flavor := cleanLocalDir(dir)
+	if cd == "" {
+		return false
+	}
+	dirKey := localPathKey(cd, flavor)
 	for _, p := range prefixes {
-		if cd != "" && p != "" && (cd == p || strings.HasPrefix(cd, strings.TrimSuffix(p, "/")+"/")) {
+		cp, pFlavor := cleanLocalDir(p)
+		if cp == "" || pFlavor != flavor {
+			continue
+		}
+		pKey := localPathKey(cp, pFlavor)
+		if dirKey == pKey || strings.HasPrefix(dirKey, strings.TrimSuffix(pKey, "/")+"/") {
 			return true
 		}
 	}
 	return false
+}
+
+func localPathKey(cleanPath string, flavor pathalg.LocalPathFlavor) string {
+	if flavor == pathalg.LocalPathFlavorWindows {
+		return strings.ToLower(cleanPath)
+	}
+	return cleanPath
+}
+
+func localDirKey(raw string) string {
+	dir, flavor := cleanLocalDir(raw)
+	if dir == "" {
+		return ""
+	}
+	return localPathKey(dir, flavor)
+}
+
+func sameLocalDir(a, b string) bool {
+	ka, kb := localDirKey(a), localDirKey(b)
+	return ka != "" && ka == kb
+}
+
+func containsLocalDir(dirs []string, target string) bool {
+	tk := localDirKey(target)
+	if tk == "" {
+		return false
+	}
+	for _, d := range dirs {
+		if localDirKey(d) == tk {
+			return true
+		}
+	}
+	return false
+}
+
+func samePathSegment(a, b string, flavor pathalg.LocalPathFlavor) bool {
+	if flavor == pathalg.LocalPathFlavorWindows {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
 }
 
 func joinSlashDir(base, rel string) string {

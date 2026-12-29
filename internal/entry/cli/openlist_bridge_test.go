@@ -1290,3 +1290,397 @@ func TestOpenListBridge_FlavorAwarePaths_POSIXSpecialCharsAndWindows(t *testing.
 		t.Fatalf("moved POSIX backslash/trailing-space task relocated to %q, want %q", got, destDir)
 	}
 }
+
+func TestOpenListBridge_RepeatableFlagsAndCSV(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	// 1. Default --temp-prefix preserved when unset.
+	defCmd, err := ParseArgs([]string{"openlist-bridge", "--scan-root", "/data"})
+	if err != nil {
+		t.Fatalf("ParseArgs(default temp-prefix): %v", err)
+	}
+	if len(defCmd.OpenListBridge.TempPrefixes) != 1 || defCmd.OpenListBridge.TempPrefixes[0] != DefaultOpenListTempPrefix {
+		t.Fatalf("default TempPrefixes = %v, want [%s]", defCmd.OpenListBridge.TempPrefixes, DefaultOpenListTempPrefix)
+	}
+
+	// 2. Repeated flags accumulate instead of overwriting, and combine cleanly with CSV.
+	cmd, err := ParseArgs([]string{
+		"openlist-bridge",
+		"--temp-prefix", "/tmp/a",
+		"--temp-prefix", "/tmp/b,/tmp/c",
+		"--scan-root", "/data1",
+		"--scan-root", "/data2,/data3",
+		"--openlist-url", "http://127.0.0.1:5244",
+		"--storage-map", "/unraid=/data1",
+		"--storage-map", "/unraid/hd=/data2,/media=/data3",
+	})
+	if err != nil {
+		t.Fatalf("ParseArgs(repeated + CSV): %v", err)
+	}
+	f := cmd.OpenListBridge
+	wantTemp := []string{"/tmp/a", "/tmp/b", "/tmp/c"}
+	wantScan := []string{"/data1", "/data2", "/data3"}
+	if len(f.TempPrefixes) != len(wantTemp) || f.TempPrefixes[0] != wantTemp[0] || f.TempPrefixes[1] != wantTemp[1] || f.TempPrefixes[2] != wantTemp[2] {
+		t.Fatalf("TempPrefixes = %v, want %v", f.TempPrefixes, wantTemp)
+	}
+	if len(f.ScanRoots) != len(wantScan) || f.ScanRoots[0] != wantScan[0] || f.ScanRoots[1] != wantScan[1] || f.ScanRoots[2] != wantScan[2] {
+		t.Fatalf("ScanRoots = %v, want %v", f.ScanRoots, wantScan)
+	}
+	if len(f.StorageMap) != 3 || f.StorageMap[0].VirtualPrefix != "/unraid/hd" {
+		t.Fatalf("StorageMap = %+v, want 3 entries sorted longest-prefix-first", f.StorageMap)
+	}
+
+	// 3. Invalid or control-char values in repeated occurrences still fail closed.
+	for _, args := range [][]string{
+		{"openlist-bridge", "--scan-root", "/data1", "--scan-root", "./rel"},
+		{"openlist-bridge", "--scan-root", "/data1", "--scan-root", "/data2\nbad"},
+		{"openlist-bridge", "--scan-root", "/data1", "--temp-prefix", "/tmp/a", "--temp-prefix", "./rel"},
+		{"openlist-bridge", "--openlist-url", "http://127.0.0.1:5244", "--storage-map", "/a=/data1", "--storage-map", "bad"},
+	} {
+		if _, err := ParseArgs(args); !errors.Is(err, ErrInvalidFlag) {
+			t.Errorf("ParseArgs(%v) err = %v, want ErrInvalidFlag", args, err)
+		}
+	}
+}
+
+func TestOpenListBridge_O1MultiFileSubdirsLaterEntryInDone(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	root := t.TempDir()
+	tempPrefix := filepath.Join(root, "temp", "aria2")
+	localData := filepath.Join(root, "data")
+
+	// Task 1: multi-file torrent spanning Season1, Season2, Extras/Sub; OpenList /done only has Season2 dir.
+	t1Dir := filepath.Join(tempPrefix, "multi-1")
+	t1Dest := filepath.Join(localData, "TV")
+	writeTestFile(t, filepath.Join(t1Dest, "Show", "Season1", "ep01.mkv"), "1111")
+	writeTestFile(t, filepath.Join(t1Dest, "Show", "Season2", "ep02.mkv"), "22222")
+	writeTestFile(t, filepath.Join(t1Dest, "Show", "Extras", "Sub", "behind.mkv"), "333333")
+
+	// Task 2: multi-file torrent with root file as selected[0] and nested file as selected[1];
+	// OpenList /done only has the nested file path (and an intermediate dir for dedup).
+	t2Dir := filepath.Join(tempPrefix, "multi-2")
+	t2Dest := filepath.Join(localData, "Docs")
+	writeTestFile(t, filepath.Join(t2Dest, "readme.txt"), "hello")
+	writeTestFile(t, filepath.Join(t2Dest, "Pack", "Sub", "manual.pdf"), "pdfdata")
+
+	olSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = jsonv2.MarshalWrite(w, map[string]any{
+			"code": 200,
+			"data": []map[string]any{
+				// Only a later file's subdirectory remains in /done (not Season1).
+				{"name": "transfer /tmp/temp/aria2/multi-1/Show/Season2/ep02.mkv to [/unraid/TV/Show/Season2]"},
+				// Duplicate candidate paths yielding the same base dir (must deduplicate, not become ambiguous).
+				{"destination": "/unraid/Docs/Pack/Sub/manual.pdf"},
+				{"destination": "/unraid/Docs/Pack"},
+			},
+		})
+	}))
+	defer olSrv.Close()
+
+	const (
+		id1 = "0000000000000081"
+		id2 = "0000000000000082"
+	)
+	kakeraSrv, state := newMockBridgeKakeraServer([]TaskDTO{
+		{
+			ID: id1, Protocol: "bt", State: "error", ErrorKind: "not_found", Dir: t1Dir,
+			Files: []TaskFileDTO{
+				{Index: 0, Path: filepath.Join(t1Dir, "Show", "Season1", "ep01.mkv"), Length: 4, Selected: true},
+				{Index: 1, Path: filepath.Join(t1Dir, "Show", "Season2", "ep02.mkv"), Length: 5, Selected: true},
+				{Index: 2, Path: filepath.Join(t1Dir, "Show", "Extras", "Sub", "behind.mkv"), Length: 6, Selected: true},
+			},
+		},
+		{
+			ID: id2, Protocol: "bt", State: "error", ErrorKind: "not_found", Dir: t2Dir,
+			Files: []TaskFileDTO{
+				{Index: 0, Path: filepath.Join(t2Dir, "readme.txt"), Length: 5, Selected: true},
+				{Index: 1, Path: filepath.Join(t2Dir, "Pack", "Sub", "manual.pdf"), Length: 7, Selected: true},
+			},
+		},
+	}, false)
+	defer kakeraSrv.Close()
+
+	// No --scan-root: resolution MUST succeed purely via O(1) suffix stripping across all selected files.
+	runBridgeCLI(t, context.Background(), kakeraSrv, nil,
+		"openlist-bridge", "--api-url", kakeraSrv.URL,
+		"--temp-prefix", tempPrefix,
+		"--openlist-url", olSrv.URL,
+		"--storage-map", "/unraid="+localData,
+		"--once", "--json",
+	)
+	if got := state.relocations[id1].Dir; got != cleanSlash(t1Dest) {
+		t.Fatalf("id1 O(1) multi-file subdir relocation = %q, want %q", got, cleanSlash(t1Dest))
+	}
+	if got := state.relocations[id2].Dir; got != cleanSlash(t2Dest) {
+		t.Fatalf("id2 O(1) root+subdir relocation = %q, want %q", got, cleanSlash(t2Dest))
+	}
+}
+
+func TestOpenListBridge_DecodeOpenListDirs_CodeAndNonArrayData(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	const olSecret = "OL_DECODE_SECRET_456"
+	r := &bridgeRunner{
+		f:       OpenListBridgeFlags{StorageMap: []StorageMapping{{VirtualPrefix: "/unraid", LocalDir: "/data"}}},
+		olToken: olSecret,
+		errOut:  io.Discard,
+	}
+
+	// Non-200 error responses with non-array data (null, "", {}) and code 0 must return ErrAPIStatus (not ErrAPIRequest).
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "error_401_null_data", body: `{"code":401,"message":"unauthorized","data":null}`},
+		{name: "error_401_string_data", body: `{"code":401,"message":"unauthorized","data":""}`},
+		{name: "error_500_object_data", body: `{"code":500,"message":"internal","data":{"detail":"err"}}`},
+		{name: "code_zero_rejected", body: `{"code":0,"data":[]}`},
+		{name: "missing_code_rejected", body: `{"data":[]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := r.decodeOpenListDirs([]byte(tc.body))
+			if !errors.Is(err, ErrAPIStatus) {
+				t.Fatalf("decodeOpenListDirs(%s) err = %v, want ErrAPIStatus", tc.body, err)
+			}
+		})
+	}
+
+	// Code 200 with null or omitted data returns empty dirs without error.
+	for _, body := range []string{`{"code":200,"data":null}`, `{"code":200}`} {
+		dirs, err := r.decodeOpenListDirs([]byte(body))
+		if err != nil || len(dirs) != 0 {
+			t.Fatalf("decodeOpenListDirs(%s) = (%v, %v), want (empty, nil)", body, dirs, err)
+		}
+	}
+
+	// Code 200 with non-array data returns ErrAPIRequest and redacts token.
+	for _, body := range []string{
+		`{"code":200,"data":"unexpected ` + olSecret + `"}`,
+		`{"code":200,"data":{"nested":1}}`,
+	} {
+		_, err := r.decodeOpenListDirs([]byte(body))
+		if !errors.Is(err, ErrAPIRequest) {
+			t.Fatalf("decodeOpenListDirs(%s) err = %v, want ErrAPIRequest", body, err)
+		}
+		if strings.Contains(err.Error(), olSecret) {
+			t.Fatalf("decodeOpenListDirs leaked token: %q", err.Error())
+		}
+	}
+}
+
+type mockCaseInsensitiveDirEntry struct {
+	name  string
+	isDir bool
+	size  int64
+}
+
+func (e mockCaseInsensitiveDirEntry) Name() string               { return e.name }
+func (e mockCaseInsensitiveDirEntry) IsDir() bool                { return e.isDir }
+func (e mockCaseInsensitiveDirEntry) Type() fs.FileMode          { return e.Mode().Type() }
+func (e mockCaseInsensitiveDirEntry) Info() (fs.FileInfo, error) { return e, nil }
+func (e mockCaseInsensitiveDirEntry) Size() int64                { return e.size }
+func (e mockCaseInsensitiveDirEntry) ModTime() time.Time         { return time.Time{} }
+func (e mockCaseInsensitiveDirEntry) Sys() any                   { return nil }
+func (e mockCaseInsensitiveDirEntry) Mode() fs.FileMode {
+	if e.isDir {
+		return fs.ModeDir | 0o755
+	}
+	return 0o644
+}
+
+// mockWinFS simulates a Windows case-insensitive filesystem rooted at a directory.
+type mockWinFS struct {
+	files map[string]int64 // relative slash paths (original casing) -> byte length
+}
+
+func (m mockWinFS) Open(string) (fs.File, error) { return nil, fs.ErrInvalid }
+
+func (m mockWinFS) Lstat(name string) (fs.FileInfo, error) {
+	want := strings.ToLower(strings.TrimPrefix(name, "./"))
+	for p, sz := range m.files {
+		lp := strings.ToLower(p)
+		if lp == want {
+			return mockCaseInsensitiveDirEntry{name: filepath.Base(p), isDir: false, size: sz}, nil
+		}
+		if strings.HasPrefix(lp, want+"/") {
+			return mockCaseInsensitiveDirEntry{name: filepath.Base(want), isDir: true}, nil
+		}
+	}
+	return nil, fs.ErrNotExist
+}
+
+func (m mockWinFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	prefix := ""
+	if name != "." && name != "" {
+		prefix = strings.ToLower(strings.TrimPrefix(name, "./")) + "/"
+	}
+	seen := make(map[string]mockCaseInsensitiveDirEntry)
+	for p, sz := range m.files {
+		lp := strings.ToLower(p)
+		if prefix != "" && !strings.HasPrefix(lp, prefix) {
+			continue
+		}
+		rest := p[len(prefix):]
+		seg, _, hasSub := strings.Cut(rest, "/")
+		key := strings.ToLower(seg)
+		if _, ok := seen[key]; !ok {
+			if hasSub {
+				seen[key] = mockCaseInsensitiveDirEntry{name: seg, isDir: true}
+			} else {
+				seen[key] = mockCaseInsensitiveDirEntry{name: seg, isDir: false, size: sz}
+			}
+		}
+	}
+	if len(seen) == 0 && prefix != "" {
+		return nil, fs.ErrNotExist
+	}
+	out := make([]fs.DirEntry, 0, len(seen))
+	for _, de := range seen {
+		out = append(out, de)
+	}
+	return out, nil
+}
+
+func TestOpenListBridge_WindowsCaseInsensitiveAndPOSIXCaseSensitive(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	// 1. Windows prefix matching & selected-file extraction are case-insensitive beyond drive letter.
+	if !withinPrefixes(`C:\temp\aria2\uuid-1`, []string{"C:/Temp/Aria2"}) {
+		t.Fatalf("withinPrefixes(Windows mixed case) = false, want true")
+	}
+	if withinPrefixes(`C:\temp\aria20\uuid-1`, []string{"C:/Temp/Aria2"}) {
+		t.Fatalf("withinPrefixes(Windows prefix collision) = true, want false")
+	}
+	winSelected := extractSelectedFiles(TaskDTO{
+		Dir: `C:\Temp\Aria2\UUID-1`,
+		Files: []TaskFileDTO{
+			{Index: 0, Path: `c:\temp\aria2\uuid-1\Album\01.flac`, Length: 4, Selected: true},
+			{Index: 1, Path: `C:\TEMP\ARIA2\uuid-1\Album\02.flac`, Length: 6, Selected: true},
+		},
+	})
+	if len(winSelected) != 2 || winSelected[0].Path != "Album/01.flac" || winSelected[1].Path != "Album/02.flac" {
+		t.Fatalf("extractSelectedFiles(Windows mixed case) = %+v", winSelected)
+	}
+
+	// 2. Windows O(1) suffix stripping, candidate dedup, same-dir skip, and scanRoot matching are case-insensitive.
+	winTree := map[string]mockWinFS{
+		"d:/data": {files: map[string]int64{
+			"music/album/01.flac": 4,
+			"music/album/02.flac": 6,
+		}},
+		"d:/data/music": {files: map[string]int64{
+			"album/01.flac": 4,
+			"album/02.flac": 6,
+		}},
+		"c:/temp/aria2/uuid-1": {files: map[string]int64{
+			"album/01.flac": 4,
+			"album/02.flac": 6,
+		}},
+	}
+	openWinFS := func(dir string) (fs.FS, io.Closer, error) {
+		if mfs, ok := winTree[strings.ToLower(cleanSlash(dir))]; ok {
+			return mfs, nopCloser{}, nil
+		}
+		return nil, nil, fs.ErrNotExist
+	}
+
+	rWin := &bridgeRunner{
+		f: OpenListBridgeFlags{
+			TempPrefixes: []string{"C:/Temp/Aria2"},
+			ScanRoots:    []string{"D:/Data", "d:/DATA"},
+			StorageMap:   []StorageMapping{{VirtualPrefix: "/unraid", LocalDir: "D:/Data"}},
+			MaxDepth:     4,
+		},
+		openDirFS: openWinFS,
+		errOut:    io.Discard,
+	}
+
+	// O(1): OpenList returns different-case copies of the same Windows dir + different-case Album suffix.
+	olDirs, err := rWin.decodeOpenListDirs([]byte(`{
+		"code": 200,
+		"data": [
+			{"destination": "/unraid/Music/album"},
+			{"destination": "/unraid/MUSIC/ALBUM"}
+		]
+	}`))
+	if err != nil {
+		t.Fatalf("decodeOpenListDirs(Windows): %v", err)
+	}
+	if len(olDirs) != 1 {
+		t.Fatalf("decodeOpenListDirs(Windows) did not dedup case-variant dirs: %+v", olDirs)
+	}
+
+	o1Matches, err := rWin.findMatches(context.Background(), `C:\Temp\Aria2\UUID-1`, winSelected, []openListDir{
+		{dir: "D:/Data/Music/album", localRoot: "D:/Data"},
+		{dir: "D:/Data/MUSIC/ALBUM", localRoot: "D:/Data"},
+	})
+	if err != nil || len(o1Matches) != 1 || strings.ToLower(o1Matches[0]) != "d:/data/music" {
+		t.Fatalf("findMatches(Windows O(1)) = (%v, %v), want single match D:/Data/Music", o1Matches, err)
+	}
+
+	// Scan-root: overlapping different-case Windows roots + lowercase "album" entry on disk must yield 1 match (not 0 or ambiguous).
+	scanMatches, err := rWin.findMatches(context.Background(), `C:\Temp\Aria2\UUID-1`, winSelected, nil)
+	if err != nil || len(scanMatches) != 1 || strings.ToLower(scanMatches[0]) != "d:/data/music" {
+		t.Fatalf("findMatches(Windows scan-root) = (%v, %v), want single match D:/Data/Music", scanMatches, err)
+	}
+
+	// Same-dir skip on Windows must match case-insensitively (even if temp prefix differs).
+	rSameWin := &bridgeRunner{
+		f:         OpenListBridgeFlags{TempPrefixes: []string{"E:/OtherTemp"}, MaxDepth: 2},
+		openDirFS: openWinFS,
+		errOut:    io.Discard,
+	}
+	sameMatches, err := rSameWin.findMatches(context.Background(), `C:\Temp\Aria2\UUID-1`, winSelected, []openListDir{
+		{dir: "c:/temp/aria2/uuid-1", localRoot: "C:/Temp"},
+	})
+	if err != nil || len(sameMatches) != 0 {
+		t.Fatalf("findMatches(Windows same-dir different case) = (%v, %v), want empty", sameMatches, err)
+	}
+
+	// 3. POSIX MUST remain strictly case-sensitive!
+	if withinPrefixes("/tmp/Aria2/u1", []string{"/tmp/aria2"}) {
+		t.Fatalf("withinPrefixes(POSIX case diff) = true, want false")
+	}
+	if badPOSIX := extractSelectedFiles(TaskDTO{
+		Dir:   "/tmp/aria2/u1",
+		Files: []TaskFileDTO{{Index: 0, Path: "/tmp/Aria2/u1/movie.mkv", Length: 4, Selected: true}},
+	}); len(badPOSIX) != 0 {
+		t.Fatalf("extractSelectedFiles(POSIX case diff) = %+v, want nil", badPOSIX)
+	}
+
+	if runtime.GOOS == "windows" {
+		return
+	}
+	root := t.TempDir()
+	// Two directories differing only in case on POSIX must NOT be deduplicated (must be ambiguous!).
+	writeTestFile(t, filepath.Join(root, "Movies", "film.mkv"), "1234")
+	writeTestFile(t, filepath.Join(root, "movies", "film.mkv"), "1234")
+	// Lowercase subdir "album" must NOT match "Album/01.flac" on POSIX.
+	writeTestFile(t, filepath.Join(root, "music", "album", "01.flac"), "aaaa")
+
+	rPOSIX := &bridgeRunner{
+		f: OpenListBridgeFlags{
+			TempPrefixes: []string{"/tmp/aria2"},
+			ScanRoots:    []string{root},
+			MaxDepth:     4,
+		},
+		openDirFS: testOpenDirFS,
+		errOut:    io.Discard,
+	}
+	posixFilm := []TaskFileDTO{{Index: 0, Path: "film.mkv", Length: 4, Selected: true}}
+	ambig, err := rPOSIX.findMatches(context.Background(), "/tmp/aria2/p1", posixFilm, []openListDir{
+		{dir: filepath.Join(root, "Movies"), localRoot: root},
+		{dir: filepath.Join(root, "movies"), localRoot: root},
+	})
+	if err != nil || len(ambig) != 2 {
+		t.Fatalf("POSIX case-distinct O(1) dirs = (%v, %v), want 2 distinct matches (ambiguous)", ambig, err)
+	}
+	posixAlbum := []TaskFileDTO{{Index: 0, Path: "Album/01.flac", Length: 4, Selected: true}}
+	noMatch, err := rPOSIX.findMatches(context.Background(), "/tmp/aria2/p2", posixAlbum, []openListDir{
+		{dir: filepath.Join(root, "music", "album"), localRoot: root},
+	})
+	if err != nil || len(noMatch) != 0 {
+		t.Fatalf("POSIX case-mismatch matched unexpectedly: (%v, %v)", noMatch, err)
+	}
+}
