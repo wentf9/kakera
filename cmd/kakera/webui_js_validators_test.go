@@ -3300,12 +3300,23 @@ const path = require("node:path");
 const vm = require("node:vm");
 const assetsDir = process.argv[2];
 
+function matchesSimpleSelector(el, sel) {
+  const s = String(sel || "").trim();
+  if (!s) return false;
+  const attrMatch = s.match(/^\[([^=\]]+)="([^"]*)"\]$/);
+  if (attrMatch) return el.getAttribute(attrMatch[1]) === attrMatch[2];
+  if (s.startsWith("#")) return el.id === s.slice(1);
+  if (s.startsWith(".")) return el.classList.contains(s.slice(1));
+  return el.tagName === s.toUpperCase();
+}
+
 function makeFakeNode(tag) {
   const attrs = new Map();
   const classSet = new Set();
   const node = {
     tagName: String(tag || "DIV").toUpperCase(),
     nodeType: 1,
+    _connectedRoot: false,
     id: "",
     type: "",
     name: "",
@@ -3318,6 +3329,25 @@ function makeFakeNode(tag) {
     children: [],
     parentNode: null,
     listeners: {},
+    get isConnected() {
+      let cur = node;
+      while (cur) {
+        if (cur._connectedRoot) return true;
+        cur = cur.parentNode || null;
+      }
+      return false;
+    },
+    closest(selector) {
+      const parts = String(selector || "").split(",").map((p) => p.trim()).filter(Boolean);
+      let cur = node;
+      while (cur) {
+        for (const p of parts) {
+          if (matchesSimpleSelector(cur, p)) return cur;
+        }
+        cur = cur.parentNode || null;
+      }
+      return null;
+    },
     get innerHTML() { throw new Error("unexpected innerHTML read"); },
     set innerHTML(_v) { throw new Error("forbidden innerHTML write"); },
     get className() { return Array.from(classSet).join(" "); },
@@ -3418,6 +3448,7 @@ async function flushMicrotasks() {
 async function main() {
   const detailMount = makeFakeNode("div");
   detailMount.id = "detail-drawer-mount";
+  detailMount._connectedRoot = true;
   let activeElement = null;
   const intervals = new Map();
   let nextIntervalId = 1;
@@ -3511,7 +3542,23 @@ async function main() {
         if (locationHandler) return locationHandler(call);
         const id = decodeURIComponent(url.slice("/kakera/api/v1/tasks/".length, -"/location".length));
         const cur = tasksById.get(id);
-        const next = Object.assign({}, cur, { dir: call.body.dir, state: call.body.resume ? "pending" : cur.state });
+        // Mirror backend admitMoveLocation HTTP 409 check on active/resolving/seeding without auto_resume.
+        if (
+          cur &&
+          (cur.state === "active" || cur.state === "resolving" || cur.state === "seeding") &&
+          call.body &&
+          call.body.dir !== cur.dir &&
+          !call.body.auto_resume
+        ) {
+          throw Object.assign(
+            new Error("illegal_state: cannot move active task " + id + " without auto-resume"),
+            { status: 409, code: "illegal_state" }
+          );
+        }
+        const shouldResume =
+          (cur && (cur.state === "active" || cur.state === "resolving" || cur.state === "seeding") && Boolean(call.body.auto_resume)) ||
+          (cur && (cur.state === "paused" || cur.state === "error") && Boolean(call.body.resume));
+        const next = Object.assign({}, cur, { dir: call.body.dir, state: shouldResume ? "pending" : cur.state });
         tasksById.set(id, next);
         return next;
       }
@@ -3610,7 +3657,36 @@ async function main() {
   const peerRow1000 = findNode(findNode(detailMount, (n) => n.tagName === "TBODY"), (n) => n.tagName === "TR");
   assert.equal(peerRow1000.children[2].textContent, "99.9%", "999/1000 peer bitfield must render 99.9%, never 100%");
 
-  // 3) Relocate card: seeding task sends resume: true unconditionally when checked (fixing stale client task.state bug).
+  // 3) Relocate card: active/resolving/seeding lock auto-resume checked+disabled and send auto_resume: true, resume: true.
+  for (const reqState of ["active", "resolving", "seeding"]) {
+    const id = "00000000000000c0" + reqState[0];
+    tasksById.set(id, mkTask(id, { state: reqState, dir: "/downloads/" + reqState }));
+    detailMod.open(id);
+    await flushMicrotasks();
+    const lockedResumeCb = findNode(detailMount, (n) => n.id === "detail-relocate-auto-resume");
+    assert.equal(lockedResumeCb.checked, true, reqState + " task must lock auto-resume checked");
+    assert.equal(lockedResumeCb.disabled, true, reqState + " task must disable auto-resume checkbox");
+    // Even if programmatically toggled, handler and submit enforce auto_resume: true, resume: true (never hitting 409).
+    lockedResumeCb.checked = false;
+    await lockedResumeCb.dispatch("change");
+    assert.equal(lockedResumeCb.checked, true, reqState + " task change handler must keep auto-resume checked");
+    const reqDirInput = findNode(detailMount, (n) => n.id === "detail-relocate-dir");
+    const reqForm = findNode(detailMount, (n) => n.classList.contains("detail-relocate-form"));
+    reqDirInput.value = "/mnt/relocated/" + reqState;
+    await reqDirInput.dispatch("input");
+    locationCalls.length = 0;
+    await reqForm.dispatch("submit");
+    await flushMicrotasks();
+    assert.equal(locationCalls.length, 1, reqState + " task relocate must submit");
+    assert.deepEqual(locationCalls[0].body, {
+      dir: "/mnt/relocated/" + reqState,
+      move_files: false,
+      auto_resume: true,
+      resume: true,
+    });
+    assert.equal(findNode(detailMount, (n) => n.classList.contains("alert")), null, reqState + " task must not trigger HTTP 409 alert");
+  }
+
   tasksById.set("00000000000000c1", mkTask("00000000000000c1", { state: "seeding", dir: "/downloads/seed" }));
   detailMod.open("00000000000000c1");
   await flushMicrotasks();
@@ -3624,6 +3700,7 @@ async function main() {
   assert.equal(dirInput.value, "/downloads/seed");
   assert.equal(moveCb.checked, false);
   assert.equal(resumeCb.checked, true);
+  assert.equal(resumeCb.disabled, true);
   assert.equal(submitBtn.disabled, false);
 
   // Focus & dirty guards pause polling refresh.
@@ -3657,11 +3734,15 @@ async function main() {
   assert.ok(refreshAllCount > refreshBefore, "expected refreshAll after relocate");
   assert.equal(findNode(detailMount, (n) => n.id === "detail-relocate-dir").value, "/mnt/archive/seed");
 
-  // Explicit move_files: true and unchecked resumeCb -> auto_resume: false, resume: false.
+  // Paused task allows toggling resumeCb off -> move_files: true, auto_resume: false, resume: false.
+  tasksById.set("00000000000000c2", mkTask("00000000000000c2", { state: "paused", dir: "/downloads/paused" }));
+  detailMod.open("00000000000000c2");
+  await flushMicrotasks();
   dirInput = findNode(detailMount, (n) => n.id === "detail-relocate-dir");
   moveCb = findNode(detailMount, (n) => n.id === "detail-relocate-move-files");
   resumeCb = findNode(detailMount, (n) => n.id === "detail-relocate-auto-resume");
   form = findNode(detailMount, (n) => n.classList.contains("detail-relocate-form"));
+  assert.equal(resumeCb.disabled, false, "paused task must allow toggling auto-resume");
   dirInput.value = "/mnt/archive/moved";
   await dirInput.dispatch("input");
   moveCb.checked = true;
@@ -3678,6 +3759,7 @@ async function main() {
     auto_resume: false,
     resume: false,
   });
+  assert.equal(tasksById.get("00000000000000c2").state, "paused", "paused task relocated with resume: false must stay paused");
 
   // Empty/whitespace dir disables submit and programmatic submit shows emptyDir alert without API call.
   dirInput = findNode(detailMount, (n) => n.id === "detail-relocate-dir");
@@ -3791,12 +3873,23 @@ const path = require("node:path");
 const vm = require("node:vm");
 const assetsDir = process.argv[2];
 
+function matchesSimpleSelector(el, sel) {
+  const s = String(sel || "").trim();
+  if (!s) return false;
+  const attrMatch = s.match(/^\[([^=\]]+)="([^"]*)"\]$/);
+  if (attrMatch) return el.getAttribute(attrMatch[1]) === attrMatch[2];
+  if (s.startsWith("#")) return el.id === s.slice(1);
+  if (s.startsWith(".")) return el.classList.contains(s.slice(1));
+  return el.tagName === s.toUpperCase();
+}
+
 function makeFakeNode(tag) {
   const attrs = new Map();
   const classSet = new Set();
   const node = {
     tagName: String(tag || "DIV").toUpperCase(),
     nodeType: 1,
+    _connectedRoot: false,
     id: "",
     type: "",
     name: "",
@@ -3809,6 +3902,25 @@ function makeFakeNode(tag) {
     children: [],
     parentNode: null,
     listeners: {},
+    get isConnected() {
+      let cur = node;
+      while (cur) {
+        if (cur._connectedRoot) return true;
+        cur = cur.parentNode || null;
+      }
+      return false;
+    },
+    closest(selector) {
+      const parts = String(selector || "").split(",").map((p) => p.trim()).filter(Boolean);
+      let cur = node;
+      while (cur) {
+        for (const p of parts) {
+          if (matchesSimpleSelector(cur, p)) return cur;
+        }
+        cur = cur.parentNode || null;
+      }
+      return null;
+    },
     get innerHTML() { throw new Error("unexpected innerHTML read"); },
     set innerHTML(_v) { throw new Error("forbidden innerHTML write"); },
     get className() { return Array.from(classSet).join(" "); },
@@ -3927,8 +4039,10 @@ async function flushMicrotasks() {
 async function main() {
   const detailMount = makeFakeNode("div");
   detailMount.id = "detail-drawer-mount";
+  detailMount._connectedRoot = true;
   const tasksMount = makeFakeNode("div");
   tasksMount.id = "tasks-mount";
+  tasksMount._connectedRoot = true;
   let activeElement = null;
   const intervals = new Map();
   let nextIntervalId = 1;
@@ -3941,6 +4055,8 @@ async function main() {
   const optionsById = new Map();
   let taskGetCount = 0;
 
+  let nextTaskGetHandler = null;
+  let nextLocationHandler = null;
   let nextFilesPatchHandler = null;
   let nextHotswapHandler = null;
   let nextReannounceHandler = null;
@@ -4078,6 +4194,11 @@ async function main() {
     },
     apiFetch: async (url, init) => {
       const method = (init && init.method) || "GET";
+      if (method === "POST" && url.endsWith("/location")) {
+        if (nextLocationHandler) return nextLocationHandler(url, init);
+        const id = decodeURIComponent(url.slice("/kakera/api/v1/tasks/".length, -"/location".length));
+        return Object.assign({}, tasksById.get(id), { dir: init && init.body ? init.body.dir : "/downloads" });
+      }
       if (method === "PATCH" && url.endsWith("/files")) {
         if (nextFilesPatchHandler) return nextFilesPatchHandler(url, init);
         const id = decodeURIComponent(url.slice("/kakera/api/v1/tasks/".length, -"/files".length));
@@ -4111,6 +4232,10 @@ async function main() {
       if (url.startsWith("/kakera/api/v1/tasks/")) {
         taskGetCount++;
         const id = decodeURIComponent(url.slice("/kakera/api/v1/tasks/".length));
+        if (nextTaskGetHandler) {
+          const fn = nextTaskGetHandler;
+          return fn(id, url, init);
+        }
         const tk = tasksById.get(id);
         if (!tk) throw Object.assign(new Error("not found"), { status: 404 });
         return tk;
@@ -4458,6 +4583,328 @@ async function main() {
   await flushMicrotasks();
   nextDeleteHandler = null;
   assert.ok(findNode(detailMount, (n) => n.classList.contains("detail-title") && n.textContent === "TaskB"), "stale purge on Task A must not close Task B's drawer");
+
+  // === W-1: In-flight loadTaskDetail & taxonomy:changed must NOT detach focused Overview inputs ===
+  {
+    const focusTask = mkTask("00000000000000w1", {
+      name: "FocusTask",
+      state: "active",
+      dir: "/downloads/initial",
+      metrics: { download_speed: 100, upload_speed: 0, connections: 2, num_seeders: 1, verified_length: 0 },
+    });
+    tasksById.set(focusTask.id, focusTask);
+    detailMod.open(focusTask.id);
+    await flushMicrotasks();
+
+    // Start silent loadTaskDetail(true) BEFORE focusing #detail-relocate-dir.
+    let resolveInFlightGet;
+    nextTaskGetHandler = () => new Promise((r) => { resolveInFlightGet = r; });
+    activeElement = null;
+    for (const fn of intervals.values()) fn();
+    await flushMicrotasks();
+    assert.equal(typeof resolveInFlightGet, "function", "expected timer tick to start in-flight GET");
+    nextTaskGetHandler = null;
+
+    // Now user focuses #detail-relocate-dir and types a draft path BEFORE GET resolves.
+    const focusedDirInput = findNode(detailMount, (n) => n.id === "detail-relocate-dir");
+    assert.ok(focusedDirInput && focusedDirInput.isConnected, "dirInput must start connected");
+    activeElement = focusedDirInput;
+    focusedDirInput.value = "/mnt/typing-in-progress";
+    await focusedDirInput.dispatch("input");
+
+    // In-flight GET resolves with fresh metrics/speed while user is focused & typing.
+    resolveInFlightGet(Object.assign({}, focusTask, {
+      metrics: { download_speed: 9876, upload_speed: 0, connections: 5, num_seeders: 1, verified_length: 0 },
+    }));
+    await flushMicrotasks();
+    assert.equal(focusedDirInput.isConnected, true, "W-1: in-flight loadTaskDetail(true) must NOT detach focused #detail-relocate-dir");
+    assert.equal(focusedDirInput.value, "/mnt/typing-in-progress", "W-1: typed draft must remain intact");
+
+    // taxonomy:changed fires while user is still focused in #detail-relocate-dir.
+    ctx.kakera.bus.emit("taxonomy:changed", {});
+    await flushMicrotasks();
+    assert.equal(focusedDirInput.isConnected, true, "W-1: taxonomy:changed must NOT detach focused #detail-relocate-dir");
+    assert.equal(focusedDirInput.value, "/mnt/typing-in-progress", "W-1: draft must remain intact after taxonomy:changed");
+
+    // Once focus leaves, next safe timer cycle flushes deferred update WITHOUT losing draft dir.
+    activeElement = null;
+    for (const fn of intervals.values()) fn();
+    await flushMicrotasks();
+    assert.ok(collectText(detailMount).includes("9876 B/s"), "W-1: deferred task update should render once focus leaves");
+    assert.equal(findNode(detailMount, (n) => n.id === "detail-relocate-dir").value, "/mnt/typing-in-progress", "W-1: deferred render must preserve dirty relocate draft");
+
+    // taxonomy:changed while focused in #detail-tag-input also keeps input connected.
+    const focusedTagInput = findNode(detailMount, (n) => n.id === "detail-tag-input");
+    assert.ok(focusedTagInput && focusedTagInput.isConnected, "tagInput must be connected");
+    activeElement = focusedTagInput;
+    focusedTagInput.value = "wip-tag";
+    await focusedTagInput.dispatch("input");
+    ctx.kakera.bus.emit("taxonomy:changed", {});
+    await flushMicrotasks();
+    assert.equal(focusedTagInput.isConnected, true, "W-1: taxonomy:changed must NOT detach focused #detail-tag-input");
+    activeElement = null;
+
+    // Initial openDrawer loadTaskDetail(false) resolving while user already focused cached DOM input.
+    const cachedTask = mkTask("00000000000000w1b", { name: "CachedTask", state: "active", dir: "/downloads/cached" });
+    tasksById.set(cachedTask.id, cachedTask);
+    let resolveInitialGet;
+    nextTaskGetHandler = () => new Promise((r) => { resolveInitialGet = r; });
+    detailMod.open(cachedTask.id);
+    await flushMicrotasks();
+    assert.equal(typeof resolveInitialGet, "function", "expected openDrawer to start initial GET");
+    nextTaskGetHandler = null;
+    const cachedDirInput = findNode(detailMount, (n) => n.id === "detail-relocate-dir");
+    assert.ok(cachedDirInput && cachedDirInput.isConnected, "cached dirInput must be connected");
+    activeElement = cachedDirInput;
+    cachedDirInput.value = "/mnt/typed-early";
+    await cachedDirInput.dispatch("input");
+    resolveInitialGet(Object.assign({}, cachedTask, { metrics: { download_speed: 4321, upload_speed: 0, connections: 3, num_seeders: 1, verified_length: 0 } }));
+    await flushMicrotasks();
+    assert.equal(cachedDirInput.isConnected, true, "W-1: initial openDrawer GET must NOT detach focused #detail-relocate-dir");
+    assert.equal(cachedDirInput.value, "/mnt/typed-early");
+    activeElement = null;
+
+    // While relocateSaving is active, in-flight GET & taxonomy:changed must NOT replace DOM mid-save.
+    let resolveSavingLoc;
+    nextLocationHandler = () => new Promise((r) => { resolveSavingLoc = r; });
+    let resolveGetDuringSave;
+    nextTaskGetHandler = () => new Promise((r) => { resolveGetDuringSave = r; });
+    // Start a GET before submitting relocate (timer fires while unfocused and non-dirty).
+    const saveTask = mkTask("00000000000000w1c", { name: "SaveTask", state: "paused", dir: "/downloads/save" });
+    tasksById.set(saveTask.id, saveTask);
+    nextTaskGetHandler = null;
+    detailMod.open(saveTask.id);
+    await flushMicrotasks();
+    nextTaskGetHandler = () => new Promise((r) => { resolveGetDuringSave = r; });
+    for (const fn of intervals.values()) fn();
+    await flushMicrotasks();
+    assert.equal(typeof resolveGetDuringSave, "function", "expected GET started before relocate submit");
+    nextTaskGetHandler = null;
+    const saveDirInp = findNode(detailMount, (n) => n.id === "detail-relocate-dir");
+    saveDirInp.value = "/mnt/saving";
+    await saveDirInp.dispatch("input");
+    const savingP = findNode(detailMount, (n) => n.classList.contains("detail-relocate-form")).dispatch("submit");
+    await flushMicrotasks();
+    const savingBtn = findNode(detailMount, (n) => n.getAttribute("data-detail-relocate-submit") === "true");
+    assert.ok(savingBtn && savingBtn.isConnected && savingBtn.disabled, "submit button must be disabled while relocateSaving");
+    resolveGetDuringSave(saveTask);
+    ctx.kakera.bus.emit("taxonomy:changed", {});
+    await flushMicrotasks();
+    assert.equal(savingBtn.isConnected, true, "W-1: in-flight GET and taxonomy:changed must NOT replace DOM while relocateSaving");
+    resolveSavingLoc(Object.assign({}, saveTask, { dir: "/mnt/saving" }));
+    await savingP;
+    await flushMicrotasks();
+    nextLocationHandler = null;
+  }
+
+  // === W-2: Stale in-flight GET must NOT overwrite post-mutation state in all 6 handlers ===
+  {
+    const raceTask = mkTask("00000000000000w2", {
+      name: "RaceTask",
+      state: "active",
+      category: "movies",
+      tags: ["hd", "keep"],
+      uris: ["https://old.example/a.bin"],
+      files: [
+        { index: 0, path: "a.bin", length: 10000, completed_length: 1000, selected: true, priority: 0 },
+        { index: 1, path: "b.bin", length: 10000, completed_length: 1000, selected: true, priority: 0 },
+      ],
+    });
+    tasksById.set(raceTask.id, raceTask);
+    detailMod.open(raceTask.id);
+    await flushMicrotasks();
+
+    // W-2a: Stale GET resolves after POST /hotswap.
+    let resolveStaleUrisGet;
+    nextTaskGetHandler = () => new Promise((r) => { resolveStaleUrisGet = r; });
+    findNode(detailMount, (n) => n.getAttribute("data-detail-tab") === "uris").dispatch("click");
+    await flushMicrotasks();
+    assert.equal(typeof resolveStaleUrisGet, "function", "switching to URIs tab should start in-flight GET");
+    nextTaskGetHandler = null;
+
+    const hsTa = findNode(detailMount, (n) => n.id === "detail-hotswap-uris");
+    hsTa.value = "https://fresh.example/a.bin";
+    await hsTa.dispatch("input");
+    nextHotswapHandler = async () => Object.assign({}, raceTask, { uris: ["https://fresh.example/a.bin"] });
+    await findNode(detailMount, (n) => n.classList.contains("detail-hotswap-form")).dispatch("submit");
+    await flushMicrotasks();
+    nextHotswapHandler = null;
+    assert.ok(collectText(detailMount).includes("https://fresh.example/a.bin"), "hotswap should render fresh URI");
+
+    resolveStaleUrisGet(Object.assign({}, raceTask, { uris: ["https://old.example/a.bin"] }));
+    await flushMicrotasks();
+    assert.ok(collectText(detailMount).includes("https://fresh.example/a.bin"), "W-2: stale GET must NOT revert POST /hotswap URI");
+    assert.equal(collectText(detailMount).includes("https://old.example/a.bin"), false, "W-2: stale old URI must NOT reappear");
+
+    // W-2b: Stale GET resolves after PATCH /files (Apply File Selection).
+    let resolveStaleFilesGet;
+    nextTaskGetHandler = () => new Promise((r) => { resolveStaleFilesGet = r; });
+    findNode(detailMount, (n) => n.getAttribute("data-detail-tab") === "files").dispatch("click");
+    await flushMicrotasks();
+    assert.equal(typeof resolveStaleFilesGet, "function", "switching to Files tab should start in-flight GET");
+    nextTaskGetHandler = null;
+
+    const file0Cb = findNode(findNode(detailMount, (n) => n.tagName === "TBODY"), (n) => n.type === "checkbox");
+    file0Cb.checked = false;
+    await file0Cb.dispatch("change");
+    const updatedFilesTask = Object.assign({}, raceTask, {
+      files: [
+        { index: 0, path: "a.bin", length: 10000, completed_length: 1000, selected: false, priority: 0 },
+        { index: 1, path: "b.bin", length: 10000, completed_length: 1000, selected: true, priority: 0 },
+      ],
+    });
+    nextFilesPatchHandler = async () => updatedFilesTask;
+    await findNode(detailMount, (n) => n.tagName === "BUTTON" && n.textContent === "Apply File Selection").dispatch("click");
+    await flushMicrotasks();
+    nextFilesPatchHandler = null;
+    assert.equal(findNode(findNode(detailMount, (n) => n.tagName === "TBODY"), (n) => n.type === "checkbox").checked, false, "file 0 should be unchecked after apply");
+
+    resolveStaleFilesGet(raceTask);
+    await flushMicrotasks();
+    assert.equal(findNode(findNode(detailMount, (n) => n.tagName === "TBODY"), (n) => n.type === "checkbox").checked, false, "W-2: stale GET must NOT revert PATCH /files selection");
+
+    // W-2c: Stale GET resolves after PATCH /files (priority change).
+    let resolveStalePrioGet;
+    nextTaskGetHandler = () => new Promise((r) => { resolveStalePrioGet = r; });
+    for (const fn of intervals.values()) fn();
+    await flushMicrotasks();
+    assert.equal(typeof resolveStalePrioGet, "function", "timer tick on Files tab should start in-flight GET");
+    nextTaskGetHandler = null;
+
+    const prioSelRace = findNode(findNode(detailMount, (n) => n.tagName === "TBODY"), (n) => n.tagName === "SELECT");
+    prioSelRace.value = "2";
+    nextFilesPatchHandler = async () => Object.assign({}, updatedFilesTask, {
+      files: [
+        { index: 0, path: "a.bin", length: 10000, completed_length: 1000, selected: false, priority: 2 },
+        { index: 1, path: "b.bin", length: 10000, completed_length: 1000, selected: true, priority: 0 },
+      ],
+    });
+    await prioSelRace.dispatch("change");
+    await flushMicrotasks();
+    nextFilesPatchHandler = null;
+    resolveStalePrioGet(updatedFilesTask);
+    await flushMicrotasks();
+    assert.equal(findNode(findNode(detailMount, (n) => n.tagName === "TBODY"), (n) => n.tagName === "SELECT").value, "2", "W-2: stale GET must NOT revert file priority PATCH");
+
+    // W-2d: Stale GET resolves after setTaskCategory, addTaskTags, removeTaskTag.
+    let resolveStaleCatGet;
+    nextTaskGetHandler = () => new Promise((r) => { resolveStaleCatGet = r; });
+    findNode(detailMount, (n) => n.getAttribute("data-detail-tab") === "overview").dispatch("click");
+    await flushMicrotasks();
+    nextTaskGetHandler = null;
+
+    const catSelRace = findNode(detailMount, (n) => n.id === "detail-category-select");
+    catSelRace.value = "anime";
+    nextSetCatHandler = async () => Object.assign({}, raceTask, { category: "anime" });
+    await catSelRace.dispatch("change");
+    await flushMicrotasks();
+    nextSetCatHandler = null;
+    resolveStaleCatGet(raceTask);
+    await flushMicrotasks();
+    assert.equal(findNode(detailMount, (n) => n.id === "detail-category-select").value, "anime", "W-2: stale GET must NOT revert setTaskCategory");
+
+    let resolveStaleAddTagGet;
+    nextTaskGetHandler = () => new Promise((r) => { resolveStaleAddTagGet = r; });
+    for (const fn of intervals.values()) fn();
+    await flushMicrotasks();
+    nextTaskGetHandler = null;
+    const tagInpRace = findNode(detailMount, (n) => n.id === "detail-tag-input");
+    tagInpRace.value = "4k";
+    await tagInpRace.dispatch("input");
+    nextAddTagsHandler = async () => Object.assign({}, raceTask, { category: "anime", tags: ["hd", "keep", "4k"] });
+    await tagInpRace.dispatch("keydown", { key: "Enter", preventDefault() {} });
+    await flushMicrotasks();
+    nextAddTagsHandler = null;
+    resolveStaleAddTagGet(raceTask);
+    await flushMicrotasks();
+    assert.ok(findNode(detailMount, (n) => n.getAttribute("data-tag-remove") === "4k"), "W-2: stale GET must NOT revert addTaskTags");
+
+    let resolveStaleRmTagGet;
+    nextTaskGetHandler = () => new Promise((r) => { resolveStaleRmTagGet = r; });
+    for (const fn of intervals.values()) fn();
+    await flushMicrotasks();
+    nextTaskGetHandler = null;
+    nextRemoveTagHandler = async () => Object.assign({}, raceTask, { category: "anime", tags: ["keep", "4k"] });
+    await findNode(detailMount, (n) => n.getAttribute("data-tag-remove") === "hd").dispatch("click");
+    await flushMicrotasks();
+    nextRemoveTagHandler = null;
+    resolveStaleRmTagGet(Object.assign({}, raceTask, { category: "anime", tags: ["hd", "keep", "4k"] }));
+    await flushMicrotasks();
+    assert.equal(findNode(detailMount, (n) => n.getAttribute("data-tag-remove") === "hd"), null, "W-2: stale GET must NOT revert removeTaskTag");
+  }
+
+  // === W-3: task:removed & 404 must invalidate in-flight GET and POST /location ===
+  {
+    const delTask = mkTask("00000000000000w3", { name: "DeletedTask", state: "paused", dir: "/downloads/del" });
+    tasksById.set(delTask.id, delTask);
+    detailMod.open(delTask.id);
+    await flushMicrotasks();
+
+    // Start both an in-flight GET and an in-flight POST /location.
+    let resolveStaleGet;
+    nextTaskGetHandler = () => new Promise((r) => { resolveStaleGet = r; });
+    for (const fn of intervals.values()) fn();
+    await flushMicrotasks();
+    assert.equal(typeof resolveStaleGet, "function", "expected in-flight GET before task:removed");
+    nextTaskGetHandler = null;
+
+    let resolveStaleReloc;
+    nextLocationHandler = () => new Promise((r) => { resolveStaleReloc = r; });
+    const delDirInp = findNode(detailMount, (n) => n.id === "detail-relocate-dir");
+    delDirInp.value = "/mnt/ghost";
+    await delDirInp.dispatch("input");
+    const relocP = findNode(detailMount, (n) => n.classList.contains("detail-relocate-form")).dispatch("submit");
+    await flushMicrotasks();
+    assert.equal(typeof resolveStaleReloc, "function", "expected in-flight POST /location before task:removed");
+    nextLocationHandler = null;
+
+    // SSE delivers task:removed -> drawer enters notFound state.
+    ctx.kakera.bus.emit("task:removed", { task_id: delTask.id });
+    await flushMicrotasks();
+    assert.ok(collectText(detailMount).includes("This task is no longer available."), "task:removed must render notFound state");
+    assert.equal(findNode(detailMount, (n) => n.getAttribute("data-detail-relocate") === "true"), null, "notFound drawer must not render relocate card");
+
+    // Stale pre-removal GET resolves -> must NOT resurrect task.
+    resolveStaleGet(delTask);
+    await flushMicrotasks();
+    assert.ok(collectText(detailMount).includes("This task is no longer available."), "W-3: stale GET must NOT resurrect task:removed drawer");
+    assert.equal(findNode(detailMount, (n) => n.getAttribute("data-detail-relocate") === "true"), null, "W-3: stale GET must NOT restore overview DOM");
+
+    // Stale pre-removal POST /location resolves -> must NOT resurrect drawer or trigger another GET.
+    const getsBeforeStaleLoc = taskGetCount;
+    resolveStaleReloc(Object.assign({}, delTask, { dir: "/mnt/ghost" }));
+    await relocP;
+    await flushMicrotasks();
+    assert.ok(collectText(detailMount).includes("This task is no longer available."), "W-3: stale POST /location must NOT resurrect task:removed drawer");
+    assert.equal(taskGetCount, getsBeforeStaleLoc, "W-3: stale POST /location must NOT trigger loadTaskDetail after task:removed");
+
+    // Repeat for 404 from loadTaskDetail while POST /location is in flight (rejecting or resolving).
+    const delTask404 = mkTask("00000000000000w4", { name: "Task404", state: "paused", dir: "/downloads/404" });
+    tasksById.set(delTask404.id, delTask404);
+    detailMod.open(delTask404.id);
+    await flushMicrotasks();
+
+    let rejectStaleReloc404;
+    nextLocationHandler = () => new Promise((_r, rej) => { rejectStaleReloc404 = rej; });
+    const dirInp404 = findNode(detailMount, (n) => n.id === "detail-relocate-dir");
+    dirInp404.value = "/mnt/ghost404";
+    await dirInp404.dispatch("input");
+    const reloc404P = findNode(detailMount, (n) => n.classList.contains("detail-relocate-form")).dispatch("submit");
+    await flushMicrotasks();
+    nextLocationHandler = null;
+
+    // Task disappears on server -> explicit Refresh gets 404.
+    tasksById.delete(delTask404.id);
+    await findNode(detailMount, (n) => n.tagName === "BUTTON" && n.textContent === "Refresh").dispatch("click");
+    await flushMicrotasks();
+    assert.ok(collectText(detailMount).includes("This task is no longer available."), "404 loadTaskDetail must render notFound state");
+
+    rejectStaleReloc404(new Error("gone"));
+    await reloc404P;
+    await flushMicrotasks();
+    assert.ok(collectText(detailMount).includes("This task is no longer available."), "W-3: stale POST /location rejection must NOT overwrite 404 drawer");
+    assert.equal(findNode(detailMount, (n) => n.classList.contains("alert")), null, "W-3: stale POST /location rejection must NOT render alert on 404 drawer");
+  }
 
   detailMod.close();
 }

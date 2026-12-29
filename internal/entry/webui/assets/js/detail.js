@@ -21,6 +21,7 @@
   const FILE_EDIT_BLOCKED_STATES = new Set(["seeding", "verifying", "finalizing", "completed", "removed"]);
   const HOTSWAP_BLOCKED_STATES = new Set(["finalizing", "completed", "removed"]);
   const RELOCATE_BLOCKED_STATES = new Set(["finalizing", "verifying", "removed"]);
+  const RELOCATE_AUTO_RESUME_REQUIRED_STATES = new Set(["active", "resolving", "seeding"]);
   const REDACTED_OPT_KEYS = new Set(["referer", "header", "proxy_override"]);
   const DETAIL_REFRESH_MS = 2000;
 
@@ -59,6 +60,7 @@
     tagInput: "",
     loadSeq: 0,
     drawerEpoch: 0,
+    renderDeferred: false,
     refreshTimer: null,
   };
 
@@ -125,12 +127,13 @@
   }
 
   function isCurrentDrawer(epoch, targetTaskId) {
-    return dState.open && dState.drawerEpoch === epoch && dState.taskId === targetTaskId;
+    return dState.open && !dState.notFound && dState.drawerEpoch === epoch && dState.taskId === targetTaskId;
   }
 
   function isOverviewInteractiveFocus() {
     if (typeof document === "undefined" || !document.activeElement) return false;
     const active = document.activeElement;
+    if (active.isConnected === false) return false;
     if (
       active.id === "detail-relocate-dir" ||
       active.id === "detail-relocate-move-files" ||
@@ -159,10 +162,18 @@
     return false;
   }
 
+  function shouldDeferOverviewRender() {
+    return dState.activeTab === "overview" && (dState.relocateSaving || isOverviewInteractiveFocus());
+  }
+
   function startRefreshTimer() {
     stopRefreshTimer();
     dState.refreshTimer = setInterval(() => {
-      if (!dState.open || !dState.taskId || (typeof document !== "undefined" && document.hidden)) return;
+      if (!dState.open || dState.notFound || !dState.taskId || (typeof document !== "undefined" && document.hidden)) return;
+      if (dState.renderDeferred && !shouldDeferOverviewRender()) {
+        dState.renderDeferred = false;
+        renderDrawer();
+      }
       if (dState.task && STOPPED_STATES.has(dState.task.state)) return;
       if (dState.activeTab === "overview" && (dState.relocateDirty || dState.relocateSaving || isOverviewInteractiveFocus())) {
         return;
@@ -193,12 +204,13 @@
     dState.relocateError = null;
     dState.reannouncing = false;
     dState.tagInput = "";
+    dState.renderDeferred = false;
   }
 
   function openDrawer(taskId) {
     const id = String(taskId || "").trim();
     if (!id) return;
-    const isSame = dState.open && dState.taskId === id;
+    const isSame = dState.open && !dState.notFound && dState.taskId === id;
     dState.open = true;
     dState.taskId = id;
     dState.notFound = false;
@@ -227,6 +239,7 @@
     dState.taskId = "";
     dState.loadSeq++;
     dState.drawerEpoch++;
+    dState.renderDeferred = false;
     stopRefreshTimer();
     if (mountEl) {
       mountEl.replaceChildren();
@@ -316,6 +329,10 @@
         await Promise.all(subFetches);
       }
       if (seq !== dState.loadSeq || !dState.open) return;
+      if (shouldDeferOverviewRender()) {
+        dState.renderDeferred = true;
+        return;
+      }
       renderDrawer();
     } catch (err) {
       if (seq !== dState.loadSeq || !dState.open) return;
@@ -323,11 +340,19 @@
       if (err && err.status === 404) {
         dState.notFound = true;
         dState.task = null;
+        dState.loadSeq++;
+        dState.drawerEpoch++;
+        dState.renderDeferred = false;
         stopRefreshTimer();
+        renderDrawer();
       } else {
         dState.error = { key: i18nKey("detail.loadFailed"), err, fallback: "Failed to load task details." };
+        if (dState.task && shouldDeferOverviewRender()) {
+          dState.renderDeferred = true;
+        } else {
+          renderDrawer();
+        }
       }
-      renderDrawer();
     }
   }
 
@@ -541,6 +566,7 @@
           }
           kakera.refreshAll(true);
           if (isCurrentDrawer(epoch, targetTaskId)) {
+            dState.loadSeq++;
             dState.task = updated || dState.task;
             renderDrawer();
           }
@@ -578,6 +604,7 @@
                   kakera.showToast("detail.taxonomy.tagRemoved", { name: tg }, "info");
                   kakera.refreshAll(true);
                   if (isCurrentDrawer(epoch, targetTaskId)) {
+                    dState.loadSeq++;
                     dState.task = updated || dState.task;
                     renderDrawer();
                   }
@@ -613,6 +640,7 @@
           kakera.showToast("detail.taxonomy.tagsAdded", null, "success");
           kakera.refreshAll(true);
           if (isCurrentDrawer(epoch, targetTaskId)) {
+            dState.loadSeq++;
             dState.task = updated || dState.task;
             dState.tagInput = "";
             renderDrawer();
@@ -676,6 +704,7 @@
     );
 
     const locked = RELOCATE_BLOCKED_STATES.has(task.state);
+    const autoResumeRequired = RELOCATE_AUTO_RESUME_REQUIRED_STATES.has(task.state);
     if (locked) {
       card.appendChild(
         makeEl(
@@ -741,9 +770,13 @@
     const resumeCb = document.createElement("input");
     resumeCb.id = "detail-relocate-auto-resume";
     resumeCb.type = "checkbox";
-    resumeCb.checked = Boolean(dState.relocateAutoResume);
-    resumeCb.disabled = locked || dState.relocateSaving;
+    resumeCb.checked = autoResumeRequired ? true : Boolean(dState.relocateAutoResume);
+    resumeCb.disabled = locked || autoResumeRequired || dState.relocateSaving;
     resumeCb.addEventListener("change", () => {
+      if (autoResumeRequired) {
+        resumeCb.checked = true;
+        return;
+      }
       dState.relocateAutoResume = Boolean(resumeCb.checked);
     });
     resumeLbl.append(resumeCb, makeEl("span", "", t("detail.relocate.resumeLabel", null, "Resume after relocating")));
@@ -755,7 +788,7 @@
         t(
           "detail.relocate.resumeHint",
           null,
-          "Automatically resume active, seeding, paused, or errored tasks once the directory is updated."
+          "Active, resolving, and seeding tasks always pause temporarily and auto-resume after relocating (pause manually first to relocate without resuming). For paused or errored tasks, controls whether to resume once updated."
         )
       )
     );
@@ -818,7 +851,7 @@
         return;
       }
 
-      const wantResume = Boolean(dState.relocateAutoResume);
+      const wantResume = autoResumeRequired ? true : Boolean(dState.relocateAutoResume);
       const payload = {
         dir: nextDir,
         move_files: Boolean(dState.relocateMoveFiles),
@@ -1133,7 +1166,14 @@
           kakera.showToast("detail.files.saved", { expr }, "success", "File selection updated (" + expr + ").");
           kakera.refreshAll(true);
           if (isCurrentDrawer(epoch, targetTaskId)) {
+            dState.loadSeq++;
             dState.task = updated || dState.task;
+            if (updated && Array.isArray(updated.files)) {
+              dState.filesDraftSelected = new Map();
+              for (let i = 0; i < updated.files.length; i++) {
+                dState.filesDraftSelected.set(updated.files[i].index, Boolean(updated.files[i].selected));
+              }
+            }
             dState.filesDirty = false;
             dState.filesSaving = false;
             renderDrawer();
@@ -1228,6 +1268,7 @@
             });
             kakera.showToast("detail.files.prioritySaved", null, "success", "File priority updated.");
             if (isCurrentDrawer(epoch, targetTaskId)) {
+              dState.loadSeq++;
               dState.task = updated || dState.task;
               renderDrawer();
             }
@@ -1392,6 +1433,7 @@
         kakera.showToast("detail.hotswap.success", null, "success", "Task URIs / headers hot-swapped.");
         kakera.refreshAll(true);
         if (isCurrentDrawer(epoch, targetTaskId)) {
+          dState.loadSeq++;
           dState.task = updated || dState.task;
           dState.hotswapUris = "";
           dState.hotswapHeaders = "";
@@ -2131,6 +2173,7 @@
 
   function renderDrawer() {
     if (!mountEl || !dState.open) return;
+    dState.renderDeferred = false;
 
     const task = dState.task;
     const proto = task ? kakera.normalizeProtocol(task.protocol, task) : "unknown";
@@ -2298,6 +2341,9 @@
         if (dState.open && payload && String(payload.task_id) === dState.taskId) {
           dState.notFound = true;
           dState.task = null;
+          dState.loadSeq++;
+          dState.drawerEpoch++;
+          dState.renderDeferred = false;
           stopRefreshTimer();
           renderDrawer();
         }
@@ -2310,8 +2356,12 @@
         }
       });
       kakera.bus.on("taxonomy:changed", () => {
-        if (dState.open && dState.activeTab === "overview") {
-          renderDrawer();
+        if (dState.open && !dState.notFound && dState.activeTab === "overview") {
+          if (shouldDeferOverviewRender()) {
+            dState.renderDeferred = true;
+          } else {
+            renderDrawer();
+          }
         }
       });
     }

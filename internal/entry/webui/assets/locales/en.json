@@ -644,7 +644,7 @@
       "moveFilesLabel": "Move files on disk",
       "moveFilesHint": "Leave unchecked to repoint Kakera to files already moved externally (e.g. by OpenList) so seeding can continue without duplicating files.",
       "resumeLabel": "Resume after relocating",
-      "resumeHint": "Automatically resume active, seeding, paused, or errored tasks once the directory is updated.",
+      "resumeHint": "Active, resolving, and seeding tasks always pause temporarily and auto-resume after relocating (pause manually first to relocate without resuming). For paused or errored tasks, controls whether to resume once updated.",
       "lockedReason": "Directory cannot be relocated while the task is in \"{state}\" state.",
       "emptyDir": "Please enter a target directory path.",
       "submit": "Relocate Directory",
