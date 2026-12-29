@@ -13,6 +13,7 @@
       this.code = code ? String(code) : "";
       this.body = extra && extra.body !== undefined ? extra.body : null;
       this.isAuth = this.status === 401;
+      this.isForbidden = this.status === 403;
       this.isNotFound = this.status === 404;
       this.isNotImplemented = this.status === 501;
       this.isNetwork = Boolean(extra && extra.isNetwork);
@@ -80,6 +81,10 @@
 
   function isAuthError(err) {
     return Boolean(err && (err.isAuth || err.status === 401));
+  }
+
+  function isForbiddenError(err) {
+    return Boolean(err && (err.isForbidden || err.status === 403));
   }
 
   function isNotFoundError(err) {
@@ -277,6 +282,47 @@
       return get(API_BASE + "/version", opts);
     }
 
+    function getRelocateStatus(opts) {
+      return get(API_BASE + "/relocate/status", opts);
+    }
+
+    function reconcileRelocate(body, opts) {
+      const payload = body !== undefined && body !== null ? body : {};
+      return post(API_BASE + "/relocate/reconcile", payload, opts);
+    }
+
+    function testRelocateRule(body, opts) {
+      const payload = body !== undefined && body !== null ? body : {};
+      return post(API_BASE + "/relocate/test", payload, opts);
+    }
+
+    function listRelocateHistory(query, opts) {
+      let qs = "";
+      if (typeof URLSearchParams === "function" && query instanceof URLSearchParams) {
+        qs = query.toString();
+      } else if (query && typeof query === "object") {
+        const params = new URLSearchParams();
+        if (query.rule_id !== undefined && query.rule_id !== null && String(query.rule_id) !== "") {
+          params.set("rule_id", String(query.rule_id));
+        }
+        if (query.task_id !== undefined && query.task_id !== null && String(query.task_id) !== "") {
+          params.set("task_id", String(query.task_id));
+        }
+        if (query.action !== undefined && query.action !== null && String(query.action) !== "") {
+          params.set("action", String(query.action));
+        }
+        if (query.limit !== undefined && query.limit !== null && String(query.limit) !== "") {
+          params.set("limit", String(query.limit));
+        }
+        if (query.offset !== undefined && query.offset !== null && String(query.offset) !== "") {
+          params.set("offset", String(query.offset));
+        }
+        qs = params.toString();
+      }
+      const path = qs ? API_BASE + "/relocate/history?" + qs : API_BASE + "/relocate/history";
+      return get(path, opts);
+    }
+
     return Object.freeze({
       API_BASE,
       MAX_BODY_BYTES,
@@ -291,10 +337,15 @@
       getText,
       probeHealth,
       getVersion,
+      getRelocateStatus,
+      reconcileRelocate,
+      testRelocateRule,
+      listRelocateHistory,
       getSecret: () => String(getSecretFn() || ""),
       setSecret: (s) => setSecretFn(s),
       hasSecret: () => Boolean(getSecretFn()),
       isAuthError,
+      isForbiddenError,
       isNotFoundError,
       isNotImplementedError,
     });
@@ -308,6 +359,7 @@
     stripUndefinedPreserveNull,
     normalizePath,
     isAuthError,
+    isForbiddenError,
     isNotFoundError,
     isNotImplementedError,
     create,

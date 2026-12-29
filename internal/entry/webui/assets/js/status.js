@@ -490,6 +490,21 @@
     const rssItemsFiltered = getMetricLabeledValue(parsed, "kakera_automation_rss_items_total", "result", "filtered");
     const rssItemsError = getMetricLabeledValue(parsed, "kakera_automation_rss_items_total", "result", "error");
 
+    const relocateRulesActive = getMetricScalar(parsed, "kakera_automation_relocate_rules_active");
+    const relocateRunsTotal = getMetricScalar(parsed, "kakera_automation_relocate_runs_total");
+    const relocateRelocatedTotal = getMetricScalar(parsed, "kakera_automation_relocate_relocated_total");
+    const relocateAmbiguousTotal = getMetricScalar(parsed, "kakera_automation_relocate_ambiguous_total");
+    const relocateSettlingTotal = getMetricScalar(parsed, "kakera_automation_relocate_settling_total");
+    const relocateErrorsTotal = getMetricScalar(parsed, "kakera_automation_relocate_errors_total");
+
+    const relocatePresent =
+      relocateRulesActive !== null ||
+      relocateRunsTotal !== null ||
+      relocateRelocatedTotal !== null ||
+      relocateAmbiguousTotal !== null ||
+      relocateSettlingTotal !== null ||
+      relocateErrorsTotal !== null;
+
     const present =
       watchDirsActive !== null ||
       watchScansTotal !== null ||
@@ -506,7 +521,8 @@
       rssItemsDuplicate !== null ||
       rssItemsEpisodeDup !== null ||
       rssItemsFiltered !== null ||
-      rssItemsError !== null;
+      rssItemsError !== null ||
+      relocatePresent;
 
     if (!present) return null;
 
@@ -541,6 +557,22 @@
           (rssItemsEpisodeDup || 0) +
           (rssItemsFiltered || 0) +
           (rssItemsError || 0),
+      },
+      relocatePresent,
+      relocateRulesActive,
+      relocateRunsTotal,
+      relocate: {
+        rulesActive: relocateRulesActive,
+        runsTotal: relocateRunsTotal,
+        relocated: relocateRelocatedTotal,
+        ambiguous: relocateAmbiguousTotal,
+        settling: relocateSettlingTotal,
+        errors: relocateErrorsTotal,
+        totalOutcomes:
+          (relocateRelocatedTotal || 0) +
+          (relocateAmbiguousTotal || 0) +
+          (relocateSettlingTotal || 0) +
+          (relocateErrorsTotal || 0),
       },
     };
   }
@@ -1206,7 +1238,7 @@
     if (autoMetrics) {
       const autoGroup = makeEl("div", "metric-group");
       autoGroup.setAttribute("data-metrics-group", "automation");
-      autoGroup.appendChild(makeEl("h4", "metric-group-title", t("diag.metricsAutomation", null, "Automation (Watch & RSS)")));
+      autoGroup.appendChild(makeEl("h4", "metric-group-title", t("diag.metricsAutomation", null, "Automation (Watch, Relocate & RSS)")));
       const autoCards = makeEl("div", "metric-cards");
 
       autoCards.appendChild(
@@ -1293,6 +1325,46 @@
           }
         )
       );
+
+      if (autoMetrics.relocatePresent) {
+        autoCards.appendChild(
+          makeMetricCard(
+            t("diag.metricAutoRelocateRules", null, "Active Relocate Rules"),
+            autoMetrics.relocateRulesActive !== null ? formatInt(autoMetrics.relocateRulesActive) : "--"
+          )
+        );
+        autoCards.appendChild(
+          makeMetricCard(
+            t("diag.metricAutoRelocateRuns", null, "Relocate Runs"),
+            autoMetrics.relocateRunsTotal !== null ? formatInt(autoMetrics.relocateRunsTotal) : "--"
+          )
+        );
+        autoCards.appendChild(
+          makeMetricCard(
+            t("diag.metricAutoRelocateRelocated", null, "Tasks Relocated"),
+            autoMetrics.relocate.relocated !== null ? formatInt(autoMetrics.relocate.relocated) : "--",
+            {
+              wide: true,
+              tone:
+                (autoMetrics.relocate.errors || 0) > 0
+                  ? "err"
+                  : (autoMetrics.relocate.ambiguous || 0) > 0
+                    ? "warn"
+                    : "",
+              subText: t(
+                "diag.metricAutoRelocateSub",
+                {
+                  relocated: formatInt(autoMetrics.relocate.relocated || 0),
+                  ambiguous: formatInt(autoMetrics.relocate.ambiguous || 0),
+                  settling: formatInt(autoMetrics.relocate.settling || 0),
+                  error: formatInt(autoMetrics.relocate.errors || 0),
+                },
+                "Relocated: {relocated} | Ambiguous: {ambiguous} | Settling: {settling} | Error: {error}"
+              ),
+            }
+          )
+        );
+      }
 
       autoGroup.appendChild(autoCards);
       groups.appendChild(autoGroup);

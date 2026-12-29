@@ -2291,7 +2291,7 @@
 
       if (secName === "automation") {
         const linkBar = makeEl("div", "rt-link-bar");
-        const btnAuto = makeEl("button", "btn btn-secondary btn-sm", t("cfg.ui.openAutomationPanel", null, "Open Watch & RSS Status"));
+        const btnAuto = makeEl("button", "btn btn-secondary btn-sm", t("cfg.ui.openAutomationPanel", null, "Open Automation Status"));
         btnAuto.type = "button";
         btnAuto.setAttribute("data-cfg-action", "open-automation");
         btnAuto.addEventListener("click", () => {

@@ -887,7 +887,7 @@
       t(
         "detail.relocate.moveFilesHint",
         null,
-        "Leave unchecked to repoint Kakera to files already moved externally (e.g. by OpenList) so seeding can continue without duplicating files."
+        "Leave unchecked to repoint Kakera to files already moved by an external tool or file manager so seeding can continue without duplicating files."
       )
     );
     moveHintEl.id = moveHintId;

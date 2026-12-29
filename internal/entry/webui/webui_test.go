@@ -647,6 +647,8 @@ func TestEmbeddedAssets_ValidFS(t *testing.T) {
 		"js/sse-client.js",
 		"js/taxonomy-panel.js",
 		"js/bt-bans.js",
+		"js/automation-relocate.js",
+		"js/automation.js",
 		"js/config-widgets.js",
 		"js/config-panel.js",
 		"locales/manifest.json",

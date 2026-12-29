@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const SUBTABS = Object.freeze(["watch", "feeds", "rules", "activity"]);
+  const SUBTABS = Object.freeze(["watch", "relocate", "feeds", "rules", "activity"]);
   const PAGE_LIMIT = 25;
   const MAX_HEADERS = 64;
   const MAX_REGEX_BYTES = 1024;
@@ -1081,6 +1081,10 @@
       st.activity.offset = 0;
       st.activity.total = 0;
       st.activity.items = [];
+
+      if (relocateCtrl) {
+        relocateCtrl.reset();
+      }
     }
 
     // ---- Watch API loaders & actions ----
@@ -1816,6 +1820,10 @@
         if (force || st.watch.histStatus === PANEL_STATUS.IDLE || st.watch.histStatus === PANEL_STATUS.ERROR) {
           loadWatchHistory(force);
         }
+      } else if (tab === "relocate") {
+        if (relocateCtrl) {
+          relocateCtrl.ensureLoaded(force);
+        }
       } else if (tab === "feeds") {
         if (force || st.feeds.status === PANEL_STATUS.IDLE || st.feeds.status === PANEL_STATUS.ERROR) {
           loadFeeds(force);
@@ -1855,7 +1863,7 @@
           t(
             "automation.apiDisabled",
             null,
-            "Automation management requires Native API v1 (/kakera/api/v1/watch/*, /kakera/api/v1/rss/*), which is currently disabled or unavailable on this daemon."
+            "Automation management requires Native API v1 (/kakera/api/v1/watch/*, /kakera/api/v1/relocate/*, /kakera/api/v1/rss/*), which is currently disabled or unavailable on this daemon."
           )
         );
       }
@@ -1981,11 +1989,35 @@
       return String(ruleId);
     }
 
+    const relocateCtrl =
+      globalThis.kakeraAutomationRelocate && typeof globalThis.kakeraAutomationRelocate.create === "function"
+        ? globalThis.kakeraAutomationRelocate.create({
+            kakera,
+            host,
+            PANEL_STATUS,
+            PAGE_LIMIT,
+            t,
+            showToast,
+            formatErrorDetail,
+            renderErr,
+            formatTimestamp,
+            getCaps,
+            requestRender,
+            renderStatusBanner,
+            makeTaskIdButton,
+            renderPagination,
+            classifyApiError,
+          })
+        : null;
+
     // ---- Render Sub-tab 1: Watch Directories ----
 
     function renderWatchTab() {
       const wrap = makeEl("div", "auto-tab-panel");
       wrap.setAttribute("data-auto-panel", "watch");
+      wrap.setAttribute("role", "tabpanel");
+      wrap.id = "auto-panel-watch";
+      wrap.setAttribute("aria-labelledby", "auto-tab-watch");
 
       const banner = renderStatusBanner(st.watch.status, st.watch.error, () => {
         loadWatchStatus(true);
@@ -2653,6 +2685,9 @@
     function renderFeedsTab() {
       const wrap = makeEl("div", "auto-tab-panel");
       wrap.setAttribute("data-auto-panel", "feeds");
+      wrap.setAttribute("role", "tabpanel");
+      wrap.id = "auto-panel-feeds";
+      wrap.setAttribute("aria-labelledby", "auto-tab-feeds");
 
       const banner = renderStatusBanner(st.feeds.status, st.feeds.error, () => loadFeeds(true));
       if (banner) {
@@ -3559,6 +3594,9 @@
     function renderRulesTab() {
       const wrap = makeEl("div", "auto-tab-panel");
       wrap.setAttribute("data-auto-panel", "rules");
+      wrap.setAttribute("role", "tabpanel");
+      wrap.id = "auto-panel-rules";
+      wrap.setAttribute("aria-labelledby", "auto-tab-rules");
 
       const banner = renderStatusBanner(st.rules.status, st.rules.error, () => loadRules(true));
       if (banner) {
@@ -3760,6 +3798,9 @@
     function renderActivityTab() {
       const wrap = makeEl("div", "auto-tab-panel");
       wrap.setAttribute("data-auto-panel", "activity");
+      wrap.setAttribute("role", "tabpanel");
+      wrap.id = "auto-panel-activity";
+      wrap.setAttribute("aria-labelledby", "auto-tab-activity");
 
       const banner = renderStatusBanner(st.activity.status, st.activity.error, () => loadActivity(true));
       if (banner) {
@@ -3959,7 +4000,7 @@
       const head = makeEl("div", "settings-section-head");
       const titleWrap = makeEl("div", "");
       titleWrap.appendChild(
-        makeEl("h3", "settings-section-title", t("automation.title", null, "Automation (Watch & RSS)"))
+        makeEl("h3", "settings-section-title", t("automation.title", null, "Automation (Watch, Relocate & RSS)"))
       );
       titleWrap.appendChild(
         makeEl(
@@ -3968,7 +4009,7 @@
           t(
             "automation.subtitle",
             null,
-            "Monitor watch directories, manage RSS feed subscriptions and filter rules, dry-run test rules, and inspect ingestion history."
+            "Monitor watch directories, manage auto-relocate rules and diagnostics, configure RSS feed subscriptions and filter rules, and inspect history."
           )
         )
       );
@@ -3986,20 +4027,45 @@
       const tabsBar = makeEl("div", "auto-subtabs");
       tabsBar.setAttribute("role", "tablist");
       tabsBar.setAttribute("aria-label", t("automation.subtabsAria", null, "Automation sections"));
-      for (const tabId of SUBTABS) {
+      for (let i = 0; i < SUBTABS.length; i++) {
+        const tabId = SUBTABS[i];
         const active = st.activeTab === tabId;
         const btn = makeEl("button", "auto-subtab" + (active ? " is-active" : ""), t("automation.tab." + tabId, null, tabId));
         btn.type = "button";
+        btn.id = "auto-tab-" + tabId;
         btn.setAttribute("role", "tab");
         btn.setAttribute("aria-selected", active ? "true" : "false");
+        btn.setAttribute("aria-controls", "auto-panel-" + tabId);
+        btn.setAttribute("tabindex", active ? "0" : "-1");
         btn.setAttribute("data-auto-tab", tabId);
         btn.addEventListener("click", () => selectTab(tabId));
+        btn.addEventListener("keydown", (ev) => {
+          const key = ev && ev.key ? ev.key : "";
+          let nextIdx = -1;
+          if (key === "ArrowRight") nextIdx = (i + 1) % SUBTABS.length;
+          else if (key === "ArrowLeft") nextIdx = (i - 1 + SUBTABS.length) % SUBTABS.length;
+          else if (key === "Home") nextIdx = 0;
+          else if (key === "End") nextIdx = SUBTABS.length - 1;
+          if (nextIdx >= 0) {
+            if (ev && typeof ev.preventDefault === "function") ev.preventDefault();
+            const nextTabId = SUBTABS[nextIdx];
+            selectTab(nextTabId);
+            if (typeof document !== "undefined" && typeof document.getElementById === "function") {
+              const nextBtn = document.getElementById("auto-tab-" + nextTabId);
+              if (nextBtn && typeof nextBtn.focus === "function") nextBtn.focus();
+            }
+          }
+        });
         tabsBar.appendChild(btn);
       }
       sec.appendChild(tabsBar);
 
       if (st.activeTab === "watch") {
         sec.appendChild(renderWatchTab());
+      } else if (st.activeTab === "relocate") {
+        if (relocateCtrl) {
+          sec.appendChild(relocateCtrl.renderTab());
+        }
       } else if (st.activeTab === "feeds") {
         sec.appendChild(renderFeedsTab());
       } else if (st.activeTab === "rules") {
@@ -4036,6 +4102,9 @@
           st.feeds.status = PANEL_STATUS.DISABLED;
           st.rules.status = PANEL_STATUS.DISABLED;
           st.activity.status = PANEL_STATUS.DISABLED;
+          if (relocateCtrl) {
+            relocateCtrl.setDisabled();
+          }
           requestRender();
         } else {
           resetAllData();

@@ -96,6 +96,7 @@ for (const rel of [
   "js/task-options.js",
   "js/config-widgets.js",
   "js/config-panel.js",
+  "js/automation-relocate.js",
   "js/automation.js",
   "js/settings.js",
   "js/status.js",
@@ -443,11 +444,33 @@ assert.equal(parsedAuto.rssFeedsActive, 4);
 assert.equal(parsedAuto.rssRulesActive, 6);
 assert.equal(parsedAuto.rssPolls.total, 17);
 assert.equal(parsedAuto.rssItems.total, 51);
+assert.equal(parsedAuto.relocatePresent, false);
+assert.equal(parsedAuto.relocateRulesActive, null);
+
+const autoWithRelocateText = [
+  autoPromText,
+  "kakera_automation_relocate_rules_active 3",
+  "kakera_automation_relocate_runs_total 41",
+  "kakera_automation_relocate_relocated_total 12",
+  "kakera_automation_relocate_ambiguous_total 2",
+  "kakera_automation_relocate_settling_total 1",
+  "kakera_automation_relocate_errors_total 4",
+].join("\n");
+const parsedAutoWithReloc = statusMod.extractAutomationMetrics(statusMod.parsePrometheusText(autoWithRelocateText));
+assert.ok(parsedAutoWithReloc !== null);
+assert.equal(parsedAutoWithReloc.relocatePresent, true);
+assert.equal(parsedAutoWithReloc.relocateRulesActive, 3);
+assert.equal(parsedAutoWithReloc.relocateRunsTotal, 41);
+assert.equal(parsedAutoWithReloc.relocate.relocated, 12);
+assert.equal(parsedAutoWithReloc.relocate.ambiguous, 2);
+assert.equal(parsedAutoWithReloc.relocate.settling, 1);
+assert.equal(parsedAutoWithReloc.relocate.errors, 4);
+assert.equal(parsedAutoWithReloc.relocate.totalOutcomes, 19);
 
 // 15. Automation validators & /kakera/api/v1/* controller lifecycle.
 const autoMod = sandbox.kakeraAutomation;
 assert.ok(autoMod && typeof autoMod.create === "function", "kakeraAutomation must expose create()");
-assert.deepEqual(Array.from(autoMod.SUBTABS), ["watch", "feeds", "rules", "activity"]);
+assert.deepEqual(Array.from(autoMod.SUBTABS), ["watch", "relocate", "feeds", "rules", "activity"]);
 assert.equal(autoMod.classifyApiError({ status: 501, code: "not_configured" }), "not_configured");
 assert.equal(autoMod.classifyApiError({ status: 401, code: "unauthorized" }), "unauthorized");
 assert.equal(autoMod.classifyApiError({ status: 500, message: "boom" }), "error");
@@ -980,6 +1003,11 @@ func TestWebUI_DrawerHardeningAndApiClient403Node(t *testing.T) {
 func TestWebUI_RelocateConfigValidatorsAndWidgetNode(t *testing.T) {
 	defer goleak.VerifyNone(t)
 	runWebUINodeHarness(t, relocateConfigValidatorsAndWidgetNodeHarness)
+}
+
+func TestWebUI_RelocateAutomationSubtabAndApiClientNode(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	runWebUINodeHarness(t, relocateAutomationSubtabAndApiClientNodeHarness)
 }
 
 func TestWebUI_CompatPrefixPartialSyntaxAndCollisionNode(t *testing.T) {
@@ -6480,4 +6508,628 @@ modeBtnToJson.click();
 assert.equal(renderWidget().element.findAll((el) => el.getAttribute("data-cfg-relocate-raw-json") !== null).length, 1);
 W.resetTransientState();
 assert.equal(renderWidget().element.findAll((el) => el.getAttribute("data-cfg-relocate-raw-json") !== null).length, 0);
+`
+
+const relocateAutomationSubtabAndApiClientNodeHarness = `
+"use strict";
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const assetsDir = process.argv[2];
+
+class FakeClassList {
+  constructor(el) { this._el = el; }
+  _parts() { return String(this._el.className || "").split(/\s+/).filter(Boolean); }
+  contains(c) { return this._parts().includes(c); }
+  add(...cs) { const s = new Set(this._parts()); cs.forEach((c) => c && s.add(c)); this._el.className = [...s].join(" "); }
+  remove(...cs) { const s = new Set(this._parts()); cs.forEach((c) => s.delete(c)); this._el.className = [...s].join(" "); }
+  toggle(c, force) { const next = force === undefined ? !this.contains(c) : Boolean(force); if (next) this.add(c); else this.remove(c); return next; }
+}
+
+class FakeEl {
+  constructor(tag) {
+    this.nodeType = 1;
+    this.tagName = String(tag || "div").toUpperCase();
+    this.className = "";
+    this.classList = new FakeClassList(this);
+    this.children = [];
+    this.parentNode = null;
+    this._attrs = new Map();
+    this._listeners = new Map();
+    this._text = "";
+    this.value = "";
+    this.checked = false;
+    this.disabled = false;
+    this.type = "";
+    this.id = "";
+    this.title = "";
+    this.style = {};
+    this.focused = false;
+  }
+  get textContent() { return this.children.length === 0 ? this._text : this.children.map((c) => c.textContent).join(""); }
+  set textContent(v) { this.children = []; this._text = v === undefined || v === null ? "" : String(v); }
+  setAttribute(k, v) {
+    this._attrs.set(String(k), String(v));
+    if (k === "id") this.id = String(v);
+    if (k === "class") this.className = String(v);
+  }
+  getAttribute(k) { return this._attrs.has(String(k)) ? this._attrs.get(String(k)) : null; }
+  removeAttribute(k) { this._attrs.delete(String(k)); }
+  appendChild(c) { if (!c) return c; c.parentNode = this; this.children.push(c); return c; }
+  append(...ns) { for (const n of ns) if (n) this.appendChild(n); }
+  replaceChildren(...ns) { this.children = []; for (const n of ns) if (n) this.appendChild(n); }
+  addEventListener(type, fn) { if (!this._listeners.has(type)) this._listeners.set(type, []); this._listeners.get(type).push(fn); }
+  dispatch(type, evObj) {
+    const ev = Object.assign({ type, preventDefault() {}, stopPropagation() {} }, evObj || {});
+    for (const fn of (this._listeners.get(type) || []).slice()) fn(ev);
+  }
+  focus() { this.focused = true; }
+  find(pred) {
+    if (pred(this)) return this;
+    for (const ch of this.children) {
+      if (ch && typeof ch.find === "function") {
+        const hit = ch.find(pred);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  }
+  findAll(pred) {
+    const out = [];
+    const walk = (n) => {
+      if (n && n.nodeType === 1 && pred(n)) out.push(n);
+      for (const ch of (n && n.children) || []) walk(ch);
+    };
+    walk(this);
+    return out;
+  }
+}
+
+async function flush() {
+  for (let i = 0; i < 8; i++) await Promise.resolve();
+  await new Promise((r) => setImmediate(r));
+}
+
+function makeDeferred() {
+  let resolve, reject;
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
+function collectText(node) {
+  if (!node) return "";
+  if (!node.children || node.children.length === 0) return String(node._text || "");
+  return node.children.map(collectText).join(" ");
+}
+
+async function testApiClientRelocateMethods() {
+  const fetchCalls = [];
+  let handler = async () => ({ status: 200, ok: true, text: async () => "{}" });
+  const ctx = {
+    console, TextEncoder, TextDecoder, URL, URLSearchParams,
+    Date, Math, Object, Array, Set, Map, JSON, Error, Number, String, Boolean, Promise,
+    fetch: async (url, init) => {
+      fetchCalls.push({ url, init });
+      return handler(url, init);
+    },
+  };
+  ctx.globalThis = ctx;
+  vm.runInNewContext(fs.readFileSync(path.join(assetsDir, "js", "api-client.js"), "utf8"), ctx);
+
+  let unauthCount = 0;
+  const client = ctx.kakeraApiClient.create({
+    getSecret: () => "reloc-secret",
+    onUnauthorized: () => { unauthCount++; },
+  });
+
+  // 1. getRelocateStatus()
+  handler = async () => ({ status: 200, ok: true, text: async () => JSON.stringify({ enabled: true, rules_active: 1, rules: [] }) });
+  const st = await client.getRelocateStatus();
+  assert.equal(st.rules_active, 1);
+  assert.equal(fetchCalls[0].url, "/kakera/api/v1/relocate/status");
+  assert.equal(fetchCalls[0].init.method, "GET");
+  assert.equal(fetchCalls[0].init.headers.Authorization, "Bearer reloc-secret");
+
+  // 2. reconcileRelocate() with default empty body & explicit body
+  handler = async () => ({ status: 200, ok: true, text: async () => JSON.stringify({ evaluated: 2, relocated: 1, items: [] }) });
+  await client.reconcileRelocate();
+  assert.equal(fetchCalls[1].url, "/kakera/api/v1/relocate/reconcile");
+  assert.equal(fetchCalls[1].init.method, "POST");
+  assert.equal(fetchCalls[1].init.headers["Content-Type"], "application/json");
+  assert.equal(fetchCalls[1].init.body, "{}");
+
+  await client.reconcileRelocate({ rule_id: "r1", dry_run: true, hints: ["/data/lib"] });
+  assert.equal(fetchCalls[2].init.body, JSON.stringify({ rule_id: "r1", dry_run: true, hints: ["/data/lib"] }));
+
+  // 3. testRelocateRule() + 403 does not trigger onUnauthorized
+  handler = async () => ({
+    status: 403,
+    ok: false,
+    text: async () => JSON.stringify({ code: "forbidden", message: "relocate rule testing requires authenticated caller" }),
+  });
+  await assert.rejects(
+    () => client.testRelocateRule({ rule_id: "r1" }),
+    (err) => err && err.status === 403 && err.isForbidden === true && client.isForbiddenError(err) === true
+  );
+  assert.equal(fetchCalls[3].url, "/kakera/api/v1/relocate/test");
+  assert.equal(fetchCalls[3].init.method, "POST");
+  assert.equal(unauthCount, 0, "HTTP 403 must not invoke onUnauthorized");
+
+  // 4. listRelocateHistory() query encoding (empty, partial, full, URLSearchParams)
+  handler = async () => ({ status: 200, ok: true, text: async () => JSON.stringify({ total: 0, limit: 25, offset: 0, items: [] }) });
+  await client.listRelocateHistory();
+  assert.equal(fetchCalls[4].url, "/kakera/api/v1/relocate/history");
+
+  await client.listRelocateHistory({ rule_id: "media/1", task_id: "", action: "relocated", limit: 25, offset: 50 });
+  assert.equal(fetchCalls[5].url, "/kakera/api/v1/relocate/history?rule_id=media%2F1&action=relocated&limit=25&offset=50");
+
+  const usp = new URLSearchParams({ action: "error", limit: "10" });
+  await client.listRelocateHistory(usp);
+  assert.equal(fetchCalls[6].url, "/kakera/api/v1/relocate/history?action=error&limit=10");
+}
+
+async function testStatusRelocateMetricsRender() {
+  const registered = new Map();
+  const root = new FakeEl("section");
+  root.id = "view-status";
+
+  const promText = [
+    "kakera_automation_relocate_rules_active 2",
+    "kakera_automation_relocate_runs_total 15",
+    "kakera_automation_relocate_relocated_total 7",
+    "kakera_automation_relocate_ambiguous_total 1",
+    "kakera_automation_relocate_settling_total 2",
+    "kakera_automation_relocate_errors_total 0",
+  ].join("\n");
+
+  const ctx = {
+    console, Date, Math, URL, URLSearchParams, TextEncoder, Number, String, Boolean, Array, Object, Error, Map, Set, Promise,
+    isNaN, isFinite, setInterval: () => 1, clearInterval: () => {},
+    Element: FakeEl,
+    Node: FakeEl,
+    document: {
+      hidden: false,
+      createElement: (tag) => new FakeEl(tag),
+      getElementById: (id) => (id === "view-status" ? root : null),
+    },
+    fetch: async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => "application/json" },
+      json: async () => ({ status: "ok" }),
+    }),
+    kakera: {
+      register: (name, mod) => registered.set(name, mod),
+      t: (_k, params, fb) => {
+        let s = String(fb || "");
+        if (params) for (const [k, v] of Object.entries(params)) s = s.replaceAll("{" + k + "}", String(v));
+        return s;
+      },
+      state: {
+        connected: true,
+        apiAvailable: true,
+        capabilities: { apiV1: true, hasMetrics: true, protocols: ["bt"], features: ["metrics"] },
+        globalStat: { counts: {} },
+      },
+      api: { getText: async () => promText },
+      bus: { on: () => () => {} },
+    },
+  };
+  ctx.globalThis = ctx;
+  ctx.window = ctx;
+  vm.runInNewContext(fs.readFileSync(path.join(assetsDir, "js", "status.js"), "utf8"), ctx);
+
+  const statusMod = registered.get("status");
+  // Relocate-only metrics must still return non-null automation metrics object!
+  const onlyReloc = statusMod.extractAutomationMetrics(statusMod.parsePrometheusText(promText));
+  assert.ok(onlyReloc && onlyReloc.relocatePresent === true);
+  assert.equal(onlyReloc.relocateRulesActive, 2);
+  assert.equal(onlyReloc.relocateRunsTotal, 15);
+  assert.equal(onlyReloc.relocate.relocated, 7);
+  assert.equal(onlyReloc.relocate.ambiguous, 1);
+  assert.equal(onlyReloc.relocate.settling, 2);
+  assert.equal(onlyReloc.relocate.errors, 0);
+
+  statusMod.mount(root);
+  statusMod.onViewActivate("status");
+  await flush();
+
+  const autoGroup = root.find((n) => n.getAttribute("data-metrics-group") === "automation");
+  assert.ok(autoGroup, "Status panel must render automation metrics group for relocate metrics");
+  const txt = collectText(autoGroup);
+  assert.ok(txt.includes("Active Relocate Rules"), "missing Active Relocate Rules card: " + txt);
+  assert.ok(txt.includes("Relocate Runs"), "missing Relocate Runs card: " + txt);
+  assert.ok(txt.includes("Relocated: 7 | Ambiguous: 1 | Settling: 2 | Error: 0"), "missing relocate breakdown subtext: " + txt);
+  statusMod.onViewDeactivate("status");
+}
+
+async function testRelocateSubtabEndToEnd() {
+  const fetchCalls = [];
+  let nextTestResp = null;
+  let nextReconcileDeferred = null;
+  let nextHistoryResp = null;
+
+  const xssPayload = "<img src=x onerror=alert(1)>";
+  const statusPayload = {
+    enabled: true,
+    relocate_enabled: true,
+    running: true,
+    poll_interval: "15s",
+    event_debounce: "2s",
+    settle_delay: "5s",
+    rules_active: 2,
+    runs_total: 12,
+    relocated_total: 5,
+    ambiguous_total: 1,
+    settling_total: 1,
+    errors_total: 1,
+    last_run_at: "2026-12-29T16:00:00Z",
+    rules: [
+      {
+        id: "media-sync",
+        enabled: true,
+        source_check: "any_missing",
+        verify_mode: "auto",
+        dry_run: false,
+        locator_count: 2,
+        last_run_at: "2026-12-29T16:00:00Z",
+        last_error: "",
+        relocated_total: 5,
+        ambiguous_total: 0,
+        settling_total: 1,
+        errors_total: 0,
+      },
+      {
+        id: "xss-rule-" + xssPayload,
+        enabled: false,
+        source_check: "all_missing",
+        verify_mode: "quick_hash",
+        dry_run: true,
+        locator_count: 1,
+        last_run_at: "2026-12-29T15:55:00Z",
+        last_error: "boom " + xssPayload,
+        relocated_total: 0,
+        ambiguous_total: 1,
+        settling_total: 0,
+        errors_total: 1,
+      },
+    ],
+  };
+
+  const defaultHistoryPage = {
+    total: 30,
+    limit: 25,
+    offset: 0,
+    items: [
+      {
+        id: 1,
+        rule_id: "media-sync",
+        task_id: "00000000000000aa",
+        task_name: "Linux ISO " + xssPayload,
+        protocol: "bt",
+        from_dir: "/downloads/src",
+        to_dir: "/data/isos",
+        locator_kind: "http_json",
+        locator_index: 0,
+        verify_mode: "quick_hash",
+        action: "relocated",
+        detail: "ok " + xssPayload,
+        processed_at: "2026-12-29T16:00:01Z",
+      },
+    ],
+  };
+
+  let tree = null;
+  let navigatedSection = "";
+  let openedTaskId = "";
+  let authDialogOpened = 0;
+  const toasts = [];
+
+  const ctx = {
+    console, Date, Math, URL, URLSearchParams, TextEncoder, TextDecoder,
+    Number, String, Boolean, Array, Object, Error, Map, Set, Promise, JSON,
+    encodeURIComponent, decodeURIComponent, isNaN, isFinite,
+    document: {
+      createElement: (tag) => new FakeEl(tag),
+      getElementById: (id) => (tree ? tree.find((n) => n.id === id) : null),
+    },
+    fetch: async (url, init) => {
+      fetchCalls.push({ url, init });
+      const method = (init && init.method) || "GET";
+      if (url === "/kakera/api/v1/relocate/status" && method === "GET") {
+        return { status: 200, ok: true, text: async () => JSON.stringify(statusPayload) };
+      }
+      if (url.startsWith("/kakera/api/v1/relocate/history") && method === "GET") {
+        const page = nextHistoryResp || defaultHistoryPage;
+        return { status: 200, ok: true, text: async () => JSON.stringify(page) };
+      }
+      if (url === "/kakera/api/v1/relocate/reconcile" && method === "POST") {
+        if (nextReconcileDeferred) return nextReconcileDeferred.promise;
+        const reqBody = JSON.parse(init.body || "{}");
+        return {
+          status: 200,
+          ok: true,
+          text: async () => JSON.stringify({
+            evaluated: 2,
+            relocated: reqBody.dry_run ? 0 : 1,
+            dry_run: reqBody.dry_run ? 1 : 0,
+            ambiguous: 0,
+            settling: 0,
+            errors: 0,
+            items: [{
+              rule_id: reqBody.rule_id || "media-sync",
+              task_id: "00000000000000aa",
+              task_name: "Linux ISO",
+              from_dir: "/downloads/src",
+              to_dir: "/data/isos",
+              locator_kind: "http_json",
+              locator_index: 0,
+              verify_mode: "quick_hash",
+              action: reqBody.dry_run ? "dry_run" : "relocated",
+              detail: "",
+            }],
+          }),
+        };
+      }
+      if (url === "/kakera/api/v1/relocate/test" && method === "POST") {
+        if (typeof nextTestResp === "function") return nextTestResp(url, init);
+        return nextTestResp || { status: 200, ok: true, text: async () => JSON.stringify({ rule_id: "media-sync", tasks: [] }) };
+      }
+      if (url === "/kakera/api/v1/watch/status") {
+        return { status: 200, ok: true, text: async () => JSON.stringify({ enabled: true, watch_enabled: true, dirs: [] }) };
+      }
+      if (url.startsWith("/kakera/api/v1/watch/history")) {
+        return { status: 200, ok: true, text: async () => JSON.stringify({ total: 0, limit: 25, offset: 0, items: [] }) };
+      }
+      return { status: 200, ok: true, text: async () => "{}" };
+    },
+  };
+  ctx.globalThis = ctx;
+  ctx.window = ctx;
+
+  for (const rel of ["js/api-client.js", "js/automation-relocate.js", "js/automation.js"]) {
+    vm.runInNewContext(fs.readFileSync(path.join(assetsDir, rel), "utf8"), ctx, { filename: rel });
+  }
+
+  const R = ctx.kakeraAutomationRelocate;
+  assert.ok(R && typeof R.buildRelocateTestPayload === "function");
+
+  // Pure helper unit tests: sample_response (JSON object, array, NDJSON, invalid, NUL) & hints
+  assert.equal(R.parseRelocateSampleResponse("").empty, true);
+  assert.equal(R.parseRelocateSampleResponse('{"code":200,"data":[]}').format, "json");
+  assert.equal(R.parseRelocateSampleResponse('[{"dst":"/data/a"}]').format, "json");
+  const ndRes = R.parseRelocateSampleResponse('{"dst":"/data/a"}\n{"dst":"/data/b"}\n');
+  assert.equal(ndRes.ok, true);
+  assert.equal(ndRes.format, "ndjson");
+  assert.equal(typeof ndRes.value, "string");
+  assert.equal(R.parseRelocateSampleResponse("{broken").ok, false);
+  assert.equal(R.parseRelocateSampleResponse('{"a":1}\n{bad}').ok, false);
+  assert.equal(R.parseRelocateSampleResponse("abc\u0000def").ok, false);
+
+  assert.equal(R.parseRelocateHintsText("/data/a\n\n  /data/b  \n").hints.length, 2);
+  assert.equal(R.parseRelocateHintsText(Array(65).fill("/data/x").join("\n")).error.key, "automation.relocateErrTooManyHints");
+
+  assert.equal(R.buildRelocateTestPayload({ mode: "saved", ruleId: "" }).error.key, "automation.relocateErrSelectRule");
+  assert.equal(R.buildRelocateTestPayload({ mode: "draft", draftJson: "" }).error.key, "automation.relocateErrDraftRequired");
+  assert.equal(R.buildRelocateTestPayload({ mode: "draft", draftJson: "{bad" }).error.key, "automation.relocateErrDraftInvalidJson");
+  assert.equal(R.buildRelocateTestPayload({ mode: "draft", draftJson: "[]" }).error.key, "automation.relocateErrDraftMustBeObject");
+  assert.equal(R.buildRelocateTestPayload({ mode: "draft", draftJson: '{"locators":[{}]}' }).error.key, "automation.relocateErrDraftIdRequired");
+  assert.equal(R.buildRelocateTestPayload({ mode: "draft", draftJson: '{"id":"r1","locators":[]}' }).error.key, "automation.relocateErrDraftLocatorsRequired");
+
+  const validDraftBuild = R.buildRelocateTestPayload({
+    mode: "draft",
+    draftJson: JSON.stringify({ id: "d1", match: { categories: ["movies"] }, locators: [{ type: "local_scan", roots: ["/data"] }] }),
+    taskId: "00000000000000aa",
+    hintsText: "/data/movies/item1\n/data/movies/item2",
+    sampleResponseText: '{"dst":"/data/a"}\n{"dst":"/data/b"}',
+  });
+  assert.equal(validDraftBuild.ok, true);
+  assert.equal(validDraftBuild.payload.rule.id, "d1");
+  assert.equal(validDraftBuild.payload.task_id, "00000000000000aa");
+  assert.deepEqual(Array.from(validDraftBuild.payload.hints), ["/data/movies/item1", "/data/movies/item2"]);
+  assert.equal(validDraftBuild.payload.sample_response, '{"dst":"/data/a"}\n{"dst":"/data/b"}');
+
+  // Wire full automation module with real api-client
+  const apiClient = ctx.kakeraApiClient.create({ getSecret: () => "tok" });
+  const fakeKakera = {
+    state: { capabilities: { apiV1: true, hasRuntimeConfig: true } },
+    api: apiClient,
+    apiFetch: (p, init) => apiClient.apiFetch(p, init),
+    t: (_k, params, fb) => {
+      let s = String(fb || "");
+      if (params) for (const [k, v] of Object.entries(params)) s = s.replaceAll("{" + k + "}", String(v));
+      return s;
+    },
+    showToast: (key, params, kind, fb) => toasts.push({ key, params, kind, fb }),
+    formatErrorDetail: (err) => String((err && err.message) || "Unknown error"),
+    formatBytes: (n) => String(n || 0) + " B",
+    formatTimestamp: (ts) => ts || "--",
+    confirm: () => Promise.resolve(true),
+    openAuthDialog: () => { authDialogOpened++; },
+  };
+
+  const autoInst = ctx.kakeraAutomation.create({
+    kakera: fakeKakera,
+    isActive: () => true,
+    requestRender: () => { tree = autoInst.renderSection(); },
+    navigateSection: (sec) => { navigatedSection = sec; },
+    openTaskDetail: (id) => { openedTaskId = id; },
+  });
+
+  // Switch via keyboard ArrowRight from watch -> relocate!
+  autoInst.onActivate(true);
+  await flush();
+  tree = autoInst.renderSection();
+  const watchTabBtn = tree.find((n) => n.getAttribute("data-auto-tab") === "watch");
+  assert.equal(watchTabBtn.getAttribute("role"), "tab");
+  assert.equal(watchTabBtn.getAttribute("aria-selected"), "true");
+  assert.equal(watchTabBtn.getAttribute("aria-controls"), "auto-panel-watch");
+  watchTabBtn.dispatch("keydown", { key: "ArrowRight" });
+  await flush();
+
+  const relocTabBtn = tree.find((n) => n.getAttribute("data-auto-tab") === "relocate");
+  assert.equal(relocTabBtn.getAttribute("aria-selected"), "true");
+  assert.equal(relocTabBtn.getAttribute("aria-controls"), "auto-panel-relocate");
+  const relocPanel = tree.find((n) => n.getAttribute("data-auto-panel") === "relocate");
+  assert.ok(relocPanel);
+  assert.equal(relocPanel.getAttribute("role"), "tabpanel");
+  assert.equal(relocPanel.getAttribute("aria-labelledby"), "auto-tab-relocate");
+
+  // Verify Summary + Config link + XSS safety (no IMG elements created!)
+  const panelText = collectText(relocPanel);
+  assert.ok(panelText.includes("Poll: 15s"), "missing poll_interval badge");
+  assert.ok(panelText.includes("Debounce: 2s"), "missing event_debounce badge");
+  assert.ok(panelText.includes("Settle: 5s"), "missing settle_delay badge");
+  assert.ok(panelText.includes(xssPayload), "XSS payload must appear escaped as plain textContent");
+  assert.equal(relocPanel.find((n) => n.tagName === "IMG" || n.tagName === "SCRIPT"), null, "XSS must never create DOM elements");
+
+  const cfgBtn = relocPanel.find((n) => n.getAttribute("data-auto-relocate-open-config") === "true");
+  cfgBtn.dispatch("click");
+  assert.equal(navigatedSection, "cfg-automation");
+
+  // Trigger Dry-Run All and verify request + latest result card
+  const dryRunAllBtn = relocPanel.find((n) => n.getAttribute("data-auto-relocate-dryrun-all") === "true");
+  dryRunAllBtn.dispatch("click");
+  await flush();
+  const reconcileCall = fetchCalls.find((c) => c.url === "/kakera/api/v1/relocate/reconcile");
+  assert.ok(reconcileCall);
+  assert.deepEqual(JSON.parse(reconcileCall.init.body), { dry_run: true });
+  assert.ok(tree.find((n) => n.getAttribute("data-auto-relocate-last-result") === "true"), "Latest Dry-Run result card must render");
+  assert.ok(toasts.some((x) => x.key === "automation.relocateDryRunDone"));
+
+  // Per-rule Run button sends rule_id
+  const runRuleBtn = tree.find((n) => n.getAttribute("data-auto-relocate-rule-run") === "media-sync");
+  runRuleBtn.dispatch("click");
+  await flush();
+  const perRuleCall = fetchCalls.filter((c) => c.url === "/kakera/api/v1/relocate/reconcile").slice(-1)[0];
+  assert.deepEqual(JSON.parse(perRuleCall.init.body), { rule_id: "media-sync" });
+
+  // Clicking per-rule Test button opens Rule Tester pre-selected with that rule_id
+  const testRuleBtn = tree.find((n) => n.getAttribute("data-auto-relocate-rule-test") === "media-sync");
+  testRuleBtn.dispatch("click");
+  const ruleSelect = tree.find((n) => n.getAttribute("data-auto-relocate-test-rule") === "true");
+  assert.ok(ruleSelect, "Rule Tester must open on clicking per-rule Test");
+  assert.equal(ruleSelect.value, "media-sync");
+
+  // 403 privileged-auth handling in Rule Tester
+  nextTestResp = async () => ({
+    status: 403,
+    ok: false,
+    text: async () => JSON.stringify({ code: "forbidden", message: "relocate rule testing requires authenticated caller" }),
+  });
+  tree.find((n) => n.getAttribute("data-auto-relocate-test-submit") === "true").dispatch("click");
+  await flush();
+  const errBox = tree.find((n) => n.getAttribute("data-auto-relocate-test-error") === "true");
+  assert.ok(errBox && !errBox.classList.contains("hidden"));
+  assert.ok(collectText(errBox).includes("server.secret"), "403 error must guide user to sign in with server.secret");
+  const signInBtn = tree.find((n) => n.getAttribute("data-auto-relocate-signin") === "true");
+  assert.ok(signInBtn, "403 error must expose Sign In button");
+  signInBtn.dispatch("click");
+  assert.equal(authDialogOpened, 1);
+
+  // Switch to Draft Rule JSON + offline NDJSON sample_response + rich stage-by-stage trace render
+  const modeSel = tree.find((n) => n.getAttribute("data-auto-relocate-test-mode") === "true");
+  modeSel.value = "draft";
+  modeSel.dispatch("change");
+  const draftTa = tree.find((n) => n.getAttribute("data-auto-relocate-test-draft") === "true");
+  assert.ok(draftTa && draftTa.value.includes("external-library-sync"), "switching to draft mode loads vendor-neutral example");
+  const sampleTa = tree.find((n) => n.getAttribute("data-auto-relocate-test-sample") === "true");
+  sampleTa.value = '{"destination":"/remote/isos/ubuntu.iso"}\n{"destination":"/remote/other/ubuntu.iso"}';
+  sampleTa.dispatch("input");
+
+  let capturedTestBody = null;
+  nextTestResp = async (_url, init) => {
+    capturedTestBody = JSON.parse(init.body);
+    return {
+      status: 200,
+      ok: true,
+      text: async () => JSON.stringify({
+        rule_id: "external-library-sync",
+        tasks: [
+          {
+            task_id: "00000000000000bb",
+            task_name: "Ubuntu ISO " + xssPayload,
+            from_dir: "/downloads/incoming",
+            matched: true,
+            match_reason: "matched prefix",
+            source_ready: true,
+            source_check: "any_missing",
+            missing_files: ["ubuntu.iso"],
+            locators: [
+              {
+                locator_index: 0,
+                kind: "http_json",
+                extracted: ["/remote/isos/ubuntu.iso"],
+                mapped: ["/data/library/isos"],
+                warnings: ["partial cache"],
+                candidates: [
+                  { dir: "/data/library/bad", verified: false, detail: "piece_hash_mismatch: piece 0" },
+                  { dir: "/data/library/isos", verified: true, detail: "" },
+                ],
+                error: "",
+              },
+            ],
+            decision: "would_relocate",
+            verify_mode: "quick_hash",
+            selected_dir: "/data/library/isos",
+            detail: "",
+          },
+        ],
+      }),
+    };
+  };
+  tree.find((n) => n.getAttribute("data-auto-relocate-test-submit") === "true").dispatch("click");
+  await flush();
+
+  assert.equal(capturedTestBody.rule.id, "external-library-sync");
+  assert.equal(typeof capturedTestBody.sample_response, "string");
+  const traceEl = tree.find((n) => n.getAttribute("data-auto-relocate-trace-results") === "true");
+  assert.ok(traceEl, "diagnostic trace must render");
+  const traceText = collectText(traceEl);
+  assert.ok(traceText.includes("matched prefix"));
+  assert.ok(traceText.includes("ubuntu.iso"));
+  assert.ok(traceText.includes("piece_hash_mismatch: piece 0"));
+  assert.ok(traceText.includes("/data/library/isos"));
+  assert.ok(traceText.includes("partial cache"));
+  assert.ok(traceText.includes("quick_hash"));
+  assert.ok(traceText.includes("would_relocate"));
+  assert.equal(traceEl.find((n) => n.tagName === "IMG" || n.tagName === "SCRIPT"), null);
+
+  // History filter + task link + pagination
+  const taskBtn = tree.find((n) => n.getAttribute("data-auto-task-id") === "00000000000000aa");
+  taskBtn.dispatch("click");
+  assert.equal(openedTaskId, "00000000000000aa");
+
+  const actionSel = tree.find((n) => n.getAttribute("data-auto-relocate-hist-action") === "true");
+  actionSel.value = "ambiguous";
+  actionSel.dispatch("change");
+  await flush();
+  const histCalls = fetchCalls.filter((c) => c.url.startsWith("/kakera/api/v1/relocate/history"));
+  assert.ok(histCalls.some((c) => c.url.includes("action=ambiguous") && c.url.includes("limit=25") && c.url.includes("offset=0")));
+
+  // Pagination Next button advances offset to 25
+  const nextBtn = tree.find((n) => n.tagName === "BUTTON" && n.textContent === "Next");
+  assert.ok(nextBtn && !nextBtn.disabled);
+  nextBtn.dispatch("click");
+  await flush();
+  const histCallsAfterPage = fetchCalls.filter((c) => c.url.startsWith("/kakera/api/v1/relocate/history"));
+  assert.ok(histCallsAfterPage.slice(-1)[0].url.includes("offset=25"));
+
+  // Stale in-flight reconcile after session reset must not break state
+  nextReconcileDeferred = makeDeferred();
+  tree.find((n) => n.getAttribute("data-auto-relocate-reconcile-all") === "true").dispatch("click");
+  autoInst.onSessionReset();
+  nextReconcileDeferred.reject(new Error("stale"));
+  await flush();
+  nextReconcileDeferred = null;
+}
+
+async function main() {
+  await testApiClientRelocateMethods();
+  await testStatusRelocateMetricsRender();
+  await testRelocateSubtabEndToEnd();
+}
+
+main().then(() => process.exit(0)).catch((err) => { console.error(err); process.exit(1); });
 `

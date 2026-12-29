@@ -46,6 +46,31 @@ func TestAutomation_BundleAndHTTPServing(t *testing.T) {
 		}
 	}
 
+	recRelocJS := httptest.NewRecorder()
+	h.ServeHTTP(recRelocJS, httptest.NewRequest(http.MethodGet, "/js/automation-relocate.js", nil))
+	if recRelocJS.Code != http.StatusOK {
+		t.Fatalf("GET /js/automation-relocate.js status = %d, want 200", recRelocJS.Code)
+	}
+	assertSecurityHeaders(t, recRelocJS.Header())
+	assertEmbeddedCSPHeader(t, recRelocJS.Header())
+	if ct := recRelocJS.Header().Get("Content-Type"); !strings.Contains(ct, "javascript") {
+		t.Errorf("GET /js/automation-relocate.js Content-Type = %q, want javascript", ct)
+	}
+	relocJSBody := recRelocJS.Body.String()
+	for _, token := range []string{
+		"kakeraAutomationRelocate",
+		"/kakera/api/v1/relocate/status",
+		"/kakera/api/v1/relocate/reconcile",
+		"/kakera/api/v1/relocate/test",
+		"/kakera/api/v1/relocate/history",
+		"buildRelocateTestPayload",
+		"parseRelocateSampleResponse",
+	} {
+		if !strings.Contains(relocJSBody, token) {
+			t.Errorf("embedded /js/automation-relocate.js missing token %q", token)
+		}
+	}
+
 	recHTML := httptest.NewRecorder()
 	h.ServeHTTP(recHTML, httptest.NewRequest(http.MethodGet, "/", nil))
 	if recHTML.Code != http.StatusOK {
@@ -54,14 +79,15 @@ func TestAutomation_BundleAndHTTPServing(t *testing.T) {
 	htmlBody := recHTML.Body.String()
 	appIdx := strings.Index(htmlBody, `<script src="/app.js" defer></script>`)
 	cfgIdx := strings.Index(htmlBody, `<script src="/js/config-panel.js" defer></script>`)
+	relocIdx := strings.Index(htmlBody, `<script src="/js/automation-relocate.js" defer></script>`)
 	autoIdx := strings.Index(htmlBody, `<script src="/js/automation.js" defer></script>`)
 	settingsIdx := strings.Index(htmlBody, `<script src="/js/settings.js" defer></script>`)
-	if appIdx < 0 || cfgIdx < 0 || autoIdx < 0 || settingsIdx < 0 {
-		t.Fatalf("index.html missing required script tags (app=%d cfg=%d auto=%d settings=%d)",
-			appIdx, cfgIdx, autoIdx, settingsIdx)
+	if appIdx < 0 || cfgIdx < 0 || relocIdx < 0 || autoIdx < 0 || settingsIdx < 0 {
+		t.Fatalf("index.html missing required script tags (app=%d cfg=%d reloc=%d auto=%d settings=%d)",
+			appIdx, cfgIdx, relocIdx, autoIdx, settingsIdx)
 	}
-	if autoIdx <= appIdx || autoIdx <= cfgIdx || autoIdx >= settingsIdx {
-		t.Errorf("index.html must load /js/automation.js after /app.js & /js/config-panel.js and before /js/settings.js")
+	if relocIdx <= appIdx || relocIdx <= cfgIdx || relocIdx >= autoIdx || autoIdx >= settingsIdx {
+		t.Errorf("index.html must load /js/automation-relocate.js before /js/automation.js, after /app.js & /js/config-panel.js, and before /js/settings.js")
 	}
 }
 
@@ -73,10 +99,61 @@ func TestAutomation_StaticContracts(t *testing.T) {
 		tokens []string
 	}{
 		{
+			rel: filepath.Join("js", "api-client.js"),
+			tokens: []string{
+				"getRelocateStatus",
+				"reconcileRelocate",
+				"testRelocateRule",
+				"listRelocateHistory",
+				"isForbiddenError",
+				`"/relocate/status"`,
+				`"/relocate/reconcile"`,
+				`"/relocate/test"`,
+				`"/relocate/history"`,
+			},
+		},
+		{
+			rel: filepath.Join("js", "automation-relocate.js"),
+			tokens: []string{
+				"kakeraAutomationRelocate",
+				"/kakera/api/v1/relocate/status",
+				"/kakera/api/v1/relocate/reconcile",
+				"/kakera/api/v1/relocate/test",
+				"/kakera/api/v1/relocate/history?",
+				"getRelocateStatus",
+				"reconcileRelocate",
+				"testRelocateRule",
+				"listRelocateHistory",
+				"isForbiddenApiError",
+				"parseRelocateHintsText",
+				"parseRelocateSampleResponse",
+				"buildRelocateTestPayload",
+				"cfg-automation",
+				"data-auto-relocate-reconcile-all",
+				"data-auto-relocate-dryrun-all",
+				"data-auto-relocate-rule-run",
+				"data-auto-relocate-rule-dryrun",
+				"data-auto-relocate-rule-test",
+				"data-auto-relocate-tester",
+				"data-auto-relocate-test-mode",
+				"data-auto-relocate-test-draft",
+				"data-auto-relocate-test-hints",
+				"data-auto-relocate-test-sample",
+				"data-auto-relocate-test-submit",
+				"data-auto-relocate-trace-results",
+				"data-auto-relocate-history",
+				"data-auto-relocate-hist-rule",
+				"data-auto-relocate-hist-action",
+				"data-auto-relocate-hist-task",
+				"sessionGen",
+			},
+		},
+		{
 			rel: filepath.Join("js", "automation.js"),
 			tokens: []string{
 				"kakeraAutomation",
-				`["watch", "feeds", "rules", "activity"]`,
+				"kakeraAutomationRelocate",
+				`["watch", "relocate", "feeds", "rules", "activity"]`,
 				"/kakera/api/v1/watch/status",
 				"/kakera/api/v1/watch/scan",
 				"/kakera/api/v1/watch/history?",
@@ -142,6 +219,12 @@ func TestAutomation_StaticContracts(t *testing.T) {
 				"kakera_automation_rss_rules_active",
 				"kakera_automation_rss_polls_total",
 				"kakera_automation_rss_items_total",
+				"kakera_automation_relocate_rules_active",
+				"kakera_automation_relocate_runs_total",
+				"kakera_automation_relocate_relocated_total",
+				"kakera_automation_relocate_ambiguous_total",
+				"kakera_automation_relocate_settling_total",
+				"kakera_automation_relocate_errors_total",
 				`data-metrics-group", "automation"`,
 				"diag.metricsAutomation",
 			},
@@ -164,7 +247,7 @@ func TestAutomation_StaticContracts(t *testing.T) {
 		for _, hit := range scanXSSGuardViolations(src, false, rules) {
 			t.Errorf("assets/%s matched banned XSS/eval pattern %q", tc.rel, hit)
 		}
-		if strings.Contains(src, ".maxLength") && tc.rel == filepath.Join("js", "automation.js") {
+		if strings.Contains(src, ".maxLength") && (tc.rel == filepath.Join("js", "automation.js") || tc.rel == filepath.Join("js", "automation-relocate.js")) {
 			t.Errorf("assets/%s must not set HTML .maxLength (UTF-16 units); enforce UTF-8 byte bounds in JS", tc.rel)
 		}
 	}

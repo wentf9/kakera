@@ -6,7 +6,7 @@
       id: "automation",
       globalName: "kakeraAutomation",
       labelKey: "settings.navAutomation",
-      label: "Watch & RSS",
+      label: "Watch, Relocate & RSS",
     }),
     Object.freeze({
       id: "taxonomy",
