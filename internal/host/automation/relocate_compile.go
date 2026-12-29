@@ -41,6 +41,7 @@ type CompiledRelocateMatch struct {
 }
 
 type CompiledRelocateLocator struct {
+	ruleID             string
 	Kind               RelocateLocatorKind
 	FromPrefix         string
 	ToPrefix           string
@@ -179,6 +180,7 @@ func CompileRelocateRule(rule RelocateRuleConfig, flavor pathalg.LocalPathFlavor
 		if lerr != nil {
 			return nil, fmt.Errorf("rule %q locator[%d]: %w", rule.ID, i, lerr)
 		}
+		compiled.ruleID = rule.ID
 		locators = append(locators, compiled)
 	}
 	return &CompiledRelocateRule{
