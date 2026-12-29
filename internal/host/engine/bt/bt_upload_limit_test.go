@@ -162,8 +162,10 @@ func assertEngineGlobalUploadLimitConfig(t *testing.T) {
 			eng.globalUploadLimiter.Limit(), eng.globalUploadLimiter.Burst(), rate.Limit(16<<10), maxUploadPeerRequestBytes)
 	}
 
-	pubCC, _ := eng.buildPublicClientConfig(newPeerTracker(), 0)
-	privCC, privSnap := eng.buildPrivateClientConfig(newPeerTracker(), 0)
+	pubCC, _, pubCompat := eng.buildPublicClientConfig(newPeerTracker(), 0)
+	defer pubCompat.Close()
+	privCC, privSnap, privCompat := eng.buildPrivateClientConfig(newPeerTracker(), 0)
+	defer privCompat.Close()
 	if pubCC.UploadRateLimiter != eng.globalUploadLimiter || privCC.UploadRateLimiter != eng.globalUploadLimiter {
 		t.Fatal("public and private ClientConfigs must share the exact same Engine.globalUploadLimiter pointer")
 	}

@@ -891,9 +891,11 @@ func TestBT_PortForwardingConfigPublicVsPrivate(t *testing.T) {
 	defer func() { _ = eng.Close() }()
 
 	eng.mu.Lock()
-	pubCC, pubSnap := eng.buildPublicClientConfig(newPeerTracker(), 26881)
-	privCC, privSnap := eng.buildPrivateClientConfig(newPeerTracker(), 0)
+	pubCC, pubSnap, pubCompat := eng.buildPublicClientConfig(newPeerTracker(), 26881)
+	privCC, privSnap, privCompat := eng.buildPrivateClientConfig(newPeerTracker(), 0)
 	eng.mu.Unlock()
+	defer pubCompat.Close()
+	defer privCompat.Close()
 
 	if pubCC.NoDefaultPortForwarding || pubSnap.noDefaultPortForwarding {
 		t.Fatalf("public client should enable UPnP by default: cc=%v snap=%v", pubCC.NoDefaultPortForwarding, pubSnap.noDefaultPortForwarding)

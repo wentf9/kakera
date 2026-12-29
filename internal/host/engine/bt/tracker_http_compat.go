@@ -77,6 +77,7 @@ type trackerHTTPCompatBridge struct {
 	dialer net.Dialer
 
 	mu      sync.Mutex
+	closed  bool
 	nextID  uint64
 	pending map[uint64]pendingTrackerOutcome
 }
@@ -106,6 +107,10 @@ func (b *trackerHTTPCompatBridge) DirectRequest(req *http.Request) error {
 	if scheme != "http" && scheme != "https" {
 		return nil
 	}
+	if b.isClosed() {
+		setTrackerCompatErrHeader(req, trackerCompatErrIDCtxMarker)
+		return nil
+	}
 
 	upstreamReq, err := http.NewRequestWithContext(req.Context(), req.Method, req.URL.String(), nil)
 	if err != nil {
@@ -133,13 +138,17 @@ func (b *trackerHTTPCompatBridge) DirectRequest(req *http.Request) error {
 	if resp.StatusCode == http.StatusOK && int64(len(body)) <= trHttp.DefaultMaxResponseBytes {
 		body = normalizeHTTPTrackerResponse(body)
 	}
-	if ctxErr := req.Context().Err(); ctxErr != nil {
-		b.stashError(req, ctxErr)
+	if ctx := req.Context(); ctx != nil && ctx.Err() != nil {
+		setTrackerCompatErrHeader(req, trackerCompatErrIDCtxMarker)
 		return nil
 	}
-	id := b.stash(req.Context(), pendingTrackerOutcome{
+	id, err := b.stash(req.Context(), pendingTrackerOutcome{
 		raw: formatSyntheticHTTPResponse(resp.StatusCode, resp.Status, body),
 	})
+	if err != nil {
+		setTrackerCompatErrHeader(req, trackerCompatErrIDCtxMarker)
+		return nil
+	}
 	req.URL = &url.URL{
 		Scheme: "http",
 		Host:   formatTrackerCompatHost(id),
@@ -177,6 +186,9 @@ func (b *trackerHTTPCompatBridge) Proxy(req *http.Request) (*url.URL, error) {
 }
 
 func (b *trackerHTTPCompatBridge) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	if b == nil {
+		return nil, errTrackerCompatStaleRequest
+	}
 	id, err := parseTrackerCompatAddr(addr)
 	if err != nil {
 		return nil, err
@@ -186,8 +198,10 @@ func (b *trackerHTTPCompatBridge) DialContext(ctx context.Context, network, addr
 	}
 	out, found := b.pop(id)
 	if !found || len(out.raw) == 0 {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
+		if ctx != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
 		}
 		return nil, errTrackerCompatStaleRequest
 	}
@@ -199,6 +213,7 @@ func (b *trackerHTTPCompatBridge) Close() {
 		return
 	}
 	b.mu.Lock()
+	b.closed = true
 	stops := make([]func() bool, 0, len(b.pending))
 	for _, entry := range b.pending {
 		if entry.stopCleanup != nil {
@@ -211,28 +226,67 @@ func (b *trackerHTTPCompatBridge) Close() {
 	for _, stop := range stops {
 		stop()
 	}
-	b.client.CloseIdleConnections()
+	if b.client != nil {
+		b.client.CloseIdleConnections()
+	}
 }
 
-func (b *trackerHTTPCompatBridge) stash(ctx context.Context, out pendingTrackerOutcome) uint64 {
+func (b *trackerHTTPCompatBridge) isClosed() bool {
+	if b == nil {
+		return true
+	}
 	b.mu.Lock()
+	closed := b.closed
+	b.mu.Unlock()
+	return closed
+}
+
+func (b *trackerHTTPCompatBridge) stash(ctx context.Context, out pendingTrackerOutcome) (uint64, error) {
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return 0, errTrackerCompatStaleRequest
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			b.mu.Unlock()
+			return 0, err
+		}
+	}
+	if b.pending == nil {
+		b.pending = make(map[uint64]pendingTrackerOutcome)
+	}
 	b.nextID++
 	id := b.nextID
-	if ctx != nil && ctx.Done() != nil && ctx.Err() == nil {
+	if ctx != nil && ctx.Done() != nil {
 		out.stopCleanup = context.AfterFunc(ctx, func() { b.drop(id) })
 	}
 	b.pending[id] = out
 	b.mu.Unlock()
-	return id
+	return id, nil
 }
 
 func (b *trackerHTTPCompatBridge) stashError(req *http.Request, err error) {
 	if ctx := req.Context(); ctx != nil && ctx.Err() != nil {
-		req.Header.Set(trackerCompatErrIDHeader, trackerCompatErrIDCtxMarker)
+		setTrackerCompatErrHeader(req, trackerCompatErrIDCtxMarker)
 		return
 	}
-	id := b.stash(req.Context(), pendingTrackerOutcome{err: err})
-	req.Header.Set(trackerCompatErrIDHeader, strconv.FormatUint(id, 10))
+	id, stashErr := b.stash(req.Context(), pendingTrackerOutcome{err: err})
+	if stashErr != nil {
+		setTrackerCompatErrHeader(req, trackerCompatErrIDCtxMarker)
+		return
+	}
+	setTrackerCompatErrHeader(req, strconv.FormatUint(id, 10))
+}
+
+func setTrackerCompatErrHeader(req *http.Request, val string) {
+	if req == nil {
+		return
+	}
+	if req.Header == nil {
+		req.Header = make(http.Header)
+	}
+	req.Header.Set(trackerCompatErrIDHeader, val)
 }
 
 func (b *trackerHTTPCompatBridge) pop(id uint64) (pendingTrackerOutcome, bool) {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,7 @@ import (
 	"github.com/anacrolix/torrent/tracker"
 	trHttp "github.com/anacrolix/torrent/tracker/http"
 
+	"github.com/wentf9/kakera/core/conc"
 	"github.com/wentf9/kakera/core/domain/pathalg"
 	"github.com/wentf9/kakera/core/osfs"
 	"github.com/wentf9/kakera/core/ports"
@@ -297,5 +299,464 @@ func TestTrackerHTTPCompat_TLSNonStandardAndCanceledContextCleanup(t *testing.T)
 	bridge.mu.Unlock()
 	if remaining != 0 {
 		t.Fatalf("bridge leaked pending state: pending=%d", remaining)
+	}
+}
+
+type cancelAfterErrCheckContext struct {
+	context.Context
+	cancel    context.CancelFunc
+	arm       atomic.Bool
+	triggered atomic.Bool
+}
+
+func (c *cancelAfterErrCheckContext) Err() error {
+	err := c.Context.Err()
+	if err == nil && c.arm.Load() && c.triggered.CompareAndSwap(false, true) {
+		c.cancel()
+	}
+	return err
+}
+
+type onCloseReadCloser struct {
+	io.Reader
+	onClose func()
+}
+
+func (r *onCloseReadCloser) Close() error {
+	if r.onClose != nil {
+		r.onClose()
+	}
+	return nil
+}
+
+func TestTrackerHTTPCompat_CancelBeforeStashDoesNotLeakPending(t *testing.T) {
+	defer verifyNoLeaks(t)
+
+	const origURL = "http://tracker.example/announce?info_hash=abc"
+
+	t.Run("direct_request_cancel_between_precheck_and_stash", func(t *testing.T) {
+		assertDirectRequestCancelBeforeStash(t, origURL)
+	})
+	t.Run("stash_error_cancel_between_precheck_and_stash", func(t *testing.T) {
+		assertStashErrorCancelBeforeStash(t, origURL)
+	})
+	t.Run("direct_request_cancel_right_after_upstream_read", func(t *testing.T) {
+		assertDirectRequestCancelAfterRead(t, origURL)
+	})
+	t.Run("stash_direct_canceled_and_closed_fail_closed", func(t *testing.T) {
+		assertTrackerCompatStashFailClosed(t, origURL)
+	})
+	t.Run("concurrent_direct_request_cancel_and_close_race", func(t *testing.T) {
+		assertTrackerCompatConcurrentRace(t, origURL)
+	})
+}
+
+func assertDirectRequestCancelBeforeStash(t *testing.T, origURL string) {
+	t.Helper()
+	bridge := newTrackerHTTPCompatBridge(false)
+	defer bridge.Close()
+
+	baseCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	raceCtx := &cancelAfterErrCheckContext{Context: baseCtx, cancel: cancel}
+
+	bridge.client.Transport = roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Status:     "200 OK",
+			Header:     make(http.Header),
+			Body: &onCloseReadCloser{
+				Reader: bytes.NewReader([]byte("d8:intervali1800e5:peersdee")),
+				onClose: func() {
+					raceCtx.arm.Store(true)
+				},
+			},
+		}, nil
+	})
+
+	req, err := http.NewRequestWithContext(raceCtx, http.MethodGet, origURL, nil)
+	if err != nil {
+		t.Fatalf("http.NewRequestWithContext: %v", err)
+	}
+	if err := bridge.DirectRequest(req); err != nil {
+		t.Fatalf("DirectRequest: %v", err)
+	}
+	if !raceCtx.triggered.Load() {
+		t.Fatal("test setup error: cancelAfterErrCheckContext did not trigger")
+	}
+	if req.URL.String() != origURL {
+		t.Fatalf("DirectRequest rewrote URL on canceled ctx: got %q, want %q", req.URL.String(), origURL)
+	}
+	if got := req.Header.Get(trackerCompatErrIDHeader); got != trackerCompatErrIDCtxMarker {
+		t.Fatalf("err marker header = %q, want %q", got, trackerCompatErrIDCtxMarker)
+	}
+	assertBridgePendingCount(t, bridge, 0, "cancel before stash")
+	if _, err := bridge.Proxy(req); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Proxy err = %v, want context.Canceled", err)
+	}
+}
+
+func assertStashErrorCancelBeforeStash(t *testing.T, origURL string) {
+	t.Helper()
+	bridge := newTrackerHTTPCompatBridge(false)
+	defer bridge.Close()
+
+	baseCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	raceCtx := &cancelAfterErrCheckContext{Context: baseCtx, cancel: cancel}
+
+	bridge.client.Transport = roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+		raceCtx.arm.Store(true)
+		return nil, io.EOF
+	})
+
+	req, err := http.NewRequestWithContext(raceCtx, http.MethodGet, origURL, nil)
+	if err != nil {
+		t.Fatalf("http.NewRequestWithContext: %v", err)
+	}
+	if err := bridge.DirectRequest(req); err != nil {
+		t.Fatalf("DirectRequest: %v", err)
+	}
+	if !raceCtx.triggered.Load() {
+		t.Fatal("test setup error: cancelAfterErrCheckContext did not trigger in stashError")
+	}
+	if req.URL.String() != origURL {
+		t.Fatalf("DirectRequest rewrote URL on stashError cancel: got %q, want %q", req.URL.String(), origURL)
+	}
+	if got := req.Header.Get(trackerCompatErrIDHeader); got != trackerCompatErrIDCtxMarker {
+		t.Fatalf("err marker header = %q, want %q", got, trackerCompatErrIDCtxMarker)
+	}
+	assertBridgePendingCount(t, bridge, 0, "stashError cancel before stash")
+}
+
+func assertDirectRequestCancelAfterRead(t *testing.T, origURL string) {
+	t.Helper()
+	bridge := newTrackerHTTPCompatBridge(false)
+	defer bridge.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	bridge.client.Transport = roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Status:     "200 OK",
+			Header:     make(http.Header),
+			Body: &onCloseReadCloser{
+				Reader:  bytes.NewReader([]byte("d8:intervali1800e5:peersdee")),
+				onClose: cancel,
+			},
+		}, nil
+	})
+
+	tc, err := tracker.NewClient(origURL, tracker.NewClientOpts{
+		Http: trHttp.NewClientOpts{
+			Proxy:       bridge.Proxy,
+			DialContext: bridge.DialContext,
+		},
+	})
+	if err != nil {
+		t.Fatalf("tracker.NewClient: %v", err)
+	}
+	defer func() { _ = tc.Close() }()
+
+	_, err = tc.Announce(ctx, tracker.AnnounceRequest{Port: 26881}, tracker.AnnounceOpt{
+		HttpRequestDirector: bridge.DirectRequest,
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Announce err = %v, want context.Canceled", err)
+	}
+	if strings.Contains(err.Error(), trackerCompatHostSuffix) {
+		t.Fatalf("Announce error leaked synthetic compat host: %v", err)
+	}
+	assertBridgePendingCount(t, bridge, 0, "after upstream read cancel")
+}
+
+func assertTrackerCompatStashFailClosed(t *testing.T, origURL string) {
+	t.Helper()
+	bridge := newTrackerHTTPCompatBridge(false)
+	var upstreamHits atomic.Int32
+	bridge.client.Transport = roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+		upstreamHits.Add(1)
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Status:     "200 OK",
+			Header:     make(http.Header),
+			Body:       io.NopCloser(bytes.NewReader([]byte("d8:intervali600e5:peers0:e"))),
+		}, nil
+	})
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if id, err := bridge.stash(canceledCtx, pendingTrackerOutcome{raw: []byte("HTTP/1.1 200 OK\r\n\r\n")}); !errors.Is(err, context.Canceled) || id != 0 {
+		t.Fatalf("stash(canceled) = (%d, %v), want (0, context.Canceled)", id, err)
+	}
+	assertBridgePendingCount(t, bridge, 0, "after canceled stash")
+
+	bridge.Close()
+	if id, err := bridge.stash(context.Background(), pendingTrackerOutcome{raw: []byte("HTTP/1.1 200 OK\r\n\r\n")}); !errors.Is(err, errTrackerCompatStaleRequest) || id != 0 {
+		t.Fatalf("stash(closed) = (%d, %v), want (0, errTrackerCompatStaleRequest)", id, err)
+	}
+
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, origURL, nil)
+	if err != nil {
+		t.Fatalf("http.NewRequestWithContext: %v", err)
+	}
+	if err := bridge.DirectRequest(req); err != nil {
+		t.Fatalf("DirectRequest(closed): %v", err)
+	}
+	if upstreamHits.Load() != 0 {
+		t.Fatalf("closed bridge dialed upstream %d times, want 0", upstreamHits.Load())
+	}
+	if req.URL.String() != origURL {
+		t.Fatalf("closed bridge rewrote URL to %q, want %q", req.URL.String(), origURL)
+	}
+	if got := req.Header.Get(trackerCompatErrIDHeader); got != trackerCompatErrIDCtxMarker {
+		t.Fatalf("closed bridge err marker = %q, want %q", got, trackerCompatErrIDCtxMarker)
+	}
+	if _, err := bridge.Proxy(req); !errors.Is(err, context.Canceled) {
+		t.Fatalf("closed bridge Proxy err = %v, want context.Canceled", err)
+	}
+	assertBridgePendingCount(t, bridge, 0, "after closed bridge DirectRequest")
+}
+
+func assertTrackerCompatConcurrentRace(t *testing.T, origURL string) {
+	t.Helper()
+	bridge := newTrackerHTTPCompatBridge(false)
+	bridge.client.Transport = roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Status:     "200 OK",
+			Header:     make(http.Header),
+			Body:       io.NopCloser(bytes.NewReader([]byte("d8:intervali600e5:peersdee"))),
+		}, nil
+	})
+
+	if err := conc.RunWait(context.Background(), func(_ context.Context, n *conc.Nursery) error {
+		for i := range 24 {
+			idx := i
+			ctx, cancel := context.WithCancel(context.Background())
+			if idx%2 == 0 {
+				if err := n.Go(func(context.Context) error {
+					cancel()
+					return nil
+				}); err != nil {
+					cancel()
+					return err
+				}
+			}
+			if err := n.Go(func(context.Context) error {
+				defer cancel()
+				req, err := http.NewRequestWithContext(ctx, http.MethodGet, origURL, nil)
+				if err != nil {
+					return err
+				}
+				_ = bridge.DirectRequest(req)
+				if idx%3 == 0 {
+					_, _ = bridge.Proxy(req)
+				}
+				if idx == 12 {
+					bridge.Close()
+				}
+				return nil
+			}); err != nil {
+				cancel()
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("conc.RunWait: %v", err)
+	}
+	bridge.Close()
+	assertBridgePendingCount(t, bridge, 0, "after concurrent cancel+close")
+}
+
+func assertBridgePendingCount(t *testing.T, bridge *trackerHTTPCompatBridge, want int, label string) {
+	t.Helper()
+	bridge.mu.Lock()
+	got := len(bridge.pending)
+	bridge.mu.Unlock()
+	if got != want {
+		t.Fatalf("%s: bridge pending = %d, want %d", label, got, want)
+	}
+}
+
+func initEngineCompatBridgesWithPending(t *testing.T, eng *Engine) (pubCompat, privCompat *trackerHTTPCompatBridge, cancel context.CancelFunc) {
+	t.Helper()
+	if _, _, err := eng.getPublicClient(); err != nil {
+		t.Fatalf("getPublicClient: %v", err)
+	}
+	if _, _, err := eng.getPrivateClient(); err != nil {
+		t.Fatalf("getPrivateClient: %v", err)
+	}
+	eng.mu.Lock()
+	pubCompat = eng.publicTrackerCompat
+	privCompat = eng.privateTrackerCompat
+	eng.mu.Unlock()
+	if pubCompat == nil || privCompat == nil {
+		t.Fatalf("expected non-nil compat bridges on Engine (pub=%v priv=%v)", pubCompat != nil, privCompat != nil)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	if _, err := pubCompat.stash(ctx, pendingTrackerOutcome{raw: []byte("HTTP/1.1 200 OK\r\n\r\n")}); err != nil {
+		cancel()
+		t.Fatalf("failed to stash pending entry on pubCompat: %v", err)
+	}
+	if _, err := privCompat.stash(ctx, pendingTrackerOutcome{raw: []byte("HTTP/1.1 200 OK\r\n\r\n")}); err != nil {
+		cancel()
+		t.Fatalf("failed to stash pending entry on privCompat: %v", err)
+	}
+	assertBridgePendingCount(t, pubCompat, 1, "pubCompat seeded")
+	assertBridgePendingCount(t, privCompat, 1, "privCompat seeded")
+	return pubCompat, privCompat, cancel
+}
+
+func assertCompatBridgesClosedAndCleared(t *testing.T, eng *Engine, pubCompat, privCompat *trackerHTTPCompatBridge, label string) {
+	t.Helper()
+	eng.mu.Lock()
+	gotPub := eng.publicTrackerCompat
+	gotPriv := eng.privateTrackerCompat
+	eng.mu.Unlock()
+	if gotPub != nil || gotPriv != nil {
+		t.Fatalf("%s: Engine still holds compat bridge refs (pub=%v priv=%v)", label, gotPub != nil, gotPriv != nil)
+	}
+	if !pubCompat.isClosed() || !privCompat.isClosed() {
+		t.Fatalf("%s: compat bridges not closed (pubClosed=%v privClosed=%v)", label, pubCompat.isClosed(), privCompat.isClosed())
+	}
+	assertBridgePendingCount(t, pubCompat, 0, label+" pubCompat")
+	assertBridgePendingCount(t, privCompat, 0, label+" privCompat")
+}
+
+func TestTrackerHTTPCompat_EngineLifecycleClosesAndDrainsBridges(t *testing.T) {
+	defer verifyNoLeaks(t)
+	fs := osfs.NewScopedFS()
+
+	t.Run("engine_close_drains_and_closes_bridges", func(t *testing.T) {
+		assertEngineCloseClosesCompatBridges(t, fs, false)
+	})
+	t.Run("engine_close_context_drains_and_closes_bridges", func(t *testing.T) {
+		assertEngineCloseClosesCompatBridges(t, fs, true)
+	})
+	t.Run("retire_if_idle_drains_and_closes_bridges_and_rebuilds", func(t *testing.T) {
+		assertRetireIfIdleClosesCompatBridges(t, fs)
+	})
+	t.Run("idle_update_config_and_register_promotion_close_bridges", func(t *testing.T) {
+		assertReloadAndPromotionCloseCompatBridges(t, fs)
+	})
+	t.Run("client_init_error_rollback_leaves_no_bridge_and_unlocks", func(t *testing.T) {
+		assertClientInitRollbackCleansCompatBridges(t, fs)
+	})
+}
+
+func assertEngineCloseClosesCompatBridges(t *testing.T, fs *osfs.ScopedFS, useContext bool) {
+	t.Helper()
+	eng, err := NewEngine(newLoopbackEngineConfig(fs, nil))
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	pubCompat, privCompat, cancel := initEngineCompatBridgesWithPending(t, eng)
+	defer cancel()
+
+	if useContext {
+		if err := eng.CloseContext(context.Background()); err != nil {
+			t.Fatalf("CloseContext: %v", err)
+		}
+		assertCompatBridgesClosedAndCleared(t, eng, pubCompat, privCompat, "CloseContext")
+		return
+	}
+	if err := eng.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	assertCompatBridgesClosedAndCleared(t, eng, pubCompat, privCompat, "Close")
+}
+
+func assertRetireIfIdleClosesCompatBridges(t *testing.T, fs *osfs.ScopedFS) {
+	t.Helper()
+	eng, err := NewEngine(newLoopbackEngineConfig(fs, nil))
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	defer func() { _ = eng.Close() }()
+
+	pubCompat, privCompat, cancel := initEngineCompatBridgesWithPending(t, eng)
+	defer cancel()
+
+	next := defaultLoopbackRuntimeConfig()
+	next.UserAgent = "CompatRetiredUA/1"
+	queueDeferredClientConfig(t, eng, next)
+
+	if !eng.RetireIfIdle() {
+		t.Fatal("RetireIfIdle = false, want true")
+	}
+	assertCompatBridgesClosedAndCleared(t, eng, pubCompat, privCompat, "RetireIfIdle")
+
+	newPubCompat, newPrivCompat, cancel2 := initEngineCompatBridgesWithPending(t, eng)
+	defer cancel2()
+	if newPubCompat == pubCompat || newPrivCompat == privCompat {
+		t.Fatal("expected fresh compat bridges after RetireIfIdle rebuild")
+	}
+	if newPubCompat.isClosed() || newPrivCompat.isClosed() {
+		t.Fatal("rebuilt compat bridges unexpectedly closed")
+	}
+}
+
+func assertReloadAndPromotionCloseCompatBridges(t *testing.T, fs *osfs.ScopedFS) {
+	t.Helper()
+	eng, err := NewEngine(newLoopbackEngineConfig(fs, nil))
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	defer func() { _ = eng.Close() }()
+
+	pubCompat1, privCompat1, cancel1 := initEngineCompatBridgesWithPending(t, eng)
+	defer cancel1()
+
+	next := defaultLoopbackRuntimeConfig()
+	next.UserAgent = "CompatIdleReload/1"
+	if _, err := eng.UpdateConfig(RuntimeConfigUpdate{Client: next}); err != nil {
+		t.Fatalf("UpdateConfig(idle): %v", err)
+	}
+	assertCompatBridgesClosedAndCleared(t, eng, pubCompat1, privCompat1, "UpdateConfig(idle)")
+
+	pubCompat2, privCompat2, cancel2 := initEngineCompatBridgesWithPending(t, eng)
+	defer cancel2()
+
+	next.UserAgent = "CompatPromoteOnRegister/2"
+	queueDeferredClientConfig(t, eng, next)
+
+	s := &Session{}
+	if err := eng.registerSession(context.Background(), s); err != nil {
+		t.Fatalf("registerSession: %v", err)
+	}
+	eng.unregisterSession(s)
+	assertCompatBridgesClosedAndCleared(t, eng, pubCompat2, privCompat2, "registerSession promotion")
+}
+
+func assertClientInitRollbackCleansCompatBridges(t *testing.T, fs *osfs.ScopedFS) {
+	t.Helper()
+	cfg := newLoopbackEngineConfig(fs, nil)
+	cfg.ListenHost = "[::1"
+	eng, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	defer func() { _ = eng.Close() }()
+
+	if _, _, err := eng.getPublicClient(); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("getPublicClient(bad ListenHost) err = %v, want ErrInvalidConfig", err)
+	}
+	assertLocksFree(t, eng, "after getPublicClient error")
+
+	if _, _, err := eng.getPrivateClient(); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("getPrivateClient(bad ListenHost) err = %v, want ErrInvalidConfig", err)
+	}
+	assertLocksFree(t, eng, "after getPrivateClient error")
+
+	eng.mu.Lock()
+	leaked := eng.publicClient != nil || eng.privateClient != nil || eng.publicTrackerCompat != nil || eng.privateTrackerCompat != nil
+	eng.mu.Unlock()
+	if leaked {
+		t.Fatal("client init error rollback left non-nil client or compat bridge on Engine")
 	}
 }

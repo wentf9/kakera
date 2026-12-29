@@ -169,11 +169,11 @@ func (e *Engine) RetireIfIdle() bool {
 		e.mu.Unlock()
 		return false
 	}
-	ch, pub, priv := e.promotePendingLocked()
+	ch, detached := e.promotePendingLocked()
 	e.mu.Unlock()
 
 	if ch != nil {
-		_ = e.closeDetachedClients(ch, pub, priv)
+		_ = e.closeDetachedClients(ch, detached)
 	}
 	e.notifyClientActivated()
 	return true
@@ -387,14 +387,14 @@ func (e *Engine) applyClientRuntimeConfig(next ClientRuntimeConfig) (applied, de
 		e.activeClientCfg = next
 		e.pendingClientCfg = nil
 		e.clientStale = false
-		pub, priv := e.detachClientsLocked()
+		detached := e.detachClientsLocked()
 		var ch chan struct{}
-		if pub != nil || priv != nil {
+		if detached.hasAny() {
 			ch = e.beginRetireLocked()
 		}
 		e.mu.Unlock()
 		if ch != nil {
-			_ = e.closeDetachedClients(ch, pub, priv)
+			_ = e.closeDetachedClients(ch, detached)
 		}
 		return diffClientRuntimeConfig(desired, next), nil, nil
 	}
@@ -583,13 +583,30 @@ func (e *Engine) beginRetireLocked() chan struct{} {
 	return ch
 }
 
-func (e *Engine) detachClientsLocked() (pub, priv *torrent.Client) {
-	pub = e.publicClient
-	priv = e.privateClient
+type detachedClients struct {
+	pub        *torrent.Client
+	priv       *torrent.Client
+	pubCompat  *trackerHTTPCompatBridge
+	privCompat *trackerHTTPCompatBridge
+}
+
+func (d detachedClients) hasAny() bool {
+	return d.pub != nil || d.priv != nil || d.pubCompat != nil || d.privCompat != nil
+}
+
+func (e *Engine) detachClientsLocked() detachedClients {
+	detached := detachedClients{
+		pub:        e.publicClient,
+		priv:       e.privateClient,
+		pubCompat:  e.publicTrackerCompat,
+		privCompat: e.privateTrackerCompat,
+	}
 	e.publicClient = nil
 	e.privateClient = nil
 	e.publicPeers = nil
 	e.privatePeers = nil
+	e.publicTrackerCompat = nil
+	e.privateTrackerCompat = nil
 	if e.publicTrackers != nil {
 		e.publicTrackers.Clear()
 		e.publicTrackers = nil
@@ -600,23 +617,24 @@ func (e *Engine) detachClientsLocked() (pub, priv *torrent.Client) {
 	}
 	e.publicCompliance = clientComplianceSnapshot{}
 	e.privateCompliance = clientComplianceSnapshot{}
-	return pub, priv
+	return detached
 }
 
-func (e *Engine) promotePendingLocked() (ch chan struct{}, pub, priv *torrent.Client) {
+func (e *Engine) promotePendingLocked() (chan struct{}, detachedClients) {
 	if e.pendingClientCfg != nil {
 		e.activeClientCfg = *e.pendingClientCfg
 		e.pendingClientCfg = nil
 	}
 	e.clientStale = false
-	pub, priv = e.detachClientsLocked()
-	if pub != nil || priv != nil {
+	detached := e.detachClientsLocked()
+	var ch chan struct{}
+	if detached.hasAny() {
 		ch = e.beginRetireLocked()
 	}
-	return ch, pub, priv
+	return ch, detached
 }
 
-func (e *Engine) closeDetachedClients(ch chan struct{}, pub, priv *torrent.Client) []error {
+func (e *Engine) closeDetachedClients(ch chan struct{}, detached detachedClients) []error {
 	defer func() {
 		e.mu.Lock()
 		if e.retiringDone == ch {
@@ -625,12 +643,20 @@ func (e *Engine) closeDetachedClients(ch chan struct{}, pub, priv *torrent.Clien
 		close(ch)
 		e.mu.Unlock()
 	}()
+	defer func() {
+		if detached.privCompat != nil {
+			detached.privCompat.Close()
+		}
+		if detached.pubCompat != nil {
+			detached.pubCompat.Close()
+		}
+	}()
 	var errs []error
-	if priv != nil {
-		errs = append(errs, priv.Close()...)
+	if detached.priv != nil {
+		errs = append(errs, detached.priv.Close()...)
 	}
-	if pub != nil {
-		errs = append(errs, pub.Close()...)
+	if detached.pub != nil {
+		errs = append(errs, detached.pub.Close()...)
 	}
 	return errs
 }

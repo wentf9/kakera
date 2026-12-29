@@ -611,14 +611,17 @@ func TestBT_ReloadIdleAllFieldsAndBEP27Isolation(t *testing.T) {
 	eng.mu.Lock()
 	if eng.publicClient != nil || eng.privateClient != nil ||
 		eng.publicPeers != nil || eng.privatePeers != nil ||
+		eng.publicTrackerCompat != nil || eng.privateTrackerCompat != nil ||
 		eng.publicCompliance != (clientComplianceSnapshot{}) ||
 		eng.privateCompliance != (clientComplianceSnapshot{}) {
 		eng.mu.Unlock()
-		t.Fatal("detachClientsLocked did not clear clients, peers, and compliance snapshots")
+		t.Fatal("detachClientsLocked did not clear clients, peers, compat bridges, and compliance snapshots")
 	}
-	pubCC, pubSnap := eng.buildPublicClientConfig(newPeerTracker(), next.ListenPort)
-	privCC, privSnap := eng.buildPrivateClientConfig(newPeerTracker(), 0)
+	pubCC, pubSnap, pubCompat := eng.buildPublicClientConfig(newPeerTracker(), next.ListenPort)
+	privCC, privSnap, privCompat := eng.buildPrivateClientConfig(newPeerTracker(), 0)
 	eng.mu.Unlock()
+	defer pubCompat.Close()
+	defer privCompat.Close()
 
 	if pubCC.ListenPort != 51413 || pubCC.NoDHT || pubCC.DisablePEX || pubCC.LocalServiceDiscovery == nil ||
 		!pubCC.LocalServiceDiscovery.Ip6 || pubCC.DisableIPv6 || pubCC.Bep20 != "-KK0200-" ||

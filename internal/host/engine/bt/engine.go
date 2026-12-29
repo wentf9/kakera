@@ -79,10 +79,12 @@ type Engine struct {
 	publicClient           *torrent.Client
 	publicPeers            *peerTracker
 	publicTrackers         *trackerStatusStore
+	publicTrackerCompat    *trackerHTTPCompatBridge
 	publicCompliance       clientComplianceSnapshot
 	privateClient          *torrent.Client
 	privatePeers           *peerTracker
 	privateTrackers        *trackerStatusStore
+	privateTrackerCompat   *trackerHTTPCompatBridge
 	privateCompliance      clientComplianceSnapshot
 	antiLeech              *antiLeechGuard
 	antiLeechNursery       *conc.Nursery
@@ -287,7 +289,7 @@ func (e *Engine) CloseContext(ctx context.Context) error {
 
 	e.mu.Lock()
 	e.waitRetiringLocked()
-	pub, priv := e.detachClientsLocked()
+	detached := e.detachClientsLocked()
 	antiLeechNursery := e.antiLeechNursery
 	e.antiLeechNursery = nil
 	persistNursery := e.persistNursery
@@ -296,7 +298,7 @@ func (e *Engine) CloseContext(ctx context.Context) error {
 	e.clientStale = false
 	clear(e.sessions)
 	var retireCh chan struct{}
-	if pub != nil || priv != nil {
+	if detached.hasAny() {
 		retireCh = e.beginRetireLocked()
 	}
 	e.mu.Unlock()
@@ -305,7 +307,7 @@ func (e *Engine) CloseContext(ctx context.Context) error {
 		errs = append(errs, antiLeechNursery.Close())
 	}
 	if retireCh != nil {
-		errs = append(errs, e.closeDetachedClients(retireCh, pub, priv)...)
+		errs = append(errs, e.closeDetachedClients(retireCh, detached)...)
 	}
 	if persistNursery != nil {
 		errs = append(errs, persistNursery.Close())
@@ -373,11 +375,11 @@ func (e *Engine) registerSession(ctx context.Context, s *Session) error {
 			return err
 		}
 		if e.clientStale && len(e.sessions) == 0 {
-			ch, pub, priv := e.promotePendingLocked()
+			ch, detached := e.promotePendingLocked()
 			promoted = true
 			if ch != nil {
 				e.mu.Unlock()
-				_ = e.closeDetachedClients(ch, pub, priv)
+				_ = e.closeDetachedClients(ch, detached)
 				continue
 			}
 		}
@@ -490,23 +492,27 @@ func (e *Engine) getPublicClient() (*torrent.Client, *peerTracker, error) {
 	if port > 0 && e.privateClient != nil {
 		port = 0
 	}
-	cc, snap := e.buildPublicClientConfig(pt, port)
+	cc, snap, trackerCompat := e.buildPublicClientConfig(pt, port)
 	cc.Slogger = newTrackerObservingLogger(e.logger, ts)
 	cl, err := torrent.NewClient(cc)
 	if err != nil {
 		e.mu.Unlock()
+		trackerCompat.Close()
 		return nil, nil, wrapRedactedErr(ErrInvalidConfig, "init public torrent client", err)
 	}
 	e.publicClient = cl
 	e.publicPeers = pt
 	e.publicTrackers = ts
+	e.publicTrackerCompat = trackerCompat
 	e.publicCompliance = snap
 	if err := e.ensureAntiLeechWorkerLocked(false); err != nil {
 		e.publicClient = nil
 		e.publicPeers = nil
 		e.publicTrackers = nil
+		e.publicTrackerCompat = nil
 		e.publicCompliance = clientComplianceSnapshot{}
 		e.mu.Unlock()
+		defer trackerCompat.Close()
 		_ = cl.Close()
 		return nil, nil, err
 	}
@@ -516,12 +522,14 @@ func (e *Engine) getPublicClient() (*torrent.Client, *peerTracker, error) {
 
 func (e *Engine) getPrivateClient() (*torrent.Client, *peerTracker, error) {
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	if e.closed.Load() {
+		e.mu.Unlock()
 		return nil, nil, ErrEngineClosed
 	}
 	if e.privateClient != nil {
-		return e.privateClient, e.privatePeers, nil
+		cl, pt := e.privateClient, e.privatePeers
+		e.mu.Unlock()
+		return cl, pt, nil
 	}
 	pt := newPeerTracker()
 	ts := &trackerStatusStore{clock: e.cfg.Clock}
@@ -529,20 +537,24 @@ func (e *Engine) getPrivateClient() (*torrent.Client, *peerTracker, error) {
 	if port > 0 && e.publicClient != nil {
 		port = 0
 	}
-	cc, snap := e.buildPrivateClientConfig(pt, port)
+	cc, snap, trackerCompat := e.buildPrivateClientConfig(pt, port)
 	cc.Slogger = newTrackerObservingLogger(e.logger, ts)
 	cl, err := torrent.NewClient(cc)
 	if err != nil {
+		e.mu.Unlock()
+		trackerCompat.Close()
 		return nil, nil, wrapRedactedErr(ErrInvalidConfig, "init private torrent client", err)
 	}
 	e.privateClient = cl
 	e.privatePeers = pt
 	e.privateTrackers = ts
+	e.privateTrackerCompat = trackerCompat
 	e.privateCompliance = snap
+	e.mu.Unlock()
 	return cl, pt, nil
 }
 
-func (e *Engine) buildPublicClientConfig(pt *peerTracker, listenPort int) (*torrent.ClientConfig, clientComplianceSnapshot) {
+func (e *Engine) buildPublicClientConfig(pt *peerTracker, listenPort int) (*torrent.ClientConfig, clientComplianceSnapshot, *trackerHTTPCompatBridge) {
 	cc := torrent.NewDefaultClientConfig()
 	cc.DefaultStorage = disabledStorageClient{}
 	cc.Slogger = e.logger
@@ -596,10 +608,10 @@ func (e *Engine) buildPublicClientConfig(pt *peerTracker, listenPort int) (*torr
 		userAgent:               cc.HTTPUserAgent,
 		dhtExtensionAdvertised:  cc.Extensions.GetBit(pp.ExtensionBitDht),
 		disableAggressiveUpload: cc.DisableAggressiveUpload,
-	}
+	}, trackerCompat
 }
 
-func (e *Engine) buildPrivateClientConfig(pt *peerTracker, listenPort int) (*torrent.ClientConfig, clientComplianceSnapshot) {
+func (e *Engine) buildPrivateClientConfig(pt *peerTracker, listenPort int) (*torrent.ClientConfig, clientComplianceSnapshot, *trackerHTTPCompatBridge) {
 	cc := torrent.NewDefaultClientConfig()
 	cc.DefaultStorage = disabledStorageClient{}
 	cc.Slogger = e.logger
@@ -647,7 +659,7 @@ func (e *Engine) buildPrivateClientConfig(pt *peerTracker, listenPort int) (*tor
 		userAgent:               cc.HTTPUserAgent,
 		dhtExtensionAdvertised:  cc.Extensions.GetBit(pp.ExtensionBitDht),
 		disableAggressiveUpload: false,
-	}
+	}, trackerCompat
 }
 
 const peerIDAlphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
