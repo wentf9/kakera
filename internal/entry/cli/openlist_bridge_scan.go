@@ -1,0 +1,254 @@
+package cli
+
+import (
+	"context"
+	jsonv2 "encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"path"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/wentf9/kakera/core/domain/redact"
+)
+
+const (
+	DefaultOpenListTempPrefix = "/tmp/temp/aria2"
+	DefaultOpenListInterval   = 15 * time.Second
+	DefaultOpenListMaxDepth   = 6
+	EnvOpenListToken          = "OPENLIST_TOKEN"
+)
+
+type OpenListBridgeFlags struct {
+	Client                     ClientFlags
+	TempPrefixes, ScanRoots    []string
+	OpenListURL, OpenListToken string
+	StorageMap                 []StorageMapping
+	Interval                   time.Duration
+	MaxDepth                   int
+	Once, DryRun               bool
+}
+
+type BridgeAction struct {
+	TaskID  string `json:"task_id"`
+	FromDir string `json:"from_dir"`
+	ToDir   string `json:"to_dir,omitempty"`
+	Action  string `json:"action"`
+	Detail  string `json:"detail,omitempty"`
+}
+
+type bridgeRunner struct {
+	client    *APIClient
+	f         OpenListBridgeFlags
+	olToken   string
+	openDirFS func(string) (fs.FS, io.Closer, error)
+	errOut    io.Writer
+}
+
+func (r *bridgeRunner) findMatches(ctx context.Context, taskDir string, selected []TaskFileDTO, olDirs []openListDir) ([]string, error) {
+	cleanSrc, relDir, firstRel := cleanSlash(taskDir), path.Dir(selected[0].Path), selected[0].Path
+	firstTop, _, hasSlash := strings.Cut(firstRel, "/")
+	var matches, seen []string
+	for _, base := range olDirs {
+		for _, cand := range openListCandidates(base, relDir, firstRel, firstTop, hasSlash) {
+			if err := r.testCandidateDir(ctx, cand, cleanSrc, selected, &seen, &matches); err != nil {
+				return nil, err
+			}
+		}
+		if len(matches) > 1 {
+			return matches, nil
+		}
+	}
+	if len(matches) > 0 {
+		return matches, nil
+	}
+	for _, root := range r.f.ScanRoots {
+		if err := r.scanRoot(ctx, root, cleanSrc, firstTop, selected, &matches); err != nil || len(matches) > 1 {
+			return matches, err
+		}
+	}
+	return matches, nil
+}
+
+func (r *bridgeRunner) testCandidateDir(ctx context.Context, raw, cleanSrc string, selected []TaskFileDTO, seen, matches *[]string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	cand := cleanSlash(raw)
+	if cand == "" || cand == cleanSrc || withinPrefixes(cand, r.f.TempPrefixes) || len(*matches) > 1 || slices.Contains(*seen, cand) {
+		return nil
+	}
+	*seen = append(*seen, cand)
+	rofs, closer, err := r.openDirFS(cand)
+	if err != nil {
+		return r.handleCandidateFSErr(cand, err)
+	}
+	ok, mErr := r.matchesAllFiles(ctx, rofs, ".", cand, selected)
+	_ = closer.Close()
+	if mErr == nil && ok {
+		*matches = append(*matches, cand)
+	}
+	return mErr
+}
+
+func (r *bridgeRunner) scanRoot(ctx context.Context, root, cleanSrc, firstTop string, selected []TaskFileDTO, matches *[]string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	rofs, closer, err := r.openDirFS(root)
+	if err != nil {
+		return r.handleCandidateFSErr(root, err)
+	}
+	defer func() { _ = closer.Close() }()
+	return r.walkScanDir(ctx, rofs, root, ".", 0, cleanSrc, firstTop, selected, matches)
+}
+
+func (r *bridgeRunner) walkScanDir(ctx context.Context, rofs fs.FS, root, relDir string, depth int, cleanSrc, firstTop string, selected []TaskFileDTO, matches *[]string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	entries, err := fs.ReadDir(rofs, relDir)
+	if err != nil {
+		if errors.Is(err, fs.ErrPermission) {
+			_, _ = fmt.Fprintf(r.errOut, "openlist-bridge: permission denied scanning %s: %s\n", redact.Text(joinSlashDir(root, relDir)), r.redactOL(err.Error()))
+		}
+		return nil
+	}
+	for _, e := range entries {
+		if e.Name() != firstTop {
+			continue
+		}
+		if cand := joinSlashDir(root, relDir); cand != cleanSrc && !withinPrefixes(cand, r.f.TempPrefixes) && !slices.Contains(*matches, cand) {
+			if ok, mErr := r.matchesAllFiles(ctx, rofs, relDir, cand, selected); mErr != nil {
+				return mErr
+			} else if ok {
+				*matches = append(*matches, cand)
+			}
+		}
+		break
+	}
+	if depth >= r.f.MaxDepth || len(*matches) > 1 {
+		return nil
+	}
+	for _, e := range entries {
+		if e.IsDir() && e.Type()&fs.ModeSymlink == 0 {
+			if err := r.walkScanDir(ctx, rofs, root, path.Join(relDir, e.Name()), depth+1, cleanSrc, firstTop, selected, matches); err != nil || len(*matches) > 1 {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (r *bridgeRunner) matchesAllFiles(ctx context.Context, rofs fs.FS, baseRel, displayBase string, selected []TaskFileDTO) (bool, error) {
+	for _, sf := range selected {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		fi, err := fs.Stat(rofs, path.Join(baseRel, sf.Path))
+		if err != nil {
+			if hErr := r.handleCandidateFSErr(joinSlashDir(displayBase, sf.Path), err); hErr != nil {
+				return false, hErr
+			}
+			return false, nil
+		}
+		if !fi.Mode().IsRegular() || fi.Size() != sf.Length {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func (r *bridgeRunner) handleCandidateFSErr(target string, err error) error {
+	if isNotExistOrNonDirFSErr(err) {
+		return nil
+	}
+	if errors.Is(err, fs.ErrPermission) {
+		_, _ = fmt.Fprintf(r.errOut, "openlist-bridge: permission denied inspecting %s: %s\n", redact.Text(target), r.redactOL(err.Error()))
+		return nil
+	}
+	return err
+}
+
+func (r *bridgeRunner) fetchOpenListDirs(ctx context.Context) ([]openListDir, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, r.client.timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, r.f.OpenListURL+"/api/task/offline_download_transfer/done", nil)
+	if err != nil {
+		return nil, fmt.Errorf("%w: openlist request: %s", ErrAPIRequest, r.redactOL(err.Error()))
+	}
+	if r.olToken != "" {
+		req.Header.Set("Authorization", r.olToken)
+	}
+	resp, err := r.client.httpClient.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("%w: openlist request: %s", ErrAPIRequest, r.redactOL(err.Error()))
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAPIResponseBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("%w: read openlist response: %s", ErrAPIRequest, r.redactOL(err.Error()))
+	}
+	if len(body) > maxAPIResponseBytes {
+		return nil, fmt.Errorf("%w: openlist response exceeds %d bytes", ErrAPIRequest, maxAPIResponseBytes)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("%w: openlist HTTP %d", ErrAPIStatus, resp.StatusCode)
+	}
+	return r.decodeOpenListDirs(body)
+}
+
+func (r *bridgeRunner) decodeOpenListDirs(body []byte) ([]openListDir, error) {
+	var parsed struct {
+		Code *int `json:"code"`
+		Data []struct {
+			Name        string `json:"name"`
+			Status      string `json:"status"`
+			Error       string `json:"error"`
+			Destination string `json:"destination"`
+			Dst         string `json:"dst"`
+		} `json:"data"`
+	}
+	if err := jsonv2.Unmarshal(body, &parsed); err != nil {
+		return nil, fmt.Errorf("%w: decode openlist response: %s", ErrAPIRequest, r.redactOL(err.Error()))
+	}
+	if parsed.Code == nil {
+		return nil, fmt.Errorf("%w: openlist response missing code", ErrAPIStatus)
+	}
+	if *parsed.Code != 0 && *parsed.Code != http.StatusOK {
+		return nil, fmt.Errorf("%w: openlist code %d", ErrAPIStatus, *parsed.Code)
+	}
+	var dirs []openListDir
+	for _, it := range parsed.Data {
+		if strings.TrimSpace(it.Error) != "" {
+			continue
+		}
+		for _, vp := range append([]string{it.Destination, it.Dst}, append(parseTransferText(it.Name), parseTransferText(it.Status)...)...) {
+			if local, localRoot, ok := mapVirtualPath(vp, r.f.StorageMap); ok {
+				cand := openListDir{dir: local, localRoot: localRoot}
+				if !slices.Contains(dirs, cand) {
+					dirs = append(dirs, cand)
+				}
+			}
+		}
+	}
+	return dirs, nil
+}
+
+func (r *bridgeRunner) redactOL(raw string) string {
+	s := r.client.redactString(raw)
+	if r.olToken != "" {
+		return strings.ReplaceAll(s, r.olToken, redact.Placeholder)
+	}
+	return s
+}
