@@ -11,6 +11,7 @@ import (
 	"github.com/wentf9/kakera/core/domain/algebraic"
 	"github.com/wentf9/kakera/core/domain/pathalg"
 	"github.com/wentf9/kakera/core/domain/task"
+	"github.com/wentf9/kakera/core/events"
 	"github.com/wentf9/kakera/core/ports"
 )
 
@@ -87,4 +88,38 @@ type RSSStore interface {
 	ResetRSSRuleEpisodes(ctx context.Context, ruleID string) (int64, error)
 
 	PruneAutomationHistory(ctx context.Context, cutoff time.Time) (rssDeleted, watchDeleted int64, err error)
+}
+
+type RelocateFS interface {
+	LocalPathFlavor() pathalg.LocalPathFlavor
+	OpenReadOnlyFS(dir pathalg.LocalDir) (fs.FS, io.Closer, error)
+	OpenRandomAccessReadOnly(dir pathalg.LocalDir, dest pathalg.LocalRootedDest) (ports.RandomAccessFile, error)
+	//kakera:syncclosure
+	//kakera:borrowed
+	WithRoot(dir pathalg.LocalDir, fn func(root ports.RootHandle) error) error
+}
+
+type RelocateTaskFilter struct {
+	States    []task.TaskStateKind
+	Protocols []task.Protocol
+	Category  algebraic.Option[task.CategoryName]
+	Tags      []task.TagName
+	Offset    int
+	Limit     int
+}
+
+type RelocateTaskBackend interface {
+	SearchTasks(ctx context.Context, filter RelocateTaskFilter) ([]*task.Task, error)
+	GetTask(ctx context.Context, id task.TaskID) (*task.Task, error)
+	MoveLocation(ctx context.Context, id task.TaskID, dir string, autoResume, resume bool) (*task.Task, error)
+}
+
+type RelocateEventSubscriber interface {
+	Subscribe(ctx context.Context) (*events.SystemSubscription, error)
+}
+
+type RelocateStore interface {
+	InsertRelocateHistory(ctx context.Context, rec RelocateHistoryRecord) error
+	ListRelocateHistory(ctx context.Context, filter RelocateHistoryFilter) (RelocateHistoryPage, error)
+	PruneRelocateHistory(ctx context.Context, cutoff time.Time) (int64, error)
 }
