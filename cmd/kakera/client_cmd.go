@@ -10,7 +10,6 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/wentf9/kakera/core/domain/pathalg"
 	"github.com/wentf9/kakera/core/domain/redact"
 	"github.com/wentf9/kakera/core/osfs"
 	"github.com/wentf9/kakera/core/ports"
@@ -52,15 +51,6 @@ func runClientSubcommand(
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if parsed.Kind == cli.CommandOpenListBridge {
-		router, gracefulCtx, _, err := newProcessSignalRouter(ctx)
-		if err != nil {
-			_, _ = fmt.Fprintf(stderr, "kakera: %s\n", redact.Error(err))
-			return exitCodeError
-		}
-		defer func() { _ = router.Close() }()
-		ctx = gracefulCtx
-	}
 	isTTY, statErr := detectTerminalWriter(stdout)
 	if statErr != nil {
 		isTTY = false
@@ -78,7 +68,6 @@ func runClientSubcommand(
 		MatchCookies: func(path string, uris []string) (string, error) {
 			return matchCookiesForCLI(sfs, clk, path, uris)
 		},
-		OpenDirFS: openReadOnlyDirFS,
 	})
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "kakera: %s\n", redact.Error(err))
@@ -95,21 +84,6 @@ var (
 	_ fs.ReadDirFS  = (*normalizedReadOnlyFS)(nil)
 	_ fs.ReadLinkFS = (*normalizedReadOnlyFS)(nil)
 )
-
-func openReadOnlyDirFS(dir string) (fs.FS, io.Closer, error) {
-	localDir, err := pathalg.ParseLocalDirFor(dir, osfs.HostLocalPathFlavor())
-	if err != nil {
-		return nil, nil, fmt.Errorf("%w: %w", fs.ErrInvalid, err)
-	}
-	if err := osfs.NewScopedFS().WithRoot(localDir, func(ports.RootHandle) error { return nil }); err != nil {
-		return nil, nil, normalizeReadOnlyFSErr(err)
-	}
-	rofs, closer, err := osfs.OpenReadOnlyFS(localDir)
-	if err != nil {
-		return nil, nil, normalizeReadOnlyFSErr(err)
-	}
-	return normalizedReadOnlyFS{base: rofs}, closer, nil
-}
 
 type normalizedReadOnlyFS struct {
 	base fs.FS

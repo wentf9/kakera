@@ -1,5 +1,7 @@
 package cli
 
+import "encoding/json/jsontext"
+
 type WatchStatusDTO struct {
 	Enabled          bool                `json:"enabled"`
 	WatchEnabled     bool                `json:"watch_enabled"`
@@ -325,4 +327,228 @@ type RSSItemsPageDTO struct {
 	Limit  int              `json:"limit"`
 	Offset int              `json:"offset"`
 	Items  []RSSSeenItemDTO `json:"items"`
+}
+
+type RelocateStatusDTO struct {
+	Enabled              bool                    `json:"enabled"`
+	RelocateEnabled      bool                    `json:"relocate_enabled"`
+	Running              bool                    `json:"running"`
+	PollInterval         string                  `json:"poll_interval"`
+	EventDebounce        string                  `json:"event_debounce"`
+	SettleDelay          string                  `json:"settle_delay"`
+	HTTPTimeout          string                  `json:"http_timeout"`
+	MaxResponseBytes     int64                   `json:"max_response_bytes"`
+	HistoryRetentionDays int                     `json:"history_retention_days"`
+	RulesActive          int                     `json:"rules_active"`
+	RunsTotal            uint64                  `json:"runs_total"`
+	RelocatedTotal       uint64                  `json:"relocated_total"`
+	AmbiguousTotal       uint64                  `json:"ambiguous_total"`
+	SettlingTotal        uint64                  `json:"settling_total"`
+	ErrorsTotal          uint64                  `json:"errors_total"`
+	LastRunAt            string                  `json:"last_run_at,omitempty"`
+	Rules                []RelocateRuleStatusDTO `json:"rules"`
+}
+
+type RelocateRuleStatusDTO struct {
+	ID             string `json:"id"`
+	Enabled        bool   `json:"enabled"`
+	SourceCheck    string `json:"source_check"`
+	VerifyMode     string `json:"verify_mode"`
+	DryRun         bool   `json:"dry_run"`
+	LocatorCount   int    `json:"locator_count"`
+	LastRunAt      string `json:"last_run_at,omitempty"`
+	LastError      string `json:"last_error,omitempty"`
+	RelocatedTotal uint64 `json:"relocated_total"`
+	AmbiguousTotal uint64 `json:"ambiguous_total"`
+	SettlingTotal  uint64 `json:"settling_total"`
+	ErrorsTotal    uint64 `json:"errors_total"`
+}
+
+type RelocateReconcileRequest struct {
+	RuleID string   `json:"rule_id,omitempty"`
+	TaskID string   `json:"task_id,omitempty"`
+	DryRun bool     `json:"dry_run,omitzero"`
+	Hints  []string `json:"hints,omitempty"`
+}
+
+type RelocateReconcileItemDTO struct {
+	RuleID       string `json:"rule_id"`
+	TaskID       string `json:"task_id"`
+	TaskName     string `json:"task_name"`
+	FromDir      string `json:"from_dir"`
+	ToDir        string `json:"to_dir,omitempty"`
+	LocatorKind  string `json:"locator_kind,omitempty"`
+	LocatorIndex int    `json:"locator_index"`
+	VerifyMode   string `json:"verify_mode,omitempty"`
+	Action       string `json:"action"`
+	Detail       string `json:"detail,omitempty"`
+}
+
+type RelocateReconcileResultDTO struct {
+	StartedAt  string                     `json:"started_at,omitempty"`
+	FinishedAt string                     `json:"finished_at,omitempty"`
+	Evaluated  int                        `json:"evaluated"`
+	Relocated  int                        `json:"relocated"`
+	DryRun     int                        `json:"dry_run"`
+	Ambiguous  int                        `json:"ambiguous"`
+	Settling   int                        `json:"settling"`
+	Errors     int                        `json:"errors"`
+	Items      []RelocateReconcileItemDTO `json:"items"`
+}
+
+type RelocatePathMapDTO struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+type RelocateJSONExtractEntryDTO struct {
+	Path            string `json:"path"`
+	Regex           string `json:"regex,omitempty"`
+	Template        string `json:"template,omitempty"`
+	SubpathTemplate string `json:"subpath_template,omitempty"`
+	EmitBaseAlso    bool   `json:"emit_base_also,omitzero"`
+}
+
+type RelocateJSONExtractSpecDTO struct {
+	OKPath         string                        `json:"ok_path,omitempty"`
+	OKEquals       any                           `json:"ok_equals,omitzero"`
+	ItemsPath      string                        `json:"items_path,omitempty"`
+	SkipIfNonEmpty []string                      `json:"skip_if_non_empty,omitempty"`
+	RequireEquals  map[string]any                `json:"require_equals,omitempty"`
+	IgnoreCase     bool                          `json:"ignore_case,omitzero"`
+	Extract        []RelocateJSONExtractEntryDTO `json:"extract"`
+}
+
+type RelocateMatchConfigDTO struct {
+	SourcePrefixes []string `json:"source_prefixes,omitempty"`
+	Protocols      []string `json:"protocols,omitempty"`
+	States         []string `json:"states,omitempty"`
+	Categories     []string `json:"categories,omitempty"`
+	Tags           []string `json:"tags,omitempty"`
+}
+
+type RelocateLocatorConfigDTO struct {
+	Type               string                      `json:"type"`
+	FromPrefix         string                      `json:"from_prefix,omitempty"`
+	ToPrefix           string                      `json:"to_prefix,omitempty"`
+	MatchRegex         string                      `json:"match_regex,omitempty"`
+	Replace            string                      `json:"replace,omitempty"`
+	Dirs               []string                    `json:"dirs,omitempty"`
+	Scope              string                      `json:"scope,omitempty"`
+	Method             string                      `json:"method,omitempty"`
+	URL                string                      `json:"url,omitempty"`
+	Query              map[string]string           `json:"query,omitempty"`
+	QueryEnv           map[string]string           `json:"query_env,omitempty"`
+	Headers            map[string]string           `json:"headers,omitempty"`
+	HeaderEnv          map[string]string           `json:"header_env,omitempty"`
+	BodyJSON           any                         `json:"body_json,omitzero"`
+	Timeout            string                      `json:"timeout,omitempty"`
+	MaxResponseBytes   int64                       `json:"max_response_bytes,omitzero"`
+	MaxRequestsPerPass int                         `json:"max_requests_per_pass,omitzero"`
+	AllowRedirects     bool                        `json:"allow_redirects,omitzero"`
+	Path               string                      `json:"path,omitempty"`
+	Format             string                      `json:"format,omitempty"`
+	MaxBytes           int64                       `json:"max_bytes,omitzero"`
+	MaxLines           int                         `json:"max_lines,omitzero"`
+	ExtractSpec        *RelocateJSONExtractSpecDTO `json:"extract_spec,omitempty"`
+	PathMaps           []RelocatePathMapDTO        `json:"path_maps,omitempty"`
+	AllowedRoots       []string                    `json:"allowed_roots,omitempty"`
+	StripFileSuffixes  *bool                       `json:"strip_file_suffixes,omitempty"`
+	Roots              []string                    `json:"roots,omitempty"`
+	MaxDepth           *int                        `json:"max_depth,omitempty"`
+	IgnoreDirs         []string                    `json:"ignore_dirs,omitempty"`
+}
+
+type RelocateActionConfigDTO struct {
+	AutoResume *bool `json:"auto_resume,omitempty"`
+	Resume     *bool `json:"resume,omitempty"`
+	DryRun     bool  `json:"dry_run,omitzero"`
+}
+
+type RelocateRuleConfigDTO struct {
+	ID          string                     `json:"id"`
+	Enabled     *bool                      `json:"enabled,omitempty"`
+	Match       RelocateMatchConfigDTO     `json:"match"`
+	SourceCheck string                     `json:"source_check,omitempty"`
+	VerifyMode  string                     `json:"verify_mode,omitempty"`
+	SettleDelay string                     `json:"settle_delay,omitempty"`
+	Locators    []RelocateLocatorConfigDTO `json:"locators"`
+	Action      RelocateActionConfigDTO    `json:"action,omitzero"`
+}
+
+type RelocateTestRequest struct {
+	RuleID         string                 `json:"rule_id,omitempty"`
+	Rule           *RelocateRuleConfigDTO `json:"rule,omitempty"`
+	TaskID         string                 `json:"task_id,omitempty"`
+	Hints          []string               `json:"hints,omitempty"`
+	SampleResponse jsontext.Value         `json:"sample_response,omitempty"`
+}
+
+type RelocateTestCandidateTraceDTO struct {
+	Dir      string `json:"dir"`
+	Verified bool   `json:"verified"`
+	Detail   string `json:"detail,omitempty"`
+}
+
+type RelocateTestLocatorTraceDTO struct {
+	LocatorIndex int                             `json:"locator_index"`
+	Kind         string                          `json:"kind"`
+	Extracted    []string                        `json:"extracted"`
+	Mapped       []string                        `json:"mapped"`
+	Candidates   []RelocateTestCandidateTraceDTO `json:"candidates"`
+	Warnings     []string                        `json:"warnings"`
+	Error        string                          `json:"error,omitempty"`
+}
+
+type RelocateTestTaskTraceDTO struct {
+	TaskID       string                        `json:"task_id"`
+	TaskName     string                        `json:"task_name"`
+	FromDir      string                        `json:"from_dir"`
+	Matched      bool                          `json:"matched"`
+	MatchReason  string                        `json:"match_reason,omitempty"`
+	SourceReady  bool                          `json:"source_ready"`
+	SourceCheck  string                        `json:"source_check,omitempty"`
+	MissingFiles []string                      `json:"missing_files"`
+	Locators     []RelocateTestLocatorTraceDTO `json:"locators"`
+	Decision     string                        `json:"decision"`
+	Action       string                        `json:"action,omitempty"`
+	VerifyMode   string                        `json:"verify_mode,omitempty"`
+	SelectedDir  string                        `json:"selected_dir,omitempty"`
+	Detail       string                        `json:"detail,omitempty"`
+}
+
+type RelocateTestResultDTO struct {
+	RuleID string                     `json:"rule_id"`
+	Tasks  []RelocateTestTaskTraceDTO `json:"tasks"`
+}
+
+type RelocateHistoryQuery struct {
+	RuleID string
+	TaskID string
+	Action string
+	Limit  int
+	Offset int
+}
+
+type RelocateHistoryItemDTO struct {
+	ID           int64  `json:"id"`
+	RuleID       string `json:"rule_id"`
+	TaskID       string `json:"task_id,omitempty"`
+	TaskName     string `json:"task_name"`
+	Protocol     string `json:"protocol,omitempty"`
+	FromDir      string `json:"from_dir"`
+	ToDir        string `json:"to_dir,omitempty"`
+	LocatorKind  string `json:"locator_kind,omitempty"`
+	LocatorIndex int    `json:"locator_index"`
+	VerifyMode   string `json:"verify_mode,omitempty"`
+	Action       string `json:"action"`
+	Detail       string `json:"detail,omitempty"`
+	ProcessedAt  string `json:"processed_at"`
+}
+
+type RelocateHistoryPageDTO struct {
+	Total  int64                    `json:"total"`
+	Limit  int                      `json:"limit"`
+	Offset int                      `json:"offset"`
+	Items  []RelocateHistoryItemDTO `json:"items"`
 }

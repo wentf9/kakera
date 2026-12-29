@@ -63,7 +63,6 @@ func runProcessWithContext(
 		cli.CommandRecheck,
 		cli.CommandFinish,
 		cli.CommandRelocate,
-		cli.CommandOpenListBridge,
 		cli.CommandRM,
 		cli.CommandHotSwap,
 		cli.CommandConfig,

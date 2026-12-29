@@ -490,3 +490,169 @@ func nonNilStringSlice(in []string) []string {
 	copy(out, in)
 	return out
 }
+
+func (c *APIClient) GetRelocateStatus(ctx context.Context) (RelocateStatusDTO, error) {
+	var out RelocateStatusDTO
+	if err := c.doJSON(ctx, http.MethodGet, "/kakera/api/v1/relocate/status", nil, nil, &out); err != nil {
+		return RelocateStatusDTO{}, err
+	}
+	return c.sanitizeRelocateStatus(out), nil
+}
+
+func (c *APIClient) ReconcileRelocate(ctx context.Context, req RelocateReconcileRequest) (RelocateReconcileResultDTO, error) {
+	if !c.IsValid() {
+		return RelocateReconcileResultDTO{}, ErrInvalidAPIConfig
+	}
+	if err := validateCLIRelocateReconcileRequest(&req); err != nil {
+		return RelocateReconcileResultDTO{}, err
+	}
+	var out RelocateReconcileResultDTO
+	if err := c.doJSON(ctx, http.MethodPost, "/kakera/api/v1/relocate/reconcile", nil, req, &out); err != nil {
+		return RelocateReconcileResultDTO{}, err
+	}
+	return c.sanitizeRelocateReconcileResult(out), nil
+}
+
+func (c *APIClient) TestRelocateRule(ctx context.Context, req RelocateTestRequest) (RelocateTestResultDTO, error) {
+	if !c.IsValid() {
+		return RelocateTestResultDTO{}, ErrInvalidAPIConfig
+	}
+	if err := validateCLIRelocateTestRequest(&req); err != nil {
+		return RelocateTestResultDTO{}, err
+	}
+	var out RelocateTestResultDTO
+	if err := c.doJSON(ctx, http.MethodPost, "/kakera/api/v1/relocate/test", nil, req, &out); err != nil {
+		return RelocateTestResultDTO{}, scrubRelocateRuleErrorSecrets(err, req.Rule)
+	}
+	return c.sanitizeRelocateTestResult(out), nil
+}
+
+func (c *APIClient) ListRelocateHistory(ctx context.Context, query RelocateHistoryQuery) (RelocateHistoryPageDTO, error) {
+	if !c.IsValid() {
+		return RelocateHistoryPageDTO{}, ErrInvalidAPIConfig
+	}
+	q, err := encodeRelocateHistoryQuery(query)
+	if err != nil {
+		return RelocateHistoryPageDTO{}, err
+	}
+	var out RelocateHistoryPageDTO
+	if err := c.doJSON(ctx, http.MethodGet, "/kakera/api/v1/relocate/history", q, nil, &out); err != nil {
+		return RelocateHistoryPageDTO{}, err
+	}
+	return c.sanitizeRelocateHistoryPage(out), nil
+}
+
+func encodeRelocateHistoryQuery(query RelocateHistoryQuery) (url.Values, error) {
+	q := url.Values{}
+	if query.RuleID != "" {
+		if err := validateCLIAutomationIdent(query.RuleID, "rule_id"); err != nil {
+			return nil, err
+		}
+		q.Set("rule_id", query.RuleID)
+	}
+	if query.TaskID != "" {
+		cleanID, err := parseCLIValidTaskID(query.TaskID)
+		if err != nil {
+			return nil, err
+		}
+		q.Set("task_id", cleanID)
+	}
+	if query.Action != "" {
+		act, err := validateCLIRelocateHistoryAction(query.Action)
+		if err != nil {
+			return nil, err
+		}
+		q.Set("action", act)
+	}
+	if err := encodeAutomationPaginationQuery(q, query.Limit, query.Offset); err != nil {
+		return nil, err
+	}
+	return q, nil
+}
+
+func scrubRelocateRuleErrorSecrets(err error, rule *RelocateRuleConfigDTO) error {
+	if err == nil || rule == nil {
+		return err
+	}
+	for i := range rule.Locators {
+		if len(rule.Locators[i].Headers) > 0 {
+			err = scrubErrorSecrets(err, "", rule.Locators[i].Headers)
+		}
+	}
+	return err
+}
+
+func (c *APIClient) sanitizeRelocateStatus(in RelocateStatusDTO) RelocateStatusDTO {
+	rules := make([]RelocateRuleStatusDTO, len(in.Rules))
+	for i, r := range in.Rules {
+		r.LastError = c.redactString(r.LastError)
+		rules[i] = r
+	}
+	in.Rules = rules
+	return in
+}
+
+func (c *APIClient) sanitizeRelocateReconcileResult(in RelocateReconcileResultDTO) RelocateReconcileResultDTO {
+	items := make([]RelocateReconcileItemDTO, len(in.Items))
+	for i, it := range in.Items {
+		it.TaskName = c.redactString(it.TaskName)
+		it.FromDir = c.redactString(it.FromDir)
+		it.ToDir = c.redactString(it.ToDir)
+		it.Detail = c.redactString(it.Detail)
+		items[i] = it
+	}
+	in.Items = items
+	return in
+}
+
+func (c *APIClient) sanitizeRelocateTestResult(in RelocateTestResultDTO) RelocateTestResultDTO {
+	tasks := make([]RelocateTestTaskTraceDTO, len(in.Tasks))
+	for i, tr := range in.Tasks {
+		tr.TaskName = c.redactString(tr.TaskName)
+		tr.FromDir = c.redactString(tr.FromDir)
+		tr.MatchReason = c.redactString(tr.MatchReason)
+		tr.SelectedDir = c.redactString(tr.SelectedDir)
+		tr.Detail = c.redactString(tr.Detail)
+		tr.MissingFiles = c.redactStringSlice(tr.MissingFiles)
+		locs := make([]RelocateTestLocatorTraceDTO, len(tr.Locators))
+		for j, loc := range tr.Locators {
+			loc.Extracted = c.redactStringSlice(loc.Extracted)
+			loc.Mapped = c.redactStringSlice(loc.Mapped)
+			loc.Warnings = c.redactStringSlice(loc.Warnings)
+			loc.Error = c.redactString(loc.Error)
+			cands := make([]RelocateTestCandidateTraceDTO, len(loc.Candidates))
+			for k, cand := range loc.Candidates {
+				cand.Dir = c.redactString(cand.Dir)
+				cand.Detail = c.redactString(cand.Detail)
+				cands[k] = cand
+			}
+			loc.Candidates = cands
+			locs[j] = loc
+		}
+		tr.Locators = locs
+		tasks[i] = tr
+	}
+	in.Tasks = tasks
+	return in
+}
+
+func (c *APIClient) sanitizeRelocateHistoryPage(in RelocateHistoryPageDTO) RelocateHistoryPageDTO {
+	items := make([]RelocateHistoryItemDTO, len(in.Items))
+	for i, item := range in.Items {
+		item.TaskName = c.redactString(item.TaskName)
+		item.FromDir = c.redactString(item.FromDir)
+		item.ToDir = c.redactString(item.ToDir)
+		item.Detail = c.redactString(item.Detail)
+		items[i] = item
+	}
+	in.Items = items
+	return in
+}
+
+func (c *APIClient) redactStringSlice(in []string) []string {
+	out := make([]string, len(in))
+	for i, s := range in {
+		out[i] = c.redactString(s)
+	}
+	return out
+}

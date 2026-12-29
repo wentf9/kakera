@@ -6,7 +6,6 @@ import (
 	jsonv2 "encoding/json/v2"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/http"
 	"slices"
 	"strconv"
@@ -288,7 +287,6 @@ type ClientExecOptions struct {
 	LookupEnv    func(string) (string, bool)
 	ReadFile     func(path string, maxBytes int64) ([]byte, error)
 	MatchCookies func(path string, uris []string) (string, error)
-	OpenDirFS    func(dir string) (fs.FS, io.Closer, error)
 	HTTPClient   *http.Client
 }
 
@@ -371,8 +369,6 @@ func (c ParsedCommand) clientFlags() (ClientFlags, bool) {
 		return c.Finish.Client, true
 	case CommandRelocate:
 		return c.Relocate.Client, true
-	case CommandOpenListBridge:
-		return c.OpenListBridge.Client, true
 	case CommandRM:
 		return c.RM.Client, true
 	case CommandHotSwap:
@@ -428,9 +424,7 @@ func dispatchClientCommand(
 	case CommandFinish:
 		return runFinishCommand(ctx, client, parsed.Finish, jsonMode, out, styler)
 	case CommandRelocate:
-		return runRelocateCommand(ctx, client, parsed.Relocate, jsonMode, out, styler)
-	case CommandOpenListBridge:
-		return runOpenListBridgeCommand(ctx, client, parsed.OpenListBridge, jsonMode, opts, out, errOut, styler)
+		return runRelocateCommand(ctx, client, parsed.Relocate, jsonMode, readFile, out, styler)
 	case CommandRM:
 		return runRMCommand(ctx, client, parsed.RM, jsonMode, out, errOut, styler)
 	case CommandHotSwap:

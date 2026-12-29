@@ -17,11 +17,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"go.uber.org/goleak"
 
-	"github.com/wentf9/kakera/core/conc"
+	"github.com/wentf9/kakera/core/domain/pathalg"
 	"github.com/wentf9/kakera/core/osfs"
 	"github.com/wentf9/kakera/core/ports"
 	"github.com/wentf9/kakera/internal/entry/cli"
@@ -321,8 +320,24 @@ func TestRunProcessWithContext_WatchAndRSSDispatch(t *testing.T) {
 	}
 }
 
-func TestOpenReadOnlyDirFS_ErrorNormalization(t *testing.T) {
+func TestClientNormalizedReadOnlyFS_ErrorNormalizationAndNoFollow(t *testing.T) {
 	defer goleak.VerifyNone(t)
+
+	adapter, err := newOSFSWatchFSAdapter(osfs.NewScopedFS())
+	if err != nil {
+		t.Fatalf("newOSFSWatchFSAdapter: %v", err)
+	}
+	openDir := func(raw string) (fs.FS, func() error, error) {
+		localDir, parseErr := pathalg.ParseLocalDirFor(raw, osfs.HostLocalPathFlavor())
+		if parseErr != nil {
+			return nil, nil, parseErr
+		}
+		rofs, closer, openErr := adapter.OpenReadOnlyFS(localDir)
+		if openErr != nil {
+			return nil, nil, openErr
+		}
+		return rofs, closer.Close, nil
+	}
 
 	root := t.TempDir()
 	regFile := filepath.Join(root, "film.mkv")
@@ -337,102 +352,52 @@ func TestOpenReadOnlyDirFS_ErrorNormalization(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Valid directory opens and stats files inside root.
-	rofs, closer, err := openReadOnlyDirFS(root)
+	rofs, closeFn, err := openDir(root)
 	if err != nil {
-		t.Fatalf("openReadOnlyDirFS(root): %v", err)
+		t.Fatalf("openDir(root): %v", err)
 	}
-	defer func() { _ = closer.Close() }()
+	defer func() { _ = closeFn() }()
 	fi, err := fs.Stat(rofs, "Movies/ok.mkv")
 	if err != nil || fi.Size() != 4 {
 		t.Fatalf("fs.Stat(Movies/ok.mkv) = (%v, %v)", fi, err)
 	}
 
-	// Missing directory maps to fs.ErrNotExist.
-	if _, _, err := openReadOnlyDirFS(filepath.Join(root, "missing")); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("openReadOnlyDirFS(missing) err = %v, want fs.ErrNotExist", err)
+	if _, _, err := openDir(filepath.Join(root, "missing")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("openDir(missing) err = %v, want fs.ErrNotExist", err)
 	}
-
-	// Existing regular file maps to fs.ErrInvalid (not raw ports.ErrInvalidArgument / ENOTDIR).
-	if _, _, err := openReadOnlyDirFS(regFile); !errors.Is(err, fs.ErrInvalid) {
-		t.Fatalf("openReadOnlyDirFS(regFile) err = %v, want fs.ErrInvalid", err)
+	if _, _, err := openDir(regFile); !errors.Is(err, fs.ErrInvalid) {
+		t.Fatalf("openDir(regFile) err = %v, want fs.ErrInvalid", err)
 	}
-
-	// Child path under a regular file normalizes to fs.ErrInvalid (POSIX ENOTDIR) or fs.ErrNotExist (Windows).
-	if _, _, err := openReadOnlyDirFS(filepath.Join(regFile, "sub")); !errors.Is(err, fs.ErrInvalid) && !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("openReadOnlyDirFS(regFile/sub) err = %v, want fs.ErrInvalid or fs.ErrNotExist", err)
+	if _, _, err := openDir(filepath.Join(regFile, "sub")); !errors.Is(err, fs.ErrInvalid) && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("openDir(regFile/sub) err = %v, want fs.ErrInvalid or fs.ErrNotExist", err)
 	}
 	if _, err := fs.Stat(rofs, "film.mkv/nested"); !errors.Is(err, fs.ErrInvalid) && !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("fs.Stat(film.mkv/nested) err = %v, want fs.ErrInvalid or fs.ErrNotExist", err)
 	}
 
-	// Escaping symlink inside root normalizes to fs.ErrInvalid.
 	if runtime.GOOS != "windows" {
-		outside := t.TempDir()
-		if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("x"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		linkPath := filepath.Join(root, "escape")
-		if err := os.Symlink(outside, linkPath); err != nil {
-			t.Fatalf("symlink: %v", err)
-		}
-		if _, err := fs.Stat(rofs, "escape/secret.txt"); !errors.Is(err, fs.ErrInvalid) {
-			t.Fatalf("fs.Stat(escape/secret.txt) err = %v, want fs.ErrInvalid", err)
-		}
+		assertNormalizedReadOnlyFSSymlinksNoFollow(t, root, rofs, openDir)
 	}
 }
 
-func TestOpenReadOnlyDirFS_FlavorValidation(t *testing.T) {
-	defer goleak.VerifyNone(t)
-
-	// Relative paths must fail closed with fs.ErrInvalid (never resolved against CWD).
-	if _, _, err := openReadOnlyDirFS("./real"); !errors.Is(err, fs.ErrInvalid) {
-		t.Fatalf("openReadOnlyDirFS(relative) err = %v, want fs.ErrInvalid", err)
-	}
-
-	if runtime.GOOS == "windows" {
-		if _, _, err := openReadOnlyDirFS("/tmp/temp/aria2"); !errors.Is(err, fs.ErrInvalid) {
-			t.Fatalf("openReadOnlyDirFS(posix on windows) err = %v, want fs.ErrInvalid", err)
-		}
-		return
-	}
-
-	// Opposite-flavor Windows paths must fail closed on POSIX even if a matching relative path exists under CWD.
-	cwdTmp := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(cwdTmp, "C:", "data"), 0o755); err != nil {
+func assertNormalizedReadOnlyFSSymlinksNoFollow(
+	t *testing.T,
+	root string,
+	rofs fs.FS,
+	openDir func(string) (fs.FS, func() error, error),
+) {
+	t.Helper()
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Chdir(cwdTmp)
-	for _, wrongFlavor := range []string{"C:/data", `C:\data`} {
-		if _, _, err := openReadOnlyDirFS(wrongFlavor); !errors.Is(err, fs.ErrInvalid) {
-			t.Fatalf("openReadOnlyDirFS(%q) err = %v, want fs.ErrInvalid", wrongFlavor, err)
-		}
+	if err := os.Symlink(outside, filepath.Join(root, "escape")); err != nil {
+		t.Fatalf("symlink escape: %v", err)
+	}
+	if _, err := fs.Stat(rofs, "escape/secret.txt"); !errors.Is(err, fs.ErrInvalid) {
+		t.Fatalf("fs.Stat(escape/secret.txt) err = %v, want fs.ErrInvalid", err)
 	}
 
-	// Legal POSIX directories with backslash and trailing space must open cleanly.
-	root := t.TempDir()
-	for _, specialDir := range []string{filepath.Join(root, `dir\bs`), filepath.Join(root, "dir_space ")} {
-		if err := os.MkdirAll(specialDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		rofs, closer, err := openReadOnlyDirFS(specialDir)
-		if err != nil {
-			t.Fatalf("openReadOnlyDirFS(%q): %v", specialDir, err)
-		}
-		_ = closer.Close()
-		if _, ok := rofs.(fs.ReadLinkFS); !ok {
-			t.Fatalf("openReadOnlyDirFS(%q) returned %T, want fs.ReadLinkFS", specialDir, rofs)
-		}
-	}
-}
-
-func TestOpenReadOnlyDirFS_SymlinkAndLoopNoFollow(t *testing.T) {
-	defer goleak.VerifyNone(t)
-	if runtime.GOOS == "windows" {
-		t.Skip("symlink fixture test requires POSIX")
-	}
-
-	root := t.TempDir()
 	realDir := filepath.Join(root, "real")
 	if err := os.MkdirAll(realDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -440,8 +405,6 @@ func TestOpenReadOnlyDirFS_SymlinkAndLoopNoFollow(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(realDir, "film.mkv"), []byte("1234"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-
-	// Symlinked root directory and symlink loop roots must fail closed with fs.ErrInvalid.
 	dirLink := filepath.Join(root, "dir_link")
 	loopRoot := filepath.Join(root, "loop_root")
 	for _, pair := range [][2]string{
@@ -455,26 +418,18 @@ func TestOpenReadOnlyDirFS_SymlinkAndLoopNoFollow(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-
 	for _, badRoot := range []string{dirLink, loopRoot, filepath.Join(loopRoot, "sub")} {
-		if _, _, err := openReadOnlyDirFS(badRoot); !errors.Is(err, fs.ErrInvalid) {
-			t.Fatalf("openReadOnlyDirFS(%q) err = %v, want fs.ErrInvalid", badRoot, err)
+		if _, _, err := openDir(badRoot); !errors.Is(err, fs.ErrInvalid) {
+			t.Fatalf("openDir(%q) err = %v, want fs.ErrInvalid", badRoot, err)
 		}
 	}
-
-	rofs, closer, err := openReadOnlyDirFS(root)
-	if err != nil {
-		t.Fatalf("openReadOnlyDirFS(root): %v", err)
-	}
-	defer func() { _ = closer.Close() }()
-
 	if _, ok := rofs.(fs.ReadLinkFS); !ok {
 		t.Fatalf("normalizedReadOnlyFS (%T) does not implement fs.ReadLinkFS", rofs)
 	}
 	for _, name := range []string{"intra_file_link", "intra_dir_link", "intra_loop"} {
-		fi, lErr := fs.Lstat(rofs, name)
-		if lErr != nil || fi.Mode()&fs.ModeSymlink == 0 {
-			t.Fatalf("fs.Lstat(%q) = (%v, %v), want ModeSymlink", name, fi, lErr)
+		lfi, lErr := fs.Lstat(rofs, name)
+		if lErr != nil || lfi.Mode()&fs.ModeSymlink == 0 {
+			t.Fatalf("fs.Lstat(%q) = (%v, %v), want ModeSymlink", name, lfi, lErr)
 		}
 	}
 	if _, sErr := fs.Stat(rofs, "intra_loop"); !errors.Is(sErr, fs.ErrInvalid) {
@@ -482,68 +437,127 @@ func TestOpenReadOnlyDirFS_SymlinkAndLoopNoFollow(t *testing.T) {
 	}
 }
 
-func TestRunProcessWithContext_OpenListBridgeGracefulCancel(t *testing.T) {
+type relocateDispatchCounters struct {
+	statusHits    atomic.Int32
+	reconcileHits atomic.Int32
+	testHits      atomic.Int32
+	historyHits   atomic.Int32
+}
+
+func newRelocateDispatchTestServer(taskID string, c *relocateDispatchCounters) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/kakera/api/v1/relocate/status":
+			c.statusHits.Add(1)
+			_ = jsonv2.MarshalWrite(w, cli.RelocateStatusDTO{
+				Enabled: true, RelocateEnabled: true, Running: true,
+				PollInterval: "15s", EventDebounce: "2s", SettleDelay: "0s", HTTPTimeout: "15s",
+				MaxResponseBytes: 4 << 20, HistoryRetentionDays: 90, RulesActive: 1,
+				Rules: []cli.RelocateRuleStatusDTO{{ID: "media-rule", Enabled: true, SourceCheck: "any_missing", VerifyMode: "auto", LocatorCount: 2}},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/kakera/api/v1/relocate/reconcile":
+			c.reconcileHits.Add(1)
+			var req cli.RelocateReconcileRequest
+			if err := jsonv2.UnmarshalRead(r.Body, &req); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_ = jsonv2.MarshalWrite(w, cli.RelocateReconcileResultDTO{
+				Evaluated: 1, DryRun: 1,
+				Items: []cli.RelocateReconcileItemDTO{{
+					RuleID: req.RuleID, TaskID: req.TaskID, FromDir: "/tmp/dl", ToDir: "/data/movies",
+					LocatorKind: "hints", LocatorIndex: -1, VerifyMode: "quick_hash", Action: "dry_run",
+				}},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/kakera/api/v1/relocate/test":
+			c.testHits.Add(1)
+			var req cli.RelocateTestRequest
+			if err := jsonv2.UnmarshalRead(r.Body, &req); err != nil || req.Rule == nil || len(req.SampleResponse) == 0 {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"code":"bad_request","message":"invalid test request"}`))
+				return
+			}
+			_ = jsonv2.MarshalWrite(w, cli.RelocateTestResultDTO{
+				RuleID: req.Rule.ID,
+				Tasks: []cli.RelocateTestTaskTraceDTO{{
+					TaskID: taskID, TaskName: "movie.mkv", FromDir: "/tmp/dl",
+					Matched: true, SourceReady: true, SourceCheck: "any_missing",
+					Decision: "would_relocate", Action: "dry_run", VerifyMode: "quick_hash", SelectedDir: "/data/movies",
+				}},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/kakera/api/v1/relocate/history":
+			c.historyHits.Add(1)
+			if r.URL.Query().Get("rule_id") == "missing" {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"code":"not_found","message":"rule missing"}`))
+				return
+			}
+			_ = jsonv2.MarshalWrite(w, cli.RelocateHistoryPageDTO{
+				Total: 1, Limit: 10, Offset: 0,
+				Items: []cli.RelocateHistoryItemDTO{{
+					ID: 1, RuleID: "media-rule", TaskID: taskID, TaskName: "movie.mkv",
+					FromDir: "/tmp/dl", ToDir: "/data/movies", LocatorKind: "local_scan", LocatorIndex: 0,
+					VerifyMode: "quick_hash", Action: "relocated", ProcessedAt: "2026-12-29T12:00:00Z",
+				}},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+}
+
+func TestRunProcessWithContext_RelocateAutoDispatch(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
-	ctx, cancel := context.WithCancel(context.Background())
-
-	var listHits atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path == "/kakera/api/v1/tasks" {
-			if listHits.Add(1) >= 2 {
-				cancel()
-			}
-			_ = jsonv2.MarshalWrite(w, cli.TaskListDTO{})
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
-	}))
+	const taskID = "00000000000000ab"
+	var counters relocateDispatchCounters
+	srv := newRelocateDispatchTestServer(taskID, &counters)
 	defer srv.Close()
 
-	nursery, err := conc.NewNursery(context.Background())
-	if err != nil {
-		cancel()
-		t.Fatalf("NewNursery: %v", err)
+	tmpDir := t.TempDir()
+	ruleFile := filepath.Join(tmpDir, "draft.json")
+	if err := os.WriteFile(ruleFile, []byte(`{"id":"draft-1","match":{"source_prefixes":["/tmp/dl"]},"locators":[{"type":"local_scan","roots":["/data"]}]}`), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	defer func() { _ = nursery.Close() }()
-	defer cancel()
-
-	tempPrefix := filepath.Join(t.TempDir(), "temp")
-	scanRoot := t.TempDir()
-	var stdout, stderr bytes.Buffer
-	done := make(chan int, 1)
-	if err := nursery.Go(func(context.Context) error {
-		done <- runProcessWithContext(
-			ctx,
-			[]string{
-				"openlist-bridge",
-				"--api-url", srv.URL,
-				"--temp-prefix", tempPrefix,
-				"--scan-root", scanRoot,
-				"--interval", "100ms",
-			},
-			strings.NewReader(""),
-			&stdout,
-			&stderr,
-			staticEnv{},
-			nil,
-		)
-		return nil
-	}); err != nil {
-		t.Fatalf("nursery.Go: %v", err)
+	sampleFile := filepath.Join(tmpDir, "sample.ndjson")
+	if err := os.WriteFile(sampleFile, []byte("{\"dest\":\"/data/a\"}\n{\"dest\":\"/data/movies\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 
-	select {
-	case code := <-done:
-		if code != exitCodeOK {
-			t.Fatalf("openlist-bridge daemon exit = %d, want %d (stderr=%q)", code, exitCodeOK, stderr.String())
+	run := func(args ...string) (int, string, string) {
+		var stdout, stderr bytes.Buffer
+		code := runProcessWithContext(context.Background(), args, strings.NewReader(""), &stdout, &stderr, staticEnv{}, nil)
+		return code, stdout.String(), stderr.String()
+	}
+
+	assertOKContains := func(label, want string, args ...string) {
+		t.Helper()
+		code, out, errOut := run(args...)
+		if code != exitCodeOK || !strings.Contains(out, want) || errOut != "" {
+			t.Fatalf("%s = (%d, %q, %q), want exitCodeOK containing %q", label, code, out, errOut, want)
 		}
-		if stderr.String() != "" {
-			t.Fatalf("expected clean stderr on cancellation, got %q", stderr.String())
-		}
-	case <-time.After(5 * time.Second):
-		cancel()
-		t.Fatal("timed out waiting for openlist-bridge daemon to stop on ctx cancel")
+	}
+
+	assertOKContains("status", "media-rule", "relocate", "status", "--api-url", srv.URL, "--color", "never")
+	assertOKContains("run", `"dry_run": 1`, "relocate", "run", "--rule", "media-rule", "--task", taskID, "--hint", "/data/movies", "--dry-run", "--json", "--api-url", srv.URL)
+	assertOKContains("test", "would_relocate", "relocate", "test", "--rule-file", ruleFile, "--sample-file", sampleFile, "--task", taskID, "--api-url", srv.URL, "--color", "never")
+	assertOKContains("history", "/data/movies", "relocate", "history", "--rule", "media-rule", "--action", "relocated", "--limit", "10", "--api-url", srv.URL, "--color", "never")
+	if counters.statusHits.Load() != 1 || counters.reconcileHits.Load() != 1 || counters.testHits.Load() != 1 || counters.historyHits.Load() != 1 {
+		t.Fatalf("unexpected hit counts status=%d run=%d test=%d history=%d",
+			counters.statusHits.Load(), counters.reconcileHits.Load(), counters.testHits.Load(), counters.historyHits.Load())
+	}
+
+	for _, helpArgs := range [][]string{{"relocate", "--help"}, {"relocate", "status", "--help"}, {"relocate", "test", "--help"}, {"help", "relocate"}} {
+		assertOKContains("help", "kakera relocate status", helpArgs...)
+	}
+
+	code, _, errOut := run("relocate", "history", "--action", "bogus", "--token", "CLISECRET_RELOC")
+	if code != exitCodeUsage || strings.Contains(errOut, "CLISECRET_RELOC") {
+		t.Fatalf("bad relocate history action = (%d, %q)", code, errOut)
+	}
+	code, _, errOut = run("relocate", "history", "--rule", "missing", "--api-url", srv.URL)
+	if code != exitCodeError || !strings.Contains(errOut, "not_found") {
+		t.Fatalf("relocate history 404 = (%d, %q)", code, errOut)
 	}
 }
