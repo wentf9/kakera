@@ -19,15 +19,15 @@ type openListDir struct {
 }
 
 func parseBridgeLocalDir(raw string) (string, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
+	if strings.TrimSpace(raw) == "" {
 		return "", fmt.Errorf("%w: directory path must not be empty", ErrInvalidFlag)
 	}
-	dPOSIX, posixErr := pathalg.ParseLocalDirFor(trimmed, pathalg.LocalPathFlavorPOSIX)
+	leadTrimmed := strings.TrimLeft(raw, " \t")
+	dPOSIX, posixErr := pathalg.ParseLocalDirFor(leadTrimmed, pathalg.LocalPathFlavorPOSIX)
 	if posixErr == nil {
 		return dPOSIX.Raw(), nil
 	}
-	dWin, winErr := pathalg.ParseLocalDirFor(trimmed, pathalg.LocalPathFlavorWindows)
+	dWin, winErr := pathalg.ParseLocalDirFor(leadTrimmed, pathalg.LocalPathFlavorWindows)
 	if winErr == nil {
 		return strings.ReplaceAll(dWin.Raw(), `\`, "/"), nil
 	}
@@ -37,13 +37,12 @@ func parseBridgeLocalDir(raw string) (string, error) {
 func parseBridgeLocalDirCSV(flagName, raw string) ([]string, error) {
 	var out []string
 	for part := range strings.SplitSeq(raw, ",") {
-		trimmed := strings.TrimSpace(part)
-		if trimmed == "" {
+		if strings.TrimSpace(part) == "" {
 			continue
 		}
-		p, err := parseBridgeLocalDir(trimmed)
+		p, err := parseBridgeLocalDir(part)
 		if err != nil {
-			return nil, fmt.Errorf("%w: %s entry %q must be an absolute directory path", ErrInvalidFlag, flagName, redactFlagError(trimmed))
+			return nil, fmt.Errorf("%w: %s entry %q must be an absolute directory path", ErrInvalidFlag, flagName, redactFlagError(strings.TrimSpace(part)))
 		}
 		out = append(out, p)
 	}
@@ -51,7 +50,10 @@ func parseBridgeLocalDirCSV(flagName, raw string) ([]string, error) {
 }
 
 func parseBridgeVirtualPrefix(raw string) (string, error) {
-	d, err := pathalg.ParseLocalDirFor(strings.TrimSpace(raw), pathalg.LocalPathFlavorPOSIX)
+	if strings.TrimSpace(raw) == "" {
+		return "", fmt.Errorf("%w: virtual prefix must not be empty", ErrInvalidFlag)
+	}
+	d, err := pathalg.ParseLocalDirFor(strings.TrimLeft(raw, " \t"), pathalg.LocalPathFlavorPOSIX)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrInvalidFlag, err)
 	}
@@ -65,7 +67,7 @@ func parseTransferText(text string) []string {
 		}
 	}
 	if idx := strings.LastIndex(text, " to "); idx >= 0 {
-		if p := cleanSlash(text[idx+len(" to "):]); p != "" {
+		if p := cleanVirtualPath(text[idx+len(" to "):]); p != "" {
 			return []string{p}
 		}
 	}
@@ -74,11 +76,14 @@ func parseTransferText(text string) []string {
 
 func parseBracketTransferDest(body string) ([]string, bool) {
 	if sep := strings.Index(body, "]("); sep >= 0 && strings.HasSuffix(body, ")") {
-		p := cleanSlash(body[:sep])
+		p := cleanVirtualPath(body[:sep])
 		if p == "" {
 			return nil, false
 		}
-		sub := strings.TrimSpace(strings.ReplaceAll(body[sep+2:len(body)-1], `\`, "/"))
+		sub := body[sep+2 : len(body)-1]
+		if strings.IndexByte(sub, 0) >= 0 {
+			return nil, false
+		}
 		joined := path.Join(p, path.Clean("/"+sub))
 		if joined == p {
 			return []string{p}, true
@@ -86,7 +91,7 @@ func parseBracketTransferDest(body string) ([]string, bool) {
 		return []string{p, joined}, true
 	}
 	if strings.HasSuffix(body, "]") {
-		if p := cleanSlash(body[:len(body)-1]); p != "" {
+		if p := cleanVirtualPath(body[:len(body)-1]); p != "" {
 			return []string{p}, true
 		}
 	}
@@ -94,7 +99,7 @@ func parseBracketTransferDest(body string) ([]string, bool) {
 }
 
 func mapVirtualPath(vpath string, mappings []StorageMapping) (string, string, bool) {
-	vp := cleanSlash(vpath)
+	vp := cleanVirtualPath(vpath)
 	if vp == "" {
 		return "", "", false
 	}
@@ -148,24 +153,92 @@ func cutCandidateSuffix(base, suf string) (string, bool) {
 }
 
 func extractSelectedFiles(tk TaskDTO) []TaskFileDTO {
-	dir := cleanSlash(tk.Dir)
+	dir, flavor := cleanLocalDir(tk.Dir)
+	if dir == "" {
+		return nil
+	}
+	prefix := strings.TrimSuffix(dir, "/") + "/"
 	var out []TaskFileDTO
 	for _, f := range tk.Files {
 		if !f.Selected {
 			continue
 		}
-		cf := cleanSlash(f.Path)
-		rel, ok := strings.CutPrefix(cf, strings.TrimSuffix(dir, "/")+"/")
-		if !ok && !isAbsoluteSlashPath(cf) {
-			rel, ok = cf, cf != ""
-		}
-		if dir == "" || f.Length < 0 || !ok || !fs.ValidPath(rel) || rel == "." {
+		rel, err := extractSelectedFileRelPath(f.Path, prefix, flavor)
+		if f.Length < 0 || err != nil {
 			return nil
 		}
 		f.Path = rel
 		out = append(out, f)
 	}
 	return out
+}
+
+func extractSelectedFileRelPath(rawPath, dirPrefix string, flavor pathalg.LocalPathFlavor) (string, error) {
+	if rawPath == "" {
+		return "", pathalg.ErrEmptyPath
+	}
+	switch flavor {
+	case pathalg.LocalPathFlavorPOSIX:
+		return extractPOSIXSelectedRelPath(rawPath, dirPrefix)
+	case pathalg.LocalPathFlavorWindows:
+		return extractWindowsSelectedRelPath(rawPath, dirPrefix)
+	default:
+		return "", pathalg.ErrInvalidFlavor
+	}
+}
+
+func extractPOSIXSelectedRelPath(rawPath, dirPrefix string) (string, error) {
+	if strings.HasPrefix(rawPath, "/") {
+		if strings.HasSuffix(rawPath, "/") {
+			return "", pathalg.ErrPathTraversal
+		}
+		d, err := pathalg.ParseLocalDirFor(rawPath, pathalg.LocalPathFlavorPOSIX)
+		if err != nil {
+			return "", err
+		}
+		rel, ok := strings.CutPrefix(d.Raw(), dirPrefix)
+		if !ok {
+			return "", pathalg.ErrInvalidDir
+		}
+		return validateSelectedRelPath(rel, pathalg.LocalPathFlavorPOSIX)
+	}
+	if isAbsoluteSlashPath(rawPath) {
+		return "", pathalg.ErrInvalidDir
+	}
+	return validateSelectedRelPath(rawPath, pathalg.LocalPathFlavorPOSIX)
+}
+
+func extractWindowsSelectedRelPath(rawPath, dirPrefix string) (string, error) {
+	if isWindowsDrivePath(rawPath) {
+		if strings.HasSuffix(rawPath, "/") || strings.HasSuffix(rawPath, `\`) {
+			return "", pathalg.ErrPathTraversal
+		}
+		d, err := pathalg.ParseLocalDirFor(rawPath, pathalg.LocalPathFlavorWindows)
+		if err != nil {
+			return "", err
+		}
+		cf := strings.ReplaceAll(d.Raw(), `\`, "/")
+		rel, ok := strings.CutPrefix(cf, dirPrefix)
+		if !ok {
+			return "", pathalg.ErrInvalidDir
+		}
+		return validateSelectedRelPath(rel, pathalg.LocalPathFlavorWindows)
+	}
+	if strings.HasPrefix(rawPath, "/") || strings.HasPrefix(rawPath, `\`) || isAbsoluteSlashPath(rawPath) {
+		return "", pathalg.ErrInvalidDir
+	}
+	return validateSelectedRelPath(rawPath, pathalg.LocalPathFlavorWindows)
+}
+
+func validateSelectedRelPath(rel string, flavor pathalg.LocalPathFlavor) (string, error) {
+	dest, err := pathalg.ParseLocalRootedDestFor(rel, flavor)
+	if err != nil {
+		return "", err
+	}
+	if !fs.ValidPath(dest.SlashPath()) || dest.SlashPath() == "." {
+		return "", pathalg.ErrPathTraversal
+	}
+	return dest.SlashPath(), nil
 }
 
 func isBridgeEligibleTask(tk TaskDTO, tempPrefixes []string) bool {
@@ -190,23 +263,45 @@ func joinSlashDir(base, rel string) string {
 	return path.Join(base, rel)
 }
 
-func cleanSlash(raw string) string {
-	s := strings.TrimSpace(strings.ReplaceAll(raw, `\`, "/"))
-	if s == "" {
+func cleanVirtualPath(raw string) string {
+	if !strings.HasPrefix(raw, "/") || strings.IndexByte(raw, 0) >= 0 {
 		return ""
 	}
-	cleaned := path.Clean(s)
-	if len(cleaned) == 2 && isASCIIAlphaByte(cleaned[0]) && cleaned[1] == ':' && strings.HasPrefix(s, cleaned+"/") {
-		return strings.ToUpper(cleaned[:1]) + ":/"
+	return path.Clean(raw)
+}
+
+func cleanLocalDir(raw string) (string, pathalg.LocalPathFlavor) {
+	if raw == "" {
+		return "", pathalg.LocalPathFlavorInvalid
 	}
-	if len(cleaned) >= 3 && isASCIIAlphaByte(cleaned[0]) && cleaned[1] == ':' && cleaned[2] == '/' {
-		return strings.ToUpper(cleaned[:1]) + cleaned[1:]
+	if strings.HasPrefix(raw, "/") {
+		d, err := pathalg.ParseLocalDirFor(raw, pathalg.LocalPathFlavorPOSIX)
+		if err != nil {
+			return "", pathalg.LocalPathFlavorInvalid
+		}
+		return d.Raw(), pathalg.LocalPathFlavorPOSIX
 	}
-	return cleaned
+	if isWindowsDrivePath(raw) {
+		d, err := pathalg.ParseLocalDirFor(raw, pathalg.LocalPathFlavorWindows)
+		if err != nil {
+			return "", pathalg.LocalPathFlavorInvalid
+		}
+		return strings.ReplaceAll(d.Raw(), `\`, "/"), pathalg.LocalPathFlavorWindows
+	}
+	return "", pathalg.LocalPathFlavorInvalid
+}
+
+func cleanSlash(raw string) string {
+	dir, _ := cleanLocalDir(raw)
+	return dir
+}
+
+func isWindowsDrivePath(p string) bool {
+	return len(p) >= 3 && isASCIIAlphaByte(p[0]) && p[1] == ':' && (p[2] == '/' || p[2] == '\\')
 }
 
 func isAbsoluteSlashPath(p string) bool {
-	return strings.HasPrefix(p, "/") || (len(p) >= 2 && isASCIIAlphaByte(p[0]) && p[1] == ':')
+	return strings.HasPrefix(p, "/") || (len(p) >= 3 && isASCIIAlphaByte(p[0]) && p[1] == ':' && p[2] == '/')
 }
 
 func isASCIIAlphaByte(b byte) bool {

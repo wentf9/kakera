@@ -382,6 +382,106 @@ func TestOpenReadOnlyDirFS_ErrorNormalization(t *testing.T) {
 	}
 }
 
+func TestOpenReadOnlyDirFS_FlavorValidation(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	// Relative paths must fail closed with fs.ErrInvalid (never resolved against CWD).
+	if _, _, err := openReadOnlyDirFS("./real"); !errors.Is(err, fs.ErrInvalid) {
+		t.Fatalf("openReadOnlyDirFS(relative) err = %v, want fs.ErrInvalid", err)
+	}
+
+	if runtime.GOOS == "windows" {
+		if _, _, err := openReadOnlyDirFS("/tmp/temp/aria2"); !errors.Is(err, fs.ErrInvalid) {
+			t.Fatalf("openReadOnlyDirFS(posix on windows) err = %v, want fs.ErrInvalid", err)
+		}
+		return
+	}
+
+	// Opposite-flavor Windows paths must fail closed on POSIX even if a matching relative path exists under CWD.
+	cwdTmp := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(cwdTmp, "C:", "data"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(cwdTmp)
+	for _, wrongFlavor := range []string{"C:/data", `C:\data`} {
+		if _, _, err := openReadOnlyDirFS(wrongFlavor); !errors.Is(err, fs.ErrInvalid) {
+			t.Fatalf("openReadOnlyDirFS(%q) err = %v, want fs.ErrInvalid", wrongFlavor, err)
+		}
+	}
+
+	// Legal POSIX directories with backslash and trailing space must open cleanly.
+	root := t.TempDir()
+	for _, specialDir := range []string{filepath.Join(root, `dir\bs`), filepath.Join(root, "dir_space ")} {
+		if err := os.MkdirAll(specialDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		rofs, closer, err := openReadOnlyDirFS(specialDir)
+		if err != nil {
+			t.Fatalf("openReadOnlyDirFS(%q): %v", specialDir, err)
+		}
+		_ = closer.Close()
+		if _, ok := rofs.(fs.ReadLinkFS); !ok {
+			t.Fatalf("openReadOnlyDirFS(%q) returned %T, want fs.ReadLinkFS", specialDir, rofs)
+		}
+	}
+}
+
+func TestOpenReadOnlyDirFS_SymlinkAndLoopNoFollow(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink fixture test requires POSIX")
+	}
+
+	root := t.TempDir()
+	realDir := filepath.Join(root, "real")
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realDir, "film.mkv"), []byte("1234"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Symlinked root directory and symlink loop roots must fail closed with fs.ErrInvalid.
+	dirLink := filepath.Join(root, "dir_link")
+	loopRoot := filepath.Join(root, "loop_root")
+	for _, pair := range [][2]string{
+		{realDir, dirLink},
+		{loopRoot, loopRoot},
+		{"real/film.mkv", filepath.Join(root, "intra_file_link")},
+		{"real", filepath.Join(root, "intra_dir_link")},
+		{"intra_loop", filepath.Join(root, "intra_loop")},
+	} {
+		if err := os.Symlink(pair[0], pair[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, badRoot := range []string{dirLink, loopRoot, filepath.Join(loopRoot, "sub")} {
+		if _, _, err := openReadOnlyDirFS(badRoot); !errors.Is(err, fs.ErrInvalid) {
+			t.Fatalf("openReadOnlyDirFS(%q) err = %v, want fs.ErrInvalid", badRoot, err)
+		}
+	}
+
+	rofs, closer, err := openReadOnlyDirFS(root)
+	if err != nil {
+		t.Fatalf("openReadOnlyDirFS(root): %v", err)
+	}
+	defer func() { _ = closer.Close() }()
+
+	if _, ok := rofs.(fs.ReadLinkFS); !ok {
+		t.Fatalf("normalizedReadOnlyFS (%T) does not implement fs.ReadLinkFS", rofs)
+	}
+	for _, name := range []string{"intra_file_link", "intra_dir_link", "intra_loop"} {
+		fi, lErr := fs.Lstat(rofs, name)
+		if lErr != nil || fi.Mode()&fs.ModeSymlink == 0 {
+			t.Fatalf("fs.Lstat(%q) = (%v, %v), want ModeSymlink", name, fi, lErr)
+		}
+	}
+	if _, sErr := fs.Stat(rofs, "intra_loop"); !errors.Is(sErr, fs.ErrInvalid) {
+		t.Fatalf("fs.Stat(intra_loop) err = %v, want fs.ErrInvalid", sErr)
+	}
+}
+
 func TestRunProcessWithContext_OpenListBridgeGracefulCancel(t *testing.T) {
 	defer goleak.VerifyNone(t)
 

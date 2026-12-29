@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -194,6 +195,8 @@ func TestOpenListBridge_ParseArgsAndUsage(t *testing.T) {
 		{args: []string{"openlist-bridge"}, wantErr: ErrInvalidArgs},
 		{args: []string{"openlist-bridge", "--openlist-url", "http://127.0.0.1:5244"}, wantErr: ErrInvalidArgs},
 		{args: []string{"openlist-bridge", "--storage-map", "/unraid=/data"}, wantErr: ErrInvalidArgs},
+		{args: []string{"openlist-bridge", "--scan-root", "/data", "--openlist-url", "http://127.0.0.1:5244"}, wantErr: ErrInvalidArgs},
+		{args: []string{"openlist-bridge", "--scan-root", "/data", "--storage-map", "/unraid=/data"}, wantErr: ErrInvalidArgs},
 		{args: []string{"openlist-bridge", "--scan-root", "/data", "extra"}, wantErr: ErrInvalidArgs},
 		{args: []string{"openlist-bridge", "--scan-root", "/data", "--temp-prefix", ""}, wantErr: ErrInvalidArgs},
 		{args: []string{"openlist-bridge", "--scan-root", "/data", "--storage-map", "badentry"}, wantErr: ErrInvalidFlag},
@@ -793,6 +796,17 @@ func (f nonRegularFS) Stat(name string) (fs.FileInfo, error) {
 	}
 	return nil, fs.ErrNotExist
 }
+func (f nonRegularFS) Lstat(name string) (fs.FileInfo, error) { return f.Stat(name) }
+
+type statOnlyFS struct{ name string }
+
+func (f statOnlyFS) Open(name string) (fs.File, error) { return nil, fs.ErrInvalid }
+func (f statOnlyFS) Stat(name string) (fs.FileInfo, error) {
+	if name == f.name {
+		return nonRegularFileInfo(f), nil
+	}
+	return nil, fs.ErrNotExist
+}
 
 type nonRegularFileInfo struct{ name string }
 
@@ -814,9 +828,465 @@ func TestOpenListBridge_MatchesAllFiles_RejectsNonRegularAndHonorsContextCancel(
 		t.Fatalf("non-regular FIFO matched 0-byte torrent file: ok=%v err=%v", ok, err)
 	}
 
+	if _, err := r.matchesAllFiles(context.Background(), statOnlyFS{name: "empty.bin"}, ".", "/data", selected); !errors.Is(err, ErrInvalidAPIConfig) {
+		t.Fatalf("stat-only FS without Lstat err = %v, want ErrInvalidAPIConfig", err)
+	}
+
 	canceledCtx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, err := r.matchesAllFiles(canceledCtx, nonRegularFS{name: "empty.bin"}, ".", "/data", selected); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled matchesAllFiles err = %v, want context.Canceled", err)
+	}
+}
+
+type symlinkBridgeFixtures struct {
+	tempPrefix  string
+	scanRoot    string
+	symlinkRoot string
+	taskDirs    [4]string
+}
+
+func mustSymlink(t *testing.T, oldname, newname string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(newname), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(oldname, newname); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func setupSymlinkBridgeFixtures(t *testing.T) symlinkBridgeFixtures {
+	t.Helper()
+	root := t.TempDir()
+	fx := symlinkBridgeFixtures{
+		tempPrefix:  filepath.Join(root, "temp", "aria2"),
+		scanRoot:    filepath.Join(root, "data"),
+		symlinkRoot: filepath.Join(root, "symlink_root"),
+	}
+	fx.taskDirs = [4]string{
+		filepath.Join(fx.tempPrefix, "sym-1"),
+		filepath.Join(fx.tempPrefix, "sym-2"),
+		filepath.Join(fx.tempPrefix, "sym-3"),
+		filepath.Join(fx.tempPrefix, "sym-4"),
+	}
+
+	// 1. Real single-file copy + intra-root file symlink + intra-root symlink loop named firstTop.
+	writeTestFile(t, filepath.Join(fx.scanRoot, "movies", "film.mkv"), "12345678")
+	mustSymlink(t, "film.mkv", filepath.Join(fx.scanRoot, "AAA", "film.mkv"))
+	mustSymlink(t, filepath.Join("..", "movies", "film.mkv"), filepath.Join(fx.scanRoot, "plex", "film.mkv"))
+
+	// 2. Real multi-file album + intra-root directory symlink alongside it.
+	writeTestFile(t, filepath.Join(fx.scanRoot, "music", "Album", "01.flac"), "aaaa")
+	writeTestFile(t, filepath.Join(fx.scanRoot, "music", "Album", "02.flac"), "bbbbbb")
+	mustSymlink(t, filepath.Join("..", "music", "Album"), filepath.Join(fx.scanRoot, "plex", "Album"))
+
+	// 3. Symlinked candidate root pointing to a real directory (must be rejected).
+	realOnlyDir := filepath.Join(root, "external_real")
+	writeTestFile(t, filepath.Join(realOnlyDir, "isolated.mkv"), "abcdef")
+	mustSymlink(t, realOnlyDir, fx.symlinkRoot)
+
+	// 4. Temp file replaced by an intra-root symlink (still seeding state) must be treated as ready to relocate.
+	writeTestFile(t, filepath.Join(fx.taskDirs[3], "target.bin"), "12345")
+	mustSymlink(t, "target.bin", filepath.Join(fx.taskDirs[3], "linked.mkv"))
+	writeTestFile(t, filepath.Join(fx.scanRoot, "shows", "linked.mkv"), "12345")
+
+	return fx
+}
+
+func strictOpenDirFSForTest(dir string) (fs.FS, io.Closer, error) {
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	if fi.Mode()&fs.ModeSymlink != 0 || !fi.IsDir() {
+		return nil, nil, fs.ErrInvalid
+	}
+	return os.DirFS(dir), nopCloser{}, nil
+}
+
+func TestOpenListBridge_SymlinksAndLoop_NoFollow(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink fixture test requires POSIX")
+	}
+
+	fx := setupSymlinkBridgeFixtures(t)
+	olSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = jsonv2.MarshalWrite(w, map[string]any{
+			"code": 200,
+			"data": []map[string]any{
+				{"destination": "/unraid/AAA"},
+				{"destination": "/unraid/plex"},
+				{"destination": "/unraid/movies"},
+				{"destination": "/unraid/music"},
+				{"destination": "/symroot"},
+			},
+		})
+	}))
+	defer olSrv.Close()
+
+	const (
+		id1 = "0000000000000061"
+		id2 = "0000000000000062"
+		id3 = "0000000000000063"
+		id4 = "0000000000000064"
+	)
+	kakeraSrv, state := newMockBridgeKakeraServer([]TaskDTO{
+		{
+			ID: id1, Protocol: "bt", State: "error", ErrorKind: "not_found", Dir: fx.taskDirs[0],
+			Files: []TaskFileDTO{{Index: 0, Path: filepath.Join(fx.taskDirs[0], "film.mkv"), Length: 8, Selected: true}},
+		},
+		{ID: id2, Protocol: "bt", State: "error", ErrorKind: "not_found", Dir: fx.taskDirs[1], Files: []TaskFileDTO{
+			{Index: 0, Path: filepath.Join(fx.taskDirs[1], "Album", "01.flac"), Length: 4, Selected: true},
+			{Index: 1, Path: filepath.Join(fx.taskDirs[1], "Album", "02.flac"), Length: 6, Selected: true},
+		}},
+		{
+			ID: id3, Protocol: "bt", State: "error", ErrorKind: "not_found", Dir: fx.taskDirs[2],
+			Files: []TaskFileDTO{{Index: 0, Path: filepath.Join(fx.taskDirs[2], "isolated.mkv"), Length: 6, Selected: true}},
+		},
+		{
+			ID: id4, Protocol: "bt", State: "seeding", Dir: fx.taskDirs[3],
+			Files: []TaskFileDTO{{Index: 0, Path: filepath.Join(fx.taskDirs[3], "linked.mkv"), Length: 5, Selected: true}},
+		},
+	}, false)
+	defer kakeraSrv.Close()
+
+	// Verify both O(1) OpenList candidates and --scan-root walk ignore symlinks & loops.
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{
+			name: "scan_root",
+			args: []string{
+				"openlist-bridge", "--api-url", kakeraSrv.URL,
+				"--temp-prefix", fx.tempPrefix,
+				"--scan-root", fx.scanRoot + "," + fx.symlinkRoot,
+				"--once", "--json",
+			},
+		},
+		{
+			name: "openlist_o1",
+			args: []string{
+				"openlist-bridge", "--api-url", kakeraSrv.URL,
+				"--temp-prefix", fx.tempPrefix,
+				"--openlist-url", olSrv.URL,
+				"--storage-map", "/unraid=" + fx.scanRoot + ",/symroot=" + fx.symlinkRoot,
+				"--scan-root", fx.scanRoot,
+				"--once", "--json",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state.mu.Lock()
+			state.relocations = make(map[string]MoveTaskLocationRequest)
+			state.tasks[0].Dir, state.tasks[0].State, state.tasks[0].ErrorKind = fx.taskDirs[0], "error", "not_found"
+			state.tasks[1].Dir, state.tasks[1].State, state.tasks[1].ErrorKind = fx.taskDirs[1], "error", "not_found"
+			state.tasks[2].Dir, state.tasks[2].State, state.tasks[2].ErrorKind = fx.taskDirs[2], "error", "not_found"
+			state.tasks[3].Dir, state.tasks[3].State, state.tasks[3].ErrorKind = fx.taskDirs[3], "seeding", ""
+			state.mu.Unlock()
+
+			cmd, err := ParseArgs(tc.args)
+			if err != nil {
+				t.Fatalf("ParseArgs: %v", err)
+			}
+			var out, errOut bytes.Buffer
+			if err := RunClientCommandWithOptions(context.Background(), cmd, ClientExecOptions{
+				Stdout:     &out,
+				Stderr:     &errOut,
+				HTTPClient: kakeraSrv.Client(),
+				OpenDirFS:  strictOpenDirFSForTest,
+			}); err != nil {
+				t.Fatalf("run failed: %v (stderr=%q)", err, errOut.String())
+			}
+			assertSymlinkRelocations(t, state.relocations, fx.scanRoot, id1, id2, id3, id4, errOut.String())
+		})
+	}
+}
+
+func assertSymlinkRelocations(t *testing.T, relocs map[string]MoveTaskLocationRequest, scanRoot, id1, id2, id3, id4, errOut string) {
+	t.Helper()
+	if got := relocs[id1].Dir; got != filepath.Join(scanRoot, "movies") {
+		t.Fatalf("id1 relocated to %q, want %q (stderr=%q)", got, filepath.Join(scanRoot, "movies"), errOut)
+	}
+	if got := relocs[id2].Dir; got != filepath.Join(scanRoot, "music") {
+		t.Fatalf("id2 relocated to %q, want %q (stderr=%q)", got, filepath.Join(scanRoot, "music"), errOut)
+	}
+	if _, ok := relocs[id3]; ok {
+		t.Fatalf("id3 unexpectedly relocated to symlink root: %+v", relocs[id3])
+	}
+	if got := relocs[id4].Dir; got != filepath.Join(scanRoot, "shows") {
+		t.Fatalf("id4 (symlinked temp leaf) relocated to %q, want %q", got, filepath.Join(scanRoot, "shows"))
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (fn roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return fn(req) }
+
+func TestOpenListBridge_FetchOpenListDirs_RejectsRedirectsWithoutTokenLeak(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	const olSecret = "OPENLIST_REDIRECT_SECRET_999"
+
+	cases := []struct {
+		name     string
+		status   int
+		location string
+	}{
+		{
+			name:     "https_to_http_downgrade_same_host",
+			status:   http.StatusFound,
+			location: "http://openlist.example.com/stolen",
+		},
+		{
+			name:     "subdomain_redirect",
+			status:   http.StatusFound,
+			location: "https://sub.openlist.example.com/stolen",
+		},
+		{
+			name:     "cross_host_ssrf_redirect",
+			status:   http.StatusTemporaryRedirect,
+			location: "http://169.254.169.254/latest/meta-data/",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls int
+			var leakedAuth string
+			client, err := NewAPIClient(APIClientConfig{
+				BaseURL: "http://127.0.0.1:6800",
+				HTTPClient: &http.Client{
+					Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+						calls++
+						if calls > 1 {
+							leakedAuth = req.Header.Get("Authorization")
+							return &http.Response{
+								StatusCode: http.StatusOK,
+								Header:     make(http.Header),
+								Body:       io.NopCloser(strings.NewReader(`{"code":200,"data":[]}`)),
+							}, nil
+						}
+						h := make(http.Header)
+						h.Set("Location", tc.location)
+						return &http.Response{
+							StatusCode: tc.status,
+							Header:     h,
+							Body:       io.NopCloser(strings.NewReader("redirecting")),
+						}, nil
+					}),
+				},
+			})
+			if err != nil {
+				t.Fatalf("NewAPIClient: %v", err)
+			}
+			r := &bridgeRunner{
+				client:  client,
+				f:       OpenListBridgeFlags{OpenListURL: "https://openlist.example.com"},
+				olToken: olSecret,
+				errOut:  io.Discard,
+			}
+			_, err = r.fetchOpenListDirs(context.Background())
+			if !errors.Is(err, ErrAPIStatus) {
+				t.Fatalf("fetchOpenListDirs err = %v, want ErrAPIStatus", err)
+			}
+			if calls != 1 {
+				t.Fatalf("redirect was followed: total HTTP calls = %d, want 1 (leakedAuth=%q)", calls, leakedAuth)
+			}
+			if leakedAuth != "" {
+				t.Fatalf("OPENLIST_TOKEN leaked to redirect target: %q", leakedAuth)
+			}
+			if strings.Contains(err.Error(), olSecret) {
+				t.Fatalf("error leaked OPENLIST_TOKEN: %q", err.Error())
+			}
+		})
+	}
+
+	// Real TLS -> HTTP downgrade end-to-end check with httptest servers.
+	var sinkHits int
+	var sinkAuth string
+	httpSink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sinkHits++
+		sinkAuth = r.Header.Get("Authorization")
+		_, _ = w.Write([]byte(`{"code":200,"data":[]}`))
+	}))
+	defer httpSink.Close()
+
+	tlsOL := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, httpSink.URL+"/stolen", http.StatusFound)
+	}))
+	defer tlsOL.Close()
+
+	tlsClient, err := NewAPIClient(APIClientConfig{BaseURL: "http://127.0.0.1:6800", HTTPClient: tlsOL.Client()})
+	if err != nil {
+		t.Fatalf("NewAPIClient(tls): %v", err)
+	}
+	r := &bridgeRunner{
+		client:  tlsClient,
+		f:       OpenListBridgeFlags{OpenListURL: tlsOL.URL},
+		olToken: olSecret,
+		errOut:  io.Discard,
+	}
+	if _, err := r.fetchOpenListDirs(context.Background()); !errors.Is(err, ErrAPIStatus) {
+		t.Fatalf("TLS->HTTP downgrade err = %v, want ErrAPIStatus", err)
+	}
+	if sinkHits != 0 || sinkAuth != "" {
+		t.Fatalf("HTTP downgrade sink contacted: hits=%d auth=%q", sinkHits, sinkAuth)
+	}
+}
+
+func TestOpenListBridge_FlavorAwarePaths_POSIXSpecialCharsAndWindows(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	// 1. isAbsoluteSlashPath must require p[2] == '/' for drive-letter paths.
+	if isAbsoluteSlashPath("S:01.mkv") {
+		t.Fatalf("isAbsoluteSlashPath(%q) = true, want false", "S:01.mkv")
+	}
+	if isAbsoluteSlashPath("C:") {
+		t.Fatalf("isAbsoluteSlashPath(%q) = true, want false", "C:")
+	}
+	if !isAbsoluteSlashPath("C:/data") || !isAbsoluteSlashPath("/data") {
+		t.Fatalf("isAbsoluteSlashPath failed on valid absolute slash paths")
+	}
+
+	// 2. POSIX prefixes and filenames with '\', trailing spaces, and "S:01.mkv".
+	cmd, err := ParseArgs([]string{
+		"openlist-bridge",
+		"--temp-prefix", `/tmp/a\b,/tmp/aria2 `,
+		"--scan-root", `/data/x\y,/data/space `,
+	})
+	if err != nil {
+		t.Fatalf("ParseArgs(POSIX backslash/trailing-space): %v", err)
+	}
+	if !withinPrefixes(`/tmp/a\b/u1`, cmd.OpenListBridge.TempPrefixes) {
+		t.Fatalf("withinPrefixes failed for POSIX backslash prefix %v", cmd.OpenListBridge.TempPrefixes)
+	}
+	if !withinPrefixes(`/tmp/aria2 /u1 `, cmd.OpenListBridge.TempPrefixes) {
+		t.Fatalf("withinPrefixes failed for POSIX trailing-space prefix %v", cmd.OpenListBridge.TempPrefixes)
+	}
+
+	posixFiles := extractSelectedFiles(TaskDTO{
+		Dir: `/tmp/a\b/u1 `,
+		Files: []TaskFileDTO{
+			{Index: 0, Path: `/tmp/a\b/u1 /AC\DC.flac`, Length: 4, Selected: true},
+			{Index: 1, Path: `/tmp/a\b/u1 /Album/01. Intro `, Length: 5, Selected: true},
+			{Index: 2, Path: `S:01.mkv`, Length: 6, Selected: true},
+			{Index: 3, Path: `AC\DC_rel.flac`, Length: 7, Selected: true},
+		},
+	})
+	wantPOSIX := []string{`AC\DC.flac`, "Album/01. Intro ", "S:01.mkv", `AC\DC_rel.flac`}
+	if len(posixFiles) != len(wantPOSIX) {
+		t.Fatalf("extractSelectedFiles(POSIX) = %+v, want %v", posixFiles, wantPOSIX)
+	}
+	for i, want := range wantPOSIX {
+		if posixFiles[i].Path != want {
+			t.Fatalf("extractSelectedFiles(POSIX)[%d] = %q, want %q", i, posixFiles[i].Path, want)
+		}
+	}
+
+	// 3. Windows flavor still maps '\' -> '/' and rejects drive-relative / POSIX-abs paths.
+	winFiles := extractSelectedFiles(TaskDTO{
+		Dir: `c:\temp\aria2\u1`,
+		Files: []TaskFileDTO{
+			{Index: 0, Path: `C:\temp\aria2\u1\Album\01.flac`, Length: 4, Selected: true},
+			{Index: 1, Path: `Album\02.flac`, Length: 5, Selected: true},
+		},
+	})
+	if len(winFiles) != 2 || winFiles[0].Path != "Album/01.flac" || winFiles[1].Path != "Album/02.flac" {
+		t.Fatalf("extractSelectedFiles(Windows) = %+v", winFiles)
+	}
+	if badWin := extractSelectedFiles(TaskDTO{
+		Dir:   `C:\temp\aria2\u1`,
+		Files: []TaskFileDTO{{Index: 0, Path: `C:01.mkv`, Length: 4, Selected: true}},
+	}); len(badWin) != 0 {
+		t.Fatalf("extractSelectedFiles(Windows drive-relative) = %+v, want nil", badWin)
+	}
+
+	if runtime.GOOS == "windows" {
+		return
+	}
+
+	// 4. End-to-end POSIX bridge run with '\', trailing space, and S:01.mkv files & dirs.
+	root := t.TempDir()
+	tempPrefix := filepath.Join(root, `temp\bs`)
+	scanRoot := filepath.Join(root, `data\bs `)
+	tIntactDir := filepath.Join(tempPrefix, "u-intact ")
+	writeTestFile(t, filepath.Join(tIntactDir, `AC\DC.flac`), "1234")
+	writeTestFile(t, filepath.Join(tIntactDir, "Album", "01. Intro "), "12345")
+	writeTestFile(t, filepath.Join(tIntactDir, "S:01.mkv"), "123456")
+
+	tMovedDir := filepath.Join(tempPrefix, "u-moved")
+	destDir := filepath.Join(scanRoot, "Rock ", "Sub")
+	writeTestFile(t, filepath.Join(destDir, `AC\DC.flac`), "1234")
+	writeTestFile(t, filepath.Join(destDir, "Album", "01. Intro "), "12345")
+	writeTestFile(t, filepath.Join(destDir, "S:01.mkv"), "123456")
+
+	tLeafSpaceDir := filepath.Join(tempPrefix, "u-leaf-space")
+	leafSpaceDest := filepath.Join(scanRoot, "LeafSpace ")
+	writeTestFile(t, filepath.Join(leafSpaceDest, "02. Outro "), "99999")
+
+	const (
+		idIntact    = "0000000000000071"
+		idMoved     = "0000000000000072"
+		idLeafSpace = "0000000000000073"
+	)
+	srv, state := newMockBridgeKakeraServer([]TaskDTO{
+		{
+			ID: idIntact, Protocol: "bt", State: "seeding", Dir: tIntactDir,
+			Files: []TaskFileDTO{
+				{Index: 0, Path: filepath.Join(tIntactDir, `AC\DC.flac`), Length: 4, Selected: true},
+				{Index: 1, Path: filepath.Join(tIntactDir, "Album", "01. Intro "), Length: 5, Selected: true},
+				{Index: 2, Path: "S:01.mkv", Length: 6, Selected: true},
+			},
+		},
+		{
+			ID: idMoved, Protocol: "bt", State: "error", ErrorKind: "not_found", Dir: tMovedDir,
+			Files: []TaskFileDTO{
+				{Index: 0, Path: filepath.Join(tMovedDir, `AC\DC.flac`), Length: 4, Selected: true},
+				{Index: 1, Path: filepath.Join(tMovedDir, "Album", "01. Intro "), Length: 5, Selected: true},
+				{Index: 2, Path: "S:01.mkv", Length: 6, Selected: true},
+			},
+		},
+		{
+			ID: idLeafSpace, Protocol: "bt", State: "error", ErrorKind: "not_found", Dir: tLeafSpaceDir,
+			Files: []TaskFileDTO{
+				{Index: 0, Path: filepath.Join(tLeafSpaceDir, "02. Outro "), Length: 5, Selected: true},
+			},
+		},
+	}, false)
+	defer srv.Close()
+
+	// Verify dry-run preserves exact leaf trailing space in scanned candidate dir without TrimSpace.
+	dryOut, _ := runBridgeCLI(t, context.Background(), srv, nil,
+		"openlist-bridge", "--api-url", srv.URL,
+		"--temp-prefix", tempPrefix, "--scan-root", scanRoot,
+		"--once", "--dry-run", "--json",
+	)
+	var dryActions []BridgeAction
+	if err := jsonv2.Unmarshal([]byte(dryOut), &dryActions); err != nil {
+		t.Fatalf("unmarshal dry actions: %v (%s)", err, dryOut)
+	}
+	foundLeafSpace := false
+	for _, a := range dryActions {
+		if a.TaskID == idLeafSpace && a.ToDir == leafSpaceDest {
+			foundLeafSpace = true
+		}
+	}
+	if !foundLeafSpace {
+		t.Fatalf("dry-run did not preserve leaf trailing space %q in actions: %+v", leafSpaceDest, dryActions)
+	}
+
+	runBridgeCLI(t, context.Background(), srv, nil,
+		"openlist-bridge", "--api-url", srv.URL,
+		"--temp-prefix", tempPrefix, "--scan-root", scanRoot,
+		"--once", "--json",
+	)
+	if _, movedIntact := state.relocations[idIntact]; movedIntact {
+		t.Fatalf("intact POSIX backslash/trailing-space task was falsely relocated: %+v", state.relocations[idIntact])
+	}
+	if got := state.relocations[idMoved].Dir; got != destDir {
+		t.Fatalf("moved POSIX backslash/trailing-space task relocated to %q, want %q", got, destDir)
 	}
 }

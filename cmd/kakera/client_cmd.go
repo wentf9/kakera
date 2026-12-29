@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/wentf9/kakera/core/domain/pathalg"
 	"github.com/wentf9/kakera/core/domain/redact"
 	"github.com/wentf9/kakera/core/osfs"
 	"github.com/wentf9/kakera/core/ports"
@@ -89,9 +90,18 @@ func runClientSubcommand(
 	return exitCodeOK
 }
 
+var (
+	_ fs.StatFS     = (*normalizedReadOnlyFS)(nil)
+	_ fs.ReadDirFS  = (*normalizedReadOnlyFS)(nil)
+	_ fs.ReadLinkFS = (*normalizedReadOnlyFS)(nil)
+)
+
 func openReadOnlyDirFS(dir string) (fs.FS, io.Closer, error) {
-	localDir, err := osfs.ResolveLocalDir(dir)
+	localDir, err := pathalg.ParseLocalDirFor(dir, osfs.HostLocalPathFlavor())
 	if err != nil {
+		return nil, nil, fmt.Errorf("%w: %w", fs.ErrInvalid, err)
+	}
+	if err := osfs.NewScopedFS().WithRoot(localDir, func(ports.RootHandle) error { return nil }); err != nil {
 		return nil, nil, normalizeReadOnlyFSErr(err)
 	}
 	rofs, closer, err := osfs.OpenReadOnlyFS(localDir)
@@ -129,6 +139,30 @@ func (f normalizedReadOnlyFS) ReadDir(name string) ([]fs.DirEntry, error) {
 	return entries, nil
 }
 
+func (f normalizedReadOnlyFS) Lstat(name string) (fs.FileInfo, error) {
+	rl, ok := f.base.(fs.ReadLinkFS)
+	if !ok {
+		return nil, fmt.Errorf("%w: read-only filesystem does not support no-follow lstat", fs.ErrInvalid)
+	}
+	fi, err := rl.Lstat(name)
+	if err != nil {
+		return nil, normalizeReadOnlyFSErr(err)
+	}
+	return fi, nil
+}
+
+func (f normalizedReadOnlyFS) ReadLink(name string) (string, error) {
+	rl, ok := f.base.(fs.ReadLinkFS)
+	if !ok {
+		return "", fmt.Errorf("%w: read-only filesystem does not support readlink", fs.ErrInvalid)
+	}
+	target, err := rl.ReadLink(name)
+	if err != nil {
+		return "", normalizeReadOnlyFSErr(err)
+	}
+	return target, nil
+}
+
 func normalizeReadOnlyFSErr(err error) error {
 	if err == nil {
 		return nil
@@ -144,7 +178,9 @@ func normalizeReadOnlyFSErr(err error) error {
 	}
 	if errors.Is(err, ports.ErrInvalidArgument) ||
 		errors.Is(err, ports.ErrPathEscape) ||
+		errors.Is(err, ports.ErrFlavorMismatch) ||
 		errors.Is(err, syscall.ENOTDIR) ||
+		errors.Is(err, syscall.ELOOP) ||
 		isRootEscapeErr(err) {
 		return fmt.Errorf("%w: %w", fs.ErrInvalid, err)
 	}

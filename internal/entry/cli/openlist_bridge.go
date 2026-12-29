@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"io/fs"
 	"slices"
 	"strings"
 	"time"
@@ -85,7 +84,10 @@ func validateBridgeFlags(f *OpenListBridgeFlags, posArgs []string, tempRaw, scan
 	if err := parseStorageMapFlag(f, mapRaw); err != nil {
 		return err
 	}
-	if len(f.TempPrefixes) == 0 || (len(f.ScanRoots) == 0 && (f.OpenListURL == "" || len(f.StorageMap) == 0)) {
+	if (f.OpenListURL != "") != (len(f.StorageMap) > 0) {
+		return fmt.Errorf("%w: --openlist-url and --storage-map must be set together", ErrInvalidArgs)
+	}
+	if len(f.TempPrefixes) == 0 || (len(f.ScanRoots) == 0 && len(f.StorageMap) == 0) {
 		return fmt.Errorf("%w: openlist-bridge requires --temp-prefix and (--scan-root or --openlist-url + --storage-map)", ErrInvalidArgs)
 	}
 	return nil
@@ -93,14 +95,14 @@ func validateBridgeFlags(f *OpenListBridgeFlags, posArgs []string, tempRaw, scan
 
 func parseStorageMapFlag(f *OpenListBridgeFlags, mapRaw string) error {
 	for entry := range strings.SplitSeq(mapRaw, ",") {
-		if entry = strings.TrimSpace(entry); entry == "" {
+		if strings.TrimSpace(entry) == "" {
 			continue
 		}
 		v, l, ok := strings.Cut(entry, "=")
 		vp, vErr := parseBridgeVirtualPrefix(v)
 		lp, lErr := parseBridgeLocalDir(l)
 		if !ok || vErr != nil || lErr != nil {
-			return fmt.Errorf("%w: --storage-map entry %q must use /virtualPrefix=/absoluteLocalDir", ErrInvalidFlag, redactFlagError(entry))
+			return fmt.Errorf("%w: --storage-map entry %q must use /virtualPrefix=/absoluteLocalDir", ErrInvalidFlag, redactFlagError(strings.TrimSpace(entry)))
 		}
 		f.StorageMap = append(f.StorageMap, StorageMapping{VirtualPrefix: vp, LocalDir: lp})
 	}
@@ -302,7 +304,7 @@ func (r *bridgeRunner) prepareTask(ctx context.Context, tk *TaskDTO) ([]TaskFile
 		if err := ctx.Err(); err != nil {
 			return nil, false, err
 		}
-		if fi, err := fs.Stat(rofs, sf.Path); isNotExistOrNonDirFSErr(err) || (err == nil && !fi.Mode().IsRegular()) {
+		if fi, err := lstatNoFollow(rofs, ".", sf.Path); isNotExistOrNonDirFSErr(err) || (err == nil && !fi.Mode().IsRegular()) {
 			return selected, true, nil
 		} else if err != nil {
 			return selected, false, err

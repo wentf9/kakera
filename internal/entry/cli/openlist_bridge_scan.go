@@ -118,18 +118,8 @@ func (r *bridgeRunner) walkScanDir(ctx context.Context, rofs fs.FS, root, relDir
 		}
 		return nil
 	}
-	for _, e := range entries {
-		if e.Name() != firstTop {
-			continue
-		}
-		if cand := joinSlashDir(root, relDir); cand != cleanSrc && !withinPrefixes(cand, r.f.TempPrefixes) && !slices.Contains(*matches, cand) {
-			if ok, mErr := r.matchesAllFiles(ctx, rofs, relDir, cand, selected); mErr != nil {
-				return mErr
-			} else if ok {
-				*matches = append(*matches, cand)
-			}
-		}
-		break
+	if err := r.matchScanDirEntries(ctx, rofs, root, relDir, entries, cleanSrc, firstTop, selected, matches); err != nil {
+		return err
 	}
 	if depth >= r.f.MaxDepth || len(*matches) > 1 {
 		return nil
@@ -144,12 +134,76 @@ func (r *bridgeRunner) walkScanDir(ctx context.Context, rofs fs.FS, root, relDir
 	return nil
 }
 
+func (r *bridgeRunner) matchScanDirEntries(ctx context.Context, rofs fs.FS, root, relDir string, entries []fs.DirEntry, cleanSrc, firstTop string, selected []TaskFileDTO, matches *[]string) error {
+	for _, e := range entries {
+		if e.Name() != firstTop {
+			continue
+		}
+		if e.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		cand := joinSlashDir(root, relDir)
+		if cand == cleanSrc || withinPrefixes(cand, r.f.TempPrefixes) || slices.Contains(*matches, cand) {
+			return nil
+		}
+		ok, mErr := r.matchesAllFiles(ctx, rofs, relDir, cand, selected)
+		if mErr != nil {
+			return mErr
+		}
+		if ok {
+			*matches = append(*matches, cand)
+		}
+		return nil
+	}
+	return nil
+}
+
+type lstatFS interface {
+	Lstat(name string) (fs.FileInfo, error)
+}
+
+func lstatNoFollow(rofs fs.FS, baseRel, fileRel string) (fs.FileInfo, error) {
+	lf, ok := rofs.(lstatFS)
+	if !ok {
+		return nil, fmt.Errorf("%w: filesystem reader does not support no-follow lstat", ErrInvalidAPIConfig)
+	}
+	if !fs.ValidPath(baseRel) || !fs.ValidPath(fileRel) || fileRel == "." {
+		return nil, fmt.Errorf("%w: invalid relative path", fs.ErrInvalid)
+	}
+	rel := path.Join(baseRel, fileRel)
+	if !fs.ValidPath(rel) || rel == "." {
+		return nil, fmt.Errorf("%w: invalid relative path", fs.ErrInvalid)
+	}
+	segs := strings.Split(rel, "/")
+	var cur string
+	var fi fs.FileInfo
+	for i, seg := range segs {
+		if i == 0 {
+			cur = seg
+		} else {
+			cur += "/" + seg
+		}
+		var err error
+		fi, err = lf.Lstat(cur)
+		if err != nil {
+			return nil, err
+		}
+		if fi.Mode()&fs.ModeSymlink != 0 {
+			return nil, fmt.Errorf("%w: %q is a symlink", fs.ErrInvalid, cur)
+		}
+		if i < len(segs)-1 && !fi.IsDir() {
+			return nil, fmt.Errorf("%w: %q is not a directory", fs.ErrInvalid, cur)
+		}
+	}
+	return fi, nil
+}
+
 func (r *bridgeRunner) matchesAllFiles(ctx context.Context, rofs fs.FS, baseRel, displayBase string, selected []TaskFileDTO) (bool, error) {
 	for _, sf := range selected {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		fi, err := fs.Stat(rofs, path.Join(baseRel, sf.Path))
+		fi, err := lstatNoFollow(rofs, baseRel, sf.Path)
 		if err != nil {
 			if hErr := r.handleCandidateFSErr(joinSlashDir(displayBase, sf.Path), err); hErr != nil {
 				return false, hErr
@@ -174,6 +228,17 @@ func (r *bridgeRunner) handleCandidateFSErr(target string, err error) error {
 	return err
 }
 
+func (r *bridgeRunner) openListHTTPClient() *http.Client {
+	var cloned http.Client
+	if r.client != nil && r.client.httpClient != nil {
+		cloned = *r.client.httpClient
+	}
+	cloned.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	return &cloned
+}
+
 func (r *bridgeRunner) fetchOpenListDirs(ctx context.Context) ([]openListDir, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -187,7 +252,7 @@ func (r *bridgeRunner) fetchOpenListDirs(ctx context.Context) ([]openListDir, er
 	if r.olToken != "" {
 		req.Header.Set("Authorization", r.olToken)
 	}
-	resp, err := r.client.httpClient.Do(req)
+	resp, err := r.openListHTTPClient().Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

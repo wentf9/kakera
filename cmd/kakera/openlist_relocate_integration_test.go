@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -56,6 +57,24 @@ func waitForAPITask(t *testing.T, client *http.Client, baseURL, secret, id strin
 	t.Fatalf("timed out waiting for task %s; last state=%q error_kind=%q dir=%q completed=%d/%d",
 		id, last.State, last.ErrorKind, last.Dir, last.Progress.CompletedLength, last.Progress.TotalLength)
 	return last
+}
+
+func seedIntraRootSymlinkDistractors(t *testing.T, scanRoot, fileName string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		return
+	}
+	for _, dir := range []string{"AAA", "plex"} {
+		if err := os.MkdirAll(filepath.Join(scanRoot, dir), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+	}
+	if err := os.Symlink(fileName, filepath.Join(scanRoot, "AAA", fileName)); err != nil {
+		t.Fatalf("symlink loop: %v", err)
+	}
+	if err := os.Symlink(filepath.Join("..", "tvshows", "anime", fileName), filepath.Join(scanRoot, "plex", fileName)); err != nil {
+		t.Fatalf("intra-root file symlink: %v", err)
+	}
 }
 
 func TestOpenListBridgeAndRelocate_EndToEndMissingSeedingRecovery(t *testing.T) {
@@ -140,6 +159,8 @@ download:
 	if err := os.Remove(taskTempDir); err != nil {
 		t.Fatalf("remove temp dir: %v", err)
 	}
+	// Place an intra-root symlink copy and symlink loop under scanRoot to verify real openReadOnlyDirFS ignores them (no false ambiguity / ELOOP abort).
+	seedIntraRootSymlinkDistractors(t, scanRoot, fileName)
 
 	// 3. Kakera's seeding health check detects the missing file, transitions to error(not_found), and preserves 100% progress.
 	errored := waitForAPITask(t, f.client, baseURL, secret, added.ID, 10*time.Second, func(d api.TaskDTO) bool {
