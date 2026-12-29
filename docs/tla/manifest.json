@@ -516,8 +516,10 @@
       ],
       "assumption_sources": [
         "core/conc/nursery.go",
+        "core/osfs/randfile.go",
         "core/osfs/scoped_fs.go",
-        "core/ports/httpfetch.go"
+        "core/ports/httpfetch.go",
+        "core/ports/localfs.go"
       ],
       "refinement_contract": {
         "abstract_summary": "Shared GlobalBufferBudget across multi-sink async disk writers with coalescing pending/ready queues, read/sync barriers, pressure flushes, sticky write errors, and close drain.",
@@ -777,6 +779,8 @@
       "shared_seam_files": [
         "core/internal/scheduler/callbacks.go",
         "core/internal/scheduler/actions.go",
+        "core/internal/scheduler/actions_location.go",
+        "core/internal/scheduler/actions_rename_path.go",
         "core/internal/scheduler/actor_loop.go",
         "core/internal/scheduler/schedule.go",
         "core/internal/scheduler/scheduler.go",
@@ -1045,6 +1049,8 @@
       ],
       "shared_seam_files": [
         "core/internal/scheduler/queries.go",
+        "core/internal/scheduler/actions_location.go",
+        "core/internal/scheduler/actions_rename_path.go",
         "core/engine/engine.go",
         "core/engine/internal/assembly/lifecycle.go",
         "core/internal/rangesteal/lifecycle.go",
@@ -1817,7 +1823,10 @@
       ],
       "assumption_sources": [
         "core/conc/nursery.go",
+        "core/osfs/randfile.go",
+        "core/osfs/scoped_fs.go",
         "core/ports/engine.go",
+        "core/ports/localfs.go",
         "internal/host/engine/bt/layout.go"
       ],
       "refinement_contract": {
@@ -1947,7 +1956,8 @@
             "internal/host/engine/bt/session_lifecycle_test.go:TestBT_SessionLifecyclePhaseGuardsUpdateOptions",
             "internal/host/engine/bt/session_lifecycle_test.go:TestBT_StartupTOCTOUUpdateOptionsBeforeAttachMetadata",
             "internal/host/engine/bt/session_handshake_regressions_test.go:TestBT_SetupOpenStorageReconcileAndAbortCoherence",
-            "internal/host/engine/bt/review_regressions_test.go:TestBT_OnFinalizedAutoFileRenamingSeedsRenamedTarget"
+            "internal/host/engine/bt/review_regressions_test.go:TestBT_OnFinalizedAutoFileRenamingSeedsRenamedTarget",
+            "internal/host/engine/bt/readonly_and_enter_seeding_test.go:TestBT_EnterSeedingModeNonCancelCloseErrorEmitsOnError"
           ]
         },
         {
@@ -1957,7 +1967,8 @@
             "internal/host/engine/bt/session_contracts_test.go:TestBT_FinalizerHandleExclusivityAcrossModes",
             "internal/host/engine/bt/session_lifecycle_test.go:TestBT_StorageApplySelectionModeGuardAndAtomicClose",
             "internal/host/engine/bt/review_regressions_test.go:TestBT_OnFinalizedAutoFileRenamingSeedsRenamedTarget",
-            "internal/host/engine/bt/session_durability_regressions_test.go:TestBT_FinishDownloadSyncErrorCleansUpBeforeOnError"
+            "internal/host/engine/bt/session_durability_regressions_test.go:TestBT_FinishDownloadSyncErrorCleansUpBeforeOnError",
+            "internal/host/engine/bt/readonly_and_enter_seeding_test.go:TestBT_DownloadModeReadOnlyHandleUpgradesToWriteAndFinalizesCleanly"
           ]
         },
         {
@@ -1979,7 +1990,14 @@
             "internal/host/engine/bt/session_contracts_test.go:TestBT_PauseAndCancelCloseOpenRAFHandles",
             "internal/host/engine/bt/session_durability_regressions_test.go:TestBT_AbortSetupTorrentPauseSyncsBufferedDiskSink",
             "internal/host/engine/bt/session_durability_regressions_test.go:TestBT_ApplySelectionFlushesSinkAndShutdownDrainsUpdateMu",
-            "internal/host/engine/bt/session_durability_regressions_test.go:TestBT_FinishDownloadSyncErrorCleansUpBeforeOnError"
+            "internal/host/engine/bt/session_durability_regressions_test.go:TestBT_FinishDownloadSyncErrorCleansUpBeforeOnError",
+            "internal/host/engine/bt/seeding_missing_test.go:TestBT_SeedingExternallyDeletedFileImmediateErrorOnPeerReadPreservesProgress",
+            "internal/host/engine/bt/seeding_missing_test.go:TestBT_SeedingOpenUnlinkedFileCaughtByPeriodicLstatReleasesHandlesBeforeOnError",
+            "internal/host/engine/bt/seeding_missing_test.go:TestBT_InitialSeedMissingFileFailsFastWithoutWipingProgress",
+            "internal/host/engine/bt/seeding_missing_test.go:TestBT_InitialSeedMissingFileBeforeAddTorrentZeroTrackersAndHandles",
+            "internal/host/engine/bt/seeding_missing_test.go:TestBT_SeedingAbortOnErrorConcurrentPauseCancelNoSpuriousErrorOrLeak",
+            "internal/host/engine/bt/readonly_and_enter_seeding_test.go:TestBT_EnterSeedingModeNonCancelCloseErrorEmitsOnError",
+            "internal/host/engine/bt/readonly_and_enter_seeding_test.go:TestBT_ReadOnly0444FileSeedsCleanly"
           ]
         },
         {
@@ -1989,7 +2007,8 @@
             "internal/host/engine/bt/pt_compliance_test.go:TestPTCompliance_PrivateTorrentZeroLeakAndStoppedAnnounce",
             "internal/host/engine/bt/pt_compliance_test.go:TestPTCompliance_SetupFailureEmitsStoppedAnnounce",
             "internal/host/engine/bt/session_handshake_regressions_test.go:TestBT_ShutdownMagnetLeakSeedingAnnounceAndOnFinalized",
-            "internal/host/engine/bt/bt_test.go:TestBT_SeedingRatioAutoStopAndDirectSeedingFromTargetFiles"
+            "internal/host/engine/bt/bt_test.go:TestBT_SeedingRatioAutoStopAndDirectSeedingFromTargetFiles",
+            "internal/host/engine/bt/seeding_missing_test.go:TestBT_SeedingAbortOnErrorConcurrentPauseCancelNoSpuriousErrorOrLeak"
           ]
         },
         {
@@ -1997,7 +2016,8 @@
           "kind": "safety",
           "go_tests": [
             "internal/host/engine/bt/session_contracts_test.go:TestBT_ShutdownWaitsForInFlightCallbackAndSilencesAfterReturn",
-            "internal/host/engine/bt/session_handshake_regressions_test.go:TestBT_ShutdownMagnetLeakSeedingAnnounceAndOnFinalized"
+            "internal/host/engine/bt/session_handshake_regressions_test.go:TestBT_ShutdownMagnetLeakSeedingAnnounceAndOnFinalized",
+            "internal/host/engine/bt/seeding_missing_test.go:TestBT_SeedingAbortOnErrorConcurrentPauseCancelNoSpuriousErrorOrLeak"
           ]
         },
         {
@@ -2005,7 +2025,9 @@
           "kind": "safety",
           "go_tests": [
             "internal/host/engine/bt/session_handshake_regressions_test.go:TestBT_NoPostStopCallbacksAndEnterSeedingPhaseGuards",
-            "internal/host/engine/bt/session_handshake_regressions_test.go:TestBT_ShutdownMagnetLeakSeedingAnnounceAndOnFinalized"
+            "internal/host/engine/bt/session_handshake_regressions_test.go:TestBT_ShutdownMagnetLeakSeedingAnnounceAndOnFinalized",
+            "internal/host/engine/bt/seeding_missing_test.go:TestBT_SeedingAbortOnErrorConcurrentPauseCancelNoSpuriousErrorOrLeak",
+            "internal/host/engine/bt/readonly_and_enter_seeding_test.go:TestBT_EnterSeedingModeNonCancelCloseErrorEmitsOnError"
           ]
         },
         {
@@ -2015,7 +2037,9 @@
             "internal/host/engine/bt/session_contracts_test.go:TestBT_ShutdownMarksStoppedAndCancelsBeforePhaseClosed",
             "internal/host/engine/bt/session_handshake_regressions_test.go:TestBT_ShutdownMagnetLeakSeedingAnnounceAndOnFinalized",
             "internal/host/engine/bt/session_handshake_regressions_test.go:TestBT_SetupOpenStorageReconcileAndAbortCoherence",
-            "internal/host/engine/bt/session_handshake_regressions_test.go:TestSessionHandshake_UntrustedMagnetSchedulerSubstringEmitsOnError"
+            "internal/host/engine/bt/session_handshake_regressions_test.go:TestSessionHandshake_UntrustedMagnetSchedulerSubstringEmitsOnError",
+            "internal/host/engine/bt/seeding_missing_test.go:TestBT_SeedingAbortOnErrorConcurrentPauseCancelNoSpuriousErrorOrLeak",
+            "internal/host/engine/bt/readonly_and_enter_seeding_test.go:TestBT_EnterSeedingModeNonCancelCloseErrorEmitsOnError"
           ]
         },
         {
@@ -2060,7 +2084,9 @@
             "internal/host/engine/bt/review_regressions_test.go:TestBT_ConcurrentSnapshotPauseDropNoDeadlock",
             "internal/host/engine/bt/session_durability_regressions_test.go:TestBT_ApplySelectionFlushesSinkAndShutdownDrainsUpdateMu",
             "internal/host/engine/bt/session_handshake_regressions_test.go:TestBT_UpdateOptionsSynchronizedWithShutdownAndClosedPhase",
-            "internal/host/engine/bt/session_durability_regressions_test.go:TestBT_OnFinalizedConcurrentShutdownFailsClosed"
+            "internal/host/engine/bt/session_durability_regressions_test.go:TestBT_OnFinalizedConcurrentShutdownFailsClosed",
+            "internal/host/engine/bt/seeding_missing_test.go:TestBT_SeedingAbortOnErrorConcurrentPauseCancelNoSpuriousErrorOrLeak",
+            "internal/host/engine/bt/readonly_and_enter_seeding_test.go:TestBT_EnterSeedingModeNonCancelCloseErrorEmitsOnError"
           ]
         },
         {
@@ -2069,7 +2095,8 @@
           "go_tests": [
             "internal/host/engine/bt/bt_test.go:TestBT_SingleGIDMagnetAndMultiFileSelectFile",
             "internal/host/engine/bt/pt_compliance_test.go:TestPTCompliance_PrivateMagnetUpgradesFailClosedToPrivateClient",
-            "internal/host/engine/bt/bt_test.go:TestBT_SeedingRatioAutoStopAndDirectSeedingFromTargetFiles"
+            "internal/host/engine/bt/bt_test.go:TestBT_SeedingRatioAutoStopAndDirectSeedingFromTargetFiles",
+            "internal/host/engine/bt/readonly_and_enter_seeding_test.go:TestBT_ReadOnly0444FileSeedsCleanly"
           ]
         },
         {
@@ -3629,6 +3656,28 @@
       "replace": "FALSE",
       "expected_exit_code": 13,
       "description": "Disabling FinishDownloadSyncOK in NormalProgress (no_escape) is no longer masked by FinishDownloadSyncErr fairness and violates liveness."
+    },
+    {
+      "id": "MP-BT-13",
+      "module": "BTSessionHandshake",
+      "cfg": "BTSessionHandshake.cfg",
+      "operator": "SeedingMissingNotify",
+      "find": "IF stopped \\/ canceled THEN",
+      "replace": "IF FALSE THEN",
+      "expected_exit_code": 12,
+      "expected_violation": "NoCallbackInitiatedAfterStopped",
+      "description": "Removing the stopped/canceled guard in SeedingMissingNotify emits OnError after Pause/Cancel, violating NoCallbackInitiatedAfterStopped (go_tests: TestBT_SeedingAbortOnErrorConcurrentPauseCancelNoSpuriousErrorOrLeak, TestBT_EnterSeedingModeNonCancelCloseErrorEmitsOnError)."
+    },
+    {
+      "id": "MP-BT-14",
+      "module": "BTSessionHandshake",
+      "cfg": "BTSessionHandshake.cfg",
+      "operator": "SeedingMissingSendAnnounce",
+      "find": "DropClient(sess.seedAnnCl, TRUE)",
+      "replace": "DropClient(sess.seedAnnCl, ~canceled)",
+      "expected_exit_code": 12,
+      "expected_violation": "StoppedAnnouncedOnCleanShutdown",
+      "description": "Gating SeedingMissingSendAnnounce event=stopped on ~canceled instead of context.WithoutCancel violates StoppedAnnouncedOnCleanShutdown (go_tests: TestBT_SeedingAbortOnErrorConcurrentPauseCancelNoSpuriousErrorOrLeak)."
     }
   ]
 }

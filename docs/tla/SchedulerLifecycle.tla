@@ -103,11 +103,11 @@
  *     FinalizedAwareSession on a seeding session is rejected at runtime by
  *     handleSessionStarted and notifySessionFinalized; bt.Session emits OnError
  *     strictly before OnCompleted and fails closed in OnFinalized);
- *   - Deferred queue depth > 1, deferredCancel vs deferredRemove,
- *     UnpauseAll, ChangePosition, ChangeOption, UpdateURIs, offlineImport,
- *     hook dispatch, RemoveWithOptions/pendingFileDeletes waiter map, and
- *     pure no-op Pause/Remove/Unpause DB rollbacks on Pending/Paused/terminal
- *     states;
+ *   - Deferred queue depth > 1, deferredCancel vs deferredRemove, UnpauseAll,
+ *     ChangePosition, ChangeOption, UpdateURIs, offlineImport, hook dispatch,
+ *     RemoveWithOptions/pendingFileDeletes, MoveLocation/RenamePath/
+ *     pendingFileMoves (atomic Paused/Error resume on MoveLocation), and no-op
+ *     Pause/Remove/Unpause DB rollbacks on Pending/Paused/terminal states;
  *   - Manual recheck origin collapse (recheckFromError and recheckFromPaused
  *     both map to "Unfin", a sound over-approximation for safety; Go restricts
  *     VerifySuccessPaused to recheckFromPaused and persists verifyOutcome on
