@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/wentf9/kakera/core/domain/algebraic"
 	"github.com/wentf9/kakera/core/domain/pathalg"
@@ -527,4 +529,56 @@ func TestScopedFSMkdirAllAndOpenRandomAccessSyncParentOnCreate(t *testing.T) {
 	realRAF2, err := sfs.OpenRandomAccess(realDir, realDest, 0o600)
 	requireNoErr(t, "real OpenRandomAccess reopen", err)
 	requireNoErr(t, "real Close 2", realRAF2.Close())
+}
+
+type syntheticFileInfo struct {
+	name string
+	mode fs.FileMode
+}
+
+func (f syntheticFileInfo) Name() string       { return f.name }
+func (f syntheticFileInfo) Size() int64        { return 0 }
+func (f syntheticFileInfo) Mode() fs.FileMode  { return f.mode }
+func (f syntheticFileInfo) ModTime() time.Time { return time.Time{} }
+func (f syntheticFileInfo) IsDir() bool        { return f.mode.IsDir() }
+func (f syntheticFileInfo) Sys() any           { return nil }
+
+func TestSymlinkOrReparseSurrogateClassification(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	cases := []struct {
+		name        string
+		fi          fs.FileInfo
+		wantWindows bool
+		wantUnix    bool
+	}{
+		{name: "nil", fi: nil, wantWindows: false, wantUnix: false},
+		{name: "regular file", fi: syntheticFileInfo{name: "a.txt", mode: 0o644}, wantWindows: false, wantUnix: false},
+		{name: "regular dir", fi: syntheticFileInfo{name: "dir", mode: fs.ModeDir | 0o755}, wantWindows: false, wantUnix: false},
+		{name: "symlink", fi: syntheticFileInfo{name: "lnk", mode: fs.ModeSymlink | 0o777}, wantWindows: true, wantUnix: true},
+		{name: "windows junction mount point", fi: syntheticFileInfo{name: "junc", mode: fs.ModeIrregular | 0o777}, wantWindows: true, wantUnix: false},
+		{name: "windows non-surrogate cloud dir", fi: syntheticFileInfo{name: "cloud", mode: fs.ModeDir | fs.ModeIrregular | 0o755}, wantWindows: false, wantUnix: false},
+		{name: "socket", fi: syntheticFileInfo{name: "sock", mode: fs.ModeSocket | 0o600}, wantWindows: false, wantUnix: false},
+	}
+
+	for _, tc := range cases {
+		if got := isWindowsSymlinkOrReparseSurrogate(tc.fi); got != tc.wantWindows {
+			t.Errorf("isWindowsSymlinkOrReparseSurrogate(%s) = %v, want %v", tc.name, got, tc.wantWindows)
+		}
+		wantHost := tc.wantUnix
+		if runtime.GOOS == "windows" {
+			wantHost = tc.wantWindows
+		}
+		if got := isSymlinkOrReparseSurrogate(tc.fi); got != wantHost {
+			t.Errorf("isSymlinkOrReparseSurrogate(%s) = %v, want %v", tc.name, got, wantHost)
+		}
+	}
+
+	requireNoErr(t, "verifyRootDirInfo(regular dir)", verifyRootDirInfo("dir", syntheticFileInfo{name: "dir", mode: fs.ModeDir | 0o755}))
+	requireErrIs(t, "verifyRootDirInfo(regular file)", verifyRootDirInfo("f", syntheticFileInfo{name: "f", mode: 0o644}), ports.ErrInvalidArgument)
+	requireErrIs(t, "verifyRootDirInfo(symlink)", verifyRootDirInfo("lnk", syntheticFileInfo{name: "lnk", mode: fs.ModeSymlink | 0o777}), ports.ErrPathEscape)
+	if runtime.GOOS == "windows" {
+		requireNoErr(t, "verifyRootDirInfo(cloud dir)", verifyRootDirInfo("cloud", syntheticFileInfo{name: "cloud", mode: fs.ModeDir | fs.ModeIrregular | 0o755}))
+		requireErrIs(t, "verifyRootDirInfo(junction)", verifyRootDirInfo("junc", syntheticFileInfo{name: "junc", mode: fs.ModeIrregular | 0o777}), ports.ErrPathEscape)
+	}
 }

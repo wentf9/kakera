@@ -77,6 +77,11 @@ func TestOpenReadOnlyFS(t *testing.T) {
 		outside := filepath.Join(t.TempDir(), "secret.txt")
 		requireNoErr(t, "WriteFile outside", os.WriteFile(outside, []byte("secret"), 0o600))
 		requireNoErr(t, "Symlink", os.Symlink(outside, filepath.Join(rootRaw, "escape.txt")))
+
+		rootLink := filepath.Join(t.TempDir(), "root-link")
+		requireNoErr(t, "Symlink root", os.Symlink(rootRaw, rootLink))
+		_, _, symErr := OpenReadOnlyFS(mustHostDir(t, rootLink))
+		requireErrIs(t, "OpenReadOnlyFS symlink root", symErr, ports.ErrPathEscape)
 	}
 
 	_, _, err := OpenReadOnlyFS(oppositeFlavorDir(t))
@@ -120,6 +125,46 @@ func TestRotatingLogWriterValidation(t *testing.T) {
 	longBase := mustHostDest(t, strings.Repeat("a", pathalg.MaxComponentBytes))
 	_, err = NewRotatingLogWriter(sfs, dir, longBase, 100, 1)
 	requireErrIs(t, "overlong backup filename", err, ports.ErrInvalidArgument)
+}
+
+func TestRotatingLogWriterRejectsSymlinkRootAndNonRegularTargets(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	sfs := NewScopedFS()
+	rootRaw := t.TempDir()
+	rootDir := mustHostDir(t, rootRaw)
+
+	dirTarget := mustHostDest(t, "logs/existing-dir")
+	requireNoErr(t, "MkdirAll dir target", os.MkdirAll(filepath.Join(rootRaw, "logs", "existing-dir"), 0o700))
+	_, err := NewRotatingLogWriter(sfs, rootDir, dirTarget, 1024, 1)
+	requireErrIs(t, "directory log target", err, ports.ErrInvalidArgument)
+
+	if runtime.GOOS == "windows" {
+		return
+	}
+
+	rootLinkRaw := filepath.Join(t.TempDir(), "log-root-link")
+	requireNoErr(t, "Symlink log root", os.Symlink(rootRaw, rootLinkRaw))
+	rootLinkDir := mustHostDir(t, rootLinkRaw)
+
+	_, err = NewRotatingLogWriter(sfs, rootLinkDir, mustHostDest(t, "app.log"), 1024, 1)
+	requireErrIs(t, "NewRotatingLogWriter symlink root", err, ports.ErrPathEscape)
+
+	// Verify openLocked itself rejects a symlink root (e.g. if root is swapped before rotation).
+	w := &rotatingLogWriter{
+		sfs:        sfs,
+		dir:        rootLinkDir,
+		dest:       mustHostDest(t, "app.log"),
+		maxBytes:   1024,
+		maxBackups: 1,
+	}
+	requireErrIs(t, "openLocked symlink root", w.openLocked(), ports.ErrPathEscape)
+
+	outside := filepath.Join(t.TempDir(), "outside.log")
+	requireNoErr(t, "WriteFile outside", os.WriteFile(outside, []byte("outside"), 0o600))
+	requireNoErr(t, "Symlink log leaf", os.Symlink(outside, filepath.Join(rootRaw, "escape.log")))
+	_, err = NewRotatingLogWriter(sfs, rootDir, mustHostDest(t, "escape.log"), 1024, 1)
+	requireErrIs(t, "NewRotatingLogWriter symlink leaf", err, ports.ErrPathEscape)
 }
 
 func TestRotatingLogWriterRotationAndConcurrency(t *testing.T) {

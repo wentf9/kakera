@@ -81,9 +81,9 @@ func OpenReadOnlyFS(dir pathalg.LocalDir) (fs.FS, io.Closer, error) {
 	if err := validateDirFlavor(dir, HostLocalPathFlavor()); err != nil {
 		return nil, nil, err
 	}
-	osRoot, err := os.OpenRoot(dir.Raw())
+	osRoot, err := openVerifiedRoot(dir.Raw())
 	if err != nil {
-		return nil, nil, mapRootOpenError(dir.Raw(), err)
+		return nil, nil, err
 	}
 	return osRoot.FS(), &idempotentCloser{closer: osRoot}, nil
 }
@@ -318,35 +318,37 @@ func (w *rotatingLogWriter) Close() error {
 }
 
 func (w *rotatingLogWriter) openLocked() error {
-	osRoot, err := os.OpenRoot(w.dir.Raw())
+	osRoot, err := openVerifiedRoot(w.dir.Raw())
 	if err != nil {
-		return mapRootOpenError(w.dir.Raw(), err)
+		return err
 	}
 	defer func() { _ = osRoot.Close() }()
 
 	if err := mkdirAllSegmentsInRoot(osRoot, w.dest.DirSegments(), defaultDirPerm); err != nil {
 		return err
 	}
-	if fi, err := rejectLeafSymlink(osRoot, w.dest, true); err != nil {
+	fi, err := rejectLeafSymlink(osRoot, w.dest, true)
+	if err != nil {
 		return err
-	} else if fi != nil && fi.IsDir() {
-		return fmt.Errorf("%w: log target %q is a directory", ports.ErrInvalidArgument, w.dest.SlashPath())
+	}
+	if err := rejectNonRegularLeaf(fi, w.dest); err != nil {
+		return err
 	}
 	f, err := openFileNoFollowInRootOS(osRoot, w.dest, os.O_WRONLY|os.O_CREATE|os.O_APPEND, defaultFilePerm)
 	if err != nil {
 		return err
 	}
-	fi, err := f.Stat()
+	st, err := f.Stat()
 	if err != nil {
 		_ = f.Close()
 		return mapOSError(err)
 	}
-	if !fi.Mode().IsRegular() {
+	if !st.Mode().IsRegular() {
 		_ = f.Close()
 		return fmt.Errorf("%w: log target %q is not a regular file", ports.ErrInvalidArgument, w.dest.SlashPath())
 	}
 	w.file = f
-	w.curSize = fi.Size()
+	w.curSize = st.Size()
 	return nil
 }
 

@@ -396,7 +396,7 @@ func (s *Scheduler) finishFileMove(id task.TaskID, p *pendingFileMove, updated *
 	}
 	if !s.shuttingDown {
 		if err == nil && p.resumeAfter {
-			updated = s.resumeAfterFileMove(id, updated)
+			updated, err = s.resumeAfterFileMove(id)
 		} else if !s.bootstrapMode {
 			s.tryScheduleNext()
 			if err == nil {
@@ -411,28 +411,29 @@ func (s *Scheduler) finishFileMove(id task.TaskID, p *pendingFileMove, updated *
 	s.checkDrainComplete()
 }
 
-func (s *Scheduler) resumeAfterFileMove(id task.TaskID, fallback *task.Task) *task.Task {
+func (s *Scheduler) resumeAfterFileMove(id task.TaskID) (*task.Task, error) {
 	entry, err := s.lookupOrLoadEntry(s.persistCtx(), id)
 	if err != nil {
 		if !s.bootstrapMode {
 			s.tryScheduleNext()
 		}
-		return fallback
+		return nil, err
 	}
 	if entry.task.State != task.StatePaused && entry.task.State != task.StateError {
 		if !s.bootstrapMode {
 			s.tryScheduleNext()
 		}
 		cp := entry.task.Clone()
-		return &cp
+		return &cp, nil
 	}
 	if err := s.applyTransition(entry, &fsm.InputUnpause{}); err != nil {
 		if !s.bootstrapMode {
 			s.tryScheduleNext()
 		}
+		return nil, err
 	}
 	cp := entry.task.Clone()
-	return &cp
+	return &cp, nil
 }
 
 func sendTaskResult(ch chan taskResult, out taskResult) {

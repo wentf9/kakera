@@ -60,6 +60,8 @@ func TestOpenReadOnlyRejectsFIFOAndSocketWithoutBlocking(t *testing.T) {
 	requireErrIs(t, "OpenRandomAccessReadOnly(fifo)", err, ports.ErrInvalidArgument)
 	_, err = sfs.OpenRandomAccess(rootDir, fifoDest, 0o600)
 	requireErrIs(t, "OpenRandomAccess(fifo)", err, ports.ErrInvalidArgument)
+	_, err = NewRotatingLogWriter(sfs, rootDir, fifoDest, 1024, 1)
+	requireErrIs(t, "NewRotatingLogWriter(fifo)", err, ports.ErrInvalidArgument)
 	err = sfs.WithRoot(rootDir, func(root ports.RootHandle) error {
 		_, rErr := root.OpenRead(fifoDest)
 		return rErr
@@ -94,6 +96,8 @@ func TestOpenReadOnlyRejectsFIFOAndSocketWithoutBlocking(t *testing.T) {
 	requireErrIs(t, "OpenRandomAccessReadOnly(socket)", err, ports.ErrInvalidArgument)
 	_, err = sfs.OpenRandomAccess(sockLocalDir, sockDest, 0o600)
 	requireErrIs(t, "OpenRandomAccess(socket)", err, ports.ErrInvalidArgument)
+	_, err = NewRotatingLogWriter(sfs, sockLocalDir, sockDest, 1024, 1)
+	requireErrIs(t, "NewRotatingLogWriter(socket)", err, ports.ErrInvalidArgument)
 	err = sfs.WithRoot(sockLocalDir, func(root ports.RootHandle) error {
 		_, rErr := root.OpenRead(sockDest)
 		return rErr

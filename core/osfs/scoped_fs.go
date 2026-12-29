@@ -135,11 +135,23 @@ func (s *ScopedFS) OpenRandomAccessReadOnly(dir pathalg.LocalDir, dest pathalg.L
 	return openRandomAccessReadOnlyInRoot(osRoot, dest)
 }
 
+// isWindowsSymlinkOrReparseSurrogate classifies symlinks and Windows
+// name-surrogate reparse points (such as NTFS directory junctions / mount
+// points, which Go 1.23+ Lstat reports with ModeIrregular and ModeDir cleared),
+// while keeping non-surrogate reparse directories (e.g. cloud placeholders that
+// retain ModeDir) allowed.
+func isWindowsSymlinkOrReparseSurrogate(fi fs.FileInfo) bool {
+	if fi == nil {
+		return false
+	}
+	mode := fi.Mode()
+	return mode&fs.ModeSymlink != 0 || (!fi.IsDir() && mode&fs.ModeIrregular != 0)
+}
+
 // rejectNonRegularLeaf rejects directories and POSIX special files (FIFOs,
-// sockets, devices) before open so O_RDONLY cannot block indefinitely on a
-// FIFO or invoke device/socket open. fs.ModeIrregular is intentionally excluded
-// so Windows NTFS leaf junctions/mount points still reach os.Root's
-// O_NOFOLLOW_ANY and map to ports.ErrPathEscape.
+// sockets, devices) before open so O_RDONLY/O_WRONLY cannot block indefinitely
+// on a FIFO or invoke device/socket open. Symlinks and Windows reparse
+// surrogates (ModeIrregular) are classified earlier as ports.ErrPathEscape.
 func rejectNonRegularLeaf(fi fs.FileInfo, dest pathalg.LocalRootedDest) error {
 	if fi == nil {
 		return nil
@@ -383,7 +395,7 @@ func (h *rootHandle) Lstat(dest pathalg.LocalRootedDest) (ports.FileInfo, error)
 		Mode:      fi.Mode(),
 		ModTime:   fi.ModTime(),
 		IsDir:     fi.IsDir(),
-		IsSymlink: fi.Mode()&fs.ModeSymlink != 0,
+		IsSymlink: isSymlinkOrReparseSurrogate(fi),
 	}, nil
 }
 
@@ -590,7 +602,7 @@ func rejectParentSymlinks(root *os.Root, dest pathalg.LocalRootedDest, requireEx
 			}
 			return mapOSError(err)
 		}
-		if fi.Mode()&fs.ModeSymlink != 0 {
+		if isSymlinkOrReparseSurrogate(fi) {
 			return fmt.Errorf("%w: parent component %q is a symlink", ports.ErrPathEscape, sub)
 		}
 		if !fi.IsDir() {
@@ -608,7 +620,7 @@ func rejectLeafSymlink(root *os.Root, dest pathalg.LocalRootedDest, allowMissing
 		}
 		return nil, mapOSError(err)
 	}
-	if fi.Mode()&fs.ModeSymlink != 0 {
+	if isSymlinkOrReparseSurrogate(fi) {
 		return nil, fmt.Errorf("%w: %q is a symlink", ports.ErrPathEscape, dest.SlashPath())
 	}
 	return fi, nil
@@ -646,7 +658,7 @@ func mkdirAllSegmentsInRootWithSync(
 		if lErr != nil {
 			return mapOSError(lErr)
 		}
-		if fi.Mode()&fs.ModeSymlink != 0 {
+		if isSymlinkOrReparseSurrogate(fi) {
 			return fmt.Errorf("%w: directory component %q is a symlink", ports.ErrPathEscape, sub)
 		}
 		if !fi.IsDir() {

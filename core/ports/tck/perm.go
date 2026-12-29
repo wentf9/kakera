@@ -154,6 +154,9 @@ func permRejectsSymlinks(t *testing.T, f PermissionTightenerFactory) {
 	if !ok {
 		t.Skip("tck: symlinks unavailable in this environment")
 	}
+	validDest := mustDest(t, "target.db", fx.FS.LocalPathFlavor())
+	writeFile(t, fx.FS, fx.Root, validDest, []byte("secret-state"))
 	expectIs(t, "TightenFileOwnerOnly(symlink)", fx.Tightener.TightenFileOwnerOnly(fx.Root, links.FileLink), ports.ErrPathEscape)
+	expectIs(t, "TightenFileOwnerOnly(symlink dir)", fx.Tightener.TightenFileOwnerOnly(links.DirLink, validDest), ports.ErrPathEscape)
 	expectIs(t, "TightenDirOwnerOnly(symlink)", fx.Tightener.TightenDirOwnerOnly(links.DirLink), ports.ErrPathEscape)
 }

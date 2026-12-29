@@ -68,9 +68,15 @@ func TestTightenOwnerOnlyRejectsSymlinks(t *testing.T) {
 	requireNoErr(t, "Symlink file", os.Symlink(outsideFile, filepath.Join(stateRaw, "link.db")))
 	requireErrIs(t, "TightenFileOwnerOnly(symlink)", sfs.TightenFileOwnerOnly(stateDir, mustHostDest(t, "link.db")), ports.ErrPathEscape)
 
+	secretFile := filepath.Join(stateRaw, "secret.db")
+	requireNoErr(t, "WriteFile secret", os.WriteFile(secretFile, []byte("secret"), 0o644))
+	requireNoErr(t, "Chmod secret", os.Chmod(secretFile, 0o644))
+
 	linkDir := filepath.Join(rootRaw, "dirlink")
 	requireNoErr(t, "Symlink dir", os.Symlink(stateRaw, linkDir))
 	requireErrIs(t, "TightenDirOwnerOnly(symlink)", sfs.TightenDirOwnerOnly(mustHostDir(t, linkDir)), ports.ErrPathEscape)
+	requireErrIs(t, "TightenFileOwnerOnly(symlink dir)", sfs.TightenFileOwnerOnly(mustHostDir(t, linkDir), mustHostDest(t, "secret.db")), ports.ErrPathEscape)
+	assertUnixPermIfNotWindows(t, secretFile, 0o644)
 }
 
 func assertUnixPermIfNotWindows(t *testing.T, path string, want os.FileMode) {

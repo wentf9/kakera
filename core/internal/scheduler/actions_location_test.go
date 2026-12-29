@@ -1124,3 +1124,202 @@ func TestMoveLocation_MoveFilesFalseMissingDirDoesNotCreate(t *testing.T) {
 		}
 	})
 }
+
+type repoResumeFaultHook struct {
+	ports.TaskRepo
+	mu               sync.Mutex
+	updateCounts     map[task.TaskID]int
+	failUpdateAtCall map[task.TaskID]struct {
+		call int
+		err  error
+	}
+	failNextGet map[task.TaskID]struct {
+		armed bool
+		err   error
+	}
+}
+
+func newRepoResumeFaultHook(base ports.TaskRepo) *repoResumeFaultHook {
+	return &repoResumeFaultHook{
+		TaskRepo:     base,
+		updateCounts: make(map[task.TaskID]int),
+		failUpdateAtCall: make(map[task.TaskID]struct {
+			call int
+			err  error
+		}),
+		failNextGet: make(map[task.TaskID]struct {
+			armed bool
+			err   error
+		}),
+	}
+}
+
+func (r *repoResumeFaultHook) armFailUpdateAtCall(id task.TaskID, call int, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.updateCounts[id] = 0
+	r.failUpdateAtCall[id] = struct {
+		call int
+		err  error
+	}{call: call, err: err}
+}
+
+func (r *repoResumeFaultHook) armFailGetAfterNextUpdate(id task.TaskID, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.failNextGet[id] = struct {
+		armed bool
+		err   error
+	}{armed: false, err: err}
+}
+
+func (r *repoResumeFaultHook) UpdateTask(ctx context.Context, t *task.Task) error {
+	r.mu.Lock()
+	if spec, ok := r.failUpdateAtCall[t.ID]; ok {
+		r.updateCounts[t.ID]++
+		if r.updateCounts[t.ID] == spec.call {
+			delete(r.failUpdateAtCall, t.ID)
+			r.mu.Unlock()
+			return spec.err
+		}
+	}
+	r.mu.Unlock()
+
+	if err := r.TaskRepo.UpdateTask(ctx, t); err != nil {
+		return err
+	}
+
+	r.mu.Lock()
+	if spec, ok := r.failNextGet[t.ID]; ok && !spec.armed {
+		spec.armed = true
+		r.failNextGet[t.ID] = spec
+	}
+	r.mu.Unlock()
+	return nil
+}
+
+func (r *repoResumeFaultHook) GetTask(ctx context.Context, id task.TaskID) (*task.Task, error) {
+	r.mu.Lock()
+	if spec, ok := r.failNextGet[id]; ok && spec.armed {
+		delete(r.failNextGet, id)
+		r.mu.Unlock()
+		return nil, spec.err
+	}
+	r.mu.Unlock()
+	return r.TaskRepo.GetTask(ctx, id)
+}
+
+func TestMoveLocation_ResumeAfterMovePropagatesDBErrorsAndAllowsIdempotentRetry(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		flavor := pathalg.LocalPathFlavorPOSIX
+		var stopEntered atomic.Bool
+		closedRelease := make(chan struct{})
+		close(closedRelease)
+		eng := &gatedStopEngine{
+			proto:       task.ProtocolBitTorrent,
+			schemes:     []string{"magnet:"},
+			stopEntered: &stopEntered,
+			releaseStop: closedRelease,
+		}
+		var repoHook *repoResumeFaultHook
+		env := newDeleteTestEnv(t, flavor, func(base *sim.SimTaskRepo) ports.TaskRepo {
+			repoHook = newRepoResumeFaultHook(base)
+			return repoHook
+		}, nil, eng)
+		defer env.close(t)
+
+		if err := applyGlobalOptsMutate(t, ctx, env.sched, func(s *scheduler.GlobalRuntimeSnapshot) {
+			s.Options.MaxConcurrentDownloads = 1
+		}); err != nil {
+			t.Fatal(err)
+		}
+		queued := env.seedPersistedTask(t, 120, task.StatePending, false, []string{"queued.mkv"}, nil)
+		errUpdateTk := seedErrorTaskWithNotFound(t, ctx, env, 121, "err-upd.mkv", "missing")
+		pausedUpdateTk := env.seedPersistedTask(t, 122, task.StatePaused, true, []string{"paused-upd.mkv"}, nil)
+		errGetTk := seedErrorTaskWithNotFound(t, ctx, env, 123, "err-get.mkv", "missing")
+
+		// Fail queued task's initial bootstrap schedule persist once so it remains Pending until tryScheduleNext runs again.
+		repoHook.armFailUpdateAtCall(queued.ID, 1, errors.New("bootstrap schedule busy"))
+		if err := env.sched.Bootstrap(ctx); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if got, err := env.sched.GetTask(ctx, queued.ID); err != nil || got.State != task.StatePending {
+			t.Fatalf("queued initial state = %v (err=%v), want StatePending", got.State, err)
+		}
+
+		// 1. StateError task: fail 2nd UpdateTask (InputUnpause) after TargetDir commit; verify error propagation,
+		// queued task scheduling (tryScheduleNext not starved), and idempotent retry recovery.
+		updateFault := errors.New("sqlite busy on unpause")
+		dstErr := mustDir(t, "/mnt/err-retry-dst", flavor)
+		if err := env.fs.EnsureRoot(dstErr, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		repoHook.armFailUpdateAtCall(errUpdateTk.ID, 2, updateFault)
+		assertResumeAfterMoveFaultAndRetry(t, ctx, env, errUpdateTk.ID, dstErr, task.StateError, updateFault)
+		waitTaskState(t, env.sched, env.clk, queued.ID, task.StateResolving)
+
+		// 2. StatePaused task: fail 2nd UpdateTask (InputUnpause) after TargetDir commit; verify error + idempotent retry.
+		dstPaused := mustDir(t, "/mnt/paused-retry-dst", flavor)
+		if err := env.fs.EnsureRoot(dstPaused, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		repoHook.armFailUpdateAtCall(pausedUpdateTk.ID, 2, updateFault)
+		assertResumeAfterMoveFaultAndRetry(t, ctx, env, pausedUpdateTk.ID, dstPaused, task.StatePaused, updateFault)
+
+		// 3. StateError task: fail lookupOrLoadEntry (GetTask) right after TargetDir commit; verify error + idempotent retry.
+		getFault := errors.New("sqlite busy on lookup")
+		dstGet := mustDir(t, "/mnt/err-get-retry-dst", flavor)
+		if err := env.fs.EnsureRoot(dstGet, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		repoHook.armFailGetAfterNextUpdate(errGetTk.ID, getFault)
+		assertResumeAfterMoveFaultAndRetry(t, ctx, env, errGetTk.ID, dstGet, task.StateError, getFault)
+	})
+}
+
+func assertResumeAfterMoveFaultAndRetry(
+	t *testing.T,
+	ctx context.Context,
+	env *deleteTestEnv,
+	id task.TaskID,
+	dstDir pathalg.LocalDir,
+	wantStrandedState task.TaskStateKind,
+	wantFault error,
+) {
+	t.Helper()
+	req := scheduler.MoveLocationRequest{
+		Dir:        dstDir.Raw(),
+		MoveFiles:  false,
+		AutoResume: true,
+		Resume:     true,
+	}
+	got, err := env.sched.MoveLocation(ctx, id, req)
+	if !errors.Is(err, wantFault) {
+		t.Fatalf("MoveLocation(%s) err = %v, want %v", id, err, wantFault)
+	}
+	if got != nil {
+		t.Fatalf("MoveLocation(%s) returned non-nil task %+v on error", id, got)
+	}
+
+	persisted, getErr := env.sched.GetTask(ctx, id)
+	if getErr != nil {
+		t.Fatalf("GetTask(%s) after fault: %v", id, getErr)
+	}
+	if !persisted.TargetDir.Equal(dstDir) || persisted.State != wantStrandedState {
+		t.Fatalf("task %s after resume fault = (dir=%q, state=%v), want (%q, %v)",
+			id, persisted.TargetDir.Raw(), persisted.State, dstDir.Raw(), wantStrandedState)
+	}
+
+	retried, retryErr := env.sched.MoveLocation(ctx, id, req)
+	if retryErr != nil {
+		t.Fatalf("idempotent retry MoveLocation(%s): %v", id, retryErr)
+	}
+	if !retried.TargetDir.Equal(dstDir) || retried.ErrorKind != task.ErrorNone || retried.ErrorMessage != "" {
+		t.Fatalf("retried task %s = (dir=%q, errKind=%v, errMsg=%q)",
+			id, retried.TargetDir.Raw(), retried.ErrorKind, retried.ErrorMessage)
+	}
+	waitTaskState(t, env.sched, env.clk, id, task.StateSeeding)
+}

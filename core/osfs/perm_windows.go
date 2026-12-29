@@ -43,9 +43,9 @@ func tightenDirOwnerOnlyOS(nativeDir string) error {
 }
 
 func tightenFileOwnerOnlyOS(nativeDir string, dest pathalg.LocalRootedDest) error {
-	osRoot, err := os.OpenRoot(nativeDir)
+	osRoot, err := openVerifiedRoot(nativeDir)
 	if err != nil {
-		return mapRootOpenError(nativeDir, err)
+		return err
 	}
 	defer func() { _ = osRoot.Close() }()
 

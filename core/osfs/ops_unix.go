@@ -32,8 +32,12 @@ func ensureRootOS(nativeDir string, perm fs.FileMode) error {
 	return verifyRootDirInfo(nativeDir, fi)
 }
 
+func isSymlinkOrReparseSurrogate(fi fs.FileInfo) bool {
+	return fi != nil && fi.Mode()&fs.ModeSymlink != 0
+}
+
 func verifyRootDirInfo(nativeDir string, fi fs.FileInfo) error {
-	if fi.Mode()&fs.ModeSymlink != 0 {
+	if isSymlinkOrReparseSurrogate(fi) {
 		return fmt.Errorf("%w: root directory %q is a symlink", ports.ErrPathEscape, nativeDir)
 	}
 	if !fi.IsDir() {
