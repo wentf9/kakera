@@ -22,8 +22,9 @@ type sqliteAutomationStore struct {
 }
 
 var (
-	_ automation.WatchStore = (*sqliteAutomationStore)(nil)
-	_ automation.RSSStore   = (*sqliteAutomationStore)(nil)
+	_ automation.WatchStore    = (*sqliteAutomationStore)(nil)
+	_ automation.RSSStore      = (*sqliteAutomationStore)(nil)
+	_ automation.RelocateStore = (*sqliteAutomationStore)(nil)
 )
 
 func newSQLiteAutomationStore(store *sqlite.Store) (*sqliteAutomationStore, error) {
@@ -390,6 +391,114 @@ func (s *sqliteAutomationStore) PruneAutomationHistory(ctx context.Context, cuto
 	}
 	rssDel, watchDel, err := s.store.PruneAutomationHistory(ctx, cutoff)
 	return rssDel, watchDel, mapSQLiteAutomationErr(err)
+}
+
+func (s *sqliteAutomationStore) InsertRelocateHistory(ctx context.Context, rec automation.RelocateHistoryRecord) error {
+	if !s.IsValid() {
+		return automation.ErrControllerClosed
+	}
+	if !rec.Action.IsValid() {
+		return fmt.Errorf("%w: invalid relocate history action", automation.ErrInvalidArgument)
+	}
+	protoStr, err := encodeOptionalEnum(rec.Protocol, task.ProtocolInvalid, "relocate history protocol")
+	if err != nil {
+		return err
+	}
+	kindStr, err := encodeOptionalEnum(rec.LocatorKind, automation.RelocateLocatorKindInvalid, "relocate history locator_kind")
+	if err != nil {
+		return err
+	}
+	verifyStr, err := encodeOptionalEnum(rec.VerifyMode, automation.RelocateVerifyModeInvalid, "relocate history verify_mode")
+	if err != nil {
+		return err
+	}
+	return mapSQLiteAutomationErr(s.store.InsertRelocateHistory(ctx, sqlite.RelocateHistoryRecord{
+		RuleID: rec.RuleID, TaskID: rec.TaskID, TaskName: rec.TaskName, Protocol: protoStr,
+		FromDir: rec.FromDir, ToDir: rec.ToDir, LocatorKind: kindStr, LocatorIndex: rec.LocatorIndex,
+		VerifyMode: verifyStr, Action: rec.Action.String(), Detail: rec.Detail, ProcessedAt: rec.ProcessedAt,
+	}))
+}
+
+func (s *sqliteAutomationStore) ListRelocateHistory(ctx context.Context, filter automation.RelocateHistoryFilter) (automation.RelocateHistoryPage, error) {
+	if !s.IsValid() {
+		return automation.RelocateHistoryPage{}, automation.ErrControllerClosed
+	}
+	actionStr, err := encodeOptionalEnum(filter.Action, automation.RelocateActionKindInvalid, "relocate history action")
+	if err != nil {
+		return automation.RelocateHistoryPage{}, err
+	}
+	recs, total, err := s.store.ListRelocateHistory(ctx, sqlite.RelocateHistoryFilter{
+		RuleID: filter.RuleID, TaskID: filter.TaskID, Action: actionStr, Limit: filter.Limit, Offset: filter.Offset,
+	})
+	if err != nil {
+		return automation.RelocateHistoryPage{}, mapSQLiteAutomationErr(err)
+	}
+	items := make([]automation.RelocateHistoryRecord, len(recs))
+	for i, rec := range recs {
+		conv, convErr := relocateHistoryFromSQLite(rec)
+		if convErr != nil {
+			return automation.RelocateHistoryPage{}, convErr
+		}
+		items[i] = conv
+	}
+	return automation.RelocateHistoryPage{Items: items, Total: int64(total)}, nil
+}
+
+func (s *sqliteAutomationStore) PruneRelocateHistory(ctx context.Context, cutoff time.Time) (int64, error) {
+	if !s.IsValid() {
+		return 0, automation.ErrControllerClosed
+	}
+	n, err := s.store.PruneRelocateHistory(ctx, cutoff)
+	return n, mapSQLiteAutomationErr(err)
+}
+
+func relocateHistoryFromSQLite(rec sqlite.RelocateHistoryRecord) (automation.RelocateHistoryRecord, error) {
+	proto, err := decodeOptionalEnum(rec.Protocol, task.ProtocolInvalid, task.ParseProtocol, "relocate_history protocol")
+	if err != nil {
+		return automation.RelocateHistoryRecord{}, err
+	}
+	kind, err := decodeOptionalEnum(rec.LocatorKind, automation.RelocateLocatorKindInvalid, automation.ParseRelocateLocatorKind, "relocate_history locator_kind")
+	if err != nil {
+		return automation.RelocateHistoryRecord{}, err
+	}
+	verifyMode, err := decodeOptionalEnum(rec.VerifyMode, automation.RelocateVerifyModeInvalid, automation.ParseRelocateVerifyMode, "relocate_history verify_mode")
+	if err != nil {
+		return automation.RelocateHistoryRecord{}, err
+	}
+	action, err := automation.ParseRelocateActionKind(rec.Action)
+	if err != nil {
+		return automation.RelocateHistoryRecord{}, fmt.Errorf("decode relocate_history action: %w", err)
+	}
+	return automation.RelocateHistoryRecord{
+		ID: rec.ID, RuleID: rec.RuleID, TaskID: rec.TaskID, TaskName: rec.TaskName, Protocol: proto,
+		FromDir: rec.FromDir, ToDir: rec.ToDir, LocatorKind: kind, LocatorIndex: rec.LocatorIndex,
+		VerifyMode: verifyMode, Action: action, Detail: rec.Detail, ProcessedAt: rec.ProcessedAt,
+	}, nil
+}
+
+func encodeOptionalEnum[T interface {
+	comparable
+	IsValid() bool
+	String() string
+}](val, zero T, label string) (string, error) {
+	if val == zero {
+		return "", nil
+	}
+	if !val.IsValid() {
+		return "", fmt.Errorf("%w: invalid %s", automation.ErrInvalidArgument, label)
+	}
+	return val.String(), nil
+}
+
+func decodeOptionalEnum[T any](raw string, zero T, parse func(string) (T, error), label string) (T, error) {
+	if raw == "" {
+		return zero, nil
+	}
+	val, err := parse(raw)
+	if err != nil {
+		return zero, fmt.Errorf("decode %s: %w", label, err)
+	}
+	return val, nil
 }
 
 func mapSQLiteAutomationErr(err error) error {

@@ -100,9 +100,10 @@ func (s *stagedRSSCtrl) abort() {
 }
 
 type stagedAutomationReload struct {
-	watch   *stagedWatchCtrl
-	rss     *stagedRSSCtrl
-	prevCfg *config.Config
+	watch    *stagedWatchCtrl
+	rss      *stagedRSSCtrl
+	relocate *stagedRelocateCtrl
+	prevCfg  *config.Config
 }
 
 func (s *stagedAutomationReload) abort() {
@@ -111,18 +112,24 @@ func (s *stagedAutomationReload) abort() {
 	}
 	s.watch.abort()
 	s.rss.abort()
-	s.watch, s.rss = nil, nil
+	s.relocate.abort()
+	s.watch, s.rss, s.relocate = nil, nil, nil
 }
 
 type automationDeps struct {
-	clk          ports.Clock
-	entropy      ports.Entropy
-	watchFS      automation.WatchFS
-	enqueuer     automation.TaskEnqueuer
-	watchStore   automation.WatchStore
-	rssStore     automation.RSSStore
-	httpProvider automation.HTTPClientProvider
-	logger       *slog.Logger
+	clk            ports.Clock
+	entropy        ports.Entropy
+	env            ports.EnvPort
+	watchFS        automation.WatchFS
+	relocateFS     automation.RelocateFS
+	enqueuer       automation.TaskEnqueuer
+	relocateTasks  automation.RelocateTaskBackend
+	relocateEvents automation.RelocateEventSubscriber
+	watchStore     automation.WatchStore
+	rssStore       automation.RSSStore
+	relocateStore  automation.RelocateStore
+	httpProvider   automation.HTTPClientProvider
+	logger         *slog.Logger
 }
 
 //kakera:opaque
@@ -145,20 +152,29 @@ type automationHolder struct {
 	rssClosed bool
 	rssCtrl   *automation.RSSController
 	rssPrev   rssCumulativeTotals
+
+	relocateMu            sync.Mutex
+	relocateValid         bool
+	relocateClosed        bool
+	relocateCtrl          *automation.RelocateController
+	relocateGlobalEnabled bool
+	relocateEnabled       bool
+	relocatePrev          relocateCumulativeTotals
 }
 
 func newAutomationHolder(lifeCtx context.Context, deps automationDeps) (*automationHolder, error) {
 	if lifeCtx == nil || deps.clk == nil || deps.watchFS == nil || deps.enqueuer == nil ||
-		deps.watchStore == nil || deps.rssStore == nil || deps.httpProvider == nil {
+		deps.watchStore == nil || deps.rssStore == nil || deps.httpProvider == nil || !deps.hasRelocateDeps() {
 		return nil, fmt.Errorf("%w: incomplete automationHolder dependencies", config.ErrInvalidConfig)
 	}
 	runCtx, cancel := context.WithCancel(lifeCtx)
 	return &automationHolder{
-		runCtx:     runCtx,
-		cancel:     cancel,
-		deps:       deps,
-		watchValid: true,
-		rssValid:   true,
+		runCtx:        runCtx,
+		cancel:        cancel,
+		deps:          deps,
+		watchValid:    true,
+		rssValid:      true,
+		relocateValid: true,
 	}, nil
 }
 
@@ -172,7 +188,7 @@ func (h *automationHolder) IsValid() bool {
 	h.rssMu.Lock()
 	rOK := h.rssValid && !h.rssClosed
 	h.rssMu.Unlock()
-	return wOK && rOK
+	return wOK && rOK && h.isRelocateOpen()
 }
 
 func (h *automationHolder) checkOpen() error {
@@ -185,7 +201,7 @@ func (h *automationHolder) checkOpen() error {
 	h.rssMu.Lock()
 	rOpen := h.rssValid && !h.rssClosed
 	h.rssMu.Unlock()
-	if !wOpen || !rOpen {
+	if !wOpen || !rOpen || !h.isRelocateOpen() {
 		return automation.ErrControllerClosed
 	}
 	return h.runCtx.Err()
@@ -253,7 +269,13 @@ func (h *automationHolder) Apply(cfg *config.Config) error {
 		ws.abort()
 		return err
 	}
-	return h.Commit(&stagedAutomationReload{watch: ws, rss: rs})
+	rels, err := h.prepareRelocate(cfg)
+	if err != nil {
+		rs.abort()
+		ws.abort()
+		return err
+	}
+	return h.Commit(&stagedAutomationReload{watch: ws, rss: rs, relocate: rels})
 }
 
 func (h *automationHolder) Prepare(prevCfg, nextCfg *config.Config) (*stagedAutomationReload, error) {
@@ -265,7 +287,8 @@ func (h *automationHolder) Prepare(prevCfg, nextCfg *config.Config) (*stagedAuto
 	}
 	watchDirty := watchConfigChanged(prevCfg.Automation, nextCfg.Automation)
 	rssDirty := rssConfigChanged(prevCfg.Automation, nextCfg.Automation)
-	if !watchDirty && !rssDirty {
+	relocateDirty := relocateConfigChanged(prevCfg.Automation, nextCfg.Automation)
+	if !watchDirty && !rssDirty && !relocateDirty {
 		return nil, nil
 	}
 	if err := h.checkOpen(); err != nil {
@@ -288,6 +311,14 @@ func (h *automationHolder) Prepare(prevCfg, nextCfg *config.Config) (*stagedAuto
 		}
 		out.rss = rs
 	}
+	if relocateDirty {
+		rels, err := h.prepareRelocate(nextCfg)
+		if err != nil {
+			out.abort()
+			return nil, err
+		}
+		out.relocate = rels
+	}
 	return out, nil
 }
 
@@ -296,6 +327,7 @@ func (h *automationHolder) Commit(st *stagedAutomationReload) error {
 		return nil
 	}
 	watchCommitted := false
+	rssCommitted := false
 	if st.watch != nil {
 		ws := st.watch
 		st.watch = nil
@@ -310,14 +342,16 @@ func (h *automationHolder) Commit(st *stagedAutomationReload) error {
 		rs := st.rss
 		st.rss = nil
 		if err := h.commitRSS(rs); err != nil {
+			st.abort()
 			h.restoreRSS(st.prevCfg)
 			if watchCommitted {
 				h.restoreWatch(st.prevCfg)
 			}
 			return err
 		}
+		rssCommitted = true
 	}
-	return nil
+	return h.commitStagedRelocate(st, watchCommitted, rssCommitted)
 }
 
 func (h *automationHolder) commitWatch(st *stagedWatchCtrl) error {
@@ -406,6 +440,7 @@ func (h *automationHolder) Rollback(prevCfg *config.Config) {
 	}
 	h.restoreWatch(prevCfg)
 	h.restoreRSS(prevCfg)
+	h.restoreRelocate(prevCfg)
 }
 
 func (h *automationHolder) Close() error {
@@ -442,7 +477,7 @@ func (h *automationHolder) Close() error {
 	}
 	h.rssMu.Unlock()
 
-	return errors.Join(watchErr, rssErr)
+	return errors.Join(watchErr, rssErr, h.closeRelocate())
 }
 
 func (h *automationHolder) Metrics() api.AutomationMetricsSnapshot {
@@ -770,6 +805,7 @@ func wireAutomation(
 	cfg *config.Config,
 	clk ports.Clock,
 	entropy ports.Entropy,
+	env ports.EnvPort,
 	sfs *osfs.ScopedFS,
 	store *sqlite.Store,
 	fetcher *hosthttp.Fetcher,
@@ -785,6 +821,10 @@ func wireAutomation(
 	if err != nil {
 		return nil, fmt.Errorf("init automation task enqueuer: %w", err)
 	}
+	relocateAdapter, err := newEngineRelocateAdapter(eng)
+	if err != nil {
+		return nil, fmt.Errorf("init automation relocate adapter: %w", err)
+	}
 	autoStore, err := newSQLiteAutomationStore(store)
 	if err != nil {
 		return nil, fmt.Errorf("init automation sqlite store: %w", err)
@@ -794,14 +834,11 @@ func wireAutomation(
 		return nil, fmt.Errorf("init automation http provider: %w", err)
 	}
 	holder, err := newAutomationHolder(ctx, automationDeps{
-		clk:          clk,
-		entropy:      entropy,
-		watchFS:      watchFS,
-		enqueuer:     enqueuer,
-		watchStore:   autoStore,
-		rssStore:     autoStore,
-		httpProvider: httpProvider,
-		logger:       logger,
+		clk: clk, entropy: entropy, env: env,
+		watchFS: watchFS, relocateFS: watchFS,
+		enqueuer: enqueuer, relocateTasks: relocateAdapter, relocateEvents: relocateAdapter,
+		watchStore: autoStore, rssStore: autoStore, relocateStore: autoStore,
+		httpProvider: httpProvider, logger: logger,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("init automation holder: %w", err)

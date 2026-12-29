@@ -70,6 +70,7 @@ type wiredDaemon struct {
 	automationEnabled bool
 	watchEnabled      bool
 	rssEnabled        bool
+	relocateEnabled   bool
 }
 
 type outboundDrivers struct {
@@ -90,6 +91,7 @@ type engineWireArgs struct {
 	store       *sqlite.Store
 	clk         ports.Clock
 	entropy     ports.Entropy
+	env         ports.EnvPort
 	drivers     outboundDrivers
 	hooks       ports.HookDispatcher
 	paths       storagePaths
@@ -168,6 +170,7 @@ func runServe(
 		slog.Bool("automation_enabled", daemon.automationEnabled),
 		slog.Bool("watch_enabled", daemon.watchEnabled),
 		slog.Bool("rss_enabled", daemon.rssEnabled),
+		slog.Bool("relocate_enabled", daemon.relocateEnabled),
 	)
 	if hooks != nil && hooks.onReady != nil {
 		hooks.onReady(daemon.addr)
@@ -330,6 +333,7 @@ func wireDaemon(
 		store:       store,
 		clk:         clk,
 		entropy:     entropy,
+		env:         env,
 		drivers:     drivers,
 		hooks:       hooksPort,
 		paths:       paths,
@@ -415,6 +419,7 @@ func wireDaemon(
 		automationEnabled: cfg.Automation.Enabled,
 		watchEnabled:      cfg.Automation.Enabled && cfg.Automation.Watch.Enabled,
 		rssEnabled:        cfg.Automation.Enabled && cfg.Automation.RSS.Enabled,
+		relocateEnabled:   cfg.Automation.Enabled && cfg.Automation.Relocate.Enabled,
 	}, nil
 }
 
@@ -579,7 +584,7 @@ func wireEngineAndServers(
 	if err != nil {
 		return entryWireInfo{}, err
 	}
-	autoHolder, err := wireAutomation(ctx, args.cfg, args.clk, args.entropy, args.sfs, args.store, args.drivers.fetcher, eng, args.logger, stack)
+	autoHolder, err := wireAutomation(ctx, args.cfg, args.clk, args.entropy, args.env, args.sfs, args.store, args.drivers.fetcher, eng, args.logger, stack)
 	if err != nil {
 		return entryWireInfo{}, err
 	}

@@ -35,7 +35,10 @@ type osfsWatchFSAdapter struct {
 	valid bool
 }
 
-var _ automation.WatchFS = (*osfsWatchFSAdapter)(nil)
+var (
+	_ automation.WatchFS    = (*osfsWatchFSAdapter)(nil)
+	_ automation.RelocateFS = (*osfsWatchFSAdapter)(nil)
+)
 
 func newOSFSWatchFSAdapter(sfs *osfs.ScopedFS) (*osfsWatchFSAdapter, error) {
 	if sfs == nil || !sfs.IsValid() {
@@ -52,7 +55,18 @@ func (a *osfsWatchFSAdapter) OpenReadOnlyFS(dir pathalg.LocalDir) (fs.FS, io.Clo
 	if !a.IsValid() {
 		return nil, nil, automation.ErrControllerClosed
 	}
-	return osfs.OpenReadOnlyFS(dir)
+	rofs, closer, err := osfs.OpenReadOnlyFS(dir)
+	if err != nil {
+		return nil, nil, normalizeReadOnlyFSErr(err)
+	}
+	return normalizedReadOnlyFS{base: rofs}, closer, nil
+}
+
+func (a *osfsWatchFSAdapter) OpenRandomAccessReadOnly(dir pathalg.LocalDir, dest pathalg.LocalRootedDest) (ports.RandomAccessFile, error) {
+	if !a.IsValid() {
+		return nil, automation.ErrControllerClosed
+	}
+	return a.embeddedScopedFS.OpenRandomAccessReadOnly(dir, dest)
 }
 
 //kakera:opaque
