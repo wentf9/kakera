@@ -606,6 +606,13 @@ func (c *APIClient) sanitizeRelocateReconcileResult(in RelocateReconcileResultDT
 }
 
 func (c *APIClient) sanitizeRelocateTestResult(in RelocateTestResultDTO) RelocateTestResultDTO {
+	preflight := make([]RelocateTestPreflightWarningDTO, len(in.PreflightWarnings))
+	for i, w := range in.PreflightWarnings {
+		w.Code = c.redactString(w.Code)
+		w.Detail = c.redactString(w.Detail)
+		preflight[i] = w
+	}
+	in.PreflightWarnings = preflight
 	tasks := make([]RelocateTestTaskTraceDTO, len(in.Tasks))
 	for i, tr := range in.Tasks {
 		tr.TaskName = c.redactString(tr.TaskName)

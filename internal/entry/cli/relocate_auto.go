@@ -581,6 +581,9 @@ func RenderRelocateTestResult(w io.Writer, res RelocateTestResultDTO, styler ter
 		defaultDash(sanitizeAutomationDisplayText(res.RuleID)),
 		len(res.Tasks),
 	)
+	for _, w := range res.PreflightWarnings {
+		writeRelocatePreflightWarning(&b, w, styler)
+	}
 	if len(res.Tasks) == 0 {
 		fmt.Fprintf(&b, "  %s\n", styler.Muted("No tasks evaluated."))
 		_, err := io.WriteString(w, b.String())
@@ -591,6 +594,19 @@ func RenderRelocateTestResult(w io.Writer, res RelocateTestResultDTO, styler ter
 	}
 	_, err := io.WriteString(w, b.String())
 	return err
+}
+
+func writeRelocatePreflightWarning(b *strings.Builder, w RelocateTestPreflightWarningDTO, styler termstyle.Styler) {
+	code := sanitizeAutomationDisplayText(w.Code)
+	if code == "" {
+		code = "preflight"
+	}
+	scope := code
+	if w.LocatorIndex >= 0 {
+		scope = fmt.Sprintf("%s @ locator#%d", code, w.LocatorIndex)
+	}
+	detail := defaultDash(sanitizeAutomationDisplayText(w.Detail))
+	fmt.Fprintf(b, "  %s %s\n", styler.Warn("warn ["+scope+"]:"), detail)
 }
 
 func writeRelocateTestTaskTrace(b *strings.Builder, tr RelocateTestTaskTraceDTO, styler termstyle.Styler) {

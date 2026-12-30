@@ -110,9 +110,16 @@ type RelocateTestTaskTraceDTO struct {
 	Detail       string                        `json:"detail,omitempty"`
 }
 
+type RelocateTestPreflightWarningDTO struct {
+	Code         string `json:"code"`
+	LocatorIndex int    `json:"locator_index"`
+	Detail       string `json:"detail"`
+}
+
 type RelocateTestResultDTO struct {
-	RuleID string                     `json:"rule_id"`
-	Tasks  []RelocateTestTaskTraceDTO `json:"tasks"`
+	RuleID            string                            `json:"rule_id"`
+	PreflightWarnings []RelocateTestPreflightWarningDTO `json:"preflight_warnings"`
+	Tasks             []RelocateTestTaskTraceDTO        `json:"tasks"`
 }
 
 type RelocateHistoryQuery struct {

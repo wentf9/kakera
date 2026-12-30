@@ -292,6 +292,13 @@ func sanitizeRelocateReconcileResultDTO(in RelocateReconcileResultDTO) RelocateR
 }
 
 func sanitizeRelocateTestResultDTO(in RelocateTestResultDTO) RelocateTestResultDTO {
+	preflight := make([]RelocateTestPreflightWarningDTO, len(in.PreflightWarnings))
+	for i, w := range in.PreflightWarnings {
+		w.Code = redact.Text(w.Code)
+		w.Detail = redact.Text(w.Detail)
+		preflight[i] = w
+	}
+	in.PreflightWarnings = preflight
 	tasks := make([]RelocateTestTaskTraceDTO, len(in.Tasks))
 	for i, tr := range in.Tasks {
 		tr.TaskName = redact.Text(tr.TaskName)

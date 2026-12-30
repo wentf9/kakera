@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -593,6 +594,45 @@ func verifyAutoRelocateDraftTestHintsHistoryAndManual(t *testing.T, mf *autoRelo
 	if testRes.RuleID != "draft-offline" || len(testRes.Tasks) != 1 ||
 		testRes.Tasks[0].Decision != "would_relocate" || filepath.Clean(testRes.Tasks[0].SelectedDir) != filepath.Clean(mf.hintDest) {
 		t.Fatalf("unexpected draft test result: %+v", testRes)
+	}
+	if !slices.ContainsFunc(testRes.PreflightWarnings, func(w cli.RelocateTestPreflightWarningDTO) bool {
+		return w.Code == "path_not_found" && w.LocatorIndex == 0
+	}) {
+		t.Fatalf("expected path_not_found preflight warning for offline-unused.jsonl, got %+v", testRes.PreflightWarnings)
+	}
+
+	// End-to-end preflight propagation (overlap + missing dir + unset env + size/0s settle).
+	pfRulePath := filepath.Join(mf.root, "preflight-rule.json")
+	pfRuleBytes, err := jsonv2.Marshal(cli.RelocateRuleConfigDTO{
+		ID:         "draft-preflight",
+		Match:      cli.RelocateMatchConfigDTO{SourcePrefixes: []string{mf.root}, Protocols: []string{"bt"}, States: []string{"seeding"}},
+		VerifyMode: "size",
+		Locators: []cli.RelocateLocatorConfigDTO{{
+			Type:         "http_json",
+			URL:          "http://127.0.0.1:9/api",
+			HeaderEnv:    map[string]string{"Authorization": "KAKERA_RELOCATE_SECRET_UNSET_E2E"},
+			ExtractSpec:  &cli.RelocateJSONExtractSpecDTO{Extract: []cli.RelocateJSONExtractEntryDTO{{Path: "dest"}}},
+			AllowedRoots: []string{filepath.Join(mf.root, "nested-missing")},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pfRulePath, pfRuleBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pfOut, _ := runCLIForAutoRelocateTest(t,
+		"relocate", "test",
+		"--api-url", mf.baseURL, "--token", mf.secret,
+		"--rule-file", pfRulePath, "--sample-file", samplePath, "--json",
+	)
+	pfRes := mustUnmarshalCLI[cli.RelocateTestResultDTO](t, pfOut)
+	for _, wantCode := range []string{"source_target_overlap", "path_not_found", "env_var_unset", "size_verify_zero_settle"} {
+		if !slices.ContainsFunc(pfRes.PreflightWarnings, func(w cli.RelocateTestPreflightWarningDTO) bool {
+			return w.Code == wantCode
+		}) {
+			t.Fatalf("missing end-to-end preflight code %q in %+v", wantCode, pfRes.PreflightWarnings)
+		}
 	}
 
 	hintOut, _ := runCLIForAutoRelocateTest(t,

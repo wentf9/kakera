@@ -239,6 +239,10 @@ func newRelocateAutoMockServer(taskID, apiToken, ruleHeader, respCanary, hintWit
 			}
 			_ = jsonv2.MarshalWrite(w, RelocateTestResultDTO{
 				RuleID: "draft-ndjson",
+				PreflightWarnings: []RelocateTestPreflightWarningDTO{
+					{Code: "source_target_overlap", LocatorIndex: 0, Detail: "overlap detail " + apiToken},
+					{Code: "size_verify_zero_settle", LocatorIndex: -1, Detail: "settle warning https://u:" + respCanary + "@h/p"},
+				},
 				Tasks: []RelocateTestTaskTraceDTO{
 					{
 						TaskID: taskID, TaskName: "film.mkv", FromDir: "/tmp/dl",
@@ -401,8 +405,12 @@ func assertRelocateTestAndHistoryCLI(
 		t.Fatalf("NDJSON sample_response = (%q, %v), want %q", decodedSample, err, string(ndjsonSample))
 	}
 	assertContainsAllAndExcludes(t, "test text", testText,
-		[]string{"Relocate Test:", "draft-ndjson", "[would_relocate]", "[PASS]", "[FAIL]", hintWithCom, "[skipped]", "source_prefix mismatch"},
-		nil,
+		[]string{
+			"Relocate Test:", "draft-ndjson",
+			"warn [source_target_overlap @ locator#0]:", "warn [size_verify_zero_settle]:",
+			"[would_relocate]", "[PASS]", "[FAIL]", hintWithCom, "[skipped]", "source_prefix mismatch",
+		},
+		[]string{apiToken, ruleHeader},
 	)
 
 	testJSONOut, err := runCLI([]string{"relocate", "test", "--rule-file", "/tmp/rule.json", "--sample-file", "/tmp/sample.json", "--json"}, files)
@@ -413,8 +421,11 @@ func assertRelocateTestAndHistoryCLI(
 		t.Fatalf("JSON sample_response = %s", string(st.gotTest.SampleResponse))
 	}
 	var testDTO RelocateTestResultDTO
-	if err := jsonv2.Unmarshal([]byte(testJSONOut), &testDTO); err != nil || len(testDTO.Tasks) != 2 {
+	if err := jsonv2.Unmarshal([]byte(testJSONOut), &testDTO); err != nil || len(testDTO.Tasks) != 2 || len(testDTO.PreflightWarnings) != 2 {
 		t.Fatalf("unexpected test json output (%v): %s", err, testJSONOut)
+	}
+	if strings.Contains(testJSONOut, apiToken) {
+		t.Fatalf("test json output leaked token: %s", testJSONOut)
 	}
 
 	st.testStatus = http.StatusBadRequest
@@ -448,7 +459,10 @@ func assertRelocateEmptyAndNilRenderers(t *testing.T) {
 			return RenderRelocateReconcileResult(b, RelocateReconcileResultDTO{}, styler)
 		},
 		func(b *bytes.Buffer) error {
-			return RenderRelocateTestResult(b, RelocateTestResultDTO{RuleID: "empty"}, styler)
+			return RenderRelocateTestResult(b, RelocateTestResultDTO{
+				RuleID:            "empty",
+				PreflightWarnings: []RelocateTestPreflightWarningDTO{{Code: "path_not_found", LocatorIndex: -1, Detail: "missing source dir"}},
+			}, styler)
 		},
 		func(b *bytes.Buffer) error { return RenderRelocateHistory(b, RelocateHistoryPageDTO{}, styler) },
 	} {
@@ -466,6 +480,17 @@ func assertRelocateEmptyAndNilRenderers(t *testing.T) {
 	if err := RenderRelocateTestResult(nil, RelocateTestResultDTO{}, styler); err != nil {
 		t.Fatalf("RenderRelocateTestResult(nil): %v", err)
 	}
+	var emptyWithWarn bytes.Buffer
+	if err := RenderRelocateTestResult(&emptyWithWarn, RelocateTestResultDTO{
+		RuleID:            "empty-warn",
+		PreflightWarnings: []RelocateTestPreflightWarningDTO{{Code: "path_not_found", LocatorIndex: -1, Detail: "missing source dir"}},
+	}, styler); err != nil {
+		t.Fatalf("RenderRelocateTestResult(empty-warn): %v", err)
+	}
+	assertContainsAllAndExcludes(t, "empty-warn render", emptyWithWarn.String(),
+		[]string{"warn [path_not_found]:", "missing source dir", "No tasks evaluated."},
+		nil,
+	)
 	if err := RenderRelocateHistory(nil, RelocateHistoryPageDTO{}, styler); err != nil {
 		t.Fatalf("RenderRelocateHistory(nil): %v", err)
 	}

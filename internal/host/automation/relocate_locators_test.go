@@ -790,3 +790,53 @@ func TestScanRootsMultiTask_SymlinkRootWarningAndCaps(t *testing.T) {
 		t.Fatalf("expected capped warnings (%d + summary), got len=%d last=%q", automation.MaxRelocateNDJSONWarnings, len(cappedWarns), cappedWarns[len(cappedWarns)-1])
 	}
 }
+
+func TestScanRootsMultiTask_WithinSourcePrefixesBoundedTraceAndReadDirCount(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	base := t.TempDir()
+	srcRoot := filepath.Join(base, "incoming")
+	taskDir := filepath.Join(srcRoot, "task0")
+	validDir := filepath.Join(base, "zzz_library")
+	if err := os.MkdirAll(taskDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	data := makePatternBytes(18<<10, 41)
+	tk := makeBTTaskFromSpecs(t, 41, taskDir, "clip.mkv", 16<<10, []testTorrentFileSpec{{Path: []string{"clip.mkv"}, Data: data}}, []bool{true})
+
+	// Create 55 matching filenames in subdirs under srcRoot (distinct from taskDir) and 1 real match outside srcRoot.
+	for i := range 55 {
+		mustWriteFile(t, filepath.Join(srcRoot, fmt.Sprintf("dup_%03d", i), "clip.mkv"), data)
+	}
+	mustWriteFile(t, filepath.Join(validDir, "clip.mkv"), data)
+
+	cfs := &countingRelocateFS{realRelocateFS: newRealRelocateFS(), counts: make(map[string]int)}
+	outcomes, _, err := automation.ScanRootsMultiTask(
+		context.Background(), cfs, []string{base}, 3, nil,
+		[]automation.RelocateScanTask{{Task: tk, VerifyMode: automation.RelocateVerifyModeAuto, SourcePrefixes: []string{srcRoot}}},
+	)
+	if err != nil {
+		t.Fatalf("ScanRootsMultiTask: %v", err)
+	}
+	out := outcomes[tk.ID]
+	if out == nil || len(out.VerifiedDirs) != 1 || !automation.SameRelocateLocalDir(out.VerifiedDirs[0], validDir) {
+		t.Fatalf("expected unique verified match %q, got %+v", validDir, out)
+	}
+	withinCount := 0
+	for _, tr := range out.VerifiedTraces {
+		if !tr.Verified && tr.Detail == "within_source_prefixes" {
+			withinCount++
+		}
+	}
+	if withinCount != 50 {
+		t.Fatalf("expected 50 bounded within_source_prefixes traces, got %d (total=%d)", withinCount, len(out.VerifiedTraces))
+	}
+	if len(out.VerifiedTraces) != 52 || !strings.Contains(out.VerifiedTraces[len(out.VerifiedTraces)-1].Detail, "5 more rejected candidates omitted") {
+		t.Fatalf("expected 52 traces (50 within_source_prefixes + 1 verified + omission), got len=%d last=%+v", len(out.VerifiedTraces), out.VerifiedTraces[len(out.VerifiedTraces)-1])
+	}
+	for dir, cnt := range cfs.counts {
+		if cnt != 1 {
+			t.Fatalf("expected ReadDir(%q) == 1, got %d", dir, cnt)
+		}
+	}
+}

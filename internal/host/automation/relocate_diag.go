@@ -44,6 +44,10 @@ func (c *RelocateController) TestRule(ctx context.Context, req RelocateTestReque
 	if err != nil {
 		return RelocateTestResult{}, err
 	}
+	preflightWarnings, err := c.runDiagPreflight(ctx, rule, len(req.SampleResponse) > 0)
+	if err != nil {
+		return RelocateTestResult{}, err
+	}
 	tasks, err := c.fetchCandidateTasks(ctx, []*CompiledRelocateRule{rule}, req.TaskID)
 	if err != nil {
 		return RelocateTestResult{}, err
@@ -61,8 +65,9 @@ func (c *RelocateController) TestRule(ctx context.Context, req RelocateTestReque
 		}
 	}
 	return RelocateTestResult{
-		RuleID: rule.ID,
-		Tasks:  traces,
+		RuleID:            rule.ID,
+		PreflightWarnings: preflightWarnings,
+		Tasks:             traces,
 	}, nil
 }
 

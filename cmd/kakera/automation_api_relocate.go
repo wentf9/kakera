@@ -223,6 +223,14 @@ func formatOptionalTaskID(id task.TaskID) string {
 }
 
 func relocateTestResultToDTO(res automation.RelocateTestResult) api.RelocateTestResultDTO {
+	preflight := make([]api.RelocateTestPreflightWarningDTO, len(res.PreflightWarnings))
+	for i, w := range res.PreflightWarnings {
+		preflight[i] = api.RelocateTestPreflightWarningDTO{
+			Code:         w.Code,
+			LocatorIndex: w.LocatorIndex,
+			Detail:       w.Detail,
+		}
+	}
 	tasks := make([]api.RelocateTestTaskTraceDTO, len(res.Tasks))
 	for i, tr := range res.Tasks {
 		locs := make([]api.RelocateTestLocatorTraceDTO, len(tr.Locators))
@@ -258,7 +266,11 @@ func relocateTestResultToDTO(res automation.RelocateTestResult) api.RelocateTest
 			Detail:       tr.Detail,
 		}
 	}
-	return api.RelocateTestResultDTO{RuleID: res.RuleID, Tasks: tasks}
+	return api.RelocateTestResultDTO{
+		RuleID:            res.RuleID,
+		PreflightWarnings: preflight,
+		Tasks:             tasks,
+	}
 }
 
 func relocateRuleFromDTO(dto *api.RelocateRuleConfigDTO) (automation.RelocateRuleConfig, error) {

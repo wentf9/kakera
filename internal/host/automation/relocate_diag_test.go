@@ -3,10 +3,12 @@ package automation_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -443,5 +445,397 @@ func TestRelocateTestRuleCapsLargeExtractedAndMappedTracesWhileVerifyingBeyondCa
 	}
 	if len(lt.Candidates) != 52 || !strings.Contains(lt.Candidates[len(lt.Candidates)-1].Detail, "14 more rejected candidates omitted") {
 		t.Fatalf("expected Candidates capped at 52 (50 rejected + 1 verified + omission), got len=%d last=%+v", len(lt.Candidates), lt.Candidates[len(lt.Candidates)-1])
+	}
+}
+
+func hasPreflightCode(warns []automation.RelocateTestPreflightWarning, code string, locIdx int) bool {
+	return slices.ContainsFunc(warns, func(w automation.RelocateTestPreflightWarning) bool {
+		return w.Code == code && w.LocatorIndex == locIdx
+	})
+}
+
+func TestRelocateTestRulePreflight_PathOverlapsAndZeroTasks(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	root := t.TempDir()
+	srcRoot := filepath.Join(root, "data")
+	nestedMovies := filepath.Join(srcRoot, "movies")
+	nestedTV := filepath.Join(srcRoot, "tv")
+	nestedArchive := filepath.Join(srcRoot, "archive")
+	nestedScan := filepath.Join(srcRoot, "scan")
+	manifestPath := filepath.Join(root, "moves.jsonl")
+	for _, d := range []string{nestedMovies, nestedTV, nestedArchive, nestedScan} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWriteFile(t, manifestPath, []byte(`{"dest":"/tmp/x"}`+"\n"))
+
+	clk := newManualWatchClock(time.Date(2026, 5, 3, 10, 0, 0, 0, time.UTC))
+	// Empty backend (0 tasks) verifies preflight still runs without any tasks.
+	ctrl, err := automation.NewRelocateController(automation.RelocateControllerConfig{
+		Enabled: false, Clock: clk, FS: newRealRelocateFS(), Tasks: newFakeRelocateTaskBackend(),
+		Store: &fakeRelocateStore{}, HTTP: &panicOnCallHTTPProvider{},
+	})
+	if err != nil {
+		t.Fatalf("NewRelocateController: %v", err)
+	}
+	defer func() { _ = ctrl.Close() }()
+
+	draftOverlap := automation.RelocateRuleConfig{
+		ID:    "overlap-all-4",
+		Match: automation.RelocateMatchConfig{SourcePrefixes: []string{srcRoot}},
+		Locators: []automation.RelocateLocatorConfig{
+			{Type: automation.RelocateLocatorPathRewrite, FromPrefix: srcRoot, ToPrefix: nestedArchive, AllowedRoots: []string{nestedArchive}},
+			{
+				Type:        automation.RelocateLocatorHTTPJSON,
+				URL:         "http://127.0.0.1:9/api",
+				ExtractSpec: &automation.RelocateJSONExtractSpec{Extract: []automation.RelocateJSONExtractEntry{{Path: "dest"}}},
+				PathMaps:    []automation.RelocatePathMap{{From: "/v", To: nestedMovies}},
+			},
+			{
+				Type:         automation.RelocateLocatorFileJSON,
+				Path:         manifestPath,
+				Format:       automation.RelocateFileFormatNDJSON,
+				ExtractSpec:  &automation.RelocateJSONExtractSpec{Extract: []automation.RelocateJSONExtractEntry{{Path: "dest"}}},
+				AllowedRoots: []string{nestedTV},
+			},
+			{Type: automation.RelocateLocatorLocalScan, Roots: []string{nestedScan}},
+		},
+	}
+	res, err := ctrl.TestRule(context.Background(), automation.RelocateTestRequest{Rule: &draftOverlap})
+	if err != nil || len(res.Tasks) != 0 {
+		t.Fatalf("TestRule(overlap) = %+v, err = %v", res, err)
+	}
+	for locIdx := range 4 {
+		if !hasPreflightCode(res.PreflightWarnings, automation.RelocatePreflightSourceTargetOverlap, locIdx) {
+			t.Fatalf("expected source_target_overlap at locator %d, got %+v", locIdx, res.PreflightWarnings)
+		}
+	}
+
+	// Scan root contains source_prefix: warned when not ignored, suppressed when ignored.
+	scanContainsDraft := automation.RelocateRuleConfig{
+		ID:    "scan-contains-src",
+		Match: automation.RelocateMatchConfig{SourcePrefixes: []string{nestedMovies}},
+		Locators: []automation.RelocateLocatorConfig{
+			{Type: automation.RelocateLocatorLocalScan, Roots: []string{srcRoot}},
+		},
+	}
+	resWarn, err := ctrl.TestRule(context.Background(), automation.RelocateTestRequest{Rule: &scanContainsDraft})
+	if err != nil || !hasPreflightCode(resWarn.PreflightWarnings, automation.RelocatePreflightScanRootContainsSource, 0) {
+		t.Fatalf("expected scan_root_contains_source warning, got res=%+v err=%v", resWarn, err)
+	}
+	scanContainsDraft.Locators[0].IgnoreDirs = []string{"movies"}
+	resIgnored, err := ctrl.TestRule(context.Background(), automation.RelocateTestRequest{Rule: &scanContainsDraft})
+	if err != nil || hasPreflightCode(resIgnored.PreflightWarnings, automation.RelocatePreflightScanRootContainsSource, 0) {
+		t.Fatalf("expected scan_root_contains_source suppressed by ignore_dirs, got res=%+v err=%v", resIgnored, err)
+	}
+}
+
+func TestRelocateTestRulePreflight_LocalPathsAndFileJSON(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	root := t.TempDir()
+	missingSrc := filepath.Join(root, "missing-src")
+	missingRoot := filepath.Join(root, "missing-dst")
+	notADir := filepath.Join(root, "regular.txt")
+	mustWriteFile(t, notADir, []byte("not-a-dir"))
+	bigFile := filepath.Join(root, "big.jsonl")
+	mustWriteFile(t, bigFile, makePatternBytes(2048, 7))
+	missingFile := filepath.Join(root, "absent.jsonl")
+
+	cfs := &countingRelocateFS{realRelocateFS: newRealRelocateFS(), counts: make(map[string]int)}
+	clk := newManualWatchClock(time.Date(2026, 5, 3, 11, 0, 0, 0, time.UTC))
+	ctrl, err := automation.NewRelocateController(automation.RelocateControllerConfig{
+		Enabled: false, Clock: clk, FS: cfs, Tasks: newFakeRelocateTaskBackend(),
+		Store: &fakeRelocateStore{}, HTTP: &panicOnCallHTTPProvider{},
+	})
+	if err != nil {
+		t.Fatalf("NewRelocateController: %v", err)
+	}
+	defer func() { _ = ctrl.Close() }()
+
+	draft := automation.RelocateRuleConfig{
+		ID:    "path-probes",
+		Match: automation.RelocateMatchConfig{SourcePrefixes: []string{missingSrc}},
+		Locators: []automation.RelocateLocatorConfig{
+			{Type: automation.RelocateLocatorLocalScan, Roots: []string{missingRoot, notADir}},
+			{
+				Type:         automation.RelocateLocatorFileJSON,
+				Path:         bigFile,
+				MaxBytes:     1024,
+				ExtractSpec:  &automation.RelocateJSONExtractSpec{Extract: []automation.RelocateJSONExtractEntry{{Path: "dest"}}},
+				AllowedRoots: []string{root},
+			},
+			{
+				Type:         automation.RelocateLocatorFileJSON,
+				Path:         missingFile,
+				ExtractSpec:  &automation.RelocateJSONExtractSpec{Extract: []automation.RelocateJSONExtractEntry{{Path: "dest"}}},
+				AllowedRoots: []string{root},
+			},
+		},
+	}
+	res, err := ctrl.TestRule(context.Background(), automation.RelocateTestRequest{
+		Rule:           &draft,
+		SampleResponse: []byte(`{"dest":"/tmp/ignored"}`),
+	})
+	if err != nil {
+		t.Fatalf("TestRule(path-probes): %v", err)
+	}
+	if !hasPreflightCode(res.PreflightWarnings, automation.RelocatePreflightPathNotFound, -1) ||
+		!hasPreflightCode(res.PreflightWarnings, automation.RelocatePreflightPathNotFound, 0) ||
+		!hasPreflightCode(res.PreflightWarnings, automation.RelocatePreflightPathNotAccessible, 0) ||
+		!hasPreflightCode(res.PreflightWarnings, automation.RelocatePreflightFileTooLarge, 1) ||
+		!hasPreflightCode(res.PreflightWarnings, automation.RelocatePreflightPathNotFound, 2) {
+		t.Fatalf("missing expected path preflight warnings: %+v", res.PreflightWarnings)
+	}
+	if len(cfs.counts) != 0 {
+		t.Fatalf("preflight must not call ReadDir, got counts=%v", cfs.counts)
+	}
+	if !slices.ContainsFunc(res.PreflightWarnings, func(w automation.RelocateTestPreflightWarning) bool {
+		return w.LocatorIndex == 2 && strings.Contains(w.Detail, "sample_response")
+	}) {
+		t.Fatalf("expected offline sample_response note for missing file_json, got %+v", res.PreflightWarnings)
+	}
+
+	assertUnixSymlinkAndPermPreflight(t, ctrl, root)
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := ctrl.TestRule(canceledCtx, automation.RelocateTestRequest{Rule: &draft}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+}
+
+func assertUnixSymlinkAndPermPreflight(t *testing.T, ctrl *automation.RelocateController, root string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		return
+	}
+	realDir := filepath.Join(root, "real-dir")
+	linkDir := filepath.Join(root, "link-dir")
+	realFile := filepath.Join(root, "real.jsonl")
+	linkFile := filepath.Join(root, "link.jsonl")
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustWriteFile(t, realFile, []byte(`{"dest":"/tmp/a"}`))
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realFile, linkFile); err != nil {
+		t.Fatal(err)
+	}
+	symDraft := automation.RelocateRuleConfig{
+		ID:    "sym-probe",
+		Match: automation.RelocateMatchConfig{SourcePrefixes: []string{realDir}},
+		Locators: []automation.RelocateLocatorConfig{
+			{Type: automation.RelocateLocatorLocalScan, Roots: []string{linkDir}},
+			{
+				Type:         automation.RelocateLocatorFileJSON,
+				Path:         linkFile,
+				ExtractSpec:  &automation.RelocateJSONExtractSpec{Extract: []automation.RelocateJSONExtractEntry{{Path: "dest"}}},
+				AllowedRoots: []string{root},
+			},
+		},
+	}
+	resSym, err := ctrl.TestRule(context.Background(), automation.RelocateTestRequest{Rule: &symDraft})
+	if err != nil {
+		t.Fatalf("TestRule(sym): %v", err)
+	}
+	if !hasPreflightCode(resSym.PreflightWarnings, automation.RelocatePreflightPathNotAccessible, 0) ||
+		!hasPreflightCode(resSym.PreflightWarnings, automation.RelocatePreflightPathNotAccessible, 1) {
+		t.Fatalf("expected symlink path_not_accessible warnings, got %+v", resSym.PreflightWarnings)
+	}
+	if os.Geteuid() == 0 {
+		return
+	}
+	noReadDir := filepath.Join(root, "unreadable-dir")
+	if err := os.MkdirAll(noReadDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(noReadDir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(noReadDir, 0o755) })
+	permDraft := automation.RelocateRuleConfig{
+		ID:       "perm-probe",
+		Match:    automation.RelocateMatchConfig{SourcePrefixes: []string{realDir}},
+		Locators: []automation.RelocateLocatorConfig{{Type: automation.RelocateLocatorLocalScan, Roots: []string{noReadDir}}},
+	}
+	resPerm, err := ctrl.TestRule(context.Background(), automation.RelocateTestRequest{Rule: &permDraft})
+	if err != nil {
+		t.Fatalf("TestRule(perm): %v", err)
+	}
+	if !hasPreflightCode(resPerm.PreflightWarnings, automation.RelocatePreflightPathNotReadable, 0) {
+		t.Fatalf("expected path_not_readable on 0000 dir, got %+v", resPerm.PreflightWarnings)
+	}
+}
+
+func TestRelocateTestRulePreflight_EnvVarsAndZeroSecretLeak(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	root := t.TempDir()
+	srcDir := filepath.Join(root, "src")
+	dstDir := filepath.Join(root, "dst")
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dstDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	const (
+		validSecret   = "ValidSecretCanary999"
+		invalidSecret = "InvalidCtrlCanary888\nLine2"
+	)
+	env := testEnvMap{
+		"KAKERA_RELOCATE_SECRET_OK":    validSecret,
+		"KAKERA_RELOCATE_SECRET_EMPTY": "",
+		"KAKERA_RELOCATE_SECRET_CTRL":  invalidSecret,
+	}
+	httpProv := &panicOnCallHTTPProvider{}
+	backend := newFakeRelocateTaskBackend()
+	store := &fakeRelocateStore{}
+	clk := newManualWatchClock(time.Date(2026, 5, 3, 12, 0, 0, 0, time.UTC))
+	ctrl, err := automation.NewRelocateController(automation.RelocateControllerConfig{
+		Enabled: false, Clock: clk, Env: env, FS: newRealRelocateFS(), Tasks: backend, Store: store, HTTP: httpProv,
+	})
+	if err != nil {
+		t.Fatalf("NewRelocateController: %v", err)
+	}
+	defer func() { _ = ctrl.Close() }()
+
+	draft := automation.RelocateRuleConfig{
+		ID:    "env-check",
+		Match: automation.RelocateMatchConfig{SourcePrefixes: []string{srcDir}},
+		Locators: []automation.RelocateLocatorConfig{{
+			Type: automation.RelocateLocatorHTTPJSON,
+			URL:  "http://127.0.0.1:9/api",
+			HeaderEnv: map[string]string{
+				"Authorization": "KAKERA_RELOCATE_SECRET_OK",
+				"X-Api-Key":     "KAKERA_RELOCATE_SECRET_MISSING",
+				"X-Auth-Token":  "KAKERA_RELOCATE_SECRET_CTRL",
+			},
+			QueryEnv: map[string]string{
+				"apikey": "KAKERA_RELOCATE_SECRET_EMPTY",
+			},
+			ExtractSpec:  &automation.RelocateJSONExtractSpec{Extract: []automation.RelocateJSONExtractEntry{{Path: "dest"}}},
+			AllowedRoots: []string{dstDir},
+		}},
+	}
+	res, err := ctrl.TestRule(context.Background(), automation.RelocateTestRequest{
+		Rule:           &draft,
+		SampleResponse: []byte(`{"dest":"/tmp/x"}`),
+	})
+	if err != nil {
+		t.Fatalf("TestRule(env-check): %v", err)
+	}
+	if len(res.PreflightWarnings) != 3 {
+		t.Fatalf("expected exactly 3 env preflight warnings (missing, empty, ctrl), got %+v", res.PreflightWarnings)
+	}
+	if !hasPreflightCode(res.PreflightWarnings, automation.RelocatePreflightEnvVarUnset, 0) ||
+		!hasPreflightCode(res.PreflightWarnings, automation.RelocatePreflightEnvVarInvalid, 0) {
+		t.Fatalf("missing expected env warning codes: %+v", res.PreflightWarnings)
+	}
+	for _, w := range res.PreflightWarnings {
+		if strings.Contains(w.Detail, validSecret) || strings.Contains(w.Detail, "InvalidCtrlCanary888") {
+			t.Fatalf("preflight warning leaked secret value: %+v", w)
+		}
+		if strings.Contains(w.Detail, "KAKERA_RELOCATE_SECRET_OK") {
+			t.Fatalf("valid env var should not produce warning: %+v", w)
+		}
+		if !strings.Contains(w.Detail, "sample_response") {
+			t.Fatalf("expected offline sample_response note in %+v", w)
+		}
+	}
+	if httpProv.hits.Load() != 0 || len(backend.moves()) != 0 || len(store.snapshot()) != 0 || ctrl.Metrics().RunsTotal != 0 {
+		t.Fatalf("preflight must remain strictly read-only")
+	}
+}
+
+func TestRelocateTestRulePreflight_VerifyPolicyAndTruncation(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	root := t.TempDir()
+	srcDir := filepath.Join(root, "src")
+	dstDir := filepath.Join(root, "dst")
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dstDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	clk := newManualWatchClock(time.Date(2026, 5, 3, 13, 0, 0, 0, time.UTC))
+	ctrl, err := automation.NewRelocateController(automation.RelocateControllerConfig{
+		Enabled: false, Clock: clk, FS: newRealRelocateFS(), Tasks: newFakeRelocateTaskBackend(),
+		Store: &fakeRelocateStore{}, HTTP: &panicOnCallHTTPProvider{},
+	})
+	if err != nil {
+		t.Fatalf("NewRelocateController: %v", err)
+	}
+	defer func() { _ = ctrl.Close() }()
+
+	settle5s := algebraic.FromStdDuration(5 * time.Second)
+	cases := []struct {
+		name     string
+		protos   []task.Protocol
+		mode     automation.RelocateVerifyMode
+		settle   *algebraic.Duration
+		wantCode string
+	}{
+		{"bt_auto_zero", []task.Protocol{task.ProtocolBitTorrent}, automation.RelocateVerifyModeAuto, nil, ""},
+		{"bt_size_zero", []task.Protocol{task.ProtocolBitTorrent}, automation.RelocateVerifyModeSize, nil, automation.RelocatePreflightSizeVerifyZeroSettle},
+		{"bt_size_5s", []task.Protocol{task.ProtocolBitTorrent}, automation.RelocateVerifyModeSize, &settle5s, ""},
+		{"http_auto_zero", []task.Protocol{task.ProtocolHTTP}, automation.RelocateVerifyModeAuto, nil, automation.RelocatePreflightSizeVerifyZeroSettle},
+		{"http_quick_hash", []task.Protocol{task.ProtocolHTTP}, automation.RelocateVerifyModeQuickHash, nil, automation.RelocatePreflightHashVerifyNonBT},
+		{"http_full_hash", []task.Protocol{task.ProtocolHTTP}, automation.RelocateVerifyModeFullHash, &settle5s, automation.RelocatePreflightHashVerifyNonBT},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			draft := automation.RelocateRuleConfig{
+				ID:          "pol-" + tc.name,
+				Match:       automation.RelocateMatchConfig{SourcePrefixes: []string{srcDir}, Protocols: tc.protos},
+				VerifyMode:  tc.mode,
+				SettleDelay: tc.settle,
+				Locators:    []automation.RelocateLocatorConfig{{Type: automation.RelocateLocatorLocalScan, Roots: []string{dstDir}}},
+			}
+			res, err := ctrl.TestRule(context.Background(), automation.RelocateTestRequest{Rule: &draft})
+			if err != nil {
+				t.Fatalf("TestRule(%s): %v", tc.name, err)
+			}
+			if tc.wantCode == "" {
+				if len(res.PreflightWarnings) != 0 {
+					t.Fatalf("expected 0 preflight warnings, got %+v", res.PreflightWarnings)
+				}
+				return
+			}
+			if !hasPreflightCode(res.PreflightWarnings, tc.wantCode, -1) {
+				t.Fatalf("expected preflight code %q, got %+v", tc.wantCode, res.PreflightWarnings)
+			}
+		})
+	}
+
+	// Verify preflight warning cap (MaxRelocateNDJSONWarnings + 1 truncated summary).
+	missingRoots := make([]string, 0, automation.MaxRelocateNDJSONWarnings+12)
+	for i := range automation.MaxRelocateNDJSONWarnings + 12 {
+		missingRoots = append(missingRoots, filepath.Join(root, fmt.Sprintf("missing_%03d", i)))
+	}
+	capDraft := automation.RelocateRuleConfig{
+		ID:       "cap-preflight",
+		Match:    automation.RelocateMatchConfig{SourcePrefixes: []string{srcDir}},
+		Locators: []automation.RelocateLocatorConfig{{Type: automation.RelocateLocatorLocalScan, Roots: missingRoots}},
+	}
+	resCap, err := ctrl.TestRule(context.Background(), automation.RelocateTestRequest{Rule: &capDraft})
+	if err != nil {
+		t.Fatalf("TestRule(cap): %v", err)
+	}
+	if len(resCap.PreflightWarnings) != automation.MaxRelocateNDJSONWarnings+1 {
+		t.Fatalf("expected %d preflight warnings, got %d", automation.MaxRelocateNDJSONWarnings+1, len(resCap.PreflightWarnings))
+	}
+	last := resCap.PreflightWarnings[len(resCap.PreflightWarnings)-1]
+	if last.Code != automation.RelocatePreflightTruncated || !strings.Contains(last.Detail, "12 more preflight warnings omitted") {
+		t.Fatalf("expected truncation summary, got %+v", last)
 	}
 }

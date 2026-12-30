@@ -239,6 +239,26 @@ const (
 	RelocateTestDecisionError         = "error"
 )
 
+const (
+	RelocatePreflightSourceTargetOverlap    = "source_target_overlap"
+	RelocatePreflightScanRootContainsSource = "scan_root_contains_source"
+	RelocatePreflightPathNotFound           = "path_not_found"
+	RelocatePreflightPathNotReadable        = "path_not_readable"
+	RelocatePreflightPathNotAccessible      = "path_not_accessible"
+	RelocatePreflightFileTooLarge           = "file_too_large"
+	RelocatePreflightEnvVarUnset            = "env_var_unset"
+	RelocatePreflightEnvVarInvalid          = "env_var_invalid"
+	RelocatePreflightSizeVerifyZeroSettle   = "size_verify_zero_settle"
+	RelocatePreflightHashVerifyNonBT        = "hash_verify_non_bt"
+	RelocatePreflightTruncated              = "truncated"
+)
+
+type RelocateTestPreflightWarning struct {
+	Code         string
+	LocatorIndex int
+	Detail       string
+}
+
 type RelocateTestTaskTrace struct {
 	TaskID       task.TaskID
 	TaskName     string
@@ -257,6 +277,7 @@ type RelocateTestTaskTrace struct {
 }
 
 type RelocateTestResult struct {
-	RuleID string
-	Tasks  []RelocateTestTaskTrace
+	RuleID            string
+	PreflightWarnings []RelocateTestPreflightWarning
+	Tasks             []RelocateTestTaskTrace
 }

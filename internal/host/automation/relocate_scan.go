@@ -320,6 +320,14 @@ func (sc *multiTaskScanCtx) verifyTaskCandidateInScan(
 		return nil
 	}
 	if len(st.sourcePrefixes) > 0 && WithinRelocatePrefixes(candDir, st.sourcePrefixes) {
+		if st.rejectedTraces < maxRelocateRejectedTraces {
+			st.outcome.VerifiedTraces = append(st.outcome.VerifiedTraces, RelocateTestCandidateTrace{
+				Dir:      candDir,
+				Verified: false,
+				Detail:   "within_source_prefixes",
+			})
+		}
+		st.rejectedTraces++
 		return nil
 	}
 	candLocal, err := ParseRelocateLocalDir(candDir, sc.flavor)

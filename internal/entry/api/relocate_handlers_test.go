@@ -213,11 +213,32 @@ func TestRelocateHandlers_TestValidationSampleResponseAndRedaction(t *testing.T)
 			t.Fatalf("POST /relocate/test leaked secret %q: %s", leaked, bodyStr)
 		}
 	}
-	for _, wantEmptyArr := range []string{`"missing_files":[]`, `"extracted":[]`, `"mapped":[]`, `"warnings":[]`} {
+	for _, wantEmptyArr := range []string{`"preflight_warnings":[]`, `"missing_files":[]`, `"extracted":[]`, `"mapped":[]`, `"warnings":[]`} {
 		if !strings.Contains(bodyStr, wantEmptyArr) {
 			t.Fatalf("POST /relocate/test missing non-nil array %s in %s", wantEmptyArr, bodyStr)
 		}
 	}
+
+	// PreflightWarnings secrets must be redacted in API response.
+	store.relocateTestResp.PreflightWarnings = []RelocateTestPreflightWarningDTO{{
+		Code:         "path_not_found",
+		LocatorIndex: 0,
+		Detail:       "probe failed https://u:PreflightSec5@host/p?token=PreflightTok6",
+	}}
+	recPF := doAPIReq(t, h, http.MethodPost, "/kakera/api/v1/relocate/test", `{"rule_id":"r1"}`, hdr)
+	if recPF.Code != http.StatusOK {
+		t.Fatalf("POST /relocate/test (preflight) = %d %s", recPF.Code, recPF.Body.String())
+	}
+	pfBody := recPF.Body.String()
+	for _, leaked := range []string{"PreflightSec5", "PreflightTok6"} {
+		if strings.Contains(pfBody, leaked) {
+			t.Fatalf("POST /relocate/test leaked preflight secret %q: %s", leaked, pfBody)
+		}
+	}
+	if !strings.Contains(pfBody, `"code":"path_not_found"`) {
+		t.Fatalf("POST /relocate/test missing preflight_warnings code in %s", pfBody)
+	}
+	store.relocateTestResp.PreflightWarnings = nil
 
 	// Active rule_id + NDJSON string sample_response.
 	ndjsonBody := `{"rule_id":"r1","sample_response":"{\"dest\":\"/data/a\"}\n{\"dest\":\"/data/b\"}\n"}`
