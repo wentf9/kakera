@@ -6621,6 +6621,370 @@ modeBtnToJson.click();
 assert.equal(renderWidget().element.findAll((el) => el.getAttribute("data-cfg-relocate-raw-json") !== null).length, 1);
 W.resetTransientState();
 assert.equal(renderWidget().element.findAll((el) => el.getAttribute("data-cfg-relocate-raw-json") !== null).length, 0);
+
+// 5. Commit 2A: 3 vendor-neutral mechanism presets (dry_run: true, header_env only, unique IDs, valid wire rules).
+assert.deepEqual(Array.from(V.RELOCATE_PRESETS), ["local_scan", "path_rewrite", "http_fallback_scan"]);
+assert.equal(V.uniqueRelocateRuleId("scan-relocate", [{ id: "scan-relocate" }, { id: "scan-relocate-2" }]), "scan-relocate-3");
+assert.equal(V.uniqueRelocateRuleId("bad id/name", []), "bad-id-name");
+assert.equal(V.uniqueRelocateRuleId("..", []), "relocate-rule");
+const longBase = "a".repeat(64);
+const longDedup = V.uniqueRelocateRuleId(longBase, [{ id: longBase }]);
+assert.equal(longDedup.length <= 64 && longDedup.endsWith("-2"), true, "deduplicated ID must stay <= 64 bytes");
+
+for (const pid of V.RELOCATE_PRESETS) {
+  const preset = V.makeRelocatePresetRule(pid, []);
+  assert.equal(preset.dry_run, true, "preset " + pid + " must default to dry_run: true");
+  assert.equal(V.validateRelocateRules([preset], []).ok, true, "preset " + pid + " must pass validateRelocateRules");
+  for (const loc of preset.locators) {
+    assert.equal(Array.isArray(loc.headers) ? loc.headers.length : 0, 0, "preset " + pid + " must not embed plaintext headers");
+  }
+}
+const httpPreset = V.makeRelocatePresetRule("http_fallback_scan", []);
+assert.equal(httpPreset.locators.length, 2);
+assert.equal(httpPreset.locators[0].header_env[0].value, "KAKERA_RELOCATE_SECRET_SERVICE");
+
+// Widget preset buttons append deduplicated dry_run rules.
+working = [];
+renderCount = 0;
+let presetWidget = renderWidget();
+for (const pid of ["local_scan", "local_scan", "path_rewrite", "http_fallback_scan"]) {
+  const pBtn = presetWidget.element.findAll((el) => el.getAttribute("data-cfg-relocate-preset") === pid)[0];
+  assert.ok(pBtn, "missing preset button " + pid);
+  pBtn.click();
+  presetWidget = renderWidget();
+}
+assert.equal(working.length, 4);
+assert.deepEqual(Array.from(working.map((r) => r.id)), ["scan-relocate", "scan-relocate-2", "rewrite-relocate", "http-scan-relocate"]);
+assert.equal(working.every((r) => r.dry_run === true), true);
+assert.equal(V.validateRelocateRules(working, []).ok, true);
+
+// 6. Commit 2A: parseRelocateImportJson + widget Import JSON panel in Structured and Raw JSON modes.
+assert.equal(V.parseRelocateImportJson("", []).error.key, "cfg.ui.relocateImportJsonInvalid");
+assert.equal(V.parseRelocateImportJson("{bad", []).error.key, "cfg.ui.relocateImportJsonInvalid");
+assert.equal(V.parseRelocateImportJson("[]", []).error.key, "cfg.ui.relocateImportJsonInvalid");
+assert.equal(V.parseRelocateImportJson('{"id":"x","locators":[]}', []).error.key, "cfg.ui.relocateImportJsonInvalid");
+assert.equal(
+  V.parseRelocateImportJson(
+    JSON.stringify({ id: "overflow", locators: [{ type: "local_scan", roots: ["/data"] }] }),
+    Array.from({ length: 64 }, (_, i) => ({ id: "r" + i }))
+  ).error.key,
+  "cfg.err.relocateTooManyRules"
+);
+const impSingle = V.parseRelocateImportJson(
+  JSON.stringify({ id: "dup", match: { source_prefixes: ["/src"] }, locators: [{ type: "local_scan", roots: ["/dst"] }], action: { dry_run: true } }),
+  [{ id: "dup" }]
+);
+assert.equal(impSingle.ok, true);
+assert.equal(impSingle.rules[0].id, "dup-2");
+assert.equal(impSingle.rules[0].dry_run, true);
+assert.equal(impSingle.wireRules[0].id, "dup-2");
+assert.equal(impSingle.renamedIds.length, 1);
+
+const impArr = V.parseRelocateImportJson(
+  JSON.stringify([
+    { id: "same", match: { source_prefixes: ["/a"] }, locators: [{ type: "local_scan", roots: ["/b"] }] },
+    { id: "same", match: { source_prefixes: ["/c"] }, locators: [{ type: "local_scan", roots: ["/d"] }] },
+  ]),
+  []
+);
+assert.equal(impArr.ok, true);
+assert.deepEqual(Array.from(impArr.rules.map((r) => r.id)), ["same", "same-2"]);
+
+// Structured mode Import JSON appends without overwriting existing rules; invalid input shows inline error.
+working = V.toRelocateRulesDraft(serverRules);
+let impWidget = renderWidget();
+impWidget.element.findAll((el) => el.getAttribute("data-cfg-relocate-import-toggle") === "true")[0].click();
+impWidget = renderWidget();
+const impInput = impWidget.element.findAll((el) => el.getAttribute("data-cfg-relocate-import-input") === "true")[0];
+const impErr = impWidget.element.findAll((el) => el.getAttribute("data-cfg-relocate-import-error") === "true")[0];
+const impApply = impWidget.element.findAll((el) => el.getAttribute("data-cfg-relocate-import-apply") === "true")[0];
+assert.ok(impInput && impErr && impApply);
+impInput.value = "{bad";
+impInput.dispatchEvent({ type: "input" });
+impApply.click();
+assert.equal(impErr.classList.contains("hidden"), false, "invalid import JSON must display inline error");
+assert.equal(working.length, 1, "failed import must not alter existing rules");
+
+impInput.value = JSON.stringify({
+  id: "sync-http",
+  match: { source_prefixes: ["/downloads/new"] },
+  locators: [{ type: "local_scan", roots: ["/data/new"] }],
+  action: { dry_run: true },
+});
+impInput.dispatchEvent({ type: "input" });
+impApply.click();
+assert.equal(working.length, 2, "import in Structured mode must append without clobbering");
+assert.equal(working[0].id, "sync-http");
+assert.equal(working[1].id, "sync-http-2");
+
+// Raw JSON mode Import JSON preserves existing [REDACTED] header and rejects broken Raw JSON without clobbering.
+working = V.serializeRelocateDraftToJson(V.toRelocateRulesDraft(serverRules));
+let rawImpWidget = renderWidget();
+rawImpWidget.element.findAll((el) => el.getAttribute("data-cfg-relocate-mode") === "json")[0].click();
+rawImpWidget = renderWidget();
+rawImpWidget.element.findAll((el) => el.getAttribute("data-cfg-relocate-import-toggle") === "true")[0].click();
+rawImpWidget = renderWidget();
+const rawImpIn = rawImpWidget.element.findAll((el) => el.getAttribute("data-cfg-relocate-import-input") === "true")[0];
+rawImpIn.value = JSON.stringify({ id: "appended-raw", match: { source_prefixes: ["/s"] }, locators: [{ type: "local_scan", roots: ["/d"] }] });
+rawImpIn.dispatchEvent({ type: "input" });
+rawImpWidget.element.findAll((el) => el.getAttribute("data-cfg-relocate-import-apply") === "true")[0].click();
+const parsedAfterRawImp = JSON.parse(working);
+assert.equal(parsedAfterRawImp.length, 2);
+assert.equal(parsedAfterRawImp[0].locators[0].headers.Authorization, "[REDACTED]", "Raw JSON append must preserve existing [REDACTED]");
+assert.equal(parsedAfterRawImp[1].id, "appended-raw");
+
+// Broken Raw JSON refuses append cleanly without overwriting user's text.
+working = "[{broken";
+rawImpWidget = renderWidget();
+rawImpWidget.element.findAll((el) => el.getAttribute("data-cfg-relocate-import-toggle") === "true")[0].click();
+rawImpWidget = renderWidget();
+const brokenImpIn = rawImpWidget.element.findAll((el) => el.getAttribute("data-cfg-relocate-import-input") === "true")[0];
+const brokenImpErr = rawImpWidget.element.findAll((el) => el.getAttribute("data-cfg-relocate-import-error") === "true")[0];
+brokenImpIn.value = JSON.stringify({ id: "x", match: { source_prefixes: ["/s"] }, locators: [{ type: "local_scan", roots: ["/d"] }] });
+brokenImpIn.dispatchEvent({ type: "input" });
+rawImpWidget.element.findAll((el) => el.getAttribute("data-cfg-relocate-import-apply") === "true")[0].click();
+assert.equal(brokenImpErr.classList.contains("hidden"), false);
+assert.equal(working, "[{broken");
+W.resetTransientState();
+
+// 7. Commit 2A: Header Secret Env Vars placed ABOVE plaintext HTTP Headers + safety note.
+working = V.toRelocateRulesDraft(serverRules);
+const orderWidget = renderWidget();
+const orderedNodes = orderWidget.element.findAll(
+  (el) =>
+    el.getAttribute("data-cfg-relocate-hdrenv-0-0-add") !== null ||
+    el.getAttribute("data-cfg-relocate-header-env-note") === "true" ||
+    el.getAttribute("data-cfg-relocate-hdr-add") === "0:0"
+);
+assert.equal(orderedNodes.length, 3);
+assert.ok(orderedNodes[0].getAttribute("data-cfg-relocate-hdrenv-0-0-add") !== null, "Header Secret Env Vars must render before HTTP Headers");
+assert.equal(orderedNodes[1].getAttribute("data-cfg-relocate-header-env-note"), "true", "Header Env safety note must appear between header_env and headers");
+assert.equal(orderedNodes[2].getAttribute("data-cfg-relocate-hdr-add"), "0:0", "Plaintext HTTP Headers must render after Header Secret Env Vars");
+
+// 8. Commit 2A: findRelocatePathOverlaps & computeRelocateEditorHints.
+assert.equal(
+  V.findRelocatePathOverlaps([
+    { id: "ok", match: { source_prefixes: ["/data"] }, locators: [{ type: "local_scan", roots: ["/data2/movies"] }] },
+  ]).length,
+  0,
+  "segment boundary /data2 must not false-positive against /data"
+);
+const ovs = V.findRelocatePathOverlaps([
+  {
+    id: "bad-posix",
+    match: { source_prefixes: ["/data/"] },
+    locators: [
+      { type: "local_scan", roots: ["/data/movies"] },
+      { type: "http_json", path_maps: [{ from: "/v", to: "/data" }] },
+    ],
+  },
+  {
+    id: "bad-win",
+    match: { source_prefixes: ["D:\\Media"] },
+    locators: [{ type: "path_rewrite", from_prefix: "D:\\Media", to_prefix: "d:/media/movies" }],
+  },
+]);
+assert.equal(ovs.length, 3);
+assert.equal(ovs[0].ruleId, "bad-posix");
+assert.equal(ovs[2].ruleId, "bad-win");
+
+const hintsBothOff = V.computeRelocateEditorHints(
+  [{ id: "r1", enabled: true, match: { source_prefixes: ["/data"] }, locators: [{ type: "local_scan", roots: ["/data/sub"] }] }],
+  (k) => (k === "automation.enabled" || k === "automation.relocate.enabled" ? false : undefined),
+  "yaml",
+  { temporaryMode: false, hasConfigFile: true, isDirty: false }
+);
+assert.deepEqual(Array.from(hintsBothOff.disabledSwitches), ["automation.enabled", "automation.relocate.enabled"]);
+assert.equal(hintsBothOff.yamlShadowRisk, true);
+assert.equal(hintsBothOff.pathOverlaps.length, 1);
+
+const hintsDisabledRule = V.computeRelocateEditorHints(
+  [{ id: "r1", enabled: false, match: { source_prefixes: ["/a"] }, locators: [{ type: "local_scan", roots: ["/b"] }] }],
+  () => false,
+  "default",
+  { temporaryMode: true, hasConfigFile: true, isDirty: true }
+);
+assert.equal(hintsDisabledRule.disabledSwitches.length, 0, "disabled-only rules must not warn about disabled switches");
+assert.equal(hintsDisabledRule.yamlShadowRisk, false, "temporary override must suppress YAML shadow warning");
+
+// 9. Commit 2A: computeRelocatePreserveSig + real config-panel.js integration (Bug 1 live badge flip + live hints + subgroup attr).
+assert.equal(V.computeRelocatePreserveSig(V.toRelocateRulesDraft(serverRules), serverRules), "1-,-");
+const sigUrlChanged = V.toRelocateRulesDraft(serverRules);
+sigUrlChanged[0].locators[0].url = "https://changed.example/v1";
+assert.equal(V.computeRelocatePreserveSig(sigUrlChanged, serverRules), "0-,-");
+
+let preserveCallbacks = 0;
+const preserveWidget = W.buildFieldControl({
+  field: { key: "automation.relocate.rules", value_kind: "json", secret_kind: "composite" },
+  inputId: "cfg-field-automation.relocate.rules",
+  disabled: false,
+  errText: "",
+  currentVal: V.toRelocateRulesDraft(serverRules),
+  t: (_k, _p, fb) => fb || "",
+  kakera: sandbox.kakera,
+  getWorkingValue: () => V.toRelocateRulesDraft(serverRules),
+  getServerRawValue: () => serverRules,
+  onEdit: () => {},
+  onEditAndRender: () => {},
+  onEditCheckPreserve: () => { preserveCallbacks++; },
+});
+const ruleIdIn = preserveWidget.element.findAll((el) => el.getAttribute("data-cfg-relocate-rule-id") === "0")[0];
+const locUrlIn = preserveWidget.element.findAll((el) => el.getAttribute("data-cfg-relocate-loc-url") === "0:0")[0];
+const hdrNameIn = preserveWidget.element.findAll((el) => el.getAttribute("data-cfg-relocate-hdr-name") === "0:0:0")[0];
+ruleIdIn.value = "renamed"; ruleIdIn.dispatchEvent({ type: "input" });
+locUrlIn.value = "https://other.example"; locUrlIn.dispatchEvent({ type: "input" });
+hdrNameIn.value = "X-Other"; hdrNameIn.dispatchEvent({ type: "input" });
+assert.equal(preserveCallbacks, 3, "rule.id, loc.url, and hdr.name must all route through onEditCheckPreserve");
+
+// End-to-end config-panel.js verification for cfg-automation: Bug 1 live badge flip, live hints, and data-cfg-subgroup.
+(async () => {
+  const panelSnap = {
+    has_secret: true,
+    config_file: "/etc/kakera/kakera.yaml",
+    values: {
+      automation: {
+        enabled: false,
+        relocate: {
+          enabled: false,
+          rules: serverRules,
+        },
+      },
+    },
+    sources: {
+      "automation.enabled": "default",
+      "automation.relocate.enabled": "default",
+      "automation.relocate.rules": "yaml",
+    },
+    schema: {
+      version: 1,
+      sections: ["automation"],
+      fields: [
+        { key: "automation.enabled", section: "automation", tier: "tier2", value_kind: "bool", default: false },
+        { key: "automation.relocate.enabled", section: "automation", tier: "tier2", value_kind: "bool", default: false },
+        { key: "automation.relocate.rules", section: "automation", tier: "tier2", value_kind: "json", has_secret: true, secret_kind: "composite", privileged: true, default: [] },
+      ],
+    },
+    db_overrides: [],
+    runtime_overrides: [],
+    pending_fields: [],
+  };
+
+  let panelTree = null;
+  const panelSandbox = {
+    console, Date, Math, URL, TextEncoder, Intl, Set, Map, Promise, setTimeout, clearTimeout,
+    document: {
+      activeElement: null,
+      createElement: (tag) => {
+        const el = new FakeEl(tag);
+        el.focus = () => { panelSandbox.document.activeElement = el; };
+        return el;
+      },
+      createDocumentFragment: () => new FakeEl("fragment"),
+      getElementById: (id) => (panelTree ? panelTree.findAll((n) => n.id === id)[0] || null : null),
+    },
+    Element: FakeEl,
+    kakera: {
+      state: { capabilities: { apiV1: true, hasRuntimeConfig: true, hasConfigReload: false } },
+      apiFetch: async () => panelSnap,
+      t: (_k, params, fb) => {
+        let s = String(fb || "");
+        if (params) for (const [k, v] of Object.entries(params)) s = s.replaceAll("{" + k + "}", String(v));
+        return s;
+      },
+      showToast: () => {},
+      formatBytes: (n) => String(n) + " B",
+      formatErrorDetail: (e) => String((e && e.message) || ""),
+    },
+  };
+  panelSandbox.globalThis = panelSandbox;
+  panelSandbox.window = panelSandbox;
+  const pCtx = vm.createContext(panelSandbox);
+  for (const rel of ["js/config-validators.js", "js/config-widgets.js", "js/config-panel.js"]) {
+    vm.runInContext(fs.readFileSync(path.join(assetsDir, rel), "utf8"), pCtx, { filename: rel });
+  }
+  const panel = panelSandbox.kakeraConfigPanel.create({
+    kakera: panelSandbox.kakera,
+    isActive: () => true,
+    getActiveSection: () => "cfg-automation",
+    requestRender: () => { panelTree = panel.renderSection("cfg-automation"); },
+    requestChromeRender: () => {},
+    navigateSection: () => {},
+    suppressRemoteChange: () => {},
+  });
+  panel.ensureLoaded(true);
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+  panelTree = panel.renderSection("cfg-automation");
+
+  assert.equal(panelTree.findAll((n) => n.getAttribute("data-cfg-subgroup") === "automation-relocate").length, 1);
+
+  const hintSwitch = () => panelTree.findAll((n) => n.getAttribute("data-cfg-relocate-hint") === "switches");
+  const hintYaml = () => panelTree.findAll((n) => n.getAttribute("data-cfg-relocate-hint") === "yaml-shadow");
+  const hintOverlap = () => panelTree.findAll((n) => n.getAttribute("data-cfg-relocate-hint") === "path-overlap");
+  assert.equal(hintSwitch().length, 1);
+  assert.ok(hintSwitch()[0].textContent.includes("automation.enabled") && hintSwitch()[0].textContent.includes("automation.relocate.enabled"));
+  assert.equal(hintYaml().length, 1);
+  assert.equal(hintOverlap().length, 0);
+
+  // Toggling both switches clears switch hint live in-place.
+  const autoCb = panelTree.findAll((n) => n.getAttribute("data-cfg-input") === "automation.enabled")[0];
+  autoCb.checked = true; autoCb.dispatchEvent({ type: "change" });
+  assert.equal(hintSwitch().length, 1);
+  assert.ok(!hintSwitch()[0].textContent.includes("automation.enabled") && hintSwitch()[0].textContent.includes("automation.relocate.enabled"));
+  const relCb = panelTree.findAll((n) => n.getAttribute("data-cfg-input") === "automation.relocate.enabled")[0];
+  relCb.checked = true; relCb.dispatchEvent({ type: "change" });
+  assert.equal(hintSwitch().length, 0);
+
+  // Typing an overlapping scan root displays path-overlap hint live.
+  const scanRootsEl = panelTree.findAll((n) => n.getAttribute("data-cfg-relocate-loc-roots") === "0:1")[0];
+  scanRootsEl.value = "/downloads/src/sub";
+  scanRootsEl.dispatchEvent({ type: "input" });
+  assert.equal(hintOverlap().length, 1);
+  assert.ok(hintOverlap()[0].textContent.includes("/downloads/src/sub"));
+
+  // Bug 1: First keystroke editing loc.url flips "Saved (hidden)" -> "Re-entry required" LIVE while preserving focus.
+  const urlEl = panelTree.findAll((n) => n.getAttribute("data-cfg-relocate-loc-url") === "0:0")[0];
+  urlEl.focus();
+  assert.equal(panelTree.findAll((n) => n.classList.contains("proxy-saved-badge")).length, 1);
+  urlEl.value = "https://other.example/v1/transfers";
+  urlEl.dispatchEvent({ type: "input" });
+  assert.equal(panelTree.findAll((n) => n.classList.contains("proxy-saved-badge")).length, 0, "Saved badge must flip on first URL keystroke");
+  assert.ok(panelTree.findAll((n) => n.classList.contains("badge-warn")).some((n) => n.textContent.includes("Re-entry required")));
+  assert.equal(panelSandbox.document.activeElement && panelSandbox.document.activeElement.id, urlEl.id, "focus must be preserved on URL input");
+
+  // Reverting URL back restores "Saved (hidden)" LIVE.
+  const urlEl2 = panelTree.findAll((n) => n.getAttribute("data-cfg-relocate-loc-url") === "0:0")[0];
+  urlEl2.value = "https://api.example.local/v1/transfers";
+  urlEl2.dispatchEvent({ type: "input" });
+  assert.equal(panelTree.findAll((n) => n.classList.contains("proxy-saved-badge")).length, 1, "Reverting URL must restore Saved badge live");
+
+  // Bug 1 also preserves focus and flips badge live on hdr.name and rule.id edits.
+  const hdrEl = panelTree.findAll((n) => n.getAttribute("data-cfg-relocate-hdr-name") === "0:0:0")[0];
+  assert.ok(hdrEl && hdrEl.id, "relocate header name input must have an id for focus preservation");
+  hdrEl.focus();
+  hdrEl.value = "X-Changed";
+  hdrEl.dispatchEvent({ type: "input" });
+  assert.equal(panelTree.findAll((n) => n.classList.contains("proxy-saved-badge")).length, 0);
+  assert.equal(panelSandbox.document.activeElement && panelSandbox.document.activeElement.id, hdrEl.id, "focus must be preserved on hdr.name input");
+  const hdrEl2 = panelTree.findAll((n) => n.getAttribute("data-cfg-relocate-hdr-name") === "0:0:0")[0];
+  hdrEl2.value = "Authorization";
+  hdrEl2.dispatchEvent({ type: "input" });
+  assert.equal(panelTree.findAll((n) => n.classList.contains("proxy-saved-badge")).length, 1);
+
+  const idEl = panelTree.findAll((n) => n.getAttribute("data-cfg-relocate-rule-id") === "0")[0];
+  idEl.focus();
+  idEl.value = "sync-http-renamed";
+  idEl.dispatchEvent({ type: "input" });
+  assert.equal(panelTree.findAll((n) => n.classList.contains("proxy-saved-badge")).length, 0);
+  assert.equal(panelSandbox.document.activeElement && panelSandbox.document.activeElement.id, idEl.id, "focus must be preserved on rule.id input");
+
+  // Temporary override suppresses yaml-shadow hint.
+  const tempCb = panelTree.findAll((n) => n.getAttribute("data-cfg-action") === "temporary")[0];
+  tempCb.checked = true; tempCb.dispatchEvent({ type: "change" });
+  assert.equal(hintYaml().length, 0, "temporary override must suppress yaml-shadow hint");
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
 `
 
 const relocateAutomationSubtabAndApiClientNodeHarness = `

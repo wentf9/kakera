@@ -310,7 +310,7 @@
     const fieldHandles = new Map();
     let activeErrorBannerEl = null;
     let activeLiveRegionEl = null;
-    let webhookUiState = null;
+    const preserveUiStateByKey = new Map();
     if (W && typeof W.resetTransientState === "function") {
       W.resetTransientState();
     }
@@ -819,8 +819,10 @@
           state.secretIntentByKey.delete(key);
         }
       }
-      if (webhookUiState && webhookUiState.snapRef !== nextSnap) {
-        webhookUiState = null;
+      for (const [k, entry] of Array.from(preserveUiStateByKey.entries())) {
+        if (!entry || entry.snapRef !== nextSnap) {
+          preserveUiStateByKey.delete(k);
+        }
       }
       state.snapshot = nextSnap;
       state.status = CFG_STATUS.READY;
@@ -845,7 +847,7 @@
       state.resetScope = "all";
       state.mutating = false;
       fieldHandles.clear();
-      webhookUiState = null;
+      preserveUiStateByKey.clear();
       if (W && typeof W.resetTransientState === "function") {
         W.resetTransientState();
       }
@@ -1000,6 +1002,48 @@
       return !Boolean(getMergedValue("webui.enabled")) && !state.draftByKey.has("webui.enabled");
     }
 
+    function renderRelocateHints(container) {
+      if (!container) return;
+      container.textContent = "";
+      if (!state.snapshot || typeof V.computeRelocateEditorHints !== "function") {
+        container.classList.add("hidden");
+        return;
+      }
+      const key = "automation.relocate.rules";
+      const hints = V.computeRelocateEditorHints(getMergedValue(key), getMergedValue, sourceOf(key), {
+        temporaryMode: state.temporaryMode,
+        hasConfigFile: Boolean(state.snapshot.config_file),
+        isDirty: state.draftByKey.has(key),
+      });
+      const addHint = (kind, cls, text) => {
+        const el = makeEl("div", cls, text);
+        el.setAttribute("data-cfg-relocate-hint", kind);
+        container.appendChild(el);
+      };
+      if (hints.disabledSwitches.length > 0) {
+        addHint(
+          "switches",
+          "settings-notice settings-notice--warn",
+          t("cfg.ui.relocateHintSwitchesOff", { switches: hints.disabledSwitches.join(", ") }, "Auto-relocate will not run until {switches} is enabled.")
+        );
+      }
+      if (hints.yamlShadowRisk) {
+        addHint(
+          "yaml-shadow",
+          "rt-implicit-hint",
+          t("cfg.ui.relocateHintYamlShadow", null, "Note: saving rules in WebUI persists the entire automation.relocate.rules array to SQLite (DB), shadowing rules in kakera.yaml on reload until reset.")
+        );
+      }
+      for (const ov of hints.pathOverlaps) {
+        addHint(
+          "path-overlap",
+          "settings-notice settings-notice--warn",
+          t("cfg.ui.relocateHintPathOverlap", { rule: ov.ruleId, dest: ov.dest, src: ov.src }, 'Rule "{rule}": target root "{dest}" is inside source prefix "{src}" and will be rejected at runtime.')
+        );
+      }
+      container.classList.toggle("hidden", container.children.length === 0);
+    }
+
     function syncAllFieldHandles() {
       for (const [key, handle] of fieldHandles.entries()) {
         const isDirty = state.draftByKey.has(key);
@@ -1039,6 +1083,9 @@
         }
         if (handle.implicitHint) {
           handle.implicitHint.classList.toggle("hidden", !shouldShowWebUIImplicitHint());
+        }
+        if (handle.relocateHints) {
+          renderRelocateHints(handle.relocateHints);
         }
       }
     }
@@ -1094,16 +1141,30 @@
       requestChromeRender();
     }
 
-    function handleWebhookEdit(field, nextRows, mode) {
+    function computePreserveSig(key, rows, serverRaw) {
+      if (key === "hooks.webhooks") {
+        return V.computeWebhookPreserveSig(rows, serverRaw);
+      }
+      if (key === "automation.relocate.rules" && typeof V.computeRelocatePreserveSig === "function") {
+        return V.computeRelocatePreserveSig(rows, serverRaw);
+      }
+      return "";
+    }
+
+    function handlePreserveEdit(field, nextRows, mode) {
       if (!field || !state.snapshot || state.mutating) return;
-      const serverWebhooks = V.readConfigValue(state.snapshot.values, "hooks.webhooks");
-      const prevSig = webhookUiState && webhookUiState.snapRef === state.snapshot ? webhookUiState.preserveSig : null;
-      const nextSig = V.computeWebhookPreserveSig(nextRows, serverWebhooks);
-      webhookUiState = { snapRef: state.snapshot, preserveSig: nextSig };
+      const serverRaw = V.readConfigValue(state.snapshot.values, field.key);
+      const prevEntry = preserveUiStateByKey.get(field.key);
+      const prevSig =
+        prevEntry && prevEntry.snapRef === state.snapshot
+          ? prevEntry.preserveSig
+          : computePreserveSig(field.key, getMergedValue(field.key), serverRaw);
+      const nextSig = computePreserveSig(field.key, nextRows, serverRaw);
+      preserveUiStateByKey.set(field.key, { snapRef: state.snapshot, preserveSig: nextSig });
       handleFieldEdit(field, nextRows);
       if (mode === UPDATE_MODE.RERENDER) {
         requestRender();
-      } else if (mode === UPDATE_MODE.CHECK_PRESERVE && prevSig !== null && prevSig !== nextSig) {
+      } else if (mode === UPDATE_MODE.CHECK_PRESERVE && prevSig !== nextSig) {
         requestRenderPreservingFocus();
       }
     }
@@ -1112,7 +1173,7 @@
       if (!state.snapshot || state.mutating) return;
       state.draftByKey.delete(key);
       state.secretIntentByKey.delete(key);
-      if (key === "hooks.webhooks") webhookUiState = null;
+      preserveUiStateByKey.delete(key);
       state.conflictKeys.delete(key);
       state.fieldErrorByKey.delete(key);
       state.badInputKeys.delete(key);
@@ -1138,7 +1199,7 @@
       if (state.mutating) return;
       state.draftByKey.clear();
       state.secretIntentByKey.clear();
-      webhookUiState = null;
+      preserveUiStateByKey.clear();
       state.conflictKeys.clear();
       state.fieldErrorByKey.clear();
       state.badInputKeys.clear();
@@ -1830,11 +1891,11 @@
           }
         }
       }
-      if (webhookUiState) {
-        const whField = getField("hooks.webhooks");
-        const whSrc = sourceOf("hooks.webhooks");
-        if (whField && whField.tier !== "tier1" && (whSrc === "env" || whSrc === "cli")) {
-          webhookUiState = null;
+      for (const k of Array.from(preserveUiStateByKey.keys())) {
+        const pf = getField(k);
+        const pSrc = sourceOf(k);
+        if (pf && pf.tier !== "tier1" && (pSrc === "env" || pSrc === "cli")) {
+          preserveUiStateByKey.delete(k);
         }
       }
       state.temporaryMode = false;
@@ -1940,14 +2001,14 @@
         getServerRawValue: () => getServerRawValue(field.key),
         onEdit: (val) => handleFieldEdit(field, val),
         onEditAndRender: (val) => {
-          if (field.key === "hooks.webhooks") {
-            handleWebhookEdit(field, val, UPDATE_MODE.RERENDER);
+          if (field.key === "hooks.webhooks" || field.key === "automation.relocate.rules") {
+            handlePreserveEdit(field, val, UPDATE_MODE.RERENDER);
           } else {
             handleFieldEdit(field, val);
             requestRender();
           }
         },
-        onEditCheckPreserve: (val) => handleWebhookEdit(field, val, UPDATE_MODE.CHECK_PRESERVE),
+        onEditCheckPreserve: (val) => handlePreserveEdit(field, val, UPDATE_MODE.CHECK_PRESERVE),
         onSecretIntent: (intent, focusId) => {
           if (intent === W.SECRET_INTENT.CLEAR) {
             state.secretIntentByKey.set(field.key, W.SECRET_INTENT.CLEAR);
@@ -2084,6 +2145,14 @@
         controlWrap.appendChild(implicitHint);
       }
 
+      let relocateHints = null;
+      if (field.key === "automation.relocate.rules") {
+        relocateHints = makeEl("div", "rt-editor-list");
+        relocateHints.setAttribute("data-cfg-relocate-hints", "true");
+        renderRelocateHints(relocateHints);
+        controlWrap.appendChild(relocateHints);
+      }
+
       card.appendChild(controlWrap);
 
       let conflictEl = null;
@@ -2175,6 +2244,7 @@
         bytesHint: controlResult.bytesHint || null,
         presetButtons: controlResult.presetButtons || null,
         implicitHint,
+        relocateHints,
         conflictEl,
         hintId,
         errId,
@@ -2309,7 +2379,11 @@
         if (general.length > 0) container.appendChild(buildSubgroupFieldset(t("cfg.subgroup.automation.general", null, "General"), general));
         if (watch.length > 0) container.appendChild(buildSubgroupFieldset(t("cfg.subgroup.automation.watch", null, "Watch Directories"), watch));
         if (rss.length > 0) container.appendChild(buildSubgroupFieldset(t("cfg.subgroup.automation.rss", null, "RSS Subscriptions"), rss));
-        if (relocate.length > 0) container.appendChild(buildSubgroupFieldset(t("cfg.subgroup.automation.relocate", null, "Auto-Relocate"), relocate));
+        if (relocate.length > 0) {
+          const relFs = buildSubgroupFieldset(t("cfg.subgroup.automation.relocate", null, "Auto-Relocate"), relocate);
+          relFs.setAttribute("data-cfg-subgroup", "automation-relocate");
+          container.appendChild(relFs);
+        }
         return container;
       }
 

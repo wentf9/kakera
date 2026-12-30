@@ -100,6 +100,7 @@
   const RELOCATE_SOURCE_CHECKS = Object.freeze(["any_missing", "all_missing", "always"]);
   const RELOCATE_VERIFY_MODES = Object.freeze(["auto", "quick_hash", "full_hash", "size"]);
   const RELOCATE_LOCATOR_TYPES = Object.freeze(["path_rewrite", "http_json", "file_json", "local_scan"]);
+  const RELOCATE_PRESETS = Object.freeze(["local_scan", "path_rewrite", "http_fallback_scan"]);
   const RELOCATE_HTTP_SCOPES = Object.freeze(["pass", "task"]);
   const RELOCATE_HTTP_METHODS = Object.freeze(["GET", "POST"]);
   const RELOCATE_FILE_FORMATS = Object.freeze(["json", "ndjson"]);
@@ -1781,6 +1782,97 @@
     };
   }
 
+  function uniqueRelocateRuleId(baseId, existingRules) {
+    let clean = String(baseId ?? "").trim().replace(/[^a-zA-Z0-9._-]+/g, "-");
+    if (!clean || clean === "." || clean === "..") clean = "relocate-rule";
+    if (clean.length > 64) clean = clean.slice(0, 64);
+    const used = new Set((Array.isArray(existingRules) ? existingRules : []).map((r) => String((r && r.id) ?? "").trim()).filter(Boolean));
+    if (!used.has(clean)) return clean;
+    for (let n = 2; n <= 1000; n++) {
+      const suffix = "-" + String(n);
+      let prefix = clean.slice(0, Math.max(1, 64 - suffix.length));
+      if (prefix === "." || prefix === "..") prefix = "rule";
+      if (!used.has(prefix + suffix)) return prefix + suffix;
+    }
+    return clean;
+  }
+
+  function makeRelocatePresetRule(presetId, existingRules) {
+    const kind = RELOCATE_PRESETS.includes(presetId) ? presetId : "local_scan";
+    if (kind === "path_rewrite") {
+      return Object.assign(makeEmptyRelocateRule(0), {
+        id: uniqueRelocateRuleId("rewrite-relocate", existingRules),
+        source_prefixes: "/downloads/staging",
+        locators: [Object.assign(makeEmptyRelocateLocator("path_rewrite"), { from_prefix: "/downloads/staging", to_prefix: "/data/archive", allowed_roots: "/data/archive" })],
+        dry_run: true,
+      });
+    }
+    if (kind === "http_fallback_scan") {
+      return Object.assign(makeEmptyRelocateRule(0), {
+        id: uniqueRelocateRuleId("http-scan-relocate", existingRules),
+        source_prefixes: "/downloads/incoming",
+        locators: [
+          Object.assign(makeEmptyRelocateLocator("http_json"), {
+            url: "https://service.example/transfers/done",
+            header_env: [{ key: "Authorization", value: "KAKERA_RELOCATE_SECRET_SERVICE" }],
+            extract_spec_text: JSON.stringify({ items_path: "items", extract: [{ path: "destination" }] }, null, 2),
+            path_maps: [{ from: "/remote", to: "/data/library" }],
+          }),
+          Object.assign(makeEmptyRelocateLocator("local_scan"), { roots: "/data/library", max_depth: "4" }),
+        ],
+        dry_run: true,
+      });
+    }
+    return Object.assign(makeEmptyRelocateRule(0), {
+      id: uniqueRelocateRuleId("scan-relocate", existingRules),
+      source_prefixes: "/downloads/incoming",
+      locators: [Object.assign(makeEmptyRelocateLocator("local_scan"), { roots: "/data/library", max_depth: "6", ignore_dirs: "@eaDir, .Recycle.Bin, #recycle" })],
+      dry_run: true,
+    });
+  }
+
+  function parseRelocateImportJson(rawText, existingRules) {
+    const invalid = () =>
+      failResult(
+        i18nKey("cfg.ui.relocateImportJsonInvalid"),
+        null,
+        "Enter a valid relocate rule JSON object or non-empty array with non-empty id and locators."
+      );
+    const trimmed = String(rawText ?? "").trim();
+    if (!trimmed) return invalid();
+    let parsed;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch (_) {
+      return invalid();
+    }
+    const items = Array.isArray(parsed) ? parsed : parsed && typeof parsed === "object" ? [parsed] : null;
+    if (!items || items.length === 0) return invalid();
+    const existing = Array.isArray(existingRules) ? existingRules : [];
+    if (existing.length + items.length > MAX_RELOCATE_RULES) {
+      return failResult(i18nKey("cfg.err.relocateTooManyRules"), { max: MAX_RELOCATE_RULES }, "At most " + MAX_RELOCATE_RULES + " relocate rules are allowed.");
+    }
+    const seen = existing.slice();
+    const rules = [];
+    const wireRules = [];
+    const renamedIds = [];
+    for (const el of items) {
+      if (!el || typeof el !== "object" || Array.isArray(el) || typeof el.id !== "string" || !el.id.trim() || !Array.isArray(el.locators) || el.locators.length === 0) {
+        return invalid();
+      }
+      const origId = el.id.trim();
+      const uniqueId = uniqueRelocateRuleId(origId, seen);
+      if (uniqueId !== origId) renamedIds.push({ from: origId, to: uniqueId });
+      const wireClone = cloneValue(el);
+      wireClone.id = uniqueId;
+      const draftRule = toRelocateRulesDraft([wireClone], [])[0];
+      seen.push(draftRule);
+      rules.push(draftRule);
+      wireRules.push(wireClone);
+    }
+    return { ok: true, rules, wireRules, renamedIds };
+  }
+
   function toRelocateLocatorDraft(loc, locIdx, srvRule) {
     const l = loc && typeof loc === "object" ? loc : {};
     const type = typeof l.type === "string" && l.type ? l.type : "local_scan";
@@ -1885,6 +1977,113 @@
       }
     }
     return srvHdrCount === 1;
+  }
+
+  function computeRelocatePreserveSig(rows, serverRules) {
+    if (!Array.isArray(rows)) return "";
+    return rows
+      .map((row) =>
+        (Array.isArray(row && row.locators) ? row.locators : [])
+          .map((loc, j) =>
+            !loc || loc.type !== "http_json" || !Array.isArray(loc.headers)
+              ? "-"
+              : loc.headers
+                  .map((h) => (h && h.origRedacted ? (canPreserveRelocateHeaderRedacted(h.name, j, loc.type, row && row.id, rows, serverRules, loc.url) ? "1" : "0") : "-"))
+                  .join("")
+          )
+          .join(",")
+      )
+      .join("|");
+  }
+
+  function normalizeRelocateComparableDir(p) {
+    const s = String(p ?? "").trim();
+    if (!isValidRelocateAbsDir(s)) return null;
+    if (s.startsWith("/")) {
+      const c = s.replace(/\/+/g, "/");
+      return { flavor: "posix", norm: c.length > 1 && c.endsWith("/") ? c.slice(0, -1) : c };
+    }
+    const w = s.replace(/\\+/g, "/").replace(/\/+/g, "/").toLowerCase();
+    return { flavor: "win", norm: w.length > 3 && w.endsWith("/") ? w.slice(0, -1) : w };
+  }
+
+  function isRelocateDirWithinPrefix(dir, prefix) {
+    const d = normalizeRelocateComparableDir(dir);
+    const p = normalizeRelocateComparableDir(prefix);
+    if (!d || !p || d.flavor !== p.flavor) return false;
+    if (d.flavor === "posix" && p.norm === "/") return true;
+    if (d.flavor === "win" && p.norm.length === 3 && p.norm.endsWith(":/")) return d.norm.startsWith(p.norm);
+    return d.norm === p.norm || d.norm.startsWith(p.norm + "/");
+  }
+
+  function extractRelocateRuleList(workingRules) {
+    if (typeof workingRules === "string") {
+      try {
+        const parsed = JSON.parse(workingRules);
+        return Array.isArray(parsed) ? parsed : [];
+      } catch (_) {
+        return [];
+      }
+    }
+    return Array.isArray(workingRules) ? workingRules : [];
+  }
+
+  function findRelocatePathOverlaps(workingRules) {
+    const rules = extractRelocateRuleList(workingRules);
+    const overlaps = [];
+    const seen = new Set();
+    const collectDirs = (val, dst) => {
+      const list = Array.isArray(val) ? val : typeof val === "string" ? parseStringList(val, false) : [];
+      for (const x of list) {
+        const s = String(x ?? "").trim();
+        if (s) dst.push(s);
+      }
+    };
+    for (let i = 0; i < rules.length; i++) {
+      const r = rules[i];
+      if (!r || typeof r !== "object" || Array.isArray(r)) continue;
+      const ruleId = String(r.id ?? "").trim() || "#" + String(i + 1);
+      const srcs = [];
+      collectDirs(isRelocateDraftRuleShape(r) ? r.source_prefixes : r.match && r.match.source_prefixes, srcs);
+      if (srcs.length === 0) continue;
+      for (const loc of Array.isArray(r.locators) ? r.locators : []) {
+        if (!loc || typeof loc !== "object") continue;
+        const type = String(loc.type || "").trim();
+        const dests = [];
+        if (type === "path_rewrite") {
+          collectDirs([loc.to_prefix], dests);
+          collectDirs(loc.allowed_roots, dests);
+        } else if (type === "http_json" || type === "file_json") {
+          if (Array.isArray(loc.path_maps)) collectDirs(loc.path_maps.map((m) => m && m.to), dests);
+          collectDirs(loc.allowed_roots, dests);
+        } else if (type === "local_scan") {
+          collectDirs(loc.roots, dests);
+        }
+        for (const dest of dests) {
+          for (const src of srcs) {
+            const k = ruleId + "\u0000" + src + "\u0000" + dest;
+            if (isRelocateDirWithinPrefix(dest, src) && !seen.has(k)) {
+              seen.add(k);
+              overlaps.push({ ruleId, src, dest });
+            }
+          }
+        }
+      }
+    }
+    return overlaps;
+  }
+
+  function computeRelocateEditorHints(workingRules, getMergedFn, fieldSource, opts) {
+    const cfg = opts || {};
+    const rules = extractRelocateRuleList(workingRules);
+    const hasEnabledRule = rules.some((r) => r && typeof r === "object" && !Array.isArray(r) && r.enabled !== false);
+    const disabledSwitches = [];
+    if (hasEnabledRule && typeof getMergedFn === "function") {
+      if (getMergedFn("automation.enabled") === false) disabledSwitches.push("automation.enabled");
+      if (getMergedFn("automation.relocate.enabled") === false) disabledSwitches.push("automation.relocate.enabled");
+    }
+    const yamlShadowRisk = !Boolean(cfg.temporaryMode) && (fieldSource === "yaml" || (Boolean(cfg.hasConfigFile) && Boolean(cfg.isDirty)));
+    return { disabledSwitches, yamlShadowRisk, pathOverlaps: findRelocatePathOverlaps(workingRules) };
   }
 
   function draftLocatorToWire(loc, loose) {
@@ -3249,6 +3448,7 @@
     RELOCATE_SOURCE_CHECKS,
     RELOCATE_VERIFY_MODES,
     RELOCATE_LOCATOR_TYPES,
+    RELOCATE_PRESETS,
     RELOCATE_HTTP_SCOPES,
     RELOCATE_HTTP_METHODS,
     RELOCATE_FILE_FORMATS,
@@ -3309,9 +3509,15 @@
     validateWatchDirs,
     makeEmptyRelocateRule,
     makeEmptyRelocateLocator,
+    uniqueRelocateRuleId,
+    makeRelocatePresetRule,
+    parseRelocateImportJson,
     toRelocateRulesDraft,
     serializeRelocateDraftToJson,
     canPreserveRelocateHeaderRedacted,
+    computeRelocatePreserveSig,
+    findRelocatePathOverlaps,
+    computeRelocateEditorHints,
     isSensitiveHeaderName,
     validateRelocateRules,
     getFieldHint,

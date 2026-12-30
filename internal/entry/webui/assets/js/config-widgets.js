@@ -26,9 +26,15 @@
   const SEED_TIME_PRESETS = Object.freeze(["unlimited", "0s", "30m", "60m", "24h"]);
 
   let relocateRawJsonMode = false;
+  let relocateImportOpen = false;
+  let relocateImportText = "";
+  let relocateImportError = "";
 
   function resetTransientState() {
     relocateRawJsonMode = false;
+    relocateImportOpen = false;
+    relocateImportText = "";
+    relocateImportError = "";
   }
 
   function i18nKey(key) {
@@ -1345,7 +1351,8 @@
   }
 
   function buildRelocateRulesWidget(ctx) {
-    const { field, inputId, disabled, errText, t, getWorkingValue, getServerRawValue, onEdit, onEditAndRender } = ctx;
+    const { field, inputId, disabled, errText, t, getWorkingValue, getServerRawValue, onEdit, onEditAndRender, onEditCheckPreserve } = ctx;
+    const onPreserveEdit = typeof onEditCheckPreserve === "function" ? onEditCheckPreserve : onEdit;
     const rawWorking = getWorkingValue();
     const serverRules = Array.isArray(getServerRawValue()) ? getServerRawValue() : [];
     const wrap = makeEl("div", "rt-editor-list");
@@ -1363,6 +1370,7 @@
     btnCards.setAttribute("data-cfg-relocate-mode", "cards");
     btnCards.addEventListener("click", () => {
       if (!relocateRawJsonMode) return;
+      relocateImportError = "";
       const cur = getWorkingValue();
       if (typeof cur === "string") {
         try {
@@ -1393,12 +1401,98 @@
     btnJson.setAttribute("data-cfg-relocate-mode", "json");
     btnJson.addEventListener("click", () => {
       if (relocateRawJsonMode) return;
+      relocateImportError = "";
       relocateRawJsonMode = true;
       onEditAndRender(getWorkingValue());
     });
     modeGroup.append(btnCards, btnJson);
-    modeBar.appendChild(modeGroup);
+
+    const importGroup = makeEl("div", "rt-editor-row-actions");
+    const btnImport = makeEl("button", "btn btn-xs " + (relocateImportOpen ? "btn-primary" : "btn-secondary"), t("cfg.ui.relocateImportJsonBtn", null, "Import JSON"));
+    btnImport.type = "button";
+    btnImport.disabled = Boolean(disabled);
+    btnImport.setAttribute("data-cfg-relocate-import-toggle", "true");
+    btnImport.setAttribute("aria-expanded", relocateImportOpen ? "true" : "false");
+    btnImport.addEventListener("click", () => {
+      relocateImportOpen = !relocateImportOpen;
+      relocateImportError = "";
+      onEditAndRender(getWorkingValue());
+    });
+    importGroup.appendChild(btnImport);
+    modeBar.append(modeGroup, importGroup);
     wrap.appendChild(modeBar);
+
+    if (relocateImportOpen) {
+      const impPanel = makeEl("div", "rt-editor-row");
+      impPanel.setAttribute("data-cfg-relocate-import-panel", "true");
+      const impTa = document.createElement("textarea");
+      impTa.rows = 5;
+      applyCodeTextAttrs(impTa, true);
+      impTa.disabled = Boolean(disabled);
+      impTa.setAttribute("data-cfg-relocate-import-input", "true");
+      impTa.placeholder = t("cfg.ui.relocateImportJsonPlaceholder", null, "Paste a single rule JSON object or array to append...");
+      impTa.value = relocateImportText;
+      const impErrEl = makeEl("div", "opt-error" + (relocateImportError ? "" : " hidden"), relocateImportError);
+      impErrEl.setAttribute("role", "alert");
+      impErrEl.setAttribute("data-cfg-relocate-import-error", "true");
+      const showImportError = (msg) => {
+        relocateImportError = String(msg || "");
+        impErrEl.textContent = relocateImportError;
+        impErrEl.classList.toggle("hidden", !relocateImportError);
+      };
+      const closeImport = (nextVal) => {
+        relocateImportOpen = false;
+        relocateImportText = "";
+        relocateImportError = "";
+        onEditAndRender(nextVal);
+      };
+      impTa.addEventListener("input", () => {
+        relocateImportText = impTa.value;
+        if (relocateImportError) showImportError("");
+      });
+      const impActs = makeEl("div", "rt-editor-row-actions");
+      const btnApplyImp = makeEl("button", "btn btn-primary btn-xs", t("cfg.ui.relocateImportJsonApply", null, "Append Rules"));
+      btnApplyImp.type = "button";
+      btnApplyImp.disabled = Boolean(disabled);
+      btnApplyImp.setAttribute("data-cfg-relocate-import-apply", "true");
+      btnApplyImp.addEventListener("click", () => {
+        const cur = getWorkingValue();
+        let existingList;
+        if (relocateRawJsonMode) {
+          const curStr = typeof cur === "string" ? cur : V.serializeRelocateDraftToJson(cur);
+          try {
+            existingList = JSON.parse(curStr);
+          } catch (_) {
+            showImportError(t("cfg.err.invalidJson", null, "Enter valid JSON."));
+            return;
+          }
+          if (!Array.isArray(existingList)) {
+            showImportError(t("cfg.err.relocateRulesMustBeArray", null, "Relocate rules must be a JSON array."));
+            return;
+          }
+        } else {
+          existingList = Array.isArray(cur) ? V.cloneValue(cur) : [];
+        }
+        const parsedRes = V.parseRelocateImportJson(relocateImportText, existingList);
+        if (!parsedRes.ok) {
+          showImportError(t(parsedRes.error.key, parsedRes.error.params, parsedRes.error.fallback));
+          return;
+        }
+        closeImport(
+          relocateRawJsonMode
+            ? JSON.stringify(existingList.concat(parsedRes.wireRules), null, 2)
+            : existingList.concat(parsedRes.rules)
+        );
+      });
+      const btnCancelImp = makeEl("button", "btn btn-ghost btn-xs", t("cfg.ui.relocateImportJsonCancel", null, "Cancel"));
+      btnCancelImp.type = "button";
+      btnCancelImp.disabled = Boolean(disabled);
+      btnCancelImp.setAttribute("data-cfg-relocate-import-cancel", "true");
+      btnCancelImp.addEventListener("click", () => closeImport(getWorkingValue()));
+      impActs.append(btnApplyImp, btnCancelImp);
+      impPanel.append(impTa, impErrEl, impActs);
+      wrap.appendChild(impPanel);
+    }
 
     if (relocateRawJsonMode) {
       const ta = document.createElement("textarea");
@@ -1568,7 +1662,8 @@
         inp.addEventListener("input", () => {
           const next = cloneRules();
           next[i][prop] = inp.value;
-          onEdit(next);
+          if (prop === "id") onPreserveEdit(next);
+          else onEdit(next);
         });
         cell.append(lbl, inp);
         return cell;
@@ -1818,7 +1913,8 @@
           el.addEventListener("input", () => {
             const next = cloneRules();
             next[i].locators[j][prop] = el.value;
-            onEdit(next);
+            if (prop === "url") onPreserveEdit(next);
+            else onEdit(next);
           });
           cell.append(lbl, el);
           return cell;
@@ -1933,6 +2029,31 @@
           g2.appendChild(redirLbl);
           locCard.appendChild(g2);
 
+          locCard.appendChild(
+            buildKVSection(
+              t("cfg.ui.relocateHeaderEnv", null, "Header Secret Env Vars"),
+              t("cfg.ui.relocateAddHeaderEnv", null, "Add Header Env"),
+              Array.isArray(loc.header_env) ? loc.header_env : [],
+              t("cfg.ui.headerNamePlaceholder", null, "Header name"),
+              t("cfg.ui.relocateEnvVarPlaceholder", null, "KAKERA_RELOCATE_SECRET_API"),
+              "relocate-hdrenv-" + i + "-" + j,
+              (updated, rerender) => {
+                const next = cloneRules();
+                next[i].locators[j].header_env = updated;
+                if (rerender) onEditAndRender(next);
+                else onEdit(next);
+              },
+              true
+            )
+          );
+          const hdrSafetyNote = makeEl(
+            "div",
+            "cfg-inline-note",
+            t("cfg.ui.relocateHeaderEnvSafetyNote", null, "Prefer Header Secret Env Vars (KAKERA_RELOCATE_SECRET_*) to keep tokens out of SQLite. Plaintext HTTP Headers are saved in SQLite and must be re-entered if you change the URL, rule ID, or locator order.")
+          );
+          hdrSafetyNote.setAttribute("data-cfg-relocate-header-env-note", "true");
+          locCard.appendChild(hdrSafetyNote);
+
           const hdrHead = makeEl("div", "rt-editor-row-head");
           hdrHead.appendChild(makeEl("span", "rt-editor-sublabel", t("cfg.ui.relocateHeaders", null, "HTTP Headers")));
           const btnAddHdr = makeEl("button", "btn btn-ghost btn-xs", t("cfg.ui.addHeader", null, "Add Header"));
@@ -1957,6 +2078,7 @@
               const hRow = makeEl("div", "rt-header-row");
               const nameIn = document.createElement("input");
               nameIn.type = "text";
+              nameIn.id = "cfg-rel-" + i + "-loc-" + j + "-hdr-" + hIdx + "-name";
               applyCodeTextAttrs(nameIn, true);
               nameIn.placeholder = t("cfg.ui.headerNamePlaceholder", null, "Header name");
               nameIn.setAttribute("aria-label", t("cfg.ui.headerNamePlaceholder", null, "Header name"));
@@ -1966,7 +2088,7 @@
               nameIn.addEventListener("input", () => {
                 const next = cloneRules();
                 next[i].locators[j].headers[hIdx].name = nameIn.value;
-                onEdit(next);
+                onPreserveEdit(next);
               });
               hRow.appendChild(nameIn);
 
@@ -2068,24 +2190,6 @@
             }
             locCard.appendChild(hdrList);
           }
-
-          locCard.appendChild(
-            buildKVSection(
-              t("cfg.ui.relocateHeaderEnv", null, "Header Secret Env Vars"),
-              t("cfg.ui.relocateAddHeaderEnv", null, "Add Header Env"),
-              Array.isArray(loc.header_env) ? loc.header_env : [],
-              t("cfg.ui.headerNamePlaceholder", null, "Header name"),
-              t("cfg.ui.relocateEnvVarPlaceholder", null, "KAKERA_RELOCATE_SECRET_API"),
-              "relocate-hdrenv-" + i + "-" + j,
-              (updated, rerender) => {
-                const next = cloneRules();
-                next[i].locators[j].header_env = updated;
-                if (rerender) onEditAndRender(next);
-                else onEdit(next);
-              },
-              true
-            )
-          );
           locCard.appendChild(
             buildKVSection(
               t("cfg.ui.relocateQuery", null, "Query Parameters"),
@@ -2161,6 +2265,27 @@
       onEditAndRender(next);
     });
     footer.appendChild(btnAdd);
+
+    const presetRow = makeEl("div", "opt-presets");
+    presetRow.setAttribute("data-cfg-relocate-presets", "true");
+    presetRow.appendChild(makeEl("span", "opt-presets-label", t("cfg.ui.relocatePresetsLabel", null, "Insert preset (dry-run):")));
+    for (const pd of [
+      { id: "local_scan", key: i18nKey("cfg.ui.relocatePresetScan"), fallback: "Local Scan" },
+      { id: "path_rewrite", key: i18nKey("cfg.ui.relocatePresetRewrite"), fallback: "Path Rewrite" },
+      { id: "http_fallback_scan", key: i18nKey("cfg.ui.relocatePresetHttpFallback"), fallback: "HTTP + Scan Fallback" },
+    ]) {
+      const pBtn = makeEl("button", "opt-preset-btn", t(pd.key, null, pd.fallback));
+      pBtn.type = "button";
+      pBtn.disabled = Boolean(disabled);
+      pBtn.setAttribute("data-cfg-relocate-preset", pd.id);
+      pBtn.addEventListener("click", () => {
+        const next = cloneRules();
+        next.push(V.makeRelocatePresetRule(pd.id, next));
+        onEditAndRender(next);
+      });
+      presetRow.appendChild(pBtn);
+    }
+    footer.appendChild(presetRow);
     wrap.appendChild(footer);
     return { element: wrap, input: null, focusEl: btnAdd, hasLabelTarget: false };
   }
