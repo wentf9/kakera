@@ -2,7 +2,7 @@
 
 > 导航：[用户文档首页](README.md) · [功能介绍](features.md) · [配置参考手册](configuration.md) · [使用指南](usage.md) · **自动重定位指南**
 
-Kakera 内置与 Watch Directory、RSS 同级的**通用文件自动重定位子系统（`automation.relocate`）**。当外部文件整理器、网盘同步工具或媒体库管理器（例如 OpenList / AList、Radarr / Sonarr / Lidarr、rclone 或自研整理脚本）将已下载完成的文件从暂存目录移动到最终存储目录后，Kakera 无需任何额外 sidecar 容器，自动在单进程内发现目标目录、执行密码学完整性验证，并以 **`move_files: false`（零双倍磁盘空间、零文件覆盖风险）** 原子切换任务路径并恢复做种。
+Kakera 内置与 Watch Directory、RSS 同级的**通用文件自动重定位子系统（`automation.relocate`）**。当外部文件整理器、网盘同步工具或媒体库管理器（例如 OpenList / AList、Radarr / Sonarr / Lidarr、rclone 包装脚本或自研整理脚本）将已下载完成的文件从暂存目录原样移动到最终存储目录后，Kakera 无需任何额外 sidecar 容器，自动在单进程内发现目标目录、执行密码学完整性验证，并以 **`move_files: false`（零双倍磁盘空间、零文件覆盖风险）** 原子切换任务路径并恢复做种。
 
 ---
 
@@ -19,7 +19,7 @@ Kakera 内置与 Watch Directory、RSS 同级的**通用文件自动重定位子
    - [单条规则顶层字段（`automation.relocate.rules[]`）](#32-单条规则顶层字段automationrelocaterules)
    - [4 类正交定位器与 `extract_spec` 语法](#33-4-类正交定位器与-extract_spec-语法)
    - [安全模板变量（`{{task.*}}`）](#34-安全模板变量task)
-4. [第三方服务配置配方（开箱即用）](#4-第三方服务配置配方开箱即用)
+4. [第三方服务配置配方（参考起点）](#4-第三方服务配置配方参考起点)
    - [配方 1：OpenList / AList（含 Unraid / Docker 单容器卷映射）](#41-配方-1openlist--alist含-unraid--docker-单容器卷映射)
    - [配方 2：Radarr / Sonarr / Lidarr](#42-配方-2radarr--sonarr--lidarr)
    - [配方 3：rclone / 共享卷转移日志脚本（`file_json` NDJSON 与 `path_rewrite`）](#43-配方-3rclone--共享卷转移日志脚本file_json-ndjson-与-path_rewrite)
@@ -56,7 +56,7 @@ flowchart LR
 ### 五阶段执行语义
 
 1. **Stage 1 — 任务筛选（`match`）**：按声明顺序逐条评估已启用规则。每条规则必须至少指定 `source_prefixes`、`categories`、`tags` 之一（禁止无边界全盘规则）。**多规则仲裁原则**：若当前规则产生**唯一**已校验目录，则立即执行并结束该任务本轮评估；若产生 **`>1` 个不同规范目录（歧义）**，则立即 Fail-Closed 记录 `ambiguous` 并中止，绝不交由后续弱规则猜测；仅在 `0` 命中时继续尝试下一条匹配规则。
-2. **Stage 2 — 源目录就绪检查（`source_check`）**：默认 `any_missing` 防止任务文件仍完整停留在源目录时被过早切走；任务已进入 `error:not_found`、源目录消失或任意已选文件离开源目录时即进入下一阶段（亦可选 `all_missing` 或 `always`）。
+2. **Stage 2 — 源目录就绪检查（`source_check`）**：默认 `any_missing` 防止任务文件仍完整停留在源目录时被过早切走；任务已进入 `error:not_found`、源目录消失或任意已选文件离开源目录时即进入下一阶段（亦可选 `all_missing` 或 `always`；注意 `always` 会令匹配任务每轮无条件进入定位阶段，慎用）。
 3. **Stage 3 — 定位器链与自动降级**：若本次调用携带 `hints`，先在规则允许根目录下 O(1) 校验 `hints`；未命中时按序执行规则内的 `locators`。例如前置 `http_json` 上游服务短暂不可用时，记录告警并自动无缝降级到后置 `local_scan`。同一对账轮次中，降级到相同 `(roots, max_depth, ignore_dirs)` 的多任务会合并为**单次目录树遍历**，大幅降低 NAS 磁盘扫描开销。
 4. **Stage 4 — Fail-Closed 校验**：逐一验证沙箱边界、无跟随 `Lstat` 普通文件与精确字节数、密码学 BT Piece SHA-1（或配置的 `verify_mode`）、`settle_delay` 稳定性以及唯一性不变式。
 5. **Stage 5 — 原子重定位与去重审计**：调用内核 `MoveLocation`（固定 `move_files: false`，支持 `auto_resume` / `resume` / `dry_run`），将结果持久化写入 SQLite `relocate_history` 表。对持续重复的相同非终态告警（`ambiguous` / `settling` / `error`），控制器在内存中自动降噪去重，避免周期轮询刷爆历史表；状态恢复为 `relocated` 或详情变更时立即落库。
@@ -132,7 +132,7 @@ flowchart LR
 | `id` | string | 是 | — | 规则唯一标识，须匹配 `[a-zA-Z0-9._-]+`（≤64B，不能为 `.` 或 `..`） |
 | `enabled` | bool | 否 | `true` | 是否启用该规则 |
 | `match` | object | 是 | — | 任务筛选条件（见下表；至少指定 `source_prefixes`、`categories`、`tags` 之一） |
-| `source_check` | string | 否 | `"any_missing"` | 源目录就绪检查策略：`any_missing` \| `all_missing` \| `always` |
+| `source_check` | string | 否 | `"any_missing"` | 源目录就绪检查策略：`any_missing` \| `all_missing` \| `always`（`always` 每轮无条件进入定位，慎用） |
 | `verify_mode` | string | 否 | `"auto"` | 内容校验模式：`auto` \| `quick_hash` \| `full_hash` \| `size` |
 | `settle_delay` | Duration | 否 | 继承全局 | 单规则稳定等待覆写，范围 `[0s, 10m]` |
 | `locators` | `[]Locator` | 是 | — | 有序定位器链（`1..16` 项），支持 `path_rewrite`、`http_json`、`file_json`、`local_scan` |
@@ -191,7 +191,7 @@ flowchart LR
 | `type` | string | 固定 `"file_json"` | 定位器类型 |
 | `path` | string | *必填* | 本地绝对文件路径（通过 `osfs.WithRoot` + 无跟随 `Lstat` 有界读取，拒绝符号链接） |
 | `format` | string | `"json"` | `"json"`（单 JSON 文档）或 `"ndjson"`（逐行 JSON，如 `.jsonl`） |
-| `max_bytes` | int64 | 继承全局 | 文件读取字节上限（**整数 Bytes**，范围 `(0, 16777216]`） |
+| `max_bytes` | int64 | 继承全局 | 文件读取字节上限（**整数 Bytes**，范围 `(0, 16777216]`；读取前整文件检查上限，非尾部 seek，超限报 `ErrFileTooLarge`） |
 | `max_lines` | int | `1000` | `ndjson` 模式环形缓冲保留末尾有效 JSON 行数，范围 `[1, 10000]`（坏行跳过并记录诊断警告） |
 | `extract_spec` / `path_maps` / `allowed_roots` / `strip_file_suffixes` | 同 `http_json` | 同上 | 复用同一提取、映射与后缀反推管线 |
 
@@ -239,18 +239,21 @@ flowchart LR
 
 ---
 
-## 4. 第三方服务配置配方（开箱即用）
+## 4. 第三方服务配置配方（参考起点）
 
-> 以下全部 YAML 片段均经严格配置解码器校验，可直接粘贴到 `kakera.yaml` 的 `automation.relocate` 节点下使用（只需替换路径与服务地址）。
+> 以下第三方配方均为**社区参考起点**（并非内置硬编码官方集成），全部 YAML 与折叠的单条规则 JSON 片段均经严格配置解码器（`KnownFields` / `RejectUnknownMembers`）自动校验。
+>
+> **推荐上线流**：展开对应配方的**单条规则 JSON**（默认已显式开启 `"dry_run": true`）→ 替换本地路径与服务地址 → 粘贴到 WebUI **规则测试器（Rule Tester）** 或 CLI `kakera relocate test --rule-file` 并配合真实响应样本验证输出 `would_relocate` → 确认无预检告警后再导入配置并关闭 `dry_run`。
 
 ### 4.1 配方 1：OpenList / AList（含 Unraid / Docker 单容器卷映射）
 
 当 OpenList / AList 离线下载通过 Aria2 兼容接口提交给 Kakera 后，文件先下载至临时目录（例如 `/tmp/temp/aria2/<uuid>`），下载完成时由 OpenList 自动转移至最终存储（例如 `/data`）。旧版外置桥接进程已彻底移除，现在只需在 Kakera 主配置内启用内置 `automation.relocate`。
 
-#### 方案 1A：极简纯 `local_scan`（零 API Token、零网络依赖）
+#### 方案 1A：极简纯 `local_scan`（通用目录扫描，零 API Token、零网络依赖）
 
-如果你的媒体库目录层数不深，最简配置只需开启 `local_scan`，无需配置 OpenList Token：
+本方案本质上是**厂商无关的通用目录扫描重定位**（不依赖 OpenList 专属 API，仅需替换 `source_prefixes` 与 `roots` 即可用于任意外部文件搬运工具）。如果你的媒体库目录层数不深，最简配置只需开启 `local_scan`：
 
+<!-- relocate-recipe-yaml: openlist-local-scan -->
 ```yaml
 automation:
   enabled: true
@@ -277,10 +280,44 @@ automation:
           resume: true
 ```
 
+<details>
+<summary>单条规则 JSON（默认 <code>dry_run: true</code>，可直接粘贴至 WebUI 规则测试器 / Raw JSON 导入 / CLI <code>--rule-file</code>）</summary>
+
+<!-- relocate-recipe-json: openlist-local-scan -->
+```json
+{
+  "id": "openlist-local-scan",
+  "enabled": true,
+  "match": {
+    "protocols": ["bt"],
+    "states": ["seeding", "error:not_found"],
+    "source_prefixes": ["/tmp/temp/aria2"]
+  },
+  "source_check": "any_missing",
+  "verify_mode": "auto",
+  "locators": [
+    {
+      "type": "local_scan",
+      "roots": ["/data"],
+      "max_depth": 6,
+      "ignore_dirs": ["@eaDir", ".Recycle.Bin", "#recycle"]
+    }
+  ],
+  "action": {
+    "auto_resume": true,
+    "resume": true,
+    "dry_run": true
+  }
+}
+```
+
+</details>
+
 #### 方案 1B（推荐生产）：O(1) `http_json` 精准查询 + `local_scan` 自动降级兜底
 
-先通过 OpenList 的 `/api/task/offline_download_transfer/done` 接口 O(1) 提取转移目标并映射路径；若 OpenList 暂时重启或历史记录被清空，自动无缝降级到 `local_scan`：
+先通过 OpenList 的 `/api/task/offline_download_transfer/done` 接口 O(1) 提取转移目标并映射路径；若 OpenList 暂时重启、历史记录被清空或上游任务文案变化，自动无缝降级到 `local_scan`：
 
+<!-- relocate-recipe-yaml: openlist-transfer -->
 ```yaml
 automation:
   enabled: true
@@ -341,6 +378,92 @@ automation:
           resume: true
 ```
 
+<details>
+<summary>单条规则 JSON（默认 <code>dry_run: true</code>，已处理 JSON 正则双反斜杠转义，可直接粘贴至 WebUI 规则测试器 / Raw JSON 导入 / CLI <code>--rule-file</code>）</summary>
+
+<!-- relocate-recipe-json: openlist-transfer -->
+```json
+{
+  "id": "openlist-transfer",
+  "enabled": true,
+  "match": {
+    "protocols": ["bt"],
+    "states": ["seeding", "error:not_found"],
+    "source_prefixes": ["/tmp/temp/aria2"]
+  },
+  "source_check": "any_missing",
+  "verify_mode": "auto",
+  "locators": [
+    {
+      "type": "http_json",
+      "scope": "pass",
+      "method": "GET",
+      "url": "http://10.0.0.6:5244/api/task/offline_download_transfer/done",
+      "header_env": {
+        "Authorization": "KAKERA_RELOCATE_SECRET_OPENLIST"
+      },
+      "extract_spec": {
+        "ok_path": "code",
+        "ok_equals": 200,
+        "items_path": "data",
+        "skip_if_non_empty": ["error"],
+        "extract": [
+          { "path": "destination" },
+          { "path": "dst" },
+          {
+            "path": "name",
+            "regex": ".* to \\[([^\\]]+)\\]\\((.+)\\)$",
+            "template": "${1}",
+            "subpath_template": "${2}",
+            "emit_base_also": true
+          },
+          {
+            "path": "name",
+            "regex": ".* to \\[(.+)\\]$",
+            "template": "${1}"
+          },
+          {
+            "path": "name",
+            "regex": ".* to (/[^\\x00]+)$",
+            "template": "${1}"
+          },
+          {
+            "path": "status",
+            "regex": ".* to \\[([^\\]]+)\\]\\((.+)\\)$",
+            "template": "${1}",
+            "subpath_template": "${2}",
+            "emit_base_also": true
+          }
+        ]
+      },
+      "path_maps": [
+        { "from": "/unraid", "to": "/data" }
+      ],
+      "strip_file_suffixes": true
+    },
+    {
+      "type": "local_scan",
+      "roots": ["/data"],
+      "max_depth": 6,
+      "ignore_dirs": ["@eaDir", ".Recycle.Bin", "#recycle"]
+    }
+  ],
+  "action": {
+    "auto_resume": true,
+    "resume": true,
+    "dry_run": true
+  }
+}
+```
+
+</details>
+
+> **OpenList / AList 实操注意事项**：
+> - **正则提取脆弱性与兜底**：OpenList / AList 的任务列表 JSON 通常不包含结构化目标路径字段，上方 4 条正则依赖解析英文任务文案（`name` / `status`）；上游版本改动文案、启用非英文文案或路径含特殊括号均可能导致提取失效。**务必保留后置 `local_scan` 兜底**，且上线前先抓取一份真实 `/done` 响应粘贴到 Rule Tester 的「离线样本响应」验证提取结果。
+> - **接口路径版本差异**：不同 OpenList / AList 版本或反向代理下，已完成任务端点可能为 `/api/admin/task/offline_download_transfer/done` 而非 `/api/task/offline_download_transfer/done`，请以实际部署版本为准。
+> - **Token 格式与时效**：`Authorization` 通常需要管理后台提供的**静态管理员裸 Token（不要加 `Bearer ` 前缀）**；切勿直接复制浏览器登录后抓包得到的临时 JWT（默认 48 小时过期，失效后将持续返回 `401`）。
+> - **多挂载点与纯云盘存储**：若 OpenList 挂载了多个本地存储目录，需在 `path_maps` 中逐一补全映射（未命中的虚拟路径会被丢弃为 `unmapped_path`）；目标位于纯远程云盘/对象存储（无本地落盘文件）的任务无法通过本地文件校验。
+
 #### Unraid / Docker 单容器卷映射示例（无需 Sidecar 容器）
 
 由于重定位引擎已内建于 Kakera，你**不再需要部署任何独立桥接容器**。只需在 Kakera 单容器中挂载与 OpenList 一致的临时目录与目标存储目录，并通过环境变量注入 OpenList Token（注意变量名必须以 `KAKERA_RELOCATE_SECRET_` 开头）：
@@ -376,8 +499,11 @@ services:
 
 ### 4.2 配方 2：Radarr / Sonarr / Lidarr
 
-当 Radarr / Sonarr 通过移动导入（而非硬链）整理完下载目录中的种子文件后，可直接通过 `*arr` 的 `/api/v3/history` 接口用 `downloadId: "{{task.info_hash_upper}}"` O(1) 精准定位已导入路径，并辅以 `local_scan` 兜底：
+> **适用前提（请先核对）**：`automation.relocate` 的 Stage 4 校验器要求目标目录中**每一个已选文件与种子内 `RelPath` 保持 100% 相同的相对路径与精确字节数**。因此本配方**仅适用于「移动导入 + 关闭 `*arr` 自动重命名（Rename Movies / Rename Episodes）+ 保持原文件结构（伴生文件完整或仅勾选主媒体文件）」**的场景。如果开启了文件重命名，或将含 `.nfo` / `Sample/` / 字幕 / 整季包的多文件种子拆散重组，校验器会持续拒绝；此类场景建议使用**同卷硬链做种**（原下载目录文件未被移走，无需重定位）。
 
+在满足上述前提且 Radarr / Sonarr 通过移动导入整理完下载目录中的种子文件后，可通过 `/api/v3/history` 接口用 `downloadId: "{{task.info_hash_upper}}"` O(1) 精准定位已导入路径，并辅以 `local_scan` 兜底：
+
+<!-- relocate-recipe-yaml: radarr-imported -->
 ```yaml
 automation:
   enabled: true
@@ -428,26 +554,97 @@ automation:
           resume: true
 ```
 
-- **Sonarr / Lidarr 复用**：只需复制上述规则，修改 `id`（如 `sonarr-imported`）、`categories`（如 `["sonarr"]`）、`source_prefixes`（如 `["/downloads/sonarr"]`）、`url`（如 `http://sonarr:8989/api/v3/history`）、`header_env`（`KAKERA_RELOCATE_SECRET_SONARR`）以及 `path_maps` / `roots`（如 `/tv` -> `/data/tv`）即可。
-- 若 Radarr / Sonarr 与 Kakera 使用完全相同的容器路径（无需映射），可省略 `path_maps`，改为配置 `allowed_roots: ["/data/movies"]`。
-- 若希望仅按硬链/复制库迁移而无需原文件先删除，可将 `source_check` 改为 `"always"`（配合 `source_prefixes` 隔离与密码学校验防止误切）。
+<details>
+<summary>单条规则 JSON（默认 <code>dry_run: true</code>，可直接粘贴至 WebUI 规则测试器 / Raw JSON 导入 / CLI <code>--rule-file</code>）</summary>
+
+<!-- relocate-recipe-json: radarr-imported -->
+```json
+{
+  "id": "radarr-imported",
+  "enabled": true,
+  "match": {
+    "protocols": ["bt"],
+    "states": ["seeding", "error:not_found"],
+    "categories": ["radarr"],
+    "source_prefixes": ["/downloads/radarr"]
+  },
+  "source_check": "any_missing",
+  "verify_mode": "auto",
+  "locators": [
+    {
+      "type": "http_json",
+      "scope": "pass",
+      "method": "GET",
+      "url": "http://radarr:7878/api/v3/history",
+      "query": {
+        "pageSize": "50",
+        "eventType": "3",
+        "sortKey": "date",
+        "sortDirection": "descending"
+      },
+      "header_env": {
+        "X-Api-Key": "KAKERA_RELOCATE_SECRET_RADARR"
+      },
+      "extract_spec": {
+        "items_path": "records",
+        "require_equals": {
+          "eventType": "downloadFolderImported",
+          "downloadId": "{{task.info_hash_upper}}"
+        },
+        "ignore_case": true,
+        "extract": [
+          { "path": "data.importedPath" }
+        ]
+      },
+      "path_maps": [
+        { "from": "/movies", "to": "/data/movies" }
+      ],
+      "strip_file_suffixes": true
+    },
+    {
+      "type": "local_scan",
+      "roots": ["/data/movies"],
+      "max_depth": 3,
+      "ignore_dirs": ["@eaDir", ".Recycle.Bin", "#recycle"]
+    }
+  ],
+  "action": {
+    "auto_resume": true,
+    "resume": true,
+    "dry_run": true
+  }
+}
+```
+
+</details>
+
+- **Sonarr 复用**：Sonarr v3 / v4 可直接复制上述规则，修改 `id`（如 `sonarr-imported`）、`categories`（`["sonarr"]`）、`source_prefixes`（`["/downloads/sonarr"]`）、`url`（`http://sonarr:8989/api/v3/history`）、`header_env`（`KAKERA_RELOCATE_SECRET_SONARR`）及 `path_maps` / `roots`（如 `/tv` -> `/data/tv`）。
+- **Lidarr 差异（切勿直接照抄 `/api/v3/history`）**：Lidarr 使用 **`/api/v1/history`**（默认端口 `8686`），且历史事件为轨道级（如 `trackFileImported`，而非 `downloadFolderImported`）。对接 Lidarr 时请先请求实例的 `/api/v1/history` 响应并用 Rule Tester 离线样本调试 `extract_spec`（或仅使用 `local_scan` 兜底）。
+- **分页截断与查询参数版本差异**：`http_json` 定位器不自动翻页，固定 `pageSize: "50"` 在一次批量导入整季剧集或高活跃库中可能将旧记录挤出首页（此时靠后置 `local_scan` 兜底）；此外新版 `*arr` API 在部分版本中存在 `eventType`（标量）与 `eventTypes`（数组）查询参数差异，请以实例 Swagger 文档与 Rule Tester 实测为准。
+- **容器路径一致时**：若 Radarr / Sonarr 与 Kakera 使用完全相同的容器路径（无需映射），可省略 `path_maps`，改为配置 `allowed_roots: ["/data/movies"]`。
+- **硬链场景与 `source_check: "always"` 风险警告**：硬链导入模式下原文件依然保留在下载目录正常做种，**通常完全不需要重定位**。如确有从硬链/复制源强制迁至媒体库的需求而将 `source_check` 改为 `"always"`，务必配合**严格的 `source_prefixes` 隔离**（切忌仅按 `categories` 匹配）与较宽的 `poll_interval`——否则 `always` 会使所有尚未导入或留在源目录的做种任务每轮（默认 15s）无条件触发 `http_json` 并降级执行 `local_scan` 扫描整个媒体库，持续唤醒 NAS 磁盘，且双副本场景易触发 `ambiguous`。
 
 ---
 
 ### 4.3 配方 3：rclone / 共享卷转移日志脚本（`file_json` NDJSON 与 `path_rewrite`）
 
-面向不运行 HTTP 服务、仅通过定时任务或 `rclone move` / Shell 脚本将文件搬运至最终目录的场景。
+面向不运行 HTTP 服务、仅通过定时任务或 `rclone` 包装脚本 / Shell 搬运脚本将文件移至最终目录的场景。
 
-#### 方案 3A：`file_json` 读取共享卷 NDJSON（`.jsonl`）转移日志
+#### 方案 3A：`file_json` 读取自写脚本 / rclone 包装脚本的 NDJSON（`.jsonl`）转移日志
 
-假设你的搬运脚本（或包装 `rclone move --use-json-log` 的后处理脚本）在每次搬运成功后向共享卷文件 `/var/log/kakera-moves/transfers.jsonl` 追加一行 NDJSON：
+> **重要说明（非原生 `rclone --use-json-log` 格式）**：
+> - 下方 `{"action":"moved","dest":"/data/..."}` 是**用户自写搬运脚本或 `rclone` 后处理包装脚本输出的自定义 NDJSON 约定，绝非原生 `rclone move --use-json-log` 的直接输出**。原生 `rclone --use-json-log` 输出的 `object` 是不带前导 `/` 的相对路径（会被 Kakera 路径沙箱拒绝），且 `msg` 会随同卷重命名/跨卷复制变化（如 `Moved (renamed)`、`Copied (new)`），**不可直接把原生 rclone 日志路径填进本配方**。
+> - **必须配合日志轮转（`ErrFileTooLarge` 上限）**：`file_json` 在读取前会检查**整文件字节数上限**（继承全局 `max_response_bytes`，默认 `4M`、上限 `16M`，**并非尾部 seek 读取**；单定位器覆写 `max_bytes` 时须填整数 Bytes，如 `4194304`）。即便设置了 `max_lines: 1000`，日志持续追加超过大小上限仍会直接报 `ErrFileTooLarge` 导致定位器失效，请务必为 `.jsonl` 配置 `logrotate` 或定期截断。
+
+假设你的搬运脚本（或包装 `rclone move` 的后处理脚本）在每次搬运成功后向共享卷文件 `/var/log/kakera-moves/transfers.jsonl` 追加一行带绝对路径的 NDJSON：
 
 ```json
 {"level":"info","action":"moved","dest":"/data/archive/Ubuntu-24.04/ubuntu-24.04.iso"}
 ```
 
-对应 `file_json` 规则（默认只保留环形缓冲中最新 `1000` 条有效 JSON 行，自动跳过坏行并反推任务根目录）：
+对应 `file_json` 规则（环形缓冲保留末尾最多 `1000` 条有效 JSON 行，自动跳过坏行并反推任务根目录）：
 
+<!-- relocate-recipe-yaml: rclone-ndjson-log -->
 ```yaml
 automation:
   enabled: true
@@ -480,10 +677,55 @@ automation:
           resume: true
 ```
 
+<details>
+<summary>单条规则 JSON（默认 <code>dry_run: true</code>，可直接粘贴至 WebUI 规则测试器 / Raw JSON 导入 / CLI <code>--rule-file</code>）</summary>
+
+<!-- relocate-recipe-json: rclone-ndjson-log -->
+```json
+{
+  "id": "rclone-ndjson-log",
+  "enabled": true,
+  "match": {
+    "protocols": ["bt"],
+    "states": ["seeding", "error:not_found"],
+    "source_prefixes": ["/downloads/staging"]
+  },
+  "source_check": "any_missing",
+  "verify_mode": "auto",
+  "settle_delay": "5s",
+  "locators": [
+    {
+      "type": "file_json",
+      "path": "/var/log/kakera-moves/transfers.jsonl",
+      "format": "ndjson",
+      "max_lines": 1000,
+      "extract_spec": {
+        "require_equals": {
+          "action": "moved"
+        },
+        "extract": [
+          { "path": "dest" }
+        ]
+      },
+      "allowed_roots": ["/data/archive"],
+      "strip_file_suffixes": true
+    }
+  ],
+  "action": {
+    "auto_resume": true,
+    "resume": true,
+    "dry_run": true
+  }
+}
+```
+
+</details>
+
 #### 方案 3B：确定性目录结构迁移（O(1) `path_rewrite`）
 
 如果外部脚本总是按固定前缀或分类目录迁移（例如把 `/downloads/ssd/<subpath>` 原样搬到 `/data/hdd/<subpath>`，或按分类归档到 `/data/archive/{{task.category}}`），使用 `path_rewrite` 即可实现零网络、零扫描的 O(1) 定位：
 
+<!-- relocate-recipe-yaml: ssd-to-hdd-archive -->
 ```yaml
 automation:
   enabled: true
@@ -510,6 +752,40 @@ automation:
           resume: true
 ```
 
+<details>
+<summary>单条规则 JSON（默认 <code>dry_run: true</code>，可直接粘贴至 WebUI 规则测试器 / Raw JSON 导入 / CLI <code>--rule-file</code>）</summary>
+
+<!-- relocate-recipe-json: ssd-to-hdd-archive -->
+```json
+{
+  "id": "ssd-to-hdd-archive",
+  "enabled": true,
+  "match": {
+    "protocols": ["bt"],
+    "states": ["seeding", "error:not_found"],
+    "source_prefixes": ["/downloads/ssd"]
+  },
+  "source_check": "any_missing",
+  "verify_mode": "auto",
+  "locators": [
+    {
+      "type": "path_rewrite",
+      "from_prefix": "/downloads/ssd",
+      "to_prefix": "/data/hdd",
+      "dirs": ["/data/hdd/{{task.category}}"],
+      "allowed_roots": ["/data/hdd"]
+    }
+  ],
+  "action": {
+    "auto_resume": true,
+    "resume": true,
+    "dry_run": true
+  }
+}
+```
+
+</details>
+
 ---
 
 ### 4.4 配方 4：自研整理服务 / Webhook（`scope: "task"` POST 与主动推送 Hints）
@@ -518,6 +794,7 @@ automation:
 
 当自研整理服务需要按任务 ID 或 InfoHash 查询目标路径时，使用 `scope: "task"` + `method: "POST"` + `body_json`（字符串叶节点自动安全展开 `{{task.*}}` 并经 `encoding/json/v2` 编码，杜绝 JSON 注入）：
 
+<!-- relocate-recipe-yaml: custom-organizer-api -->
 ```yaml
 automation:
   enabled: true
@@ -559,6 +836,62 @@ automation:
           resume: true
 ```
 
+<details>
+<summary>单条规则 JSON（默认 <code>dry_run: true</code>，可直接粘贴至 WebUI 规则测试器 / Raw JSON 导入 / CLI <code>--rule-file</code>）</summary>
+
+<!-- relocate-recipe-json: custom-organizer-api -->
+```json
+{
+  "id": "custom-organizer-api",
+  "enabled": true,
+  "match": {
+    "protocols": ["bt", "http"],
+    "states": ["seeding", "completed", "error:not_found"],
+    "source_prefixes": ["/downloads/incoming"]
+  },
+  "source_check": "any_missing",
+  "verify_mode": "auto",
+  "locators": [
+    {
+      "type": "http_json",
+      "scope": "task",
+      "method": "POST",
+      "url": "https://organizer.internal:8443/v1/resolve",
+      "header_env": {
+        "Authorization": "KAKERA_RELOCATE_SECRET_ORGANIZER"
+      },
+      "body_json": {
+        "task_id": "{{task.id}}",
+        "info_hash": "{{task.info_hash}}",
+        "name": "{{task.name}}",
+        "from_dir": "{{task.dir}}"
+      },
+      "max_requests_per_pass": 50,
+      "allow_redirects": false,
+      "extract_spec": {
+        "ok_path": "ok",
+        "ok_equals": true,
+        "items_path": "candidates",
+        "extract": [
+          { "path": "target_dir" }
+        ]
+      },
+      "allowed_roots": ["/data/library"],
+      "strip_file_suffixes": true
+    }
+  ],
+  "action": {
+    "auto_resume": true,
+    "resume": true,
+    "dry_run": true
+  }
+}
+```
+
+</details>
+
+> 提示：由于本规则同时匹配非 BT 协议 `http`（`verify_mode: "auto"` 对 HTTP 任务会退化为 `size` 校验），若 HTTP 文件存在跨卷拷贝场景，建议按需补充 `settle_delay`（如 `"5s"`）。
+
 #### 方案 4B（推模式，零轮询 O(1) 触发）：外部脚本推送 `hints`
 
 如果外部脚本或 Webhook 处理器在搬运完文件后已经确切知道最终目标目录，只需在规则中配置好沙箱根目录（例如 `local_scan` 或 `path_rewrite` 的 `allowed_roots` / `roots`），搬完后直接向 Kakera 推送 `hints` 即可 O(1) 触发校验与切目录，无需等待轮询：
@@ -585,7 +918,7 @@ kakera relocate run \
   --hint /data/Movies/Dune.2024
 ```
 
-> 推送的每个 `hint` 路径仍会严格受限于该规则已配置的沙箱根目录（`allowed_roots` / `path_maps[].to` / `roots`），并完整走完无跟随 `Lstat` + `verify_mode` + `settle_delay` 校验，不会绕过任何安全检查。
+> 推送的每个 `hint` 路径仍会严格受限于该规则已配置的沙箱根目录（`allowed_roots` / `path_maps[].to` / `roots`），并完整走完无跟随 `Lstat` + `verify_mode` + `settle_delay` 校验，不会绕过任何安全检查。若仅依赖 Push Hints 触发且不需要轮询扫描，可直接复用方案 1A / 3B 的规则，或配置一条最小 `path_rewrite` 规则作为校验边界（注意 `path_rewrite` 须至少声明 `dirs`（如 `dirs: ["/data"]` 配合 `allowed_roots: ["/data"]`）或成对 `from_prefix` / `to_prefix`）。
 
 ---
 
@@ -595,17 +928,20 @@ kakera relocate run \
 
 对接新第三方服务时，建议遵循 **「离线样本测试 → 在线试运行（Dry-Run）→ 正式启用」** 三步流，零风险调通规则：
 
-#### 使用 WebUI 可视化编辑与调试
+#### 使用 WebUI 可视化编辑与调试（推荐「复制 JSON → Rule Tester → 加入配置草稿 → 关闭 `dry_run`」）
 
 1. **鉴权登录**：在 WebUI 顶栏输入 `server.secret` 并点击 **应用（Apply）**（规则编辑与规则诊断测试均属于特权操作，未鉴权将返回 HTTP `403`）。
-2. **结构化编辑规则**：进入 **全局设置（Settings）→ 系统配置（Configuration）→ 自动化（`automation.relocate.rules`）**，通过结构化规则编辑器可视化增删排序规则与定位器（支持安全保留 `[REDACTED]` 密钥），保存后直接持久化到 SQLite 并即时热生效。
-3. **打开自动重定位管理与规则测试器**：进入 **全局设置（Settings）→ 运维管理（Operations）→ 监视、重定位与 RSS（Watch, Relocate & RSS）→ 自动重定位（Auto-Relocate）** 子页签：
-   - 顶部状态卡片实时展示全局开关、运行状态、轮询/防抖/稳定参数以及累计计数，支持一键 **立即对账** 与 **全部试运行（Dry-Run）**。
-   - 点击 **打开规则测试器（Rule Tester）**（只读诊断，绝不修改任务或写历史）：
-     - 选择 **已保存规则（`rule_id`）** 或 **草稿规则 JSON**（支持一键载入示例）。
-     - 可选指定单个 `任务 ID`、每行一条的 `主动推送提示路径（hints）`，以及直接粘贴第三方 API 返回的 **离线样本响应（JSON 或 NDJSON）**。
-     - 点击 **运行诊断测试**，面板按任务逐阶段展示 **Stage 1 规则筛选 → Stage 2 源目录就绪检查与缺失文件 → Stage 3/4 逐定位器提取/映射/候选目录验证明细（PASS/FAIL 及具体失败原因）→ 最终决策（`would_relocate` / `ambiguous` / `not_found` / `skipped` / `error`）**。
-   - 下方分页历史表支持按规则 ID、任务 ID 与动作（`relocated` / `dry_run` / `ambiguous` / `settling` / `error`）筛选查询 `relocate_history`。
+2. **先在规则测试器离线验证**：进入 **全局设置（Settings）→ 运维管理（Operations）→ 监视、重定位与 RSS（Watch, Relocate & RSS）→ 自动重定位（Auto-Relocate）** 子页签，点击 **打开规则测试器（Rule Tester）**（只读诊断，绝不修改任务或写历史）：
+   - 切换为 **草稿规则 JSON**，直接复制第 4 节折叠的**单条规则 JSON**（默认已开启 `"dry_run": true`）并按实际环境修改路径与 URL（也可测试已保存规则 `rule_id`）。
+   - 可选指定单个 `任务 ID`、每行一条的 `主动推送提示路径（hints）`，以及粘贴第三方服务返回的真实 **离线样本响应（JSON 或 NDJSON）**。
+   - 点击 **运行诊断测试**：顶部会优先展示**通用预检告警**（路径重叠、本地目录可访问性、`header_env`/`query_env` 是否已注入、`verify_mode`/`settle_delay` 风险，即使 0 匹配任务也会回报），下方按任务逐阶段展示 **Stage 1 规则筛选 → Stage 2 源目录就绪检查与缺失文件 → Stage 3/4 逐定位器提取/映射/候选目录验证明细（PASS/FAIL 及具体失败原因）→ 最终决策（`would_relocate` / `ambiguous` / `not_found` / `skipped` / `error`）**。
+   - 验证通过后，直接点击 **加入配置草稿** 跳转到系统配置中的 Auto-Relocate 区域追加该规则（未直接写库，确认后统一保存）。
+3. **在系统配置中复核、导入并保存规则**：进入 **全局设置（Settings）→ 系统配置（Configuration）→ 自动化（`automation.relocate.rules`）**：
+   - 可通过结构化编辑器增删排序规则与定位器（支持一键插入 3 类厂商无关的机制预设脚手架、通过 **导入 JSON** 追加单条 `{...}` 或数组 `[...]` 规则，以及直接点击单条规则的 **Test** 按钮回送 Rule Tester 复测）。
+   - 凭据请优先配置在 **Header Secret Env Vars（`header_env`）** 中引用 `KAKERA_RELOCATE_SECRET_*` 环境变量；若使用明文 `headers`，服务端会对敏感头脱敏为 `[REDACTED]` 并在修改其他字段时安全回填（更改规则 ID、定位器顺序/URL 或头名后会要求重新输入）。
+   - 保存规则并确认 `automation.enabled` 与 `automation.relocate.enabled` 均已开启，先在自动重定位运维页执行一次 **试运行（Dry-Run）** 复核无误后，再将规则的 `dry_run` 关闭为 `false` 正式接管；下方分页历史表支持按规则 ID、任务 ID 与动作筛选查询 `relocate_history`。
+
+> **重要提醒（SQLite `db` 层整数组遮蔽 `kakera.yaml`）**：`automation.relocate.rules` 在 6 层配置格中作为单一原子 JSON 数组键存储（不按元素合并）。一旦通过 WebUI 或 `PATCH /kakera/api/v1/config` 保存规则，该完整数组会写入 SQLite `db` 层并**整块遮蔽** `kakera.yaml` 中的 `automation.relocate.rules`；后续若想恢复由 `kakera.yaml` 管理，请执行 `kakera config reset automation.relocate.rules --scope db`（或在 WebUI 中重置该配置项）。
 
 #### 使用 CLI 离线调试草稿规则
 
@@ -696,6 +1032,6 @@ kakera relocate history --task <task-id> --action error --json
 4. **日志或历史记录出现 `ambiguous`（候选歧义）？**
    - 说明在同一规则下，同时有两个及以上不同的规范目标目录通过了全部文件与哈希校验（例如你在 `/data` 下手工保留了两份完全一致的副本）。请删除多余副本、收窄 `local_scan.roots` / `max_depth`，或优先使用带唯一记录匹配的 `http_json` / `file_json` / `path_rewrite` 定位器。
 5. **为什么把 `source_prefixes` 和目标根目录设成包含关系会匹配不到？**
-   - Stage 4 安全边界明令禁止目标目录落入 `match.source_prefixes`（避免把任务重定位到同一暂存区形成循环）。请确保暂存下载目录（如 `/tmp/temp/aria2` 或 `/downloads/incoming`）与最终存储根（如 `/data/library`）分属不同路径子树。
+   - Stage 4 安全边界明令禁止目标目录落入 `match.source_prefixes`（避免把任务重定位到同一暂存区形成循环）。请确保暂存下载目录（如 `/tmp/temp/aria2` 或 `/downloads/incoming`）与最终存储根（如 `/data/library`）分属不同路径子树；使用 Rule Tester 诊断时，顶部预检告警与候选追踪也会直接标出路径重叠或 `within_source_prefixes`。
 6. **需要部署独立桥接或 Sidecar 容器才能对接 OpenList / `*arr` 吗？**
-   - 不需要。`automation.relocate` 已完全内建于 `kakera serve` 单进程内，只需确保 Kakera 单容器挂载了相同的暂存目录与目标存储目录，按 [配方 1：OpenList / AList](#41-配方-1openlist--alist含-unraid--docker-单容器卷映射) 或 [配方 2：Radarr / Sonarr / Lidarr](#42-配方-2radarr--sonarr--lidarr) 配置规则即可零 Sidecar、零双倍空间运行。
+   - 不需要。`automation.relocate` 已完全内建于 `kakera serve` 单进程内，只需确保 Kakera 单容器挂载了相同的暂存目录与目标存储目录，按 [配方 1：OpenList / AList](#41-配方-1openlist--alist含-unraid--docker-单容器卷映射) 或 [配方 2：Radarr / Sonarr / Lidarr](#42-配方-2radarr--sonarr--lidarr) 配置规则即可零 Sidecar、零双倍空间运行（对接 `*arr` 时请务必先核对配方 2 中的“关闭自动重命名与文件结构一致”前提及 Lidarr `/api/v1/history` 差异）。
