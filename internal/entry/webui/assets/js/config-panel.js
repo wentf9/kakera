@@ -311,6 +311,8 @@
     let activeErrorBannerEl = null;
     let activeLiveRegionEl = null;
     const preserveUiStateByKey = new Map();
+    let pendingStagedRelocateRule = null;
+    let pendingScrollAnchor = "";
     if (W && typeof W.resetTransientState === "function") {
       W.resetTransientState();
     }
@@ -848,6 +850,8 @@
       state.mutating = false;
       fieldHandles.clear();
       preserveUiStateByKey.clear();
+      pendingStagedRelocateRule = null;
+      pendingScrollAnchor = "";
       if (W && typeof W.resetTransientState === "function") {
         W.resetTransientState();
       }
@@ -904,10 +908,21 @@
         if (!preserveBanner) {
           state.urlBanner = null;
         }
-        requestRender();
+        const queuedRule = pendingStagedRelocateRule;
+        const anchor = pendingScrollAnchor;
+        pendingStagedRelocateRule = null;
+        pendingScrollAnchor = "";
+        if (!queuedRule || !stageRelocateRuleNow(queuedRule)) {
+          requestRender();
+          if (anchor) {
+            scrollToAnchorNow(anchor);
+          }
+        }
         return true;
       } catch (err) {
         if (seq !== state.loadSeq) return false;
+        pendingStagedRelocateRule = null;
+        pendingScrollAnchor = "";
         if (err && err.status === 404) {
           state.status = CFG_STATUS.DISABLED;
         } else if (err && err.status === 501) {
@@ -1149,6 +1164,111 @@
         return V.computeRelocatePreserveSig(rows, serverRaw);
       }
       return "";
+    }
+
+    function scrollToAnchorNow(anchor) {
+      const target = String(anchor || "");
+      if (!target || typeof document === "undefined" || typeof document.querySelector !== "function") return;
+      if (state.searchQuery.trim() !== "") {
+        state.searchQuery = "";
+        requestRender();
+      }
+      let selector = "";
+      let focusId = "";
+      if (target === "relocate") {
+        selector = '[data-cfg-subgroup="automation-relocate"]';
+      } else if (target.startsWith("relocate-row:")) {
+        const idx = target.slice("relocate-row:".length);
+        selector = '[data-cfg-relocate-rule-row="' + idx + '"]';
+        focusId = "cfg-rel-" + idx + "-id";
+      }
+      if (!selector) return;
+      const el = document.querySelector(selector);
+      if (el && typeof el.scrollIntoView === "function") {
+        el.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+      if (focusId && typeof document.getElementById === "function") {
+        const focusEl = document.getElementById(focusId);
+        if (focusEl && typeof focusEl.focus === "function") focusEl.focus();
+      }
+    }
+
+    function scrollToSubgroup(anchor) {
+      const target = String(anchor || "");
+      if (!target) return;
+      if (!state.snapshot) {
+        if (
+          capabilityState() !== CAP_STATE.OK ||
+          state.status === CFG_STATUS.DISABLED ||
+          state.status === CFG_STATUS.NOT_IMPLEMENTED
+        ) {
+          return;
+        }
+        pendingScrollAnchor = target;
+        return;
+      }
+      scrollToAnchorNow(target);
+    }
+
+    function stageRelocateRuleNow(wireRule) {
+      if (!wireRule || typeof wireRule !== "object" || Array.isArray(wireRule) || !state.snapshot || state.mutating) return false;
+      const key = "automation.relocate.rules";
+      const field = getField(key);
+      if (!field || isReadOnly(field) || isPrivilegedLocked(field) || isEnvCliLocked(field)) {
+        showToast("cfg.ui.relocateStageLocked", null, "warn", "Cannot add relocate rule: automation.relocate.rules is locked or read-only.");
+        return false;
+      }
+      const cur = getMergedValue(key);
+      let existingDrafts;
+      if (typeof cur === "string") {
+        let parsed;
+        try {
+          parsed = JSON.parse(cur);
+        } catch (_) {
+          showToast("cfg.ui.relocateStageRawJsonInvalid", null, "error", "Fix invalid Raw JSON in automation.relocate.rules before adding a rule from Rule Tester.");
+          return false;
+        }
+        if (!Array.isArray(parsed)) {
+          showToast("cfg.ui.relocateStageRawJsonInvalid", null, "error", "Fix invalid Raw JSON in automation.relocate.rules before adding a rule from Rule Tester.");
+          return false;
+        }
+        existingDrafts = V.toRelocateRulesDraft(parsed, getServerRawValue(key));
+      } else {
+        existingDrafts = Array.isArray(cur) ? V.cloneValue(cur) : [];
+      }
+      const imp = V.parseRelocateImportJson(JSON.stringify(wireRule), existingDrafts);
+      if (!imp.ok) {
+        showToast(imp.error.key, imp.error.params, "error", imp.error.fallback);
+        return false;
+      }
+      if (W && typeof W.resetTransientState === "function") {
+        W.resetTransientState();
+      }
+      state.searchQuery = "";
+      const nextRows = existingDrafts.concat(imp.rules);
+      const addedIdx = nextRows.length - 1;
+      const addedId = imp.rules[0].id;
+      handlePreserveEdit(field, nextRows, UPDATE_MODE.RERENDER);
+      scrollToAnchorNow("relocate-row:" + String(addedIdx));
+      showToast("cfg.ui.relocateStagedToast", { id: addedId }, "ok", 'Added rule "{id}" to unsaved configuration draft. Review and click Save & Apply.');
+      return true;
+    }
+
+    function stageRelocateRule(wireRule) {
+      if (!wireRule || typeof wireRule !== "object" || Array.isArray(wireRule) || state.mutating) return false;
+      if (!state.snapshot) {
+        if (
+          capabilityState() !== CAP_STATE.OK ||
+          state.status === CFG_STATUS.DISABLED ||
+          state.status === CFG_STATUS.NOT_IMPLEMENTED
+        ) {
+          return false;
+        }
+        pendingStagedRelocateRule = V.cloneValue(wireRule);
+        ensureLoaded(false);
+        return true;
+      }
+      return stageRelocateRuleNow(wireRule);
     }
 
     function handlePreserveEdit(field, nextRows, mode) {
@@ -2009,6 +2129,10 @@
           }
         },
         onEditCheckPreserve: (val) => handlePreserveEdit(field, val, UPDATE_MODE.CHECK_PRESERVE),
+        onTestRelocateRule:
+          field.key === "automation.relocate.rules" && host && typeof host.navigateSection === "function"
+            ? (testerOpts) => host.navigateSection("automation", { tab: "relocate", tester: testerOpts })
+            : null,
         onSecretIntent: (intent, focusId) => {
           if (intent === W.SECRET_INTENT.CLEAR) {
             state.secretIntentByKey.set(field.key, W.SECRET_INTENT.CLEAR);
@@ -2380,7 +2504,17 @@
         if (watch.length > 0) container.appendChild(buildSubgroupFieldset(t("cfg.subgroup.automation.watch", null, "Watch Directories"), watch));
         if (rss.length > 0) container.appendChild(buildSubgroupFieldset(t("cfg.subgroup.automation.rss", null, "RSS Subscriptions"), rss));
         if (relocate.length > 0) {
-          const relFs = buildSubgroupFieldset(t("cfg.subgroup.automation.relocate", null, "Auto-Relocate"), relocate);
+          const relLinkBar = makeEl("div", "rt-link-bar");
+          const btnRelStatus = makeEl("button", "btn btn-secondary btn-sm", t("cfg.ui.openRelocateStatus", null, "Open Auto-Relocate Status"));
+          btnRelStatus.type = "button";
+          btnRelStatus.setAttribute("data-cfg-action", "open-relocate-status");
+          btnRelStatus.addEventListener("click", () => {
+            if (host && typeof host.navigateSection === "function") {
+              host.navigateSection("automation", { tab: "relocate" });
+            }
+          });
+          relLinkBar.appendChild(btnRelStatus);
+          const relFs = buildSubgroupFieldset(t("cfg.subgroup.automation.relocate", null, "Auto-Relocate"), relocate, relLinkBar);
           relFs.setAttribute("data-cfg-subgroup", "automation-relocate");
           container.appendChild(relFs);
         }
@@ -2809,6 +2943,8 @@
       renderSaveBar,
       hasUnsavedChanges: () => state.draftByKey.size > 0,
       discardAllDrafts,
+      stageRelocateRule,
+      scrollToSubgroup,
       getSnapshot: () => state.snapshot,
     };
   }

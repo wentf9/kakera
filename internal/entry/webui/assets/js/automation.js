@@ -4227,6 +4227,11 @@
       onStateChange,
       refreshCurrentTab,
       selectTab,
+      openRelocateTester: (opts) => {
+        if (relocateCtrl && typeof relocateCtrl.openTester === "function") {
+          relocateCtrl.openTester(opts);
+        }
+      },
     });
   }
 

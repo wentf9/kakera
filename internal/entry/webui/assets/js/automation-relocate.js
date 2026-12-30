@@ -346,6 +346,7 @@
         mode: "saved",
         ruleId: "",
         draftJson: "",
+        redactedNotice: false,
         taskId: "",
         hintsText: "",
         sampleResponseText: "",
@@ -674,9 +675,13 @@
       } else if (ts.mode === "saved" && !ts.ruleId && st.data && Array.isArray(st.data.rules) && st.data.rules.length > 0) {
         ts.ruleId = String(st.data.rules[0].id || "");
       }
-      if (ts.mode === "draft" && !ts.draftJson) {
+      if (cfg.draftJson !== undefined) {
+        ts.draftJson = String(cfg.draftJson || "");
+        ts.result = null;
+      } else if (ts.mode === "draft" && !ts.draftJson) {
         ts.draftJson = JSON.stringify(EXAMPLE_DRAFT_RULE, null, 2);
       }
+      ts.redactedNotice = ts.mode === "draft" && Boolean(cfg.redactedNotice);
       requestRender();
     }
 
@@ -901,6 +906,37 @@
         sumBar.appendChild(badgeRow);
       }
       resBox.appendChild(sumBar);
+
+      const preflightWarnings = Array.isArray(result.preflight_warnings) ? result.preflight_warnings : [];
+      if (preflightWarnings.length > 0) {
+        const pfBox = makeEl("div", "settings-notice settings-notice--warn");
+        pfBox.setAttribute("data-auto-relocate-preflight-warnings", "true");
+        pfBox.appendChild(
+          makeEl(
+            "strong",
+            "",
+            t("automation.relocatePreflightWarningsTitle", { count: preflightWarnings.length }, "Preflight Warnings ({count})")
+          )
+        );
+        const pfList = makeEl("div", "auto-cell-stack");
+        for (const pw of preflightWarnings) {
+          if (!pw || typeof pw !== "object") continue;
+          const row = makeEl("div", "auto-badge-row");
+          row.setAttribute("data-auto-relocate-preflight-item", String(pw.code || ""));
+          if (pw.code) {
+            row.appendChild(makeEl("span", "badge badge-warn table-mono", String(pw.code)));
+          }
+          if (typeof pw.locator_index === "number" && Number.isInteger(pw.locator_index) && pw.locator_index >= 0) {
+            row.appendChild(makeEl("span", "badge badge-muted table-mono", "locator #" + String(pw.locator_index)));
+          }
+          if (pw.detail) {
+            row.appendChild(makeEl("span", "", String(pw.detail)));
+          }
+          pfList.appendChild(row);
+        }
+        pfBox.appendChild(pfList);
+        resBox.appendChild(pfBox);
+      }
 
       if (tasks.length === 0) {
         resBox.appendChild(
@@ -1182,7 +1218,9 @@
         ts.mode = modeSel.value === "draft" ? "draft" : "saved";
         ts.error = null;
         ts.forbidden = false;
-        if (ts.mode === "draft" && !ts.draftJson) {
+        if (ts.mode !== "draft") {
+          ts.redactedNotice = false;
+        } else if (!ts.draftJson) {
           ts.draftJson = JSON.stringify(EXAMPLE_DRAFT_RULE, null, 2);
         }
         requestRender();
@@ -1266,6 +1304,7 @@
         exampleBtn.setAttribute("data-auto-relocate-load-example", "true");
         exampleBtn.addEventListener("click", () => {
           ts.draftJson = JSON.stringify(EXAMPLE_DRAFT_RULE, null, 2);
+          ts.redactedNotice = false;
           ts.error = null;
           requestRender();
         });
@@ -1284,6 +1323,19 @@
           clearTesterError();
         });
         draftField.append(draftHead, draftTa);
+        if (ts.redactedNotice) {
+          const redHint = makeEl(
+            "div",
+            "cfg-inline-note",
+            t(
+              "automation.relocateTesterRedactedHint",
+              null,
+              "This draft contains [REDACTED] headers. Paste an Offline Sample Response to test without live HTTP calls, or save the rule / switch to header_env before live testing."
+            )
+          );
+          redHint.setAttribute("data-auto-relocate-redacted-hint", "true");
+          draftField.appendChild(redHint);
+        }
         bodyWrap.appendChild(draftField);
       }
 
@@ -1376,6 +1428,34 @@
       btnRun.disabled = ts.loading;
       btnRun.addEventListener("click", () => runDiagnosticTest(errWrap, errText));
       actRow.appendChild(btnRun);
+      if (ts.mode === "draft" && getCaps().hasRuntimeConfig && host && typeof host.stageRelocateRule === "function") {
+        const btnStage = makeEl(
+          "button",
+          "btn btn-secondary btn-sm",
+          t("automation.relocateStageDraftBtn", null, "Add to Config Draft")
+        );
+        btnStage.type = "button";
+        btnStage.setAttribute("data-auto-relocate-stage-draft", "true");
+        btnStage.disabled = ts.loading;
+        btnStage.addEventListener("click", () => {
+          const built = buildRelocateTestPayload({ mode: "draft", draftJson: ts.draftJson });
+          if (!built.ok) {
+            const hadForbidden = ts.forbidden;
+            ts.error = built.error;
+            ts.forbidden = false;
+            if (errWrap && errText && !hadForbidden) {
+              errText.textContent = renderErr(built.error);
+              errWrap.classList.remove("hidden");
+            } else {
+              requestRender();
+            }
+            return;
+          }
+          clearTesterError();
+          host.stageRelocateRule(built.payload.rule);
+        });
+        actRow.appendChild(btnStage);
+      }
       bodyWrap.appendChild(actRow);
 
       if (ts.result) {
@@ -1720,7 +1800,7 @@
         );
         cfgBtn.type = "button";
         cfgBtn.setAttribute("data-auto-relocate-open-config", "true");
-        cfgBtn.addEventListener("click", () => host.navigateSection("cfg-automation"));
+        cfgBtn.addEventListener("click", () => host.navigateSection("cfg-automation", { anchor: "relocate" }));
         actions.appendChild(cfgBtn);
       }
       topBar.append(badges, actions);

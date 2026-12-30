@@ -1979,6 +1979,17 @@
     return srvHdrCount === 1;
   }
 
+  function hasRelocateRedactedHeaders(wireRule) {
+    if (!wireRule || typeof wireRule !== "object") return false;
+    for (const loc of Array.isArray(wireRule.locators) ? wireRule.locators : []) {
+      if (!loc || loc.type !== "http_json" || !loc.headers || typeof loc.headers !== "object") continue;
+      for (const v of Object.values(loc.headers)) {
+        if (isRedactedValue(v)) return true;
+      }
+    }
+    return false;
+  }
+
   function computeRelocatePreserveSig(rows, serverRules) {
     if (!Array.isArray(rows)) return "";
     return rows
@@ -3513,8 +3524,10 @@
     makeRelocatePresetRule,
     parseRelocateImportJson,
     toRelocateRulesDraft,
+    draftRuleToWire,
     serializeRelocateDraftToJson,
     canPreserveRelocateHeaderRedacted,
+    hasRelocateRedactedHeaders,
     computeRelocatePreserveSig,
     findRelocatePathOverlaps,
     computeRelocateEditorHints,

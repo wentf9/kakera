@@ -140,6 +140,9 @@ func TestAutomation_StaticContracts(t *testing.T) {
 				"data-auto-relocate-test-hints",
 				"data-auto-relocate-test-sample",
 				"data-auto-relocate-test-submit",
+				"data-auto-relocate-stage-draft",
+				"data-auto-relocate-redacted-hint",
+				"data-auto-relocate-preflight-warnings",
 				"data-auto-relocate-trace-results",
 				"data-auto-relocate-history",
 				"data-auto-relocate-hist-rule",
@@ -153,6 +156,7 @@ func TestAutomation_StaticContracts(t *testing.T) {
 			tokens: []string{
 				"kakeraAutomation",
 				"kakeraAutomationRelocate",
+				"openRelocateTester",
 				`["watch", "relocate", "feeds", "rules", "activity"]`,
 				"/kakera/api/v1/watch/status",
 				"/kakera/api/v1/watch/scan",
@@ -205,6 +209,9 @@ func TestAutomation_StaticContracts(t *testing.T) {
 			tokens: []string{
 				`"automation"`,
 				"kakeraAutomation",
+				"stageRelocateRule",
+				"scrollToSubgroup",
+				"openRelocateTester",
 				`detail:open`,
 			},
 		},

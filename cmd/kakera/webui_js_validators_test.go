@@ -6981,6 +6981,13 @@ assert.equal(preserveCallbacks, 3, "rule.id, loc.url, and hdr.name must all rout
   const tempCb = panelTree.findAll((n) => n.getAttribute("data-cfg-action") === "temporary")[0];
   tempCb.checked = true; tempCb.dispatchEvent({ type: "change" });
   assert.equal(hintYaml().length, 0, "temporary override must suppress yaml-shadow hint");
+
+  // Commit 2B unit checks: draftRuleToWire export & hasRelocateRedactedHeaders.
+  assert.equal(typeof V.draftRuleToWire, "function");
+  assert.equal(typeof V.hasRelocateRedactedHeaders, "function");
+  const wireWithRedacted = V.draftRuleToWire(V.toRelocateRulesDraft(serverRules)[0], true);
+  assert.equal(V.hasRelocateRedactedHeaders(wireWithRedacted), true);
+  assert.equal(V.hasRelocateRedactedHeaders({ id: "clean", locators: [{ type: "http_json", header_env: { Authorization: "KAKERA_RELOCATE_SECRET_X" } }] }), false);
 })().catch((err) => {
   console.error(err);
   process.exit(1);
@@ -7133,17 +7140,32 @@ async function testApiClientRelocateMethods() {
   assert.equal(fetchCalls[3].init.method, "POST");
   assert.equal(unauthCount, 0, "HTTP 403 must not invoke onUnauthorized");
 
+  // 3b. testRelocateRule() passes through preflight_warnings untouched
+  handler = async () => ({
+    status: 200,
+    ok: true,
+    text: async () => JSON.stringify({
+      rule_id: "r1",
+      preflight_warnings: [{ code: "env_var_unset", locator_index: 0, detail: "KAKERA_RELOCATE_SECRET_API unset" }],
+      tasks: [],
+    }),
+  });
+  const pfResp = await client.testRelocateRule({ rule_id: "r1" });
+  assert.equal(Array.isArray(pfResp.preflight_warnings), true);
+  assert.equal(pfResp.preflight_warnings.length, 1);
+  assert.equal(pfResp.preflight_warnings[0].code, "env_var_unset");
+
   // 4. listRelocateHistory() query encoding (empty, partial, full, URLSearchParams)
   handler = async () => ({ status: 200, ok: true, text: async () => JSON.stringify({ total: 0, limit: 25, offset: 0, items: [] }) });
   await client.listRelocateHistory();
-  assert.equal(fetchCalls[4].url, "/kakera/api/v1/relocate/history");
+  assert.equal(fetchCalls[5].url, "/kakera/api/v1/relocate/history");
 
   await client.listRelocateHistory({ rule_id: "media/1", task_id: "", action: "relocated", limit: 25, offset: 50 });
-  assert.equal(fetchCalls[5].url, "/kakera/api/v1/relocate/history?rule_id=media%2F1&action=relocated&limit=25&offset=50");
+  assert.equal(fetchCalls[6].url, "/kakera/api/v1/relocate/history?rule_id=media%2F1&action=relocated&limit=25&offset=50");
 
   const usp = new URLSearchParams({ action: "error", limit: "10" });
   await client.listRelocateHistory(usp);
-  assert.equal(fetchCalls[6].url, "/kakera/api/v1/relocate/history?action=error&limit=10");
+  assert.equal(fetchCalls[7].url, "/kakera/api/v1/relocate/history?action=error&limit=10");
 }
 
 async function testStatusRelocateMetricsRender() {
@@ -7426,11 +7448,14 @@ async function testRelocateSubtabEndToEnd() {
     openAuthDialog: () => { authDialogOpened++; },
   };
 
+  let navigatedOpts = null;
+  const stagedRules = [];
   const autoInst = ctx.kakeraAutomation.create({
     kakera: fakeKakera,
     isActive: () => true,
     requestRender: () => { tree = autoInst.renderSection(); },
-    navigateSection: (sec) => { navigatedSection = sec; },
+    navigateSection: (sec, opts) => { navigatedSection = sec; navigatedOpts = opts || null; },
+    stageRelocateRule: (rule) => { stagedRules.push(rule); return true; },
     openTaskDetail: (id) => { openedTaskId = id; },
   });
 
@@ -7464,6 +7489,7 @@ async function testRelocateSubtabEndToEnd() {
   const cfgBtn = relocPanel.find((n) => n.getAttribute("data-auto-relocate-open-config") === "true");
   cfgBtn.dispatch("click");
   assert.equal(navigatedSection, "cfg-automation");
+  assert.equal(navigatedOpts && navigatedOpts.anchor, "relocate", "Configure Rules must pass anchor: relocate");
 
   // Trigger Dry-Run All and verify request + latest result card
   const dryRunAllBtn = relocPanel.find((n) => n.getAttribute("data-auto-relocate-dryrun-all") === "true");
@@ -7573,6 +7599,56 @@ async function testRelocateSubtabEndToEnd() {
   assert.ok(traceText.includes("would_relocate"));
   assert.equal(traceEl.find((n) => n.tagName === "IMG" || n.tagName === "SCRIPT"), null);
 
+  // Commit 2B: preflight_warnings must render even when tasks is empty ([]), with XSS safety & locator_index handling.
+  nextTestResp = async () => ({
+    status: 200,
+    ok: true,
+    text: async () => JSON.stringify({
+      rule_id: "external-library-sync",
+      preflight_warnings: [
+        { code: "size_verify_zero_settle", locator_index: -1, detail: "rule-level " + xssPayload },
+        { code: "env_var_unset", locator_index: 0, detail: "missing KAKERA_RELOCATE_SECRET_API " + xssPayload },
+      ],
+      tasks: [],
+    }),
+  });
+  tree.find((n) => n.getAttribute("data-auto-relocate-test-submit") === "true").dispatch("click");
+  await flush();
+  const pfBox = tree.find((n) => n.getAttribute("data-auto-relocate-preflight-warnings") === "true");
+  assert.ok(pfBox, "preflight_warnings must render even when tasks is empty");
+  const pfItems = pfBox.findAll((n) => n.getAttribute("data-auto-relocate-preflight-item") !== null);
+  assert.equal(pfItems.length, 2);
+  assert.equal(collectText(pfItems[0]).includes("locator #"), false, "locator_index -1 must not render locator badge");
+  assert.equal(collectText(pfItems[0]).includes("rule-level " + xssPayload), true);
+  assert.equal(collectText(pfItems[1]).includes("locator #0"), true, "locator_index >= 0 must render locator #0");
+  assert.equal(pfBox.find((n) => n.tagName === "IMG" || n.tagName === "SCRIPT"), null, "preflight_warnings must be XSS-safe");
+
+  // Commit 2B: openRelocateTester with redactedNotice + Draft "Add to Config Draft" validation & handoff.
+  autoInst.openRelocateTester({
+    mode: "draft",
+    draftJson: '{"id":"custom-draft","match":{"source_prefixes":["/src"]},"locators":[{"type":"local_scan","roots":["/dst"]}]}',
+    redactedNotice: true,
+  });
+  assert.ok(tree.find((n) => n.getAttribute("data-auto-relocate-redacted-hint") === "true"), "redactedNotice must show redacted hint");
+  const stageBtn = tree.find((n) => n.getAttribute("data-auto-relocate-stage-draft") === "true");
+  assert.ok(stageBtn, "Add to Config Draft button must render in draft mode");
+  // Invalid JSON must show error and NOT call stageRelocateRule.
+  const dTa = tree.find((n) => n.getAttribute("data-auto-relocate-test-draft") === "true");
+  dTa.value = "{bad-json";
+  dTa.dispatch("input");
+  stageBtn.dispatch("click");
+  assert.equal(stagedRules.length, 0, "invalid draft JSON must not call stageRelocateRule");
+  assert.equal(tree.find((n) => n.getAttribute("data-auto-relocate-test-error") === "true").classList.contains("hidden"), false);
+  // Valid JSON calls stageRelocateRule.
+  dTa.value = '{"id":"custom-draft","match":{"source_prefixes":["/src"]},"locators":[{"type":"local_scan","roots":["/dst"]}]}';
+  dTa.dispatch("input");
+  stageBtn.dispatch("click");
+  assert.equal(stagedRules.length, 1);
+  assert.equal(stagedRules[0].id, "custom-draft");
+  // Load Example clears redactedNotice.
+  tree.find((n) => n.getAttribute("data-auto-relocate-load-example") === "true").dispatch("click");
+  assert.equal(tree.find((n) => n.getAttribute("data-auto-relocate-redacted-hint") === "true"), null);
+
   // History filter + task link + pagination
   const taskBtn = tree.find((n) => n.getAttribute("data-auto-task-id") === "00000000000000aa");
   taskBtn.dispatch("click");
@@ -7602,10 +7678,331 @@ async function testRelocateSubtabEndToEnd() {
   nextReconcileDeferred = null;
 }
 
+async function testSettingsRelocateClosedLoop() {
+  const root = new FakeEl("section");
+  root.id = "view-settings";
+  let scrolledSelectors = [];
+  let activeEl = null;
+  const toasts = [];
+  const patchCalls = [];
+  let deferredConfigGet = null;
+  let snapHasSecret = true;
+
+  const savedServerRules = [
+    {
+      id: "sync-http",
+      match: { source_prefixes: ["/downloads/src"] },
+      locators: [
+        {
+          type: "http_json",
+          url: "https://api.example.local/v1/transfers",
+          headers: { Authorization: "[REDACTED]" },
+          extract_spec: { extract: [{ path: "dest" }] },
+          path_maps: [{ from: "/remote", to: "/data/media" }],
+        },
+      ],
+    },
+  ];
+
+  const makeSnap = () => ({
+    has_secret: snapHasSecret,
+    config_file: "/etc/kakera/kakera.yaml",
+    values: {
+      automation: {
+        enabled: true,
+        relocate: {
+          enabled: true,
+          rules: JSON.parse(JSON.stringify(savedServerRules)),
+        },
+      },
+    },
+    sources: {
+      "automation.enabled": "yaml",
+      "automation.relocate.enabled": "yaml",
+      "automation.relocate.rules": "yaml",
+    },
+    schema: {
+      version: 1,
+      sections: ["automation"],
+      fields: [
+        { key: "automation.enabled", section: "automation", tier: "tier2", value_kind: "bool", default: false },
+        { key: "automation.relocate.enabled", section: "automation", tier: "tier2", value_kind: "bool", default: false },
+        { key: "automation.relocate.rules", section: "automation", tier: "tier2", value_kind: "json", has_secret: true, secret_kind: "composite", privileged: true, default: [] },
+      ],
+    },
+    db_overrides: [],
+    runtime_overrides: [],
+    pending_fields: [],
+  });
+
+  function queryBySelector(node, sel) {
+    const m = /^\[([a-z0-9-]+)="([^"]+)"\]$/.exec(sel);
+    if (!m) return null;
+    return node.find((n) => n.getAttribute(m[1]) === m[2]);
+  }
+
+  const busHandlers = new Map();
+  const ctx = {
+    console, Date, Math, URL, URLSearchParams, TextEncoder, TextDecoder,
+    Number, String, Boolean, Array, Object, Error, Map, Set, Promise, JSON,
+    encodeURIComponent, decodeURIComponent, isNaN, isFinite, setTimeout, clearTimeout,
+    Element: FakeEl,
+    document: {
+      get activeElement() { return activeEl; },
+      createElement: (tag) => {
+        const el = new FakeEl(tag);
+        el.focus = () => { activeEl = el; el.focused = true; };
+        el.scrollIntoView = () => {
+          scrolledSelectors.push(
+            el.getAttribute("data-cfg-subgroup")
+              ? "subgroup:" + el.getAttribute("data-cfg-subgroup")
+              : el.getAttribute("data-cfg-relocate-rule-row") !== null
+                ? "row:" + el.getAttribute("data-cfg-relocate-rule-row")
+                : el.tagName
+          );
+        };
+        return el;
+      },
+      createDocumentFragment: () => new FakeEl("fragment"),
+      getElementById: (id) => root.find((n) => n.id === id),
+      querySelector: (sel) => queryBySelector(root, sel),
+    },
+  };
+  ctx.globalThis = ctx;
+  ctx.window = ctx;
+  ctx.kakera = {
+    state: { locale: "en", capabilities: { apiV1: true, hasRuntimeConfig: true, hasConfigReload: false } },
+    register: () => {},
+    bus: {
+      on: (ev, fn) => {
+        if (!busHandlers.has(ev)) busHandlers.set(ev, []);
+        busHandlers.get(ev).push(fn);
+      },
+      emit: (ev, payload) => {
+        for (const fn of (busHandlers.get(ev) || []).slice()) fn(payload);
+      },
+    },
+    apiFetch: async (url, init) => {
+      const method = (init && init.method) || "GET";
+      if (url === "/kakera/api/v1/config" && method === "GET") {
+        if (deferredConfigGet) return deferredConfigGet.promise;
+        return makeSnap();
+      }
+      if (url === "/kakera/api/v1/config" && method === "PATCH") {
+        patchCalls.push(init.body);
+        return { snapshot: makeSnap(), result: {} };
+      }
+      if (url === "/kakera/api/v1/relocate/status") {
+        return { enabled: true, relocate_enabled: true, running: true, rules: [{ id: "sync-http", enabled: true }] };
+      }
+      if (url.startsWith("/kakera/api/v1/relocate/history")) {
+        return { total: 0, limit: 25, offset: 0, items: [] };
+      }
+      if (url === "/kakera/api/v1/watch/status") {
+        return { enabled: true, watch_enabled: false, dirs: [] };
+      }
+      if (url.startsWith("/kakera/api/v1/watch/history")) {
+        return { total: 0, limit: 25, offset: 0, items: [] };
+      }
+      return {};
+    },
+    t: (_k, params, fb) => {
+      let s = String(fb || "");
+      if (params) for (const [k, v] of Object.entries(params)) s = s.replaceAll("{" + k + "}", String(v));
+      return s;
+    },
+    showToast: (key, params, kind, fb) => toasts.push({ key, params, kind, fb }),
+    formatErrorDetail: (e) => String((e && e.message) || ""),
+    formatBytes: (n) => String(n || 0) + " B",
+    formatTimestamp: (ts) => ts || "--",
+    confirm: () => Promise.resolve(true),
+  };
+
+  for (const rel of [
+    "js/config-validators.js",
+    "js/config-widgets.js",
+    "js/config-panel.js",
+    "js/automation-relocate.js",
+    "js/automation.js",
+    "js/settings.js",
+  ]) {
+    vm.runInNewContext(fs.readFileSync(path.join(assetsDir, rel), "utf8"), ctx, { filename: rel });
+  }
+
+  const S = ctx.kakeraSettings;
+  S.mount(root, ctx.kakera);
+  S.onActivate("cfg-automation");
+  await flush();
+
+  // 1. Clicking "Open Auto-Relocate Status" inside Auto-Relocate subgroup lands directly on relocate tab (not watch).
+  const openRelStatusBtn = root.find((n) => n.getAttribute("data-cfg-action") === "open-relocate-status");
+  assert.ok(openRelStatusBtn, "Auto-Relocate subgroup must expose Open Auto-Relocate Status button");
+  openRelStatusBtn.dispatch("click");
+  await flush();
+  assert.equal(S.getActiveSection(), "automation");
+  assert.ok(root.find((n) => n.getAttribute("data-auto-panel") === "relocate"), "must land directly on relocate subtab");
+
+  // 2. Clicking "Configure Rules" scrolls to Auto-Relocate subgroup.
+  scrolledSelectors = [];
+  root.find((n) => n.getAttribute("data-auto-relocate-open-config") === "true").dispatch("click");
+  await flush();
+  assert.equal(S.getActiveSection(), "cfg-automation");
+  assert.equal(scrolledSelectors.includes("subgroup:automation-relocate"), true, "Configure Rules must scroll to Auto-Relocate subgroup");
+
+  // 3. Clicking rule card "Test" on unchanged saved rule opens Rule Tester in mode: "saved".
+  root.find((n) => n.getAttribute("data-cfg-relocate-rule-test") === "0").dispatch("click");
+  await flush();
+  assert.equal(S.getActiveSection(), "automation");
+  assert.equal(root.find((n) => n.getAttribute("data-auto-relocate-test-mode") === "true").value, "saved");
+  assert.equal(root.find((n) => n.getAttribute("data-auto-relocate-test-rule") === "true").value, "sync-http");
+  assert.equal(root.find((n) => n.getAttribute("data-auto-relocate-redacted-hint") === "true"), null);
+
+  // 4. Modifying saved rule (with [REDACTED] header) and clicking "Test" opens mode: "draft" with redactedNotice.
+  S.navigateSection("cfg-automation");
+  await flush();
+  const srcTa = root.find((n) => n.getAttribute("data-cfg-relocate-rule-source-prefixes") === "0");
+  srcTa.value = "/downloads/changed";
+  srcTa.dispatch("input");
+  root.find((n) => n.getAttribute("data-cfg-relocate-rule-test") === "0").dispatch("click");
+  await flush();
+  assert.equal(root.find((n) => n.getAttribute("data-auto-relocate-test-mode") === "true").value, "draft");
+  assert.ok(root.find((n) => n.getAttribute("data-auto-relocate-test-draft") === "true").value.includes("/downloads/changed"));
+  assert.ok(root.find((n) => n.getAttribute("data-auto-relocate-redacted-hint") === "true"), "modified redacted rule must show redactedNotice");
+
+  // 5. Clicking "Add to Config Draft" stages deduplicated rule into unsaved draft (0 PATCH!), scrolls & focuses new card.
+  const draftIn = root.find((n) => n.getAttribute("data-auto-relocate-test-draft") === "true");
+  draftIn.value = JSON.stringify({
+    id: "sync-http",
+    match: { source_prefixes: ["/downloads/tested"] },
+    locators: [{ type: "local_scan", roots: ["/data/tested"] }],
+    action: { dry_run: true },
+  });
+  draftIn.dispatch("input");
+  scrolledSelectors = [];
+  root.find((n) => n.getAttribute("data-auto-relocate-stage-draft") === "true").dispatch("click");
+  await flush();
+  assert.equal(S.getActiveSection(), "cfg-automation");
+  assert.equal(patchCalls.length, 0, "staging from Rule Tester must NEVER auto-PATCH");
+  assert.equal(root.findAll((n) => n.getAttribute("data-cfg-relocate-rule-row") !== null).length, 2);
+  assert.equal(root.find((n) => n.getAttribute("data-cfg-relocate-rule-id") === "1").value, "sync-http-2");
+  assert.equal(scrolledSelectors.includes("row:1"), true, "must scroll newly staged rule row into view");
+  assert.equal(activeEl && activeEl.id, "cfg-rel-1-id", "must focus newly staged rule ID input");
+  assert.ok(toasts.some((x) => x.key === "cfg.ui.relocateStagedToast" && x.params && x.params.id === "sync-http-2"));
+  assert.ok(root.find((n) => n.getAttribute("data-cfg-action") === "save"), "Save Bar must appear with unsaved draft");
+
+  // 6. Invalid Raw JSON guard: must refuse staging without clobbering user's broken Raw JSON.
+  root.find((n) => n.getAttribute("data-cfg-relocate-mode") === "json").dispatch("click");
+  const rawTa = root.find((n) => n.getAttribute("data-cfg-relocate-raw-json") !== null);
+  rawTa.value = "[{broken-raw";
+  rawTa.dispatch("input");
+  S.navigateSection("automation", {
+    tab: "relocate",
+    tester: {
+      mode: "draft",
+      draftJson: '{"id":"blocked-by-raw","match":{"source_prefixes":["/a"]},"locators":[{"type":"local_scan","roots":["/b"]}]}',
+    },
+  });
+  await flush();
+  toasts.length = 0;
+  root.find((n) => n.getAttribute("data-auto-relocate-stage-draft") === "true").dispatch("click");
+  await flush();
+  assert.ok(toasts.some((x) => x.key === "cfg.ui.relocateStageRawJsonInvalid"), "must warn on broken Raw JSON");
+  assert.equal(root.find((n) => n.getAttribute("data-cfg-relocate-raw-json") !== null).value, "[{broken-raw", "broken Raw JSON must not be clobbered");
+
+  // 7. Async snapshot queue: after session:reset (snapshot null), staging waits for GET /config then stages cleanly.
+  ctx.kakera.bus.emit("session:reset", {});
+  await flush();
+  deferredConfigGet = makeDeferred();
+  S.navigateSection("automation", {
+    tab: "relocate",
+    tester: {
+      mode: "draft",
+      draftJson: '{"id":"queued-rule","match":{"source_prefixes":["/q"]},"locators":[{"type":"local_scan","roots":["/qd"]}]}',
+    },
+  });
+  await flush();
+  toasts.length = 0;
+  root.find((n) => n.getAttribute("data-auto-relocate-stage-draft") === "true").dispatch("click");
+  await flush();
+  // Still loading: rule not staged yet.
+  assert.equal(toasts.some((x) => x.key === "cfg.ui.relocateStagedToast"), false);
+  deferredConfigGet.resolve(makeSnap());
+  deferredConfigGet = null;
+  await flush();
+  assert.equal(root.findAll((n) => n.getAttribute("data-cfg-relocate-rule-row") !== null).length, 2, "queued rule must stage once snapshot resolves");
+  assert.equal(root.find((n) => n.getAttribute("data-cfg-relocate-rule-id") === "1").value, "queued-rule");
+
+  // 8. session:reset clears pendingStagedRelocateRule so stale queued rule never leaks after reset.
+  ctx.kakera.bus.emit("session:reset", {});
+  await flush();
+  deferredConfigGet = makeDeferred();
+  S.navigateSection("automation", {
+    tab: "relocate",
+    tester: {
+      mode: "draft",
+      draftJson: '{"id":"stale-rule","match":{"source_prefixes":["/s"]},"locators":[{"type":"local_scan","roots":["/sd"]}]}',
+    },
+  });
+  await flush();
+  root.find((n) => n.getAttribute("data-auto-relocate-stage-draft") === "true").dispatch("click");
+  ctx.kakera.bus.emit("session:reset", {});
+  deferredConfigGet.resolve(makeSnap());
+  deferredConfigGet = null;
+  await flush();
+  S.navigateSection("cfg-automation");
+  await flush();
+  assert.equal(root.findAll((n) => n.getAttribute("data-cfg-relocate-rule-row") !== null).length, 1, "stale queued rule must be cleared by session:reset");
+
+  // 9. Privileged lock protection (has_secret: false): refuses staging with toast and 0 draft mutation.
+  snapHasSecret = false;
+  ctx.kakera.bus.emit("auth:changed", {});
+  await flush();
+  S.navigateSection("automation", {
+    tab: "relocate",
+    tester: {
+      mode: "draft",
+      draftJson: '{"id":"locked-rule","match":{"source_prefixes":["/l"]},"locators":[{"type":"local_scan","roots":["/ld"]}]}',
+    },
+  });
+  await flush();
+  toasts.length = 0;
+  root.find((n) => n.getAttribute("data-auto-relocate-stage-draft") === "true").dispatch("click");
+  await flush();
+  assert.ok(toasts.some((x) => x.key === "cfg.ui.relocateStageLocked"), "privileged lock must block staging with warn toast");
+  assert.equal(root.find((n) => n.getAttribute("data-cfg-action") === "save"), null, "locked staging must not create unsaved draft");
+
+  // 10. Async queued staging rejected by privileged lock must NOT stay stuck on Loading and must still scroll to anchor.
+  ctx.kakera.bus.emit("session:reset", {});
+  await flush();
+  deferredConfigGet = makeDeferred();
+  S.navigateSection("automation", {
+    tab: "relocate",
+    tester: {
+      mode: "draft",
+      draftJson: '{"id":"async-locked-rule","match":{"source_prefixes":["/al"]},"locators":[{"type":"local_scan","roots":["/ald"]}]}',
+    },
+  });
+  await flush();
+  toasts.length = 0;
+  scrolledSelectors = [];
+  root.find((n) => n.getAttribute("data-auto-relocate-stage-draft") === "true").dispatch("click");
+  await flush();
+  assert.ok(root.find((n) => n.classList.contains("settings-loading")), "panel should show loading while snapshot is pending");
+  deferredConfigGet.resolve(makeSnap());
+  deferredConfigGet = null;
+  await flush();
+  assert.ok(toasts.some((x) => x.key === "cfg.ui.relocateStageLocked"), "async locked staging must emit relocateStageLocked toast");
+  assert.equal(root.find((n) => n.classList.contains("settings-loading")), null, "panel must not stay stuck on Loading after rejected queued staging");
+  assert.ok(root.find((n) => n.getAttribute("data-cfg-subgroup") === "automation-relocate"), "Auto-Relocate subgroup must render after rejected queued staging");
+  assert.equal(scrolledSelectors.includes("subgroup:automation-relocate"), true, "must still scroll to Auto-Relocate anchor when queued staging is rejected");
+  assert.equal(root.find((n) => n.getAttribute("data-cfg-action") === "save"), null, "rejected async staging must not create unsaved draft");
+}
+
 async function main() {
   await testApiClientRelocateMethods();
   await testStatusRelocateMetricsRender();
   await testRelocateSubtabEndToEnd();
+  await testSettingsRelocateClosedLoop();
 }
 
 main().then(() => process.exit(0)).catch((err) => { console.error(err); process.exit(1); });

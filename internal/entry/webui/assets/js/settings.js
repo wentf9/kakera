@@ -140,6 +140,14 @@
           if (isMounted && isActive) renderChrome();
         },
         navigateSection,
+        stageRelocateRule: (wireRule) => {
+          initSubModules();
+          navigateSection("cfg-automation", { anchor: "relocate" });
+          if (configPanel && typeof configPanel.stageRelocateRule === "function") {
+            return configPanel.stageRelocateRule(wireRule);
+          }
+          return false;
+        },
         openTaskDetail: (id) => {
           if (kakera && kakera.bus && typeof kakera.bus.emit === "function") {
             kakera.bus.emit("detail:open", { id });
@@ -180,18 +188,33 @@
     }
   }
 
-  function navigateSection(targetId) {
+  function navigateSection(targetId, opts) {
     initSubModules();
     const resolved = resolveSectionId(targetId);
     if (!resolved) return false;
+    const navOpts = opts && typeof opts === "object" ? opts : null;
     const prev = localState.activeSection;
     if (prev !== resolved) {
       deactivateSection(prev);
       localState.activeSection = resolved;
     }
+    if (resolved === "automation" && navOpts) {
+      const autoMod = opModules.get("automation");
+      if (autoMod) {
+        if (navOpts.tab && typeof autoMod.selectTab === "function") {
+          autoMod.selectTab(navOpts.tab);
+        }
+        if (navOpts.tester && typeof autoMod.openRelocateTester === "function") {
+          autoMod.openRelocateTester(navOpts.tester);
+        }
+      }
+    }
     if (isActive) {
       activateCurrentSection();
       if (isMounted) render();
+    }
+    if (isConfigSection(resolved) && navOpts && navOpts.anchor && configPanel && typeof configPanel.scrollToSubgroup === "function") {
+      configPanel.scrollToSubgroup(navOpts.anchor);
     }
     return true;
   }

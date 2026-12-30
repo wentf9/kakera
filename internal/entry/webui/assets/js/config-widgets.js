@@ -1351,7 +1351,7 @@
   }
 
   function buildRelocateRulesWidget(ctx) {
-    const { field, inputId, disabled, errText, t, getWorkingValue, getServerRawValue, onEdit, onEditAndRender, onEditCheckPreserve } = ctx;
+    const { field, inputId, disabled, errText, t, getWorkingValue, getServerRawValue, onEdit, onEditAndRender, onEditCheckPreserve, onTestRelocateRule } = ctx;
     const onPreserveEdit = typeof onEditCheckPreserve === "function" ? onEditCheckPreserve : onEdit;
     const rawWorking = getWorkingValue();
     const serverRules = Array.isArray(getServerRawValue()) ? getServerRawValue() : [];
@@ -1606,6 +1606,31 @@
         makeEl("span", "rt-editor-row-title", t("cfg.ui.relocateRuleRowTitle", { index: i + 1 }, "Relocate Rule #" + (i + 1)))
       );
       const acts = makeEl("div", "rt-editor-row-actions");
+
+      if (typeof onTestRelocateRule === "function") {
+        const btnTest = makeEl("button", "btn btn-secondary btn-xs", t("cfg.ui.relocateTestRuleBtn", null, "Test"));
+        btnTest.type = "button";
+        btnTest.disabled = Boolean(disabled);
+        btnTest.setAttribute("data-cfg-relocate-rule-test", String(i));
+        btnTest.addEventListener("click", () => {
+          const curRows = cloneRules();
+          const curRow = curRows[i];
+          if (!curRow) return;
+          const id = String(curRow.id ?? "").trim();
+          const srv = id ? serverRules.find((sr) => sr && String(sr.id || "") === id) : null;
+          if (srv && V.valuesEqual(field, [curRow], [srv])) {
+            onTestRelocateRule({ mode: "saved", ruleId: id });
+            return;
+          }
+          const wire = V.draftRuleToWire(curRow, true);
+          onTestRelocateRule({
+            mode: "draft",
+            draftJson: JSON.stringify(wire, null, 2),
+            redactedNotice: V.hasRelocateRedactedHeaders(wire),
+          });
+        });
+        acts.appendChild(btnTest);
+      }
 
       const btnUp = makeEl("button", "btn btn-ghost btn-xs", t("cfg.ui.moveUp", null, "Up"));
       btnUp.type = "button";
