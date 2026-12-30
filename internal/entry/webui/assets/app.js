@@ -142,6 +142,21 @@
   let taskFetchTimer = null;
 
   const dom = {};
+  let topbarResizeObserver = null;
+  let lastTopbarHeightPx = 0;
+
+  function syncTopbarHeightVar() {
+    if (typeof document === "undefined" || !document.documentElement || !document.documentElement.style) return;
+    if (typeof document.documentElement.style.setProperty !== "function") return;
+    const topbar = dom.topbar || (typeof document.querySelector === "function" ? document.querySelector(".topbar") : null);
+    if (!topbar || typeof topbar.getBoundingClientRect !== "function") return;
+    const rect = topbar.getBoundingClientRect();
+    const h = rect && Number.isFinite(rect.height) ? Math.ceil(rect.height) : 0;
+    if (h > 0 && h !== lastTopbarHeightPx) {
+      lastTopbarHeightPx = h;
+      document.documentElement.style.setProperty("--topbar-height", h + "px");
+    }
+  }
 
   function i18nKey(key) {
     return key;
@@ -909,12 +924,51 @@
     }
   }
 
-  function notifyModulesStateChange() {
+  function reconcileChildren(parent, desiredNodes) {
+    if (!parent) return;
+    const desired = Array.isArray(desiredNodes) ? desiredNodes : [];
+    const existing = parent.children || [];
+    if (existing.length === desired.length) {
+      let same = true;
+      for (let i = 0; i < desired.length; i++) {
+        if (existing[i] !== desired[i]) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return;
+    }
+
+    if (typeof parent.insertBefore === "function") {
+      const desiredSet = new Set(desired);
+      for (let i = existing.length - 1; i >= 0; i--) {
+        const child = existing[i];
+        if (!desiredSet.has(child)) {
+          parent.removeChild(child);
+        }
+      }
+      for (let i = 0; i < desired.length; i++) {
+        const node = desired[i];
+        const current = parent.children[i] || null;
+        if (current !== node) {
+          parent.insertBefore(node, current);
+        }
+      }
+      return;
+    }
+
+    if (typeof parent.replaceChildren === "function") {
+      parent.replaceChildren(...desired);
+    }
+  }
+
+  function notifyModulesStateChange(meta) {
+    const info = meta && typeof meta === "object" ? meta : { kind: "full" };
     renderChrome();
     modules.forEach((mod) => {
       if (mod && typeof mod.onStateChange === "function") {
         try {
-          mod.onStateChange(state);
+          mod.onStateChange(state, info);
         } catch (_) {
         }
       }
@@ -925,6 +979,7 @@
     updateThemeButton();
     renderAlert();
     renderChrome();
+    syncTopbarHeightVar();
     modules.forEach((mod) => {
       if (mod && typeof mod.onLocaleChange === "function") {
         try {
@@ -994,7 +1049,7 @@
     }
     syncFallbackPollTimer();
     showAlert({ key: i18nKey("error.authRequired"), fallback: "Authentication required. Enter your API secret to connect." });
-    notifyModulesStateChange();
+    notifyModulesStateChange({ kind: "full" });
     if (!authPromptedForSession) {
       authPromptedForSession = true;
       openAuthDialog();
@@ -1060,7 +1115,7 @@
         if (statsData && typeof statsData === "object") {
           state.globalStat = Object.assign({}, state.globalStat, statsData);
           state.lastUpdated = Date.now();
-          notifyModulesStateChange();
+          notifyModulesStateChange({ kind: "stats" });
         }
       } catch (_) {
       }
@@ -1094,7 +1149,7 @@
         }
       }
       state.lastUpdated = Date.now();
-      notifyModulesStateChange();
+      notifyModulesStateChange({ kind: "tasks" });
     }, 120);
   }
 
@@ -1146,7 +1201,7 @@
           active_connections: computeActiveConnectionsFromTasks(),
         });
         state.lastUpdated = Date.now();
-        notifyModulesStateChange();
+        notifyModulesStateChange({ kind: "stats" });
       }
       return;
     }
@@ -1171,7 +1226,7 @@
         if (payload.protocol) {
           existing.protocol = String(payload.protocol);
         }
-        notifyModulesStateChange();
+        notifyModulesStateChange({ kind: "tasks" });
       }
       busEmit("task:state", payload);
       if (id) {
@@ -1186,7 +1241,7 @@
       const existing = id ? state.tasksById.get(id) : null;
       if (existing) {
         existing.state = "completed";
-        notifyModulesStateChange();
+        notifyModulesStateChange({ kind: "tasks" });
       }
       busEmit("task:completed", payload);
       if (id) {
@@ -1203,7 +1258,7 @@
         existing.state = "error";
         existing.error_kind = payload.error_kind ? String(payload.error_kind) : existing.error_kind || "";
         existing.error_message = payload.message ? String(payload.message) : existing.error_message || "";
-        notifyModulesStateChange();
+        notifyModulesStateChange({ kind: "tasks" });
       }
       busEmit("task:errored", payload);
       if (id) {
@@ -1219,7 +1274,7 @@
         removeTaskFromStore(id);
       }
       busEmit("task:removed", payload);
-      notifyModulesStateChange();
+      notifyModulesStateChange({ kind: "tasks" });
       scheduleStatsRefresh();
       return;
     }
@@ -1243,7 +1298,7 @@
           key: i18nKey("error.apiDisabled"),
           fallback: "Native API v1 is disabled on this server (404 on /kakera/api/v1/health).",
         });
-        notifyModulesStateChange();
+        notifyModulesStateChange({ kind: "full" });
         return false;
       }
       state.connected = false;
@@ -1252,7 +1307,7 @@
         err: health.error,
         fallback: "API connection error: {message}",
       });
-      notifyModulesStateChange();
+      notifyModulesStateChange({ kind: "full" });
       return false;
     }
 
@@ -1265,7 +1320,7 @@
       closeAuthDialog();
       updateCapabilitiesFromVersion(ver);
       clearAlert();
-      notifyModulesStateChange();
+      notifyModulesStateChange({ kind: "capabilities" });
       return true;
     } catch (err) {
       if (apiClient.isAuthError(err)) {
@@ -1277,7 +1332,7 @@
         err,
         fallback: "API connection error: {message}",
       });
-      notifyModulesStateChange();
+      notifyModulesStateChange({ kind: "full" });
       return false;
     }
   }
@@ -1288,9 +1343,11 @@
     }
     const run = (async () => {
       try {
+        let capsChanged = false;
         if (!state.capabilities.apiV1) {
           const ok = await refreshCapabilities();
           if (!ok) return false;
+          capsChanged = true;
         }
         const results = await Promise.all([
           apiClient.get("/kakera/api/v1/stats"),
@@ -1299,6 +1356,7 @@
         const statsData = results[0];
         const tasksData = results[1];
 
+        const wasDisconnected = !state.connected || state.authRequired;
         state.connected = true;
         state.authRequired = false;
         authPromptedForSession = false;
@@ -1312,7 +1370,7 @@
           replaceTaskList(tasksData.items, tasksData.total);
         }
         state.lastUpdated = Date.now();
-        notifyModulesStateChange();
+        notifyModulesStateChange({ kind: capsChanged || wasDisconnected ? "full" : "tasks" });
         return true;
       } catch (err) {
         if (apiClient.isAuthError(err)) {
@@ -1327,7 +1385,7 @@
         if (!silent) {
           showError("error.apiConnection", null, err, "API connection error: {message}");
         }
-        notifyModulesStateChange();
+        notifyModulesStateChange({ kind: "full" });
         return false;
       } finally {
         refreshInFlight = null;
@@ -1591,6 +1649,7 @@
   }
 
   function bindDOM() {
+    dom.topbar = typeof document.querySelector === "function" ? document.querySelector(".topbar") : null;
     dom.versionBadge = document.getElementById("version-badge");
     dom.transportPill = document.getElementById("transport-pill");
     dom.secretInput = document.getElementById("api-secret");
@@ -1679,7 +1738,19 @@
         }
         refreshAll(true);
       });
+      if (typeof window.addEventListener === "function") {
+        window.addEventListener("resize", syncTopbarHeightVar, { passive: true });
+      }
     }
+    if (dom.topbar && typeof ResizeObserver === "function") {
+      try {
+        topbarResizeObserver = new ResizeObserver(syncTopbarHeightVar);
+        topbarResizeObserver.observe(dom.topbar);
+      } catch (_) {
+        topbarResizeObserver = null;
+      }
+    }
+    syncTopbarHeightVar();
   }
 
   async function boot() {
@@ -1764,6 +1835,7 @@
     formatState,
     formatErrorKind,
     deriveTaskName,
+    reconcileChildren,
     refreshAll,
     refreshCapabilities,
     reconnectTransports,

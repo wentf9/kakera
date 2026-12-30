@@ -912,10 +912,13 @@
       watch: {
         status: PANEL_STATUS.IDLE,
         data: null,
+        refreshing: false,
         error: null,
         scanning: false,
         scanningId: "",
         histStatus: PANEL_STATUS.IDLE,
+        histLoaded: false,
+        histRefreshing: false,
         histError: null,
         histWatchId: "",
         histFilterStatus: "",
@@ -926,6 +929,8 @@
 
       feeds: {
         status: PANEL_STATUS.IDLE,
+        loaded: false,
+        refreshing: false,
         items: [],
         error: null,
         mutating: false,
@@ -936,6 +941,8 @@
 
       rules: {
         status: PANEL_STATUS.IDLE,
+        loaded: false,
+        refreshing: false,
         items: [],
         error: null,
         mutating: false,
@@ -945,6 +952,8 @@
 
       activity: {
         status: PANEL_STATUS.IDLE,
+        loaded: false,
+        refreshing: false,
         error: null,
         feedId: "",
         ruleId: "",
@@ -1052,16 +1061,21 @@
 
       st.watch.status = PANEL_STATUS.IDLE;
       st.watch.data = null;
+      st.watch.refreshing = false;
       st.watch.error = null;
       st.watch.scanning = false;
       st.watch.scanningId = "";
       st.watch.histStatus = PANEL_STATUS.IDLE;
+      st.watch.histLoaded = false;
+      st.watch.histRefreshing = false;
       st.watch.histError = null;
       st.watch.histOffset = 0;
       st.watch.histTotal = 0;
       st.watch.histItems = [];
 
       st.feeds.status = PANEL_STATUS.IDLE;
+      st.feeds.loaded = false;
+      st.feeds.refreshing = false;
       st.feeds.items = [];
       st.feeds.error = null;
       st.feeds.mutating = false;
@@ -1070,6 +1084,8 @@
       st.feeds.form = makeDefaultFeedForm();
 
       st.rules.status = PANEL_STATUS.IDLE;
+      st.rules.loaded = false;
+      st.rules.refreshing = false;
       st.rules.items = [];
       st.rules.error = null;
       st.rules.mutating = false;
@@ -1077,6 +1093,8 @@
       st.rules.dryRun = makeDefaultDryRun();
 
       st.activity.status = PANEL_STATUS.IDLE;
+      st.activity.loaded = false;
+      st.activity.refreshing = false;
       st.activity.error = null;
       st.activity.offset = 0;
       st.activity.total = 0;
@@ -1092,12 +1110,17 @@
     async function loadWatchStatus(force) {
       if (!getCaps().apiV1) {
         st.watch.status = PANEL_STATUS.DISABLED;
+        st.watch.refreshing = false;
         requestRender();
         return;
       }
-      if (!force && st.watch.status === PANEL_STATUS.LOADING) return;
+      if (!force && (st.watch.status === PANEL_STATUS.LOADING || st.watch.refreshing)) return;
       const seq = ++watchSeq;
-      st.watch.status = PANEL_STATUS.LOADING;
+      const hasData = st.watch.data !== null;
+      st.watch.refreshing = true;
+      if (!hasData) {
+        st.watch.status = PANEL_STATUS.LOADING;
+      }
       st.watch.error = null;
       requestRender();
       try {
@@ -1110,23 +1133,34 @@
       } catch (err) {
         if (seq !== watchSeq) return;
         st.watch.status = classifyApiError(err);
+        if (st.watch.status === PANEL_STATUS.UNAUTHORIZED || st.watch.status === PANEL_STATUS.NOT_CONFIGURED || st.watch.status === PANEL_STATUS.DISABLED) {
+          st.watch.data = null;
+        }
         if (st.watch.status === PANEL_STATUS.ERROR) {
           st.watch.error = makeErr(i18nKey("automation.watchLoadFailed"), null, "Failed to load watch status: {message}", err);
         }
       } finally {
-        if (seq === watchSeq) requestRender();
+        if (seq === watchSeq) {
+          st.watch.refreshing = false;
+          requestRender();
+        }
       }
     }
 
     async function loadWatchHistory(force) {
       if (!getCaps().apiV1) {
         st.watch.histStatus = PANEL_STATUS.DISABLED;
+        st.watch.histLoaded = false;
+        st.watch.histRefreshing = false;
         requestRender();
         return;
       }
-      if (!force && st.watch.histStatus === PANEL_STATUS.LOADING) return;
+      if (!force && (st.watch.histStatus === PANEL_STATUS.LOADING || st.watch.histRefreshing)) return;
       const seq = ++watchHistSeq;
-      st.watch.histStatus = PANEL_STATUS.LOADING;
+      st.watch.histRefreshing = true;
+      if (!st.watch.histLoaded) {
+        st.watch.histStatus = PANEL_STATUS.LOADING;
+      }
       st.watch.histError = null;
       requestRender();
 
@@ -1141,16 +1175,23 @@
         if (seq !== watchHistSeq) return;
         st.watch.histTotal = Number((page && page.total) || 0);
         st.watch.histItems = page && Array.isArray(page.items) ? page.items : [];
+        st.watch.histLoaded = true;
         st.watch.histStatus = PANEL_STATUS.READY;
         st.watch.histError = null;
       } catch (err) {
         if (seq !== watchHistSeq) return;
         st.watch.histStatus = classifyApiError(err);
+        if (st.watch.histStatus === PANEL_STATUS.UNAUTHORIZED || st.watch.histStatus === PANEL_STATUS.NOT_CONFIGURED || st.watch.histStatus === PANEL_STATUS.DISABLED) {
+          st.watch.histLoaded = false;
+        }
         if (st.watch.histStatus === PANEL_STATUS.ERROR) {
           st.watch.histError = makeErr(i18nKey("automation.watchHistLoadFailed"), null, "Failed to load watch history: {message}", err);
         }
       } finally {
-        if (seq === watchHistSeq) requestRender();
+        if (seq === watchHistSeq) {
+          st.watch.histRefreshing = false;
+          requestRender();
+        }
       }
     }
 
@@ -1204,28 +1245,40 @@
     async function loadFeeds(force) {
       if (!getCaps().apiV1) {
         st.feeds.status = PANEL_STATUS.DISABLED;
+        st.feeds.loaded = false;
+        st.feeds.refreshing = false;
         requestRender();
         return;
       }
-      if (!force && st.feeds.status === PANEL_STATUS.LOADING) return;
+      if (!force && (st.feeds.status === PANEL_STATUS.LOADING || st.feeds.refreshing)) return;
       const seq = ++feedsSeq;
-      st.feeds.status = PANEL_STATUS.LOADING;
+      st.feeds.refreshing = true;
+      if (!st.feeds.loaded) {
+        st.feeds.status = PANEL_STATUS.LOADING;
+      }
       st.feeds.error = null;
       requestRender();
       try {
         const resp = await kakera.apiFetch("/kakera/api/v1/rss/feeds", { cache: "no-cache" });
         if (seq !== feedsSeq) return;
         st.feeds.items = resp && Array.isArray(resp.items) ? resp.items : [];
+        st.feeds.loaded = true;
         st.feeds.status = PANEL_STATUS.READY;
         st.feeds.error = null;
       } catch (err) {
         if (seq !== feedsSeq) return;
         st.feeds.status = classifyApiError(err);
+        if (st.feeds.status === PANEL_STATUS.UNAUTHORIZED || st.feeds.status === PANEL_STATUS.NOT_CONFIGURED || st.feeds.status === PANEL_STATUS.DISABLED) {
+          st.feeds.loaded = false;
+        }
         if (st.feeds.status === PANEL_STATUS.ERROR) {
           st.feeds.error = makeErr(i18nKey("automation.feedsLoadFailed"), null, "Failed to load RSS feeds: {message}", err);
         }
       } finally {
-        if (seq === feedsSeq) requestRender();
+        if (seq === feedsSeq) {
+          st.feeds.refreshing = false;
+          requestRender();
+        }
       }
     }
 
@@ -1431,28 +1484,40 @@
     async function loadRules(force) {
       if (!getCaps().apiV1) {
         st.rules.status = PANEL_STATUS.DISABLED;
+        st.rules.loaded = false;
+        st.rules.refreshing = false;
         requestRender();
         return;
       }
-      if (!force && st.rules.status === PANEL_STATUS.LOADING) return;
+      if (!force && (st.rules.status === PANEL_STATUS.LOADING || st.rules.refreshing)) return;
       const seq = ++rulesSeq;
-      st.rules.status = PANEL_STATUS.LOADING;
+      st.rules.refreshing = true;
+      if (!st.rules.loaded) {
+        st.rules.status = PANEL_STATUS.LOADING;
+      }
       st.rules.error = null;
       requestRender();
       try {
         const resp = await kakera.apiFetch("/kakera/api/v1/rss/rules", { cache: "no-cache" });
         if (seq !== rulesSeq) return;
         st.rules.items = resp && Array.isArray(resp.items) ? resp.items : [];
+        st.rules.loaded = true;
         st.rules.status = PANEL_STATUS.READY;
         st.rules.error = null;
       } catch (err) {
         if (seq !== rulesSeq) return;
         st.rules.status = classifyApiError(err);
+        if (st.rules.status === PANEL_STATUS.UNAUTHORIZED || st.rules.status === PANEL_STATUS.NOT_CONFIGURED || st.rules.status === PANEL_STATUS.DISABLED) {
+          st.rules.loaded = false;
+        }
         if (st.rules.status === PANEL_STATUS.ERROR) {
           st.rules.error = makeErr(i18nKey("automation.rulesLoadFailed"), null, "Failed to load RSS rules: {message}", err);
         }
       } finally {
-        if (seq === rulesSeq) requestRender();
+        if (seq === rulesSeq) {
+          st.rules.refreshing = false;
+          requestRender();
+        }
       }
     }
 
@@ -1773,12 +1838,17 @@
     async function loadActivity(force) {
       if (!getCaps().apiV1) {
         st.activity.status = PANEL_STATUS.DISABLED;
+        st.activity.loaded = false;
+        st.activity.refreshing = false;
         requestRender();
         return;
       }
-      if (!force && st.activity.status === PANEL_STATUS.LOADING) return;
+      if (!force && (st.activity.status === PANEL_STATUS.LOADING || st.activity.refreshing)) return;
       const seq = ++activitySeq;
-      st.activity.status = PANEL_STATUS.LOADING;
+      st.activity.refreshing = true;
+      if (!st.activity.loaded) {
+        st.activity.status = PANEL_STATUS.LOADING;
+      }
       st.activity.error = null;
       requestRender();
 
@@ -1795,16 +1865,23 @@
         if (seq !== activitySeq) return;
         st.activity.total = Number((page && page.total) || 0);
         st.activity.items = page && Array.isArray(page.items) ? page.items : [];
+        st.activity.loaded = true;
         st.activity.status = PANEL_STATUS.READY;
         st.activity.error = null;
       } catch (err) {
         if (seq !== activitySeq) return;
         st.activity.status = classifyApiError(err);
+        if (st.activity.status === PANEL_STATUS.UNAUTHORIZED || st.activity.status === PANEL_STATUS.NOT_CONFIGURED || st.activity.status === PANEL_STATUS.DISABLED) {
+          st.activity.loaded = false;
+        }
         if (st.activity.status === PANEL_STATUS.ERROR) {
           st.activity.error = makeErr(i18nKey("automation.activityLoadFailed"), null, "Failed to load RSS activity: {message}", err);
         }
       } finally {
-        if (seq === activitySeq) requestRender();
+        if (seq === activitySeq) {
+          st.activity.refreshing = false;
+          requestRender();
+        }
       }
     }
 
@@ -2279,7 +2356,7 @@
         histPanel.appendChild(makeEl("div", "settings-notice settings-notice--warn", renderErr(st.watch.histError)));
       }
 
-      if (st.watch.histStatus === PANEL_STATUS.LOADING && st.watch.histItems.length === 0) {
+      if (st.watch.histStatus === PANEL_STATUS.LOADING && !st.watch.histLoaded) {
         histPanel.appendChild(makeEl("div", "settings-loading", t("automation.loadingHistory", null, "Loading watch history...")));
       } else if (st.watch.histItems.length === 0) {
         histPanel.appendChild(makeEl("div", "settings-empty", t("automation.watchHistoryEmpty", null, "No watch ingestion history records found.")));
@@ -2725,7 +2802,7 @@
         wrap.appendChild(renderFeedFormCard());
       }
 
-      if (st.feeds.status === PANEL_STATUS.LOADING && st.feeds.items.length === 0) {
+      if (st.feeds.status === PANEL_STATUS.LOADING && !st.feeds.loaded) {
         wrap.appendChild(makeEl("div", "settings-loading", t("automation.feedsLoading", null, "Loading RSS feeds...")));
         return wrap;
       }
@@ -3635,7 +3712,7 @@
         wrap.appendChild(renderDryRunPanel());
       }
 
-      if (st.rules.status === PANEL_STATUS.LOADING && st.rules.items.length === 0) {
+      if (st.rules.status === PANEL_STATUS.LOADING && !st.rules.loaded) {
         wrap.appendChild(makeEl("div", "settings-loading", t("automation.rulesLoading", null, "Loading RSS rules...")));
         return wrap;
       }
@@ -3895,7 +3972,7 @@
       filterForm.append(feedSel, ruleSel, statusSel, searchInp, btnSearch);
       wrap.appendChild(filterForm);
 
-      if (st.activity.status === PANEL_STATUS.LOADING && st.activity.items.length === 0) {
+      if (st.activity.status === PANEL_STATUS.LOADING && !st.activity.loaded) {
         wrap.appendChild(makeEl("div", "settings-loading", t("automation.activityLoading", null, "Loading RSS activity...")));
         return wrap;
       }
@@ -3991,6 +4068,27 @@
       return wrap;
     }
 
+    function isActiveTabRefreshing() {
+      if (st.activeTab === "watch") {
+        return Boolean(
+          st.watch.refreshing ||
+            st.watch.histRefreshing ||
+            st.watch.status === PANEL_STATUS.LOADING ||
+            st.watch.histStatus === PANEL_STATUS.LOADING
+        );
+      }
+      if (st.activeTab === "relocate") {
+        return Boolean(relocateCtrl && typeof relocateCtrl.isRefreshing === "function" && relocateCtrl.isRefreshing());
+      }
+      if (st.activeTab === "feeds") {
+        return Boolean(st.feeds.refreshing || st.feeds.status === PANEL_STATUS.LOADING);
+      }
+      if (st.activeTab === "rules") {
+        return Boolean(st.rules.refreshing || st.rules.status === PANEL_STATUS.LOADING);
+      }
+      return Boolean(st.activity.refreshing || st.activity.status === PANEL_STATUS.LOADING);
+    }
+
     // ---- Main Section Render & Lifecycle ----
 
     function renderSection() {
@@ -4018,6 +4116,7 @@
         const btnRefresh = makeEl("button", "btn btn-secondary btn-sm", t("automation.refresh", null, "Refresh"));
         btnRefresh.type = "button";
         btnRefresh.setAttribute("data-auto-refresh", "true");
+        btnRefresh.disabled = isActiveTabRefreshing();
         btnRefresh.addEventListener("click", () => ensureTabLoaded(st.activeTab, true));
         headActions.appendChild(btnRefresh);
       }

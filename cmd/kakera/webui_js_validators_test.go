@@ -1010,6 +1010,11 @@ func TestWebUI_RelocateAutomationSubtabAndApiClientNode(t *testing.T) {
 	runWebUINodeHarness(t, relocateAutomationSubtabAndApiClientNodeHarness)
 }
 
+func TestWebUI_SplitPaneAndScrollPreservationNode(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	runWebUINodeHarness(t, splitPaneAndScrollPreservationNodeHarness)
+}
+
 func TestWebUI_CompatPrefixPartialSyntaxAndCollisionNode(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
@@ -1108,7 +1113,14 @@ function makeFakeNode(tag) {
     hidden: false,
     open: false,
     textContent: "",
-    style: {},
+    style: (() => {
+      const props = new Map();
+      return {
+        setProperty(k, v) { props.set(String(k), String(v)); },
+        getPropertyValue(k) { return props.has(String(k)) ? props.get(String(k)) : ""; },
+        removeProperty(k) { const prev = props.get(String(k)) || ""; props.delete(String(k)); return prev; },
+      };
+    })(),
     children: [],
     parentNode: null,
     listeners: {},
@@ -1508,7 +1520,14 @@ function makeFakeNode(tag) {
     hidden: false,
     open: false,
     textContent: "",
-    style: {},
+    style: (() => {
+      const props = new Map();
+      return {
+        setProperty(k, v) { props.set(String(k), String(v)); },
+        getPropertyValue(k) { return props.has(String(k)) ? props.get(String(k)) : ""; },
+        removeProperty(k) { const prev = props.get(String(k)) || ""; props.delete(String(k)); return prev; },
+      };
+    })(),
     children: [],
     parentNode: null,
     listeners: {},
@@ -1870,7 +1889,14 @@ function makeFakeNode(tag) {
     hidden: false,
     open: false,
     textContent: "",
-    style: {},
+    style: (() => {
+      const props = new Map();
+      return {
+        setProperty(k, v) { props.set(String(k), String(v)); },
+        getPropertyValue(k) { return props.has(String(k)) ? props.get(String(k)) : ""; },
+        removeProperty(k) { const prev = props.get(String(k)) || ""; props.delete(String(k)); return prev; },
+      };
+    })(),
     children: [],
     parentNode: null,
     listeners: {},
@@ -2506,7 +2532,14 @@ function makeFakeNode(tag) {
     hidden: false,
     open: false,
     textContent: "",
-    style: {},
+    style: (() => {
+      const props = new Map();
+      return {
+        setProperty(k, v) { props.set(String(k), String(v)); },
+        getPropertyValue(k) { return props.has(String(k)) ? props.get(String(k)) : ""; },
+        removeProperty(k) { const prev = props.get(String(k)) || ""; props.delete(String(k)); return prev; },
+      };
+    })(),
     children: [],
     parentNode: null,
     listeners: {},
@@ -3363,7 +3396,14 @@ function makeFakeNode(tag) {
     disabled: false,
     hidden: false,
     textContent: "",
-    style: {},
+    style: (() => {
+      const props = new Map();
+      return {
+        setProperty(k, v) { props.set(String(k), String(v)); },
+        getPropertyValue(k) { return props.has(String(k)) ? props.get(String(k)) : ""; },
+        removeProperty(k) { const prev = props.get(String(k)) || ""; props.delete(String(k)); return prev; },
+      };
+    })(),
     children: [],
     parentNode: null,
     listeners: {},
@@ -3686,7 +3726,15 @@ async function main() {
     progress: { total_length: 16000, completed_length: 15984, num_pieces: 1000, piece_length: 16, bitfield: "ff".repeat(124) + "fe" },
   }));
   peersById.set("00000000000000b2", [
-    { ip: "198.51.100.9", port: 6889, peer_id: "almost-done", bitfield: "ff".repeat(124) + "fe", seeder: false },
+    {
+      ip: "198.51.100.9",
+      port: 6889,
+      peer_id: "almost-done",
+      bitfield: "ff".repeat(124) + "fe",
+      seeder: false,
+      download_speed: 204800,
+      upload_speed: 4096,
+    },
   ]);
   detailMod.open("00000000000000b2");
   await flushMicrotasks();
@@ -3694,6 +3742,8 @@ async function main() {
   await flushMicrotasks();
   const peerRow1000 = findNode(findNode(detailMount, (n) => n.tagName === "TBODY"), (n) => n.tagName === "TR");
   assert.equal(peerRow1000.children[2].textContent, "99.9%", "999/1000 peer bitfield must render 99.9%, never 100%");
+  assert.equal(peerRow1000.children[5].textContent, "4096 B/s", "Peers DL Speed column must render peer's download (API upload_speed)");
+  assert.equal(peerRow1000.children[6].textContent, "204800 B/s", "Peers UL Speed column must render peer's upload (API download_speed)");
 
   // 3) Relocate card: active/resolving/seeding lock auto-resume checked+disabled and send auto_resume: true, resume: true.
   for (const reqState of ["active", "resolving", "seeding"]) {
@@ -3936,7 +3986,14 @@ function makeFakeNode(tag) {
     disabled: false,
     hidden: false,
     textContent: "",
-    style: {},
+    style: (() => {
+      const props = new Map();
+      return {
+        setProperty(k, v) { props.set(String(k), String(v)); },
+        getPropertyValue(k) { return props.has(String(k)) ? props.get(String(k)) : ""; },
+        removeProperty(k) { const prev = props.get(String(k)) || ""; props.delete(String(k)); return prev; },
+      };
+    })(),
     children: [],
     parentNode: null,
     listeners: {},
@@ -4983,7 +5040,14 @@ function makeFakeNode(tag) {
     disabled: false,
     hidden: false,
     textContent: "",
-    style: {},
+    style: (() => {
+      const props = new Map();
+      return {
+        setProperty(k, v) { props.set(String(k), String(v)); },
+        getPropertyValue(k) { return props.has(String(k)) ? props.get(String(k)) : ""; },
+        removeProperty(k) { const prev = props.get(String(k)) || ""; props.delete(String(k)); return prev; },
+      };
+    })(),
     children: [],
     parentNode: null,
     listeners: {},
@@ -5751,20 +5815,46 @@ async function testW5W6W7W8Regressions() {
       "W-5: stale setTaskCategory rejection must not clobber newer category"
     );
 
-    // Detached closure rollback for setTaskCategory: original select is detached before reject.
-    let rejectDetachedCat;
-    nextSetCatHandler = () => new Promise((_r, rej) => { rejectDetachedCat = rej; });
+    // In-place DOM preservation across taxonomy:changed + error rollback for setTaskCategory.
+    let rejectInPlaceCat;
+    nextSetCatHandler = () => new Promise((_r, rej) => { rejectInPlaceCat = rej; });
     const origCatSel = findNode(detailMount, (n) => n.id === "detail-category-select");
     origCatSel.value = "anime";
-    const detachedCatP = origCatSel.dispatch("change");
+    const inPlaceCatP = origCatSel.dispatch("change");
     await flushMicrotasks();
-    // Force full re-render so origCatSel is detached and a fresh select is mounted.
+    // taxonomy:changed patches Overview in-place without detaching #detail-category-select.
     ctx.kakera.bus.emit("taxonomy:changed", {});
     await flushMicrotasks();
-    assert.equal(origCatSel.isConnected, false, "setup: origCatSel should be detached");
+    assert.equal(origCatSel.isConnected, true, "in-place patch: origCatSel should stay connected across taxonomy:changed");
+    assert.equal(
+      findNode(detailMount, (n) => n.id === "detail-category-select"),
+      origCatSel,
+      "in-place patch: taxonomy:changed must reuse the same #detail-category-select DOM node"
+    );
+    origCatSel.value = "anime";
+    rejectInPlaceCat(new Error("server error"));
+    await inPlaceCatP;
+    await flushMicrotasks();
+    assert.equal(
+      findNode(detailMount, (n) => n.id === "detail-category-select").value,
+      "movies",
+      "W-5: category error rollback must restore value from dState.task in-place"
+    );
+
+    // Detached closure rollback for setTaskCategory after a genuine locale rebuild.
+    let rejectDetachedCat;
+    nextSetCatHandler = () => new Promise((_r, rej) => { rejectDetachedCat = rej; });
+    const origCatSelLocale = findNode(detailMount, (n) => n.id === "detail-category-select");
+    origCatSelLocale.value = "anime";
+    const detachedCatP = origCatSelLocale.dispatch("change");
+    await flushMicrotasks();
+    detailMod.onLocaleChange();
+    await flushMicrotasks();
+    assert.equal(origCatSelLocale.isConnected, false, "setup: origCatSelLocale should be detached after genuine locale rebuild");
     const liveCatSelBeforeReject = findNode(detailMount, (n) => n.id === "detail-category-select");
+    assert.notEqual(liveCatSelBeforeReject, origCatSelLocale, "setup: locale rebuild must mount a fresh #detail-category-select");
     liveCatSelBeforeReject.value = "anime";
-    rejectDetachedCat(new Error("server error"));
+    rejectDetachedCat(new Error("server error after locale rebuild"));
     await detachedCatP;
     await flushMicrotasks();
     nextSetCatHandler = null;
@@ -5858,13 +5948,13 @@ async function testW5W6W7W8Regressions() {
       "W-5: concurrent priority updates on different files must preserve both files' latest priorities"
     );
 
-    // Detached closure rollback for file priority pSel.
+    // In-place DOM preservation across silent polling + error rollback for file priority pSel.
     prioReqs.length = 0;
     const origPSel = getPrioSelects()[0];
     origPSel.value = "-1";
-    const detachPrP = origPSel.dispatch("change");
+    const inPlacePrP = origPSel.dispatch("change");
     await flushMicrotasks();
-    // Trigger silent GET re-render while unfocused so origPSel is detached.
+    // Trigger silent GET polling while unfocused: mount-once Files tab keeps origPSel connected.
     const latestFilesTask = Object.assign({}, tk, {
       files: [
         { index: 0, path: "a.bin", length: 1000, completed_length: 500, selected: true, priority: 2 },
@@ -5875,10 +5965,33 @@ async function testW5W6W7W8Regressions() {
     activeElement = null;
     for (const fn of intervals.values()) fn();
     await flushMicrotasks();
-    assert.equal(origPSel.isConnected, false, "setup: origPSel should be detached after polling re-render");
-    const livePSelBeforeReject = getPrioSelects()[0];
-    livePSelBeforeReject.value = "-1";
+    assert.equal(origPSel.isConnected, true, "in-place patch: origPSel should stay connected across silent polling");
+    assert.equal(getPrioSelects()[0], origPSel, "in-place patch: silent polling must reuse the same file priority select");
+    origPSel.value = "-1";
     prioReqs[0].reject(new Error("priority patch failed"));
+    await inPlacePrP;
+    await flushMicrotasks();
+    assert.equal(
+      getPrioSelects()[0].value,
+      "2",
+      "W-5: priority error rollback must restore value from dState.task in-place"
+    );
+
+    // Detached closure rollback for file priority pSel after a genuine tab switch rebuild.
+    prioReqs.length = 0;
+    const origPSelTab = getPrioSelects()[0];
+    origPSelTab.value = "-1";
+    const detachPrP = origPSelTab.dispatch("change");
+    await flushMicrotasks();
+    findNode(detailMount, (n) => n.getAttribute("data-detail-tab") === "overview").dispatch("click");
+    await flushMicrotasks();
+    findNode(detailMount, (n) => n.getAttribute("data-detail-tab") === "files").dispatch("click");
+    await flushMicrotasks();
+    assert.equal(origPSelTab.isConnected, false, "setup: origPSelTab should be detached after genuine tab rebuild");
+    const livePSelBeforeReject = getPrioSelects()[0];
+    assert.notEqual(livePSelBeforeReject, origPSelTab, "setup: tab switch must mount a fresh file priority select");
+    livePSelBeforeReject.value = "-1";
+    prioReqs[0].reject(new Error("priority patch failed after tab rebuild"));
     await detachPrP;
     await flushMicrotasks();
     nextFilesPatchHandler = null;
@@ -7129,6 +7242,1732 @@ async function main() {
   await testApiClientRelocateMethods();
   await testStatusRelocateMetricsRender();
   await testRelocateSubtabEndToEnd();
+}
+
+main().then(() => process.exit(0)).catch((err) => { console.error(err); process.exit(1); });
+`
+
+const splitPaneAndScrollPreservationNodeHarness = `
+"use strict";
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const assetsDir = process.argv[2];
+
+function makeFakeEl(tag) {
+  const attrs = new Map();
+  const classSet = new Set();
+  const node = {
+    tagName: String(tag || "DIV").toUpperCase(),
+    nodeType: 1,
+    _connectedRoot: false,
+    id: "",
+    type: "",
+    name: "",
+    value: "",
+    href: "",
+    title: "",
+    placeholder: "",
+    autocomplete: "",
+    spellcheck: false,
+    rows: 0,
+    step: "",
+    checked: false,
+    disabled: false,
+    hidden: false,
+    open: false,
+    selected: false,
+    scrollTop: 0,
+    scrollLeft: 0,
+    textContent: "",
+    style: (() => {
+      const props = new Map();
+      return {
+        setProperty(k, v) { props.set(String(k), String(v)); },
+        getPropertyValue(k) { return props.has(String(k)) ? props.get(String(k)) : ""; },
+        removeProperty(k) { const prev = props.get(String(k)) || ""; props.delete(String(k)); return prev; },
+      };
+    })(),
+    children: [],
+    parentNode: null,
+    listeners: {},
+    get isConnected() {
+      let cur = node;
+      while (cur) {
+        if (cur._connectedRoot) return true;
+        cur = cur.parentNode || null;
+      }
+      return false;
+    },
+    contains(other) {
+      let cur = other;
+      while (cur) {
+        if (cur === node) return true;
+        cur = cur.parentNode || null;
+      }
+      return false;
+    },
+    closest(selector) {
+      const parts = String(selector || "").split(",").map((p) => p.trim()).filter(Boolean);
+      let cur = node;
+      while (cur) {
+        for (const p of parts) {
+          const attrM = p.match(/^\[([^=\]]+)="([^"]*)"\]$/);
+          if (attrM && cur.getAttribute(attrM[1]) === attrM[2]) return cur;
+          if (p.startsWith("#") && cur.id === p.slice(1)) return cur;
+          if (p.startsWith(".") && cur.classList.contains(p.slice(1))) return cur;
+          if (cur.tagName === p.toUpperCase()) return cur;
+        }
+        cur = cur.parentNode || null;
+      }
+      return null;
+    },
+    get className() { return Array.from(classSet).join(" "); },
+    set className(v) {
+      classSet.clear();
+      for (const tok of String(v || "").split(/\s+/)) if (tok) classSet.add(tok);
+    },
+    classList: {
+      add(...xs) { for (const x of xs) if (x) classSet.add(x); },
+      remove(...xs) { for (const x of xs) if (x) classSet.delete(x); },
+      toggle(x, force) {
+        if (force === undefined) {
+          if (classSet.has(x)) { classSet.delete(x); return false; }
+          classSet.add(x);
+          return true;
+        }
+        if (force) classSet.add(x); else classSet.delete(x);
+        return Boolean(force);
+      },
+      contains(x) { return classSet.has(x); },
+    },
+    setAttribute(k, v) {
+      attrs.set(k, String(v));
+      if (k === "id") node.id = String(v);
+      if (k === "class") node.className = String(v);
+    },
+    getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+    removeAttribute(k) { attrs.delete(k); },
+    appendChild(ch) {
+      if (!ch) return ch;
+      if (ch.nodeType === 11 && Array.isArray(ch.children)) {
+        for (const sub of ch.children.slice()) node.appendChild(sub);
+        return ch;
+      }
+      if (ch.parentNode && ch.parentNode !== node && typeof ch.parentNode.removeChild === "function") {
+        ch.parentNode.removeChild(ch);
+      } else if (ch.parentNode === node) {
+        const curIdx = node.children.indexOf(ch);
+        if (curIdx >= 0) node.children.splice(curIdx, 1);
+      }
+      ch.parentNode = node;
+      node.children.push(ch);
+      return ch;
+    },
+    insertBefore(newChild, refChild) {
+      if (!newChild) return newChild;
+      if (newChild.nodeType === 11 && Array.isArray(newChild.children)) {
+        for (const sub of newChild.children.slice()) node.insertBefore(sub, refChild);
+        return newChild;
+      }
+      if (newChild.parentNode && typeof newChild.parentNode.removeChild === "function") {
+        newChild.parentNode.removeChild(newChild);
+      }
+      newChild.parentNode = node;
+      if (!refChild) {
+        node.children.push(newChild);
+        return newChild;
+      }
+      const idx = node.children.indexOf(refChild);
+      if (idx < 0) node.children.push(newChild);
+      else node.children.splice(idx, 0, newChild);
+      return newChild;
+    },
+    append(...items) { for (const it of items) node.appendChild(it); },
+    removeChild(ch) {
+      const idx = node.children.indexOf(ch);
+      if (idx >= 0) {
+        node.children.splice(idx, 1);
+        ch.parentNode = null;
+      }
+      return ch;
+    },
+    remove() {
+      if (node.parentNode && typeof node.parentNode.removeChild === "function") {
+        node.parentNode.removeChild(node);
+      }
+    },
+    replaceChildren(...items) {
+      for (const ch of node.children) ch.parentNode = null;
+      node.children = [];
+      for (const it of items) node.appendChild(it);
+    },
+    focus() {},
+    addEventListener(ev, fn) {
+      if (!node.listeners[ev]) node.listeners[ev] = [];
+      node.listeners[ev].push(fn);
+    },
+    dispatch(ev, evtObj) {
+      const list = (node.listeners[ev] || []).slice();
+      const event = Object.assign({ preventDefault() {}, stopPropagation() {}, target: node }, evtObj || {});
+      const results = [];
+      for (const fn of list) results.push(fn(event));
+      return Promise.all(results);
+    },
+    querySelector(sel) {
+      if (sel.startsWith("#")) return findNode(node, (n) => n.id === sel.slice(1));
+      if (sel.startsWith(".")) return findNode(node, (n) => n.classList.contains(sel.slice(1)));
+      return findNode(node, (n) => n.tagName === sel.toUpperCase());
+    },
+    querySelectorAll(sel) {
+      if (sel.startsWith(".")) return findAllNodes(node, (n) => n.classList.contains(sel.slice(1)));
+      return findAllNodes(node, (n) => n.tagName === sel.toUpperCase());
+    },
+  };
+  return node;
+}
+
+function makeFakeFragment() {
+  return {
+    nodeType: 11,
+    children: [],
+    appendChild(c) { if (c) this.children.push(c); return c; },
+    append(...items) { for (const it of items) this.appendChild(it); },
+  };
+}
+
+function findNode(root, pred) {
+  if (!root) return null;
+  if (pred(root)) return root;
+  for (const ch of root.children || []) {
+    const hit = findNode(ch, pred);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function findAllNodes(root, pred, out = []) {
+  if (!root) return out;
+  if (pred(root)) out.push(root);
+  for (const ch of root.children || []) findAllNodes(ch, pred, out);
+  return out;
+}
+
+function collectText(root) {
+  if (!root) return "";
+  let s = root.textContent ? String(root.textContent) : "";
+  for (const ch of root.children || []) s += " " + collectText(ch);
+  return s;
+}
+
+function makeDeferred() {
+  let resolve, reject;
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
+async function flush() {
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  await new Promise((r) => setTimeout(r, 15));
+}
+
+function formatTpl(tpl, params) {
+  let out = String(tpl || "");
+  if (params && typeof params === "object") {
+    for (const [k, v] of Object.entries(params)) out = out.replaceAll("{" + k + "}", String(v));
+  }
+  return out;
+}
+
+// =========================================================================
+// (a) detail.js: persistent shell, scrollTop discipline, scrollend/selection
+//     deferral, Escape guards, #tasks-workspace.has-detail, detail:active
+// =========================================================================
+async function testDetailPersistentShellScrollAndGuards() {
+  const workspace = makeFakeEl("div");
+  workspace.id = "tasks-workspace";
+  workspace._connectedRoot = true;
+  const detailMount = makeFakeEl("div");
+  detailMount.id = "detail-drawer-mount";
+  workspace.appendChild(detailMount);
+
+  const docListeners = new Map();
+  const busListeners = new Map();
+  const detailActiveEvents = [];
+  const intervals = new Map();
+  let nextIntervalId = 1;
+  let openDialogNode = null;
+  let selectionObj = { isCollapsed: true, rangeCount: 0, anchorNode: null, focusNode: null, toString: () => "" };
+  let taskGetCount = 0;
+  let nextGetDeferred = null;
+  let deferAllTaskGets = false;
+  const filesPatchBodies = [];
+
+  const tasksById = new Map();
+  const taskA = {
+    id: "00000000000000a1",
+    name: "TaskA-Initial",
+    protocol: "bt",
+    state: "active",
+    dir: "/downloads/a",
+    uris: ["https://example.com/a.bin"],
+    files: [
+      { index: 0, path: "file0.bin", length: 1000, completed_length: 250, selected: true, priority: 0 },
+      { index: 1, path: "file1.bin", length: 1000, completed_length: 0, selected: true, priority: 0 },
+    ],
+    progress: { total_length: 2000, completed_length: 250, uploaded_length: 0 },
+    metrics: { download_speed: 1024, upload_speed: 0, connections: 2, num_seeders: 1, verified_length: 0 },
+  };
+  const taskB = {
+    id: "00000000000000b2",
+    name: "TaskB-Active",
+    protocol: "bt",
+    state: "active",
+    dir: "/downloads/b",
+    uris: ["https://example.com/b.bin"],
+    files: [{ index: 0, path: "b.bin", length: 4000, completed_length: 1000, selected: true, priority: 0 }],
+    progress: { total_length: 4000, completed_length: 1000, uploaded_length: 0 },
+    metrics: { download_speed: 2048, upload_speed: 0, connections: 3, num_seeders: 2, verified_length: 0 },
+  };
+  tasksById.set(taskA.id, taskA);
+  tasksById.set(taskB.id, taskB);
+
+  const optionsById = new Map([
+    [taskA.id, { effective: { split: 8, max_download_limit: "0" }, overrides: { split: 8 } }],
+    [taskB.id, { effective: { split: 4 }, overrides: {} }],
+  ]);
+
+  const registered = new Map();
+  const t = (key, params, fb) => formatTpl(fb !== undefined ? fb : key, params);
+
+  const ctx = {
+    console, Date, Math, Object, Array, Set, Map, JSON, Error, Number, String, Boolean, Promise,
+    URL, URLSearchParams, encodeURIComponent, decodeURIComponent, TextEncoder, TextDecoder,
+    onscrollend: null,
+    setTimeout,
+    clearTimeout,
+    setInterval(fn) {
+      const id = nextIntervalId++;
+      intervals.set(id, fn);
+      return id;
+    },
+    clearInterval(id) { intervals.delete(id); },
+    document: {
+      hidden: false,
+      activeElement: null,
+      createElement: makeFakeEl,
+      createDocumentFragment: makeFakeFragment,
+      getElementById(id) {
+        if (id === "tasks-workspace") return workspace;
+        if (id === "detail-drawer-mount") return detailMount;
+        return null;
+      },
+      querySelector(sel) {
+        if (sel === "dialog[open]") return openDialogNode;
+        return null;
+      },
+      getSelection: () => selectionObj,
+      addEventListener(ev, fn) {
+        if (!docListeners.has(ev)) docListeners.set(ev, []);
+        docListeners.get(ev).push(fn);
+      },
+    },
+    kakera: {
+      t,
+      i18nKey: (k) => k,
+      renderMessage: (d) => (typeof d === "string" ? d : t(d.key || "", d.params || null, d.fallback !== undefined ? d.fallback : d.key)),
+      formatBytes: (n) => String(n || 0) + " B",
+      formatSpeed: (n) => String(n || 0) + " B/s",
+      formatETA: () => "--",
+      formatTimestamp: (v) => String(v || "--"),
+      formatProtocol: (p) => String(p || "bt").toUpperCase(),
+      normalizeProtocol: (p) => String(p || "bt"),
+      formatState: (s) => String(s || "active"),
+      formatErrorKind: (k) => String(k || ""),
+      formatErrorDetail: (e) => String((e && e.message) || e || ""),
+      deriveTaskName: (tk) => tk.name || tk.id,
+      showToast() {},
+      showError() {},
+      toast() {},
+      refreshAll: () => Promise.resolve(true),
+      register: (name, mod) => registered.set(name, mod),
+      state: { locale: "en", tasksById, capabilities: { apiV1: true, hasBT: true, hasTrackers: true } },
+      bus: {
+        on(ev, fn) {
+          if (!busListeners.has(ev)) busListeners.set(ev, []);
+          busListeners.get(ev).push(fn);
+          return () => {};
+        },
+        emit(ev, payload) {
+          if (ev === "detail:active") detailActiveEvents.push(payload);
+          for (const fn of busListeners.get(ev) || []) fn(payload);
+        },
+      },
+      apiFetch: async (url, init) => {
+        const method = String((init && init.method) || "GET").toUpperCase();
+        if (method === "PATCH" && url.endsWith("/files")) {
+          filesPatchBodies.push(init && init.body ? JSON.parse(JSON.stringify(init.body)) : null);
+          const id = decodeURIComponent(url.slice("/kakera/api/v1/tasks/".length, -"/files".length));
+          const cur = tasksById.get(id);
+          const patched = Object.assign({}, cur, {
+            files: (cur.files || []).map((f) => {
+              const hit = (init.body.files || []).find((pf) => pf.index === f.index);
+              return hit ? Object.assign({}, f, { selected: Boolean(hit.selected) }) : f;
+            }),
+          });
+          tasksById.set(id, patched);
+          return patched;
+        }
+        if (url.endsWith("/options")) {
+          const id = decodeURIComponent(url.slice("/kakera/api/v1/tasks/".length, -"/options".length));
+          return optionsById.get(id) || { effective: {}, overrides: {} };
+        }
+        if (url.startsWith("/kakera/api/v1/tasks/")) {
+          taskGetCount++;
+          const id = decodeURIComponent(url.slice("/kakera/api/v1/tasks/".length));
+          if (nextGetDeferred) {
+            const d = nextGetDeferred;
+            nextGetDeferred = null;
+            return d.promise;
+          }
+          if (deferAllTaskGets) {
+            return new Promise(() => {});
+          }
+          return tasksById.get(id);
+        }
+        return {};
+      },
+    },
+  };
+  ctx.globalThis = ctx;
+  ctx.window = ctx;
+
+  for (const rel of ["js/config-validators.js", "js/task-options.js", "js/detail.js"]) {
+    vm.runInNewContext(fs.readFileSync(path.join(assetsDir, rel), "utf8"), ctx, { filename: rel });
+  }
+
+  const detailMod = registered.get("detail");
+  detailMod.mount();
+
+  // Open Task A: verify #tasks-workspace.has-detail and detail:active event.
+  detailMod.open(taskA.id);
+  await flush();
+  assert.equal(workspace.classList.contains("has-detail"), true, "#tasks-workspace must gain .has-detail on open");
+  assert.equal(detailActiveEvents.slice(-1)[0].id, taskA.id, "detail:active must emit taskA id on open");
+
+  const rootRef = detailMount.querySelector(".detail-root");
+  const drawerRef = detailMount.querySelector(".detail-drawer");
+  const bodyRef = detailMount.querySelector(".detail-body");
+  const tabsBarRef = detailMount.querySelector(".detail-tabs");
+  assert.ok(rootRef && drawerRef && bodyRef && tabsBarRef, "expected persistent shell nodes");
+
+  const assertShellIdentity = (phase) => {
+    assert.equal(detailMount.querySelector(".detail-root"), rootRef, phase + ": .detail-root must keep identity");
+    assert.equal(detailMount.querySelector(".detail-drawer"), drawerRef, phase + ": .detail-drawer must keep identity");
+    assert.equal(detailMount.querySelector(".detail-body"), bodyRef, phase + ": .detail-body must keep identity");
+  };
+
+  // Scroll down on Overview; verify 2s poll preserves shell & scrollTop.
+  bodyRef.scrollTop = 240;
+  tasksById.set(taskA.id, Object.assign({}, taskA, { name: "TaskA-Polled" }));
+  for (const fn of intervals.values()) fn();
+  await flush();
+  assertShellIdentity("2s poll");
+  assert.equal(bodyRef.scrollTop, 240, "2s poll must preserve bodyEl.scrollTop");
+  assert.ok(collectText(drawerRef).includes("TaskA-Polled"), "2s poll must patch updated title in-place");
+
+  // Manual Refresh click: stays on loaded content (no Loading flash) and preserves shell & scrollTop.
+  const manualRefreshDef = makeDeferred();
+  nextGetDeferred = manualRefreshDef;
+  const refreshBtn = findNode(drawerRef, (n) => n.tagName === "BUTTON" && n.textContent === "Refresh");
+  assert.ok(refreshBtn, "expected Detail Refresh button");
+  refreshBtn.dispatch("click");
+  await flush();
+  assert.equal(refreshBtn.disabled, true, "manual Refresh must disable refresh button while in-flight");
+  assert.equal(findNode(bodyRef, (n) => n.classList.contains("empty-state")), null, "manual Refresh on loaded task must NOT collapse body to Loading placeholder");
+  assertShellIdentity("manual Refresh in-flight");
+  assert.equal(bodyRef.scrollTop, 240, "manual Refresh in-flight must preserve bodyEl.scrollTop");
+  manualRefreshDef.resolve(Object.assign({}, taskA, { name: "TaskA-Refreshed" }));
+  await flush();
+  assert.equal(refreshBtn.disabled, false, "manual Refresh must re-enable refresh button after resolve");
+  assertShellIdentity("manual Refresh settled");
+  assert.equal(bodyRef.scrollTop, 240, "manual Refresh must preserve bodyEl.scrollTop");
+  assert.ok(collectText(drawerRef).includes("TaskA-Refreshed"));
+
+  // SSE task:progress preserves shell & scrollTop and patches live metrics.
+  ctx.kakera.bus.emit("task:progress", {
+    task_id: taskA.id,
+    progress: { total_length: 2000, completed_length: 1200, uploaded_length: 0 },
+    metrics: { download_speed: 8192, upload_speed: 0, connections: 4, num_seeders: 2 },
+  });
+  assertShellIdentity("SSE task:progress");
+  assert.equal(bodyRef.scrollTop, 240, "SSE task:progress must preserve bodyEl.scrollTop");
+  assert.ok(collectText(bodyRef).includes("8192 B/s"), "SSE task:progress must patch Overview download speed in-place");
+
+  // onLocaleChange() preserves shell, bodyEl.scrollTop, and tabsBarEl.scrollLeft.
+  tabsBarRef.scrollLeft = 75;
+  ctx.kakera.state.locale = "zh-CN";
+  detailMod.onLocaleChange();
+  assertShellIdentity("onLocaleChange");
+  assert.equal(bodyRef.scrollTop, 240, "onLocaleChange() must preserve bodyEl.scrollTop");
+  assert.equal(tabsBarRef.scrollLeft, 75, "onLocaleChange() must preserve tabsBarEl.scrollLeft");
+
+  // Tab switch -> Files: resets bodyEl.scrollTop to 0 while keeping persistent shell.
+  findNode(tabsBarRef, (n) => n.getAttribute("data-detail-tab") === "files").dispatch("click");
+  await flush();
+  assertShellIdentity("tab switch to files");
+  assert.equal(bodyRef.scrollTop, 0, "tab switch must reset bodyEl.scrollTop to 0");
+
+  // Files checkbox click preserves shell & scrollTop.
+  bodyRef.scrollTop = 185;
+  const fileCbs = findAllNodes(bodyRef, (n) => n.tagName === "INPUT" && n.type === "checkbox");
+  assert.equal(fileCbs.length, 2, "expected 2 file checkboxes");
+  fileCbs[1].checked = false;
+  await fileCbs[1].dispatch("change");
+  assertShellIdentity("files checkbox click");
+  assert.equal(bodyRef.scrollTop, 185, "Files checkbox click must preserve bodyEl.scrollTop");
+  assert.ok(collectText(bodyRef).includes("select_file: 0"), "Files checkbox toggle must update select_file preview");
+
+  // Tab switch -> Options: resets scrollTop to 0; Reset/Keep button preserves shell & scrollTop.
+  findNode(tabsBarRef, (n) => n.getAttribute("data-detail-tab") === "options").dispatch("click");
+  await flush();
+  assertShellIdentity("tab switch to options");
+  assert.equal(bodyRef.scrollTop, 0, "tab switch to options must reset bodyEl.scrollTop to 0");
+
+  bodyRef.scrollTop = 215;
+  const resetBtn = findNode(bodyRef, (n) => n.tagName === "BUTTON" && n.textContent === "Reset");
+  assert.ok(resetBtn, "expected Reset button for overridden split option");
+  await resetBtn.dispatch("click");
+  assertShellIdentity("options Reset click");
+  assert.equal(bodyRef.scrollTop, 215, "Options Reset click must preserve bodyEl.scrollTop");
+  assert.equal(resetBtn.textContent, "Keep", "Options Reset button must toggle to Keep");
+
+  await resetBtn.dispatch("click");
+  assertShellIdentity("options Keep click");
+  assert.equal(bodyRef.scrollTop, 215, "Options Keep click must preserve bodyEl.scrollTop");
+  assert.equal(resetBtn.textContent, "Reset", "Options Keep button must toggle back to Reset");
+
+  // Task switch -> Task B: resets scrollTop to 0, emits detail:active, keeps persistent shell.
+  detailMod.open(taskB.id);
+  await flush();
+  assertShellIdentity("task switch to Task B");
+  assert.equal(bodyRef.scrollTop, 0, "task switch must reset bodyEl.scrollTop to 0");
+  assert.equal(detailActiveEvents.slice(-1)[0].id, taskB.id, "detail:active must emit taskB id on task switch");
+
+  // scroll -> scrollend deferral for BOTH handleLiveTaskProgress & passive poll.
+  bodyRef.dispatch("scroll");
+  const getsWhileScrollingBefore = taskGetCount;
+  for (const fn of intervals.values()) fn();
+  await flush();
+  assert.equal(taskGetCount, getsWhileScrollingBefore, "passive 2s poll must defer while bodyScrolling");
+
+  ctx.kakera.bus.emit("task:progress", {
+    task_id: taskB.id,
+    progress: { total_length: 4000, completed_length: 3000, uploaded_length: 0 },
+    metrics: { download_speed: 65536, upload_speed: 0, connections: 5, num_seeders: 3 },
+  });
+  assert.equal(collectText(bodyRef).includes("65536 B/s"), false, "handleLiveTaskProgress must defer DOM mutation while scrolling");
+
+  bodyRef.dispatch("scrollend");
+  assert.equal(collectText(bodyRef).includes("65536 B/s"), true, "scrollend must flush deferred live progress into DOM");
+
+  // Selection deferral for BOTH handleLiveTaskProgress & passive poll + selectionchange flush.
+  const innerEl = bodyRef.children[0];
+  selectionObj = {
+    isCollapsed: false,
+    rangeCount: 1,
+    anchorNode: innerEl,
+    focusNode: innerEl,
+    toString: () => "TaskB-Active",
+  };
+  const getsWhileSelectedBefore = taskGetCount;
+  for (const fn of intervals.values()) fn();
+  await flush();
+  assert.equal(taskGetCount, getsWhileSelectedBefore, "passive 2s poll must defer while text is selected in drawer");
+
+  ctx.kakera.bus.emit("task:progress", {
+    task_id: taskB.id,
+    progress: { total_length: 4000, completed_length: 3500, uploaded_length: 0 },
+    metrics: { download_speed: 99999, upload_speed: 0, connections: 6, num_seeders: 3 },
+  });
+  assert.equal(collectText(bodyRef).includes("99999 B/s"), false, "handleLiveTaskProgress must defer DOM mutation while drawer text is selected");
+
+  selectionObj = { isCollapsed: true, rangeCount: 0, anchorNode: null, focusNode: null, toString: () => "" };
+  for (const fn of docListeners.get("selectionchange") || []) fn({});
+  assert.equal(collectText(bodyRef).includes("99999 B/s"), true, "selectionchange collapse must flush deferred live progress");
+
+  // Escape key guards: ignored when defaultPrevented or dialog[open], closes otherwise.
+  const dispatchDocKeydown = (ev) => {
+    for (const fn of docListeners.get("keydown") || []) fn(ev);
+  };
+  dispatchDocKeydown({ key: "Escape", defaultPrevented: true });
+  assert.equal(workspace.classList.contains("has-detail"), true, "Escape with defaultPrevented must NOT close drawer");
+  assert.equal(detailMount.children.length, 1, "Escape with defaultPrevented must keep shell mounted");
+
+  openDialogNode = makeFakeEl("dialog");
+  openDialogNode.open = true;
+  dispatchDocKeydown({ key: "Escape", defaultPrevented: false });
+  assert.equal(workspace.classList.contains("has-detail"), true, "Escape while dialog[open] exists must NOT close drawer");
+  assert.equal(detailMount.children.length, 1, "Escape while dialog[open] exists must keep shell mounted");
+
+  openDialogNode = null;
+  dispatchDocKeydown({ key: "Escape", defaultPrevented: false });
+  assert.equal(workspace.classList.contains("has-detail"), false, "Escape with no modal dialog must clear #tasks-workspace.has-detail");
+  assert.equal(detailMount.children.length, 0, "Escape close must tear down detail shell");
+  assert.equal(detailActiveEvents.slice(-1)[0].id, "", "close must emit detail:active with empty id");
+
+  // Pre-GET Files tab regression (SWR instant open before GET /tasks/:id resolves):
+  // toggling 1 checkbox or clicking Invert + Apply must preserve untouched files' selected state.
+  {
+    const taskPreGet = {
+      id: "00000000000000c3",
+      name: "PreGetFilesTask",
+      protocol: "bt",
+      state: "paused",
+      dir: "/downloads/c",
+      files: [
+        { index: 0, path: "docs/readme.txt", length: 1000, completed_length: 0, selected: true, priority: 0 },
+        { index: 1, path: "media/skip.bin", length: 2000, completed_length: 0, selected: true, priority: 0 },
+        { index: 2, path: "media/keep.bin", length: 3000, completed_length: 0, selected: true, priority: 0 },
+      ],
+      progress: { total_length: 6000, completed_length: 0, uploaded_length: 0 },
+      metrics: { download_speed: 0, upload_speed: 0, connections: 0, num_seeders: 0, verified_length: 0 },
+    };
+    const taskPreGetInvert = {
+      id: "00000000000000c4",
+      name: "PreGetInvertTask",
+      protocol: "bt",
+      state: "paused",
+      dir: "/downloads/d",
+      files: [
+        { index: 0, path: "a.bin", length: 1000, completed_length: 0, selected: true, priority: 0 },
+        { index: 1, path: "b.bin", length: 1000, completed_length: 0, selected: false, priority: 0 },
+        { index: 2, path: "c.bin", length: 1000, completed_length: 0, selected: true, priority: 0 },
+      ],
+      progress: { total_length: 3000, completed_length: 0, uploaded_length: 0 },
+      metrics: { download_speed: 0, upload_speed: 0, connections: 0, num_seeders: 0, verified_length: 0 },
+    };
+    tasksById.set(taskPreGet.id, taskPreGet);
+    tasksById.set(taskPreGetInvert.id, taskPreGetInvert);
+
+    deferAllTaskGets = true;
+    filesPatchBodies.length = 0;
+
+    // 1) Toggle 1 file + Apply while GET /tasks/:id is still pending.
+    detailMod.open(taskPreGet.id);
+    findNode(detailMount, (n) => n.getAttribute("data-detail-tab") === "files").dispatch("click");
+    const cbs1 = findAllNodes(detailMount, (n) => n.tagName === "INPUT" && n.type === "checkbox");
+    assert.deepEqual(cbs1.map((c) => c.checked), [true, true, true], "pre-GET files checkboxes must seed from cached task.files");
+    cbs1[1].checked = false;
+    await cbs1[1].dispatch("change");
+    assert.ok(collectText(detailMount).includes("select_file: 0,2"));
+    const applyBtn1 = findNode(detailMount, (n) => n.tagName === "BUTTON" && n.textContent === "Apply File Selection");
+    assert.ok(applyBtn1 && !applyBtn1.disabled);
+    await applyBtn1.dispatch("click");
+    await flush();
+    assert.equal(filesPatchBodies.length, 1, "pre-GET Apply must submit PATCH /files");
+    assert.deepEqual(
+      filesPatchBodies[0].files,
+      [
+        { index: 0, selected: true },
+        { index: 1, selected: false },
+        { index: 2, selected: true },
+      ],
+      "pre-GET Apply must preserve untouched files as selected:true instead of false"
+    );
+
+    // 2) Invert + Apply while GET /tasks/:id is still pending.
+    detailMod.open(taskPreGetInvert.id);
+    findNode(detailMount, (n) => n.getAttribute("data-detail-tab") === "files").dispatch("click");
+    const invertBtn = findNode(detailMount, (n) => n.tagName === "BUTTON" && n.textContent === "Invert");
+    assert.ok(invertBtn, "expected Invert button");
+    await invertBtn.dispatch("click");
+    const cbs2 = findAllNodes(detailMount, (n) => n.tagName === "INPUT" && n.type === "checkbox");
+    assert.deepEqual(cbs2.map((c) => c.checked), [false, true, false], "pre-GET Invert must invert cached task.files selection");
+    const applyBtn2 = findNode(detailMount, (n) => n.tagName === "BUTTON" && n.textContent === "Apply File Selection");
+    await applyBtn2.dispatch("click");
+    await flush();
+    assert.equal(filesPatchBodies.length, 2, "pre-GET Invert+Apply must submit PATCH /files");
+    assert.deepEqual(
+      filesPatchBodies[1].files,
+      [
+        { index: 0, selected: false },
+        { index: 1, selected: true },
+        { index: 2, selected: false },
+      ],
+      "pre-GET Invert+Apply must send accurately inverted file selections"
+    );
+
+    deferAllTaskGets = false;
+    detailMod.close();
+  }
+}
+
+// =========================================================================
+// (b) app.js + tasks.js: global_stat_updated skips .task-card rebuild,
+//     refreshAll preserves .task-card identity in-place, detail:active class
+// =========================================================================
+async function testAppAndTasksScrollPreservation() {
+  const byId = new Map();
+  const registerEl = (id, tag) => {
+    const el = makeFakeEl(tag || "div");
+    el.id = id;
+    el._connectedRoot = true;
+    byId.set(id, el);
+    return el;
+  };
+
+  for (const id of [
+    "version-badge", "transport-pill", "api-secret", "btn-save-secret", "btn-add-open",
+    "btn-refresh", "btn-poll", "btn-theme", "locale-select", "alert-banner",
+    "stat-dl-speed", "stat-ul-speed", "stat-dl-limit", "stat-ul-limit",
+    "stat-active", "stat-waiting", "stat-stopped", "stat-connections",
+    "api-endpoint-label", "features-label", "last-updated",
+    "confirm-dialog-mount", "auth-dialog-mount", "toast-container",
+    "view-tasks", "view-settings", "view-status", "nav-tasks", "nav-settings", "nav-status",
+    "tasks-mount",
+  ]) {
+    registerEl(id, id === "api-secret" ? "input" : id === "locale-select" ? "select" : "div");
+  }
+
+  let articleCreations = 0;
+  let capturedSseOpts = null;
+  const docListeners = new Map();
+  let currentTasksPayload = [
+    {
+      id: "t1",
+      name: "Alpha.iso",
+      protocol: "http",
+      state: "active",
+      dir: "/downloads",
+      progress: { total_length: 1000, completed_length: 200, uploaded_length: 0 },
+      metrics: { download_speed: 500, upload_speed: 0, connections: 2, num_seeders: 0 },
+    },
+    {
+      id: "t2",
+      name: "Beta.iso",
+      protocol: "bt",
+      state: "paused",
+      dir: "/downloads",
+      progress: { total_length: 2000, completed_length: 1000, uploaded_length: 0 },
+      metrics: { download_speed: 0, upload_speed: 0, connections: 0, num_seeders: 1 },
+    },
+  ];
+  let currentStatsPayload = {
+    download_speed: 500,
+    upload_speed: 0,
+    effective_download_limit: 0,
+    effective_upload_limit: 0,
+    num_active: 1,
+    num_waiting: 1,
+    num_stopped: 0,
+    num_stopped_total: 0,
+  };
+
+  const ctx = {
+    console, Date, Math, Object, Array, Set, Map, JSON, Error, Number, String, Boolean, Promise,
+    URL, URLSearchParams, encodeURIComponent, decodeURIComponent, TextEncoder, TextDecoder,
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 1,
+    clearInterval: () => {},
+    addEventListener() {},
+    document: {
+      readyState: "loading",
+      hidden: false,
+      activeElement: null,
+      documentElement: makeFakeEl("html"),
+      createElement(tag) {
+        if (String(tag || "").toLowerCase() === "article") articleCreations++;
+        return makeFakeEl(tag);
+      },
+      createDocumentFragment: makeFakeFragment,
+      getElementById: (id) => byId.get(id) || null,
+      querySelectorAll: () => [],
+      addEventListener(ev, fn) {
+        if (!docListeners.has(ev)) docListeners.set(ev, []);
+        docListeners.get(ev).push(fn);
+      },
+    },
+    fetch: async (url) => {
+      if (url === "/kakera/api/v1/health") {
+        return { status: 200, ok: true, text: async () => JSON.stringify({ status: "ok" }) };
+      }
+      if (url === "/kakera/api/v1/version") {
+        return {
+          status: 200,
+          ok: true,
+          text: async () => JSON.stringify({ version: "1.0.0", protocols: ["http", "bt"], features: ["sse", "metrics"] }),
+        };
+      }
+      if (url === "/kakera/api/v1/stats") {
+        return { status: 200, ok: true, text: async () => JSON.stringify(currentStatsPayload) };
+      }
+      if (url.startsWith("/kakera/api/v1/tasks")) {
+        return {
+          status: 200,
+          ok: true,
+          text: async () => JSON.stringify({ items: currentTasksPayload, total: currentTasksPayload.length }),
+        };
+      }
+      return { status: 200, ok: true, text: async () => "{}" };
+    },
+    kakeraSseClient: {
+      create(opts) {
+        capturedSseOpts = opts;
+        return {
+          connect() { if (opts.onStateChange) opts.onStateChange("connected", { reconnects: 0, droppedTotal: 0 }); },
+          disconnect() {},
+          reconnectNow() {},
+          getStats: () => ({ reconnects: 0, droppedTotal: 0, lastEventAt: Date.now(), lastEventType: "global_stat_updated" }),
+        };
+      },
+    },
+  };
+  ctx.globalThis = ctx;
+  ctx.window = ctx;
+
+  for (const rel of ["js/api-client.js", "app.js", "js/tasks.js"]) {
+    vm.runInNewContext(fs.readFileSync(path.join(assetsDir, rel), "utf8"), ctx, { filename: rel });
+  }
+
+  const seenMetas = [];
+  ctx.kakera.register("meta-spy", {
+    onStateChange(_st, meta) { seenMetas.push(meta && meta.kind); },
+  });
+
+  // Boot app.js via DOMContentLoaded.
+  for (const fn of docListeners.get("DOMContentLoaded") || []) fn();
+  await flush();
+
+  const tasksMount = byId.get("tasks-mount");
+  const taskList = findNode(tasksMount, (n) => n.id === "task-list");
+  assert.ok(taskList && taskList.children.length === 2, "expected 2 rendered task cards");
+  const card1 = taskList.children[0];
+  const card2 = taskList.children[1];
+  assert.equal(card1.getAttribute("data-task-id"), "t1");
+  assert.equal(card2.getAttribute("data-task-id"), "t2");
+
+  // 1) global_stat_updated -> meta.kind === "stats" skips .task-card rebuild.
+  const articlesBeforeStats = articleCreations;
+  seenMetas.length = 0;
+  capturedSseOpts.onEvent("global_stat_updated", {
+    stat: {
+      download_speed: 4096,
+      upload_speed: 1024,
+      effective_download_limit: 0,
+      effective_upload_limit: 0,
+      num_active: 1,
+      num_waiting: 1,
+      num_stopped: 0,
+      num_stopped_total: 0,
+    },
+  });
+  assert.deepEqual(seenMetas, ["stats"], "global_stat_updated must notify modules with meta.kind === 'stats'");
+  assert.equal(articleCreations, articlesBeforeStats, "global_stat_updated must NOT create any new .task-card elements");
+  assert.equal(taskList.children[0], card1, "global_stat_updated must preserve card1 DOM identity");
+  assert.equal(taskList.children[1], card2, "global_stat_updated must preserve card2 DOM identity");
+  assert.equal(byId.get("stat-dl-speed").textContent, "4.00 KiB/s", "global_stat_updated must update topbar speed");
+
+  // 2) refreshAll with unchanged order preserves exact .task-card DOM identity and patches in-place.
+  currentTasksPayload = [
+    {
+      id: "t1",
+      name: "Alpha-Renamed.iso",
+      protocol: "http",
+      state: "active",
+      dir: "/downloads",
+      progress: { total_length: 1000, completed_length: 600, uploaded_length: 0 },
+      metrics: { download_speed: 2048, upload_speed: 0, connections: 4, num_seeders: 0 },
+    },
+    currentTasksPayload[1],
+  ];
+  const articlesBeforeRefresh = articleCreations;
+  await ctx.kakera.refreshAll(false);
+  await flush();
+  assert.equal(articleCreations, articlesBeforeRefresh, "refreshAll with unchanged order must NOT create new .task-card elements");
+  assert.equal(taskList.children[0], card1, "refreshAll must preserve card1 DOM identity");
+  assert.equal(taskList.children[1], card2, "refreshAll must preserve card2 DOM identity");
+  assert.equal(card1.querySelector(".task-name-btn").textContent, "Alpha-Renamed.iso", "refreshAll must patch task name in-place");
+  assert.equal(card1.querySelector(".task-progress-pct").textContent, "60.0%", "refreshAll must patch progress pct in-place");
+
+  // 3) detail:active toggles .task-card--inspected cleanly.
+  ctx.kakera.bus.emit("detail:active", { id: "t1" });
+  assert.equal(card1.classList.contains("task-card--inspected"), true, "detail:active(t1) must add .task-card--inspected to card1");
+  assert.equal(card2.classList.contains("task-card--inspected"), false, "detail:active(t1) must leave card2 uninspected");
+
+  ctx.kakera.bus.emit("detail:active", { id: "t2" });
+  assert.equal(card1.classList.contains("task-card--inspected"), false, "detail:active(t2) must clear .task-card--inspected from card1");
+  assert.equal(card2.classList.contains("task-card--inspected"), true, "detail:active(t2) must add .task-card--inspected to card2");
+
+  ctx.kakera.bus.emit("detail:active", { id: "" });
+  assert.equal(card1.classList.contains("task-card--inspected"), false);
+  assert.equal(card2.classList.contains("task-card--inspected"), false);
+}
+
+// =========================================================================
+// (c) settings.js + status.js + SWR sub-panels (bt-bans, cookies, taxonomy, automation)
+// =========================================================================
+async function testSettingsStatusAndSWRSubPanels() {
+  // --- c1. settings.js: meta.kind === "stats" preserves .settings-nav nodes & scrollTop ---
+  {
+    const root = makeFakeEl("div");
+    root.id = "view-settings";
+    root._connectedRoot = true;
+    const registered = new Map();
+    let cfgStateChangeCalls = 0;
+
+    const ctx = {
+      console, Date, Math, Object, Array, Set, Map, JSON, Error, Number, String, Boolean, Promise,
+      document: {
+        createElement: makeFakeEl,
+        createDocumentFragment: makeFakeFragment,
+        getElementById: (id) => (id === "view-settings" ? root : null),
+      },
+      kakeraConfigPanel: {
+        create() {
+          const secs = [
+            { id: "cfg-download", title: "Download" },
+            { id: "cfg-proxy", title: "Proxy" },
+          ];
+          return {
+            isSectionId: (id) => secs.some((s) => s.id === id),
+            getSections: () => secs,
+            ensureLoaded() {},
+            getDirtyCount: (id) => (id === "cfg-download" ? 1 : 0),
+            renderSection: (id) => {
+              const s = makeFakeEl("section");
+              s.className = "settings-section";
+              s.textContent = "Section " + id;
+              return s;
+            },
+            renderSaveBar(el) { el.classList.add("hidden"); },
+            onStateChange() { cfgStateChangeCalls++; },
+          };
+        },
+      },
+      kakera: {
+        t: (_k, p, fb) => formatTpl(fb || _k, p),
+        state: { locale: "en", capabilities: { apiV1: true, hasRuntimeConfig: true } },
+        bus: { on: () => () => {}, emit() {} },
+        register: (name, mod) => registered.set(name, mod),
+      },
+    };
+    ctx.globalThis = ctx;
+    ctx.window = ctx;
+
+    vm.runInNewContext(fs.readFileSync(path.join(assetsDir, "js", "settings.js"), "utf8"), ctx, { filename: "js/settings.js" });
+    const settingsMod = registered.get("settings");
+    settingsMod.mount(root, ctx.kakera);
+    settingsMod.onViewActivate("settings", "cfg-download");
+
+    const navEl = root.querySelector(".settings-nav");
+    const dlNavBtn = findNode(navEl, (n) => n.getAttribute("data-settings-section") === "cfg-download");
+    const proxyNavBtn = findNode(navEl, (n) => n.getAttribute("data-settings-section") === "cfg-proxy");
+    assert.ok(navEl && dlNavBtn && proxyNavBtn, "expected settings nav buttons");
+
+    navEl.scrollTop = 145;
+    settingsMod.onStateChange(ctx.kakera.state, { kind: "stats" });
+    assert.equal(cfgStateChangeCalls, 0, "settings.js must ignore meta.kind === 'stats' without notifying configPanel");
+    assert.equal(findNode(navEl, (n) => n.getAttribute("data-settings-section") === "cfg-download"), dlNavBtn, "settings-nav Download button must preserve identity on stats");
+    assert.equal(findNode(navEl, (n) => n.getAttribute("data-settings-section") === "cfg-proxy"), proxyNavBtn, "settings-nav Proxy button must preserve identity on stats");
+    assert.equal(navEl.scrollTop, 145, "settings-nav scrollTop must be preserved on stats");
+
+    settingsMod.navigateSection("cfg-proxy");
+    assert.equal(findNode(navEl, (n) => n.getAttribute("data-settings-section") === "cfg-proxy"), proxyNavBtn, "navigating sections must reuse nav buttons in-place");
+    assert.equal(proxyNavBtn.classList.contains("is-active"), true);
+    assert.equal(navEl.scrollTop, 145, "navigating sections must preserve settings-nav scrollTop");
+  }
+
+  // --- c2. status.js: 5s /metrics refresh preserves <details.diag-raw-metrics> & <pre.diag-raw-pre> identity & scrollTop ---
+  {
+    const root = makeFakeEl("div");
+    root.id = "view-status";
+    root._connectedRoot = true;
+    const registered = new Map();
+    const intervals = new Map();
+    let nextIntId = 1;
+    let promBody = "kakera_disk_writes_total 10\nkakera_goroutines 42\n";
+
+    class FakeElement { constructor() {} }
+    class FakeNode { constructor() {} }
+
+    const ctx = {
+      console, Date, Math, Object, Array, Set, Map, JSON, Error, Number, String, Boolean, Promise,
+      Element: FakeElement,
+      Node: FakeNode,
+      performance: { now: () => 100 },
+      setTimeout,
+      clearTimeout,
+      setInterval(fn) { const id = nextIntId++; intervals.set(id, fn); return id; },
+      clearInterval(id) { intervals.delete(id); },
+      document: {
+        hidden: false,
+        createElement: makeFakeEl,
+        createDocumentFragment: makeFakeFragment,
+        getElementById: (id) => (id === "view-status" ? root : null),
+      },
+      fetch: async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => "application/json" },
+        json: async () => ({ status: "ok" }),
+      }),
+      kakera: {
+        t: (_k, p, fb) => formatTpl(fb || _k, p),
+        state: {
+          connected: true,
+          apiAvailable: true,
+          pollEnabled: true,
+          capabilities: { apiV1: true, hasMetrics: true, protocols: ["http", "bt"], features: ["metrics"] },
+          globalStat: { counts: { active: 1 } },
+        },
+        api: { getText: async () => promBody },
+        bus: { on: () => () => {} },
+        register: (name, mod) => registered.set(name, mod),
+      },
+    };
+    ctx.globalThis = ctx;
+    ctx.window = ctx;
+
+    vm.runInNewContext(fs.readFileSync(path.join(assetsDir, "js", "status.js"), "utf8"), ctx, { filename: "js/status.js" });
+    const statusMod = registered.get("status");
+    statusMod.mount(root);
+    statusMod.onViewActivate("status");
+    await flush();
+
+    const rawDetails = root.querySelector(".diag-raw-metrics");
+    const rawPre = root.querySelector(".diag-raw-pre");
+    assert.ok(rawDetails && rawPre, "expected .diag-raw-metrics and .diag-raw-pre");
+    rawDetails.open = true;
+    rawDetails.dispatch("toggle");
+    rawPre.scrollTop = 210;
+    rawPre.scrollLeft = 35;
+
+    // Trigger 5s /metrics refresh interval with updated exposition text.
+    promBody = "kakera_disk_writes_total 25\nkakera_goroutines 99\n";
+    for (const fn of intervals.values()) fn();
+    await flush();
+
+    assert.equal(root.querySelector(".diag-raw-metrics"), rawDetails, "5s /metrics refresh must preserve <details class='diag-raw-metrics'> identity");
+    assert.equal(root.querySelector(".diag-raw-pre"), rawPre, "5s /metrics refresh must preserve <pre class='diag-raw-pre'> identity");
+    assert.equal(rawDetails.open, true, "5s /metrics refresh must preserve raw details open state");
+    assert.equal(rawPre.scrollTop, 210, "5s /metrics refresh must preserve <pre> scrollTop");
+    assert.equal(rawPre.scrollLeft, 35, "5s /metrics refresh must preserve <pre> scrollLeft");
+    assert.ok(rawPre.textContent.includes("kakera_goroutines 99"), "5s /metrics refresh must update raw text in-place");
+
+    // meta.kind === "stats" must also preserve raw details & pre identity/scrollTop.
+    statusMod.onStateChange(ctx.kakera.state, { kind: "stats" });
+    assert.equal(root.querySelector(".diag-raw-metrics"), rawDetails);
+    assert.equal(root.querySelector(".diag-raw-pre"), rawPre);
+    assert.equal(rawPre.scrollTop, 210);
+    statusMod.onViewDeactivate("status");
+  }
+
+  // --- c3. SWR sub-panels: manual refresh keeps loaded content (no LOADING collapse) ---
+  // 1) bt-bans.js
+  {
+    let deferredBanResp = null;
+    let banPayload = {
+      bt_enabled: true, anti_leech_enabled: true, mode: "ban",
+      bans: [{
+        prefix: "203.0.113.10/32",
+        source: "manual",
+        reason: "initial-ban",
+        rule: "",
+        client: "",
+        peer_id: "",
+        info_hash: "",
+        uploaded_bytes: 0,
+        banned_at: "2026-12-30T00:00:00Z",
+        expires_at: "2026-12-31T00:00:00Z",
+      }],
+      rule_subscriptions: [],
+    };
+    const ctx = {
+      console, Date, Math, Object, Array, Set, Map, JSON, Error, Number, String, Boolean, Promise,
+      URL, URLSearchParams, encodeURIComponent, TextEncoder, TextDecoder,
+      document: { createElement: makeFakeEl, createDocumentFragment: makeFakeFragment },
+    };
+    ctx.globalThis = ctx;
+    vm.runInNewContext(fs.readFileSync(path.join(assetsDir, "js", "bt-bans.js"), "utf8"), ctx, { filename: "js/bt-bans.js" });
+
+    let tree = null;
+    const mod = ctx.kakeraBtBans.create({
+      kakera: {
+        t: (_k, p, fb) => formatTpl(fb || _k, p),
+        state: { capabilities: { apiV1: true } },
+        apiFetch: async () => (deferredBanResp ? deferredBanResp.promise : banPayload),
+        showToast() {},
+        formatErrorDetail: (e) => String(e),
+        formatBytes: (n) => String(n || 0) + " B",
+        formatTimestamp: (v) => String(v || "--"),
+      },
+      isActive: () => true,
+      requestRender: () => { tree = mod.renderSection(); },
+    });
+    mod.onActivate();
+    await flush();
+    assert.ok(collectText(tree).includes("203.0.113.10/32"), "bt-bans initial content must render");
+
+    deferredBanResp = makeDeferred();
+    const refreshBtn = findNode(tree, (n) => n.getAttribute("data-bt-ban-refresh") === "true");
+    refreshBtn.dispatch("click");
+    await flush();
+    assert.equal(tree.getAttribute("data-bt-bans-status"), "ready", "bt-bans manual refresh must NOT collapse to loading status");
+    assert.equal(findNode(tree, (n) => n.classList.contains("settings-loading")), null, "bt-bans manual refresh must NOT render .settings-loading");
+    assert.ok(collectText(tree).includes("203.0.113.10/32"), "bt-bans manual refresh must retain loaded content while refreshing");
+    assert.equal(findNode(tree, (n) => n.getAttribute("data-bt-ban-refresh") === "true").disabled, true);
+
+    deferredBanResp.resolve(Object.assign({}, banPayload, {
+      bans: [{ prefix: "198.51.100.7/32", source: "manual", reason: "updated-ban", banned_at: "2026-12-30T00:00:00Z", expires_at: "2026-12-31T00:00:00Z" }],
+    }));
+    deferredBanResp = null;
+    await flush();
+    assert.ok(collectText(tree).includes("198.51.100.7/32"));
+    assert.equal(findNode(tree, (n) => n.getAttribute("data-bt-ban-refresh") === "true").disabled, false);
+  }
+
+  // 2) cookies.js
+  {
+    let deferredCookieResp = null;
+    const cookiePayload = {
+      total_cookies: 2, file_cookies: 1, runtime_cookies: 1,
+      domains: [{ domain: "cdn.example.com", count: 2, sources: ["file", "runtime"], secure_count: 2, http_only_count: 1, session_count: 0, expired_count: 0, names: ["sid"] }],
+    };
+    const ctx = {
+      console, Date, Math, Object, Array, Set, Map, JSON, Error, Number, String, Boolean, Promise,
+      URL, URLSearchParams, encodeURIComponent, TextEncoder, TextDecoder,
+      document: { createElement: makeFakeEl, createDocumentFragment: makeFakeFragment },
+    };
+    ctx.globalThis = ctx;
+    vm.runInNewContext(fs.readFileSync(path.join(assetsDir, "js", "cookies.js"), "utf8"), ctx, { filename: "js/cookies.js" });
+
+    let tree = null;
+    const mod = ctx.kakeraCookies.create({
+      kakera: {
+        t: (_k, p, fb) => formatTpl(fb || _k, p),
+        state: { capabilities: { apiV1: true, hasHTTPCookies: true } },
+        apiFetch: async () => (deferredCookieResp ? deferredCookieResp.promise : cookiePayload),
+        showToast() {},
+        showError() {},
+        formatErrorDetail: (e) => String(e),
+        formatBytes: (n) => String(n || 0) + " B",
+      },
+      isActive: () => true,
+      requestRender: () => { tree = mod.renderSection(); },
+    });
+    mod.onActivate();
+    await flush();
+    assert.ok(collectText(tree).includes("cdn.example.com"), "cookies initial content must render");
+
+    deferredCookieResp = makeDeferred();
+    findNode(tree, (n) => n.getAttribute("data-cookies-refresh") === "true").dispatch("click");
+    await flush();
+    assert.equal(tree.getAttribute("data-cookies-status"), "ready", "cookies manual refresh must NOT collapse to loading status");
+    assert.ok(collectText(tree).includes("cdn.example.com"), "cookies manual refresh must retain loaded domain table while refreshing");
+    assert.equal(findNode(tree, (n) => n.getAttribute("data-cookies-refresh") === "true").disabled, true);
+
+    deferredCookieResp.resolve(Object.assign({}, cookiePayload, {
+      domains: [{ domain: "media.example.org", count: 1, sources: ["runtime"], secure_count: 1, http_only_count: 0, session_count: 0, expired_count: 0, names: ["tok"] }],
+    }));
+    deferredCookieResp = null;
+    await flush();
+    assert.ok(collectText(tree).includes("media.example.org"));
+    assert.equal(findNode(tree, (n) => n.getAttribute("data-cookies-refresh") === "true").disabled, false);
+  }
+
+  // 3) taxonomy-panel.js
+  {
+    let deferredTaxCats = null;
+    let deferredTaxTags = null;
+    let cats = [{ name: "movies", count: 3, options: {} }];
+    let tags = [{ name: "4k", count: 2 }];
+    const ctx = {
+      console, Date, Math, Object, Array, Set, Map, JSON, Error, Number, String, Boolean, Promise,
+      URL, URLSearchParams, encodeURIComponent, TextEncoder, TextDecoder,
+      document: { createElement: makeFakeEl, createDocumentFragment: makeFakeFragment },
+    };
+    ctx.globalThis = ctx;
+    vm.runInNewContext(fs.readFileSync(path.join(assetsDir, "js", "taxonomy-panel.js"), "utf8"), ctx, { filename: "js/taxonomy-panel.js" });
+
+    let tree = null;
+    const mod = ctx.kakeraTaxonomyPanel.create({
+      kakera: {
+        t: (_k, p, fb) => formatTpl(fb || _k, p),
+        state: { capabilities: { apiV1: true, hasCategories: true, hasTags: true } },
+        taxonomy: {
+          hasCategories: () => true,
+          hasTags: () => true,
+          listCategories: async () => (deferredTaxCats ? deferredTaxCats.promise : cats),
+          listTags: async () => (deferredTaxTags ? deferredTaxTags.promise : tags),
+          getCategories: () => cats,
+          getTags: () => tags,
+          formatCategorySummary: () => [],
+        },
+        showToast() {},
+        showError() {},
+        formatErrorDetail: (e) => String(e),
+      },
+      isActive: () => true,
+      requestRender: () => { tree = mod.renderSection(); },
+    });
+    mod.onActivate();
+    await flush();
+    assert.ok(collectText(tree).includes("movies"), "taxonomy initial content must render");
+
+    deferredTaxCats = makeDeferred();
+    deferredTaxTags = makeDeferred();
+    findNode(tree, (n) => n.getAttribute("data-tax-refresh") === "true").dispatch("click");
+    await flush();
+    assert.equal(findNode(tree, (n) => n.classList.contains("settings-loading")), null, "taxonomy manual refresh must NOT collapse to .settings-loading");
+    assert.ok(collectText(tree).includes("movies"), "taxonomy manual refresh must retain loaded categories while refreshing");
+    assert.equal(findNode(tree, (n) => n.getAttribute("data-tax-refresh") === "true").disabled, true);
+
+    cats = [{ name: "anime", count: 5, options: {} }];
+    deferredTaxCats.resolve(cats);
+    deferredTaxTags.resolve(tags);
+    deferredTaxCats = null;
+    deferredTaxTags = null;
+    await flush();
+    assert.ok(collectText(tree).includes("anime"));
+    assert.equal(findNode(tree, (n) => n.getAttribute("data-tax-refresh") === "true").disabled, false);
+  }
+
+  // 4) automation.js
+  {
+    let deferredWatchStatus = null;
+    let deferredWatchHist = null;
+    const watchStatusV1 = {
+      enabled: true, watch_enabled: true,
+      dirs: [{ id: "w1", path: "/watch/torrents", enabled: true, mode: "bt", recursive: false, scanned_total: 4 }],
+    };
+    const watchHistV1 = { total: 1, limit: 25, offset: 0, items: [{ id: 1, watch_id: "w1", rel_path: "demo.torrent", status: "enqueued", processed_at: "2026-12-30T00:00:00Z" }] };
+    const ctx = {
+      console, Date, Math, Object, Array, Set, Map, JSON, Error, Number, String, Boolean, Promise,
+      URL, URLSearchParams, encodeURIComponent, TextEncoder, TextDecoder,
+      document: { createElement: makeFakeEl, createDocumentFragment: makeFakeFragment, getElementById: () => null },
+    };
+    ctx.globalThis = ctx;
+    vm.runInNewContext(fs.readFileSync(path.join(assetsDir, "js", "automation.js"), "utf8"), ctx, { filename: "js/automation.js" });
+
+    let tree = null;
+    const mod = ctx.kakeraAutomation.create({
+      kakera: {
+        t: (_k, p, fb) => formatTpl(fb || _k, p),
+        state: { capabilities: { apiV1: true, hasRuntimeConfig: true } },
+        apiFetch: async (url) => {
+          if (url === "/kakera/api/v1/watch/status") {
+            return deferredWatchStatus ? deferredWatchStatus.promise : watchStatusV1;
+          }
+          if (url.startsWith("/kakera/api/v1/watch/history")) {
+            return deferredWatchHist ? deferredWatchHist.promise : watchHistV1;
+          }
+          return {};
+        },
+        showToast() {},
+        showError() {},
+        formatErrorDetail: (e) => String(e),
+        formatBytes: (n) => String(n || 0) + " B",
+        formatTimestamp: (v) => String(v || "--"),
+      },
+      isActive: () => true,
+      requestRender: () => { tree = mod.renderSection(); },
+    });
+    mod.onActivate(true);
+    await flush();
+    assert.ok(collectText(tree).includes("/watch/torrents"), "automation initial watch content must render");
+
+    deferredWatchStatus = makeDeferred();
+    deferredWatchHist = makeDeferred();
+    mod.refreshCurrentTab(true);
+    await flush();
+    assert.equal(findNode(tree, (n) => n.classList.contains("settings-loading")), null, "automation manual refresh must NOT collapse to .settings-loading");
+    assert.ok(collectText(tree).includes("/watch/torrents"), "automation manual refresh must retain loaded watch dirs while refreshing");
+    assert.ok(collectText(tree).includes("demo.torrent"), "automation manual refresh must retain loaded watch history while refreshing");
+
+    deferredWatchStatus.resolve({
+      enabled: true, watch_enabled: true,
+      dirs: [{ id: "w1", path: "/watch/updated", enabled: true, mode: "bt", recursive: false, scanned_total: 5 }],
+    });
+    deferredWatchHist.resolve(watchHistV1);
+    deferredWatchStatus = null;
+    deferredWatchHist = null;
+    await flush();
+    assert.ok(collectText(tree).includes("/watch/updated"));
+  }
+}
+
+async function testDetailDesktopViewportFit() {
+  const workspace = makeFakeEl("div");
+  workspace.id = "tasks-workspace";
+  workspace._connectedRoot = true;
+  const tasksMount = makeFakeEl("div");
+  tasksMount.id = "tasks-mount";
+  const detailMount = makeFakeEl("div");
+  detailMount.id = "detail-drawer-mount";
+  const topbar = makeFakeEl("header");
+  topbar.className = "topbar";
+  const statsGrid = makeFakeEl("section");
+  statsGrid.className = "stats-grid";
+  const addPanel = makeFakeEl("section");
+  addPanel.id = "add-panel";
+  const alertBanner = makeFakeEl("div");
+  alertBanner.id = "alert-banner";
+  workspace.append(tasksMount, detailMount);
+
+  // Controllable layout geometry (mirrors 2000x959 desktop screenshot + dynamic scroll/resize).
+  let vpW = 2000;
+  let vpH = 959;
+  let scrollY = 0;
+  let topbarH = 58;
+  let wsDocTop = 212;
+  let tasksH = 550;
+
+  topbar.getBoundingClientRect = () => ({ top: 0, bottom: topbarH, height: topbarH, width: vpW });
+  workspace.getBoundingClientRect = () => ({ top: wsDocTop - scrollY, width: 1400, height: Math.max(tasksH, 400) });
+  tasksMount.getBoundingClientRect = () => ({ top: wsDocTop - scrollY, width: 620, height: tasksH });
+
+  const winListeners = new Map();
+  let roInstances = 0;
+  let roDisconnects = 0;
+  let roObservedCount = 0;
+  let roCallback = null;
+  class FakeResizeObserver {
+    constructor(cb) {
+      roInstances++;
+      roCallback = cb;
+      this._els = [];
+    }
+    observe(el) {
+      this._els.push(el);
+      roObservedCount++;
+    }
+    disconnect() {
+      roDisconnects++;
+      this._els = [];
+    }
+  }
+
+  const tasksById = new Map([
+    ["00000000000000f1", {
+      id: "00000000000000f1",
+      name: "ViewportFitTask",
+      protocol: "bt",
+      state: "seeding",
+      dir: "/downloads",
+      progress: { total_length: 4096, completed_length: 4096, uploaded_length: 256 },
+      metrics: { download_speed: 0, upload_speed: 0, connections: 0, num_seeders: 0 },
+    }],
+  ]);
+
+  const registered = new Map();
+  const t = (key, params, fb) => formatTpl(fb !== undefined ? fb : key, params);
+
+  const ctx = {
+    console, Date, Math, Object, Array, Set, Map, JSON, Error, Number, String, Boolean, Promise,
+    URL, URLSearchParams, encodeURIComponent, decodeURIComponent, TextEncoder, TextDecoder,
+    ResizeObserver: FakeResizeObserver,
+    getComputedStyle: () => ({ fontSize: "16px" }),
+    requestAnimationFrame: (fn) => { fn(); return 1; },
+    cancelAnimationFrame: () => {},
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 1,
+    clearInterval: () => {},
+    get innerWidth() { return vpW; },
+    get innerHeight() { return vpH; },
+    get scrollY() { return scrollY; },
+    matchMedia: (q) => {
+      const m = String(q).match(/min-width:\s*(\d+)px/);
+      return { matches: m ? vpW >= Number(m[1]) : false };
+    },
+    addEventListener(ev, fn) {
+      if (!winListeners.has(ev)) winListeners.set(ev, new Set());
+      winListeners.get(ev).add(fn);
+    },
+    removeEventListener(ev, fn) {
+      if (winListeners.has(ev)) winListeners.get(ev).delete(fn);
+    },
+    document: {
+      hidden: false,
+      activeElement: null,
+      documentElement: {
+        get clientHeight() { return vpH; },
+      },
+      createElement: makeFakeEl,
+      createDocumentFragment: makeFakeFragment,
+      getElementById(id) {
+        if (id === "tasks-workspace") return workspace;
+        if (id === "tasks-mount") return tasksMount;
+        if (id === "detail-drawer-mount") return detailMount;
+        if (id === "add-panel") return addPanel;
+        if (id === "alert-banner") return alertBanner;
+        return null;
+      },
+      querySelector(sel) {
+        if (sel === ".topbar") return topbar;
+        if (sel === "#view-tasks .stats-grid") return statsGrid;
+        return null;
+      },
+      addEventListener() {},
+    },
+    kakera: {
+      t,
+      i18nKey: (k) => k,
+      renderMessage: (d) => (typeof d === "string" ? d : t(d.key || "", d.params || null, d.fallback !== undefined ? d.fallback : d.key)),
+      formatBytes: (n) => String(n || 0) + " B",
+      formatSpeed: (n) => String(n || 0) + " B/s",
+      formatETA: () => "--",
+      formatTimestamp: (v) => String(v || "--"),
+      formatProtocol: (p) => String(p || "bt").toUpperCase(),
+      normalizeProtocol: (p) => String(p || "bt"),
+      formatState: (s) => String(s || "seeding"),
+      formatErrorKind: (k) => String(k || ""),
+      formatErrorDetail: (e) => String((e && e.message) || e || ""),
+      deriveTaskName: (tk) => tk.name || tk.id,
+      showToast() {},
+      showError() {},
+      toast() {},
+      refreshAll: () => Promise.resolve(true),
+      register: (name, mod) => registered.set(name, mod),
+      state: { locale: "en", tasksById, capabilities: { apiV1: true, hasBT: true } },
+      bus: { on: () => () => {}, emit() {} },
+      apiFetch: async (url) => {
+        if (url.endsWith("/options")) return { effective: {}, overrides: {} };
+        return tasksById.get("00000000000000f1");
+      },
+    },
+  };
+  ctx.globalThis = ctx;
+  ctx.window = ctx;
+
+  for (const rel of ["js/config-validators.js", "js/task-options.js", "js/detail.js"]) {
+    vm.runInNewContext(fs.readFileSync(path.join(assetsDir, rel), "utf8"), ctx, { filename: rel });
+  }
+
+  const dispatchWin = (ev) => {
+    for (const fn of Array.from(winListeners.get(ev) || [])) fn({});
+  };
+  const detailMod = registered.get("detail");
+  detailMod.mount();
+  detailMod.open("00000000000000f1");
+  await flush();
+
+  const rootRef = detailMount.querySelector(".detail-root");
+  assert.ok(rootRef, "expected .detail-root");
+  assert.equal(roInstances, 1, "expected ResizeObserver instantiated once on open");
+  assert.equal(roObservedCount, 5, "expected ResizeObserver observing 5 acyclic layout siblings");
+
+  // 1) Initial 2000x959 desktop screenshot geometry (2 short tasks, scrollY=0):
+  //    stickyTop = 58 + 14 = 72px; detail card fits from y=212 to y=945 => blockSize = 733px!
+  assert.equal(rootRef.style.getPropertyValue("--detail-sticky-top"), "72px");
+  assert.equal(rootRef.style.getPropertyValue("--detail-block-size"), "733px");
+  assert.equal(rootRef.classList.contains("detail-root--clipped-bottom"), false);
+
+  // Scrolling down 56px to reveal footer on a short task list MUST NOT grow .detail-root (zero feedback loop).
+  scrollY = 56;
+  dispatchWin("scroll");
+  assert.equal(rootRef.style.getPropertyValue("--detail-block-size"), "733px");
+
+  // 2) Long task list (tasksH=2200): stays 733px at scrollY=0, expands smoothly to 873px when scrolled past stats!
+  scrollY = 0;
+  tasksH = 2200;
+  roCallback();
+  assert.equal(rootRef.style.getPropertyValue("--detail-block-size"), "733px");
+
+  scrollY = 200;
+  dispatchWin("scroll");
+  assert.equal(rootRef.style.getPropertyValue("--detail-block-size"), "873px");
+  assert.equal(rootRef.classList.contains("detail-root--clipped-bottom"), false);
+
+  // Scrolling to very bottom of long page (footer 70px visible => effectivePaneBottom = 889px):
+  // clamps blockSize to 889 - 72 = 817px so header never slides behind .topbar!
+  scrollY = wsDocTop + tasksH - (vpH - 70);
+  dispatchWin("scroll");
+  assert.equal(rootRef.style.getPropertyValue("--detail-block-size"), "817px");
+
+  // 3) Wrapped 2-row topbar (height=104) at narrow desktop (1040x768): stickyTop adapts to 118px.
+  vpW = 1040;
+  vpH = 768;
+  topbarH = 104;
+  wsDocTop = 365;
+  scrollY = 0;
+  dispatchWin("resize");
+  assert.equal(rootRef.style.getPropertyValue("--detail-sticky-top"), "118px");
+  assert.equal(rootRef.style.getPropertyValue("--detail-block-size"), "389px");
+  assert.equal(rootRef.classList.contains("detail-root--clipped-bottom"), false);
+
+  // 4) Extreme case: #add-panel open pushes workspace near bottom of a 640px viewport (wsDocTop=540).
+  //    Floor 320px extends past viewport => sets detail-root--clipped-bottom so scroll chaining unblocks!
+  vpH = 640;
+  topbarH = 58;
+  wsDocTop = 540;
+  scrollY = 0;
+  roCallback();
+  assert.equal(rootRef.style.getPropertyValue("--detail-block-size"), "320px");
+  assert.equal(rootRef.classList.contains("detail-root--clipped-bottom"), true);
+
+  // Once user scrolls workspace into view (scrollY=400), clipped-bottom clears and detail expands cleanly.
+  scrollY = 400;
+  dispatchWin("scroll");
+  assert.equal(rootRef.classList.contains("detail-root--clipped-bottom"), false);
+  assert.equal(rootRef.style.getPropertyValue("--detail-block-size"), "486px");
+
+  // 5) Narrow mobile viewport (<1024px) clears desktop custom properties & clipped flag.
+  vpW = 900;
+  dispatchWin("resize");
+  assert.equal(rootRef.style.getPropertyValue("--detail-sticky-top"), "");
+  assert.equal(rootRef.style.getPropertyValue("--detail-block-size"), "");
+  assert.equal(rootRef.classList.contains("detail-root--clipped-bottom"), false);
+
+  // 6) closeDrawer() disconnects ResizeObserver and removes window listeners (zero leaks).
+  detailMod.close();
+  assert.equal(roDisconnects, 1, "closeDrawer() must disconnect ResizeObserver");
+  assert.equal((winListeners.get("scroll") || new Set()).size, 0, "closeDrawer() must remove scroll listener");
+  assert.equal((winListeners.get("resize") || new Set()).size, 0, "closeDrawer() must remove resize listener");
+}
+
+async function testDetailAsyncRefreshAndOptionsRebuildRegressions() {
+  const workspace = makeFakeEl("div");
+  workspace.id = "tasks-workspace";
+  workspace._connectedRoot = true;
+  const detailMount = makeFakeEl("div");
+  detailMount.id = "detail-drawer-mount";
+  workspace.appendChild(detailMount);
+
+  const tasksById = new Map();
+  const completedTask = {
+    id: "00000000000000c3",
+    name: "Completed-Task",
+    protocol: "http",
+    state: "completed",
+    dir: "/downloads/done",
+    category: "movies",
+    tags: ["hd"],
+    uris: ["https://example.com/done.bin"],
+    files: [{ index: 0, path: "done.bin", length: 1000, completed_length: 1000, selected: true, priority: 0 }],
+    progress: { total_length: 1000, completed_length: 1000, uploaded_length: 0 },
+    metrics: { download_speed: 0, upload_speed: 0, connections: 0, num_seeders: 0, verified_length: 0 },
+  };
+  const activeTask = {
+    id: "00000000000000d4",
+    name: "Active-Options-Task",
+    protocol: "http",
+    state: "active",
+    dir: "/downloads/act",
+    uris: ["https://example.com/act.bin"],
+    files: [{ index: 0, path: "act.bin", length: 2000, completed_length: 500, selected: true, priority: 0 }],
+    progress: { total_length: 2000, completed_length: 500, uploaded_length: 0 },
+    metrics: { download_speed: 1024, upload_speed: 0, connections: 1, num_seeders: 0, verified_length: 0 },
+  };
+  tasksById.set(completedTask.id, completedTask);
+  tasksById.set(activeTask.id, activeTask);
+
+  let holdTaskGets = false;
+  const pendingGets = [];
+  const pendingOptionPatches = [];
+  const optionsById = new Map([
+    [completedTask.id, { effective: { max_download_limit: "0" }, overrides: {} }],
+    [activeTask.id, { effective: { max_download_limit: "0" }, overrides: {} }],
+  ]);
+
+  const registered = new Map();
+  const t = (key, params, fb) => formatTpl(fb !== undefined ? fb : key, params);
+
+  const ctx = {
+    console, Date, Math, Object, Array, Set, Map, JSON, Error, Number, String, Boolean, Promise,
+    URL, URLSearchParams, encodeURIComponent, decodeURIComponent, TextEncoder, TextDecoder,
+    setTimeout, clearTimeout,
+    setInterval: () => 1,
+    clearInterval: () => {},
+    document: {
+      hidden: false,
+      activeElement: null,
+      createElement: makeFakeEl,
+      createDocumentFragment: makeFakeFragment,
+      getElementById(id) {
+        if (id === "tasks-workspace") return workspace;
+        if (id === "detail-drawer-mount") return detailMount;
+        return null;
+      },
+      querySelector: () => null,
+      getSelection: () => ({ isCollapsed: true, rangeCount: 0, anchorNode: null, focusNode: null, toString: () => "" }),
+      addEventListener() {},
+    },
+    kakera: {
+      t,
+      i18nKey: (k) => k,
+      renderMessage: (d) => (typeof d === "string" ? d : t(d.key || "", d.params || null, d.fallback !== undefined ? d.fallback : d.key)),
+      formatBytes: (n) => String(n || 0) + " B",
+      formatSpeed: (n) => String(n || 0) + " B/s",
+      formatETA: () => "--",
+      formatTimestamp: (v) => String(v || "--"),
+      formatProtocol: (p) => String(p || "http").toUpperCase(),
+      normalizeProtocol: (p) => String(p || "http"),
+      formatState: (s) => String(s || "active"),
+      formatErrorKind: (k) => String(k || ""),
+      formatErrorDetail: (e) => String((e && e.message) || e || ""),
+      deriveTaskName: (tk) => tk.name || tk.id,
+      showToast() {},
+      showError() {},
+      toast() {},
+      refreshAll: () => Promise.resolve(true),
+      register: (name, mod) => registered.set(name, mod),
+      state: {
+        locale: "en",
+        tasksById,
+        capabilities: { apiV1: true, hasCategories: true, hasTags: true },
+      },
+      bus: { on: () => () => {}, emit() {} },
+      taxonomy: {
+        isAvailable: () => true,
+        getCategories: () => [{ name: "movies" }, { name: "anime" }],
+        getTags: () => [{ name: "hd" }, { name: "archive" }],
+        createTagChip(name) {
+          const el = makeFakeEl("span");
+          el.className = "tag-chip";
+          el.textContent = name;
+          return el;
+        },
+        parseTagInput: (raw) => ({ ok: true, tags: String(raw || "").split(",").map((s) => s.trim()).filter(Boolean) }),
+        setTaskCategory: async (id, cat) => {
+          const next = Object.assign({}, tasksById.get(id), { category: cat || "" });
+          tasksById.set(id, next);
+          return next;
+        },
+        addTaskTags: async (id, tags) => {
+          const prev = tasksById.get(id);
+          const next = Object.assign({}, prev, { tags: Array.from(new Set([...(prev.tags || []), ...tags])) });
+          tasksById.set(id, next);
+          return next;
+        },
+      },
+      async apiFetch(url, opts) {
+        const method = (opts && opts.method) || "GET";
+        const mTask = url.match(/^\/kakera\/api\/v1\/tasks\/([^/?]+)$/);
+        if (mTask && method === "GET") {
+          const id = decodeURIComponent(mTask[1]);
+          if (holdTaskGets) {
+            return await new Promise((resolve, reject) => pendingGets.push({ id, resolve, reject }));
+          }
+          return Object.assign({}, tasksById.get(id));
+        }
+        const mOpts = url.match(/^\/kakera\/api\/v1\/tasks\/([^/?]+)\/options$/);
+        if (mOpts && method === "GET") {
+          return optionsById.get(decodeURIComponent(mOpts[1])) || { effective: {}, overrides: {} };
+        }
+        if (mOpts && method === "PATCH") {
+          const id = decodeURIComponent(mOpts[1]);
+          return await new Promise((resolve, reject) => pendingOptionPatches.push({ id, body: opts.body, resolve, reject }));
+        }
+        throw new Error("unexpected apiFetch: " + method + " " + url);
+      },
+    },
+  };
+  ctx.globalThis = ctx;
+  ctx.window = ctx;
+
+  for (const rel of ["js/config-validators.js", "js/task-options.js", "js/detail.js"]) {
+    vm.runInNewContext(fs.readFileSync(path.join(assetsDir, rel), "utf8"), ctx, { filename: rel });
+  }
+
+  const detailMod = registered.get("detail");
+  detailMod.mount();
+
+  // Regression 1 (P1-3): mutation superseding an in-flight manual loadTaskDetail(false) on a stopped task
+  // must clear manualRefreshing so the Refresh button does not deadlock disabled forever.
+  holdTaskGets = true;
+  detailMod.open(completedTask.id);
+  await flush();
+
+  const refreshBtn = findNode(detailMount, (n) => n.tagName === "BUTTON" && n.textContent === "Refresh");
+  assert.ok(refreshBtn, "expected Refresh button in detail header");
+  assert.equal(refreshBtn.disabled, true, "setup: Refresh button disabled while manual loadTaskDetail(false) is in flight");
+  assert.equal(pendingGets.length, 1, "setup: expected 1 held task GET");
+
+  const catSel = findNode(detailMount, (n) => n.id === "detail-category-select");
+  assert.ok(catSel, "expected #detail-category-select on Overview");
+  catSel.value = "anime";
+  catSel.dispatch("change");
+  await flush();
+
+  assert.equal(refreshBtn.disabled, false, "P1-3: mutation superseding loadSeq must re-enable Refresh button immediately");
+
+  // Resolving the superseded stale GET must neither overwrite category nor re-disable Refresh.
+  pendingGets.shift().resolve(Object.assign({}, completedTask, { category: "movies" }));
+  await flush();
+  assert.equal(refreshBtn.disabled, false, "P1-3: superseded GET settlement must leave Refresh button enabled");
+  assert.equal(findNode(detailMount, (n) => n.id === "detail-category-select").value, "anime", "P1-3: superseded GET must not overwrite mutated category");
+
+  // Regression 2 (P1-4): Options PATCH resolving or failing after locale rebuild / tab rebuild
+  // must update the newly mounted live OptionsController rather than the detached old closure.
+  holdTaskGets = false;
+  detailMod.open(activeTask.id);
+  await flush();
+  findNode(detailMount, (n) => n.getAttribute("data-detail-tab") === "options").dispatch("click");
+  await flush();
+
+  const optInput1 = findNode(detailMount, (n) => n.id === "detail-opt-max_download_limit");
+  const optForm1 = findNode(detailMount, (n) => n.classList.contains("detail-options-form"));
+  assert.ok(optInput1 && optForm1, "expected Options form and #detail-opt-max_download_limit");
+  optInput1.value = "2M";
+  optInput1.dispatch("input");
+  optForm1.dispatch("submit");
+  await flush();
+
+  assert.equal(pendingOptionPatches.length, 1, "setup: expected 1 held options PATCH");
+  assert.equal(optInput1.disabled, true, "setup: options input disabled while saving");
+
+  // Rebuild OptionsController via locale change while PATCH is in flight.
+  detailMod.onLocaleChange();
+  await flush();
+  const optInputLocale = findNode(detailMount, (n) => n.id === "detail-opt-max_download_limit");
+  assert.notEqual(optInputLocale, optInput1, "setup: locale change must mount a fresh OptionsController");
+  assert.equal(optInputLocale.disabled, true, "setup: newly mounted input starts disabled while optionsSaving=true");
+
+  // Reject PATCH: live rebuilt OptionsController must unlock immediately (no deadlock!).
+  pendingOptionPatches.shift().reject(new Error("validation failed"));
+  await flush();
+  const optSaveBtnLocale = findNode(detailMount, (n) => n.tagName === "BUTTON" && n.type === "submit");
+  assert.equal(optInputLocale.disabled, false, "P1-4: failed PATCH must re-enable live rebuilt options input");
+  assert.equal(optSaveBtnLocale.disabled, false, "P1-4: failed PATCH must re-enable live Save button with preserved draft");
+
+  // Submit again, switch tabs (options -> overview -> options) while PATCH is in flight, then resolve PATCH
+  // while holding the subsequent silent GET so only the PATCH success path can unlock the live controller.
+  findNode(detailMount, (n) => n.classList.contains("detail-options-form")).dispatch("submit");
+  await flush();
+  assert.equal(pendingOptionPatches.length, 1, "setup: expected 2nd held options PATCH");
+
+  findNode(detailMount, (n) => n.getAttribute("data-detail-tab") === "overview").dispatch("click");
+  await flush();
+  findNode(detailMount, (n) => n.getAttribute("data-detail-tab") === "options").dispatch("click");
+  await flush();
+
+  const optInputTab = findNode(detailMount, (n) => n.id === "detail-opt-max_download_limit");
+  assert.notEqual(optInputTab, optInputLocale, "setup: tab round-trip must mount a fresh OptionsController");
+  assert.equal(optInputTab.disabled, true, "setup: tab-rebuilt input starts disabled while optionsSaving=true");
+
+  holdTaskGets = true;
+  const savedRes = { effective: { max_download_limit: "2M" }, overrides: { max_download_limit: "2M" } };
+  optionsById.set(activeTask.id, savedRes);
+  pendingOptionPatches.shift().resolve(savedRes);
+  await flush();
+
+  assert.equal(optInputTab.disabled, false, "P1-4: succeeded PATCH must re-enable live tab-rebuilt options input before silent GET settles");
+  assert.equal(optInputTab.value, "2M", "P1-4: succeeded PATCH must sync saved value into live tab-rebuilt options input");
+  assert.equal(findNode(detailMount, (n) => n.tagName === "BUTTON" && n.type === "submit").disabled, true, "P1-4: Save button disabled once draft is cleared");
+
+  detailMod.close();
+}
+
+async function main() {
+  await testDetailPersistentShellScrollAndGuards();
+  await testDetailDesktopViewportFit();
+  await testDetailAsyncRefreshAndOptionsRebuildRegressions();
+  await testAppAndTasksScrollPreservation();
+  await testSettingsStatusAndSWRSubPanels();
 }
 
 main().then(() => process.exit(0)).catch((err) => { console.error(err); process.exit(1); });

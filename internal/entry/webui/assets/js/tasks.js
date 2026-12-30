@@ -46,19 +46,68 @@
     tagFilterUntagged: false,
     selectedTags: new Set(),
     selectedIds: new Set(),
+    inspectedTaskId: "",
     visibleTasks: [],
     taskById: new Map(),
-    cardRefsById: new Map(),
+    cardHandlesById: new Map(),
+    lastCatSelectSig: "",
+    lastTagBarSig: "",
+    emptyEl: null,
     batchModal: null,
     unsubProgress: null,
     unsubSessionReset: null,
     unsubTaxonomy: null,
+    unsubDetailActive: null,
   };
 
   const dom = {};
 
   function t(key, params, fallback) {
     return kakera.t(key, params, fallback);
+  }
+
+  function currentLocale() {
+    return kakera.state && kakera.state.locale ? String(kakera.state.locale) : "en";
+  }
+
+  function reconcileChildren(parent, desiredNodes) {
+    if (typeof kakera.reconcileChildren === "function") {
+      kakera.reconcileChildren(parent, desiredNodes);
+      return;
+    }
+    if (!parent) return;
+    const desired = Array.isArray(desiredNodes) ? desiredNodes : [];
+    const existing = parent.children || [];
+    if (existing.length === desired.length) {
+      let same = true;
+      for (let i = 0; i < desired.length; i++) {
+        if (existing[i] !== desired[i]) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return;
+    }
+    if (typeof parent.insertBefore === "function") {
+      const desiredSet = new Set(desired);
+      for (let i = existing.length - 1; i >= 0; i--) {
+        const child = existing[i];
+        if (!desiredSet.has(child)) {
+          parent.removeChild(child);
+        }
+      }
+      for (let i = 0; i < desired.length; i++) {
+        const node = desired[i];
+        const current = parent.children[i] || null;
+        if (current !== node) {
+          parent.insertBefore(node, current);
+        }
+      }
+      return;
+    }
+    if (typeof parent.replaceChildren === "function") {
+      parent.replaceChildren(...desired);
+    }
   }
 
   function makeEl(tag, className, text) {
@@ -678,52 +727,118 @@
     return "badge-muted";
   }
 
-  function createTaskCard(task) {
-    const id = String(task.id);
-    const name = kakera.deriveTaskName(task);
-    const proto = kakera.normalizeProtocol(task.protocol, task);
-    const prog = taskProgress(task);
-    const met = taskMetrics(task);
-    const isVerifying = task.state === "verifying";
-    const pct = isVerifying ? getVerifyPct(task) : getProgressPct(task);
-
-    const card = makeEl("article", "task-card task-state-" + String(task.state || "unknown"));
+  function createTaskCardHandle(id) {
+    const card = makeEl("article", "task-card task-state-unknown");
     card.setAttribute("data-task-id", id);
 
     // Header row
     const head = makeEl("div", "task-card-head");
     const checkWrap = makeEl("label", "task-select-wrap");
-    const cb = document.createElement("input");
-    cb.type = "checkbox";
-    cb.className = "task-checkbox";
-    cb.checked = uiState.selectedIds.has(id);
-    cb.setAttribute("aria-label", t("task.selectTask", { name }, "Select " + name));
-    cb.addEventListener("change", () => {
-      if (cb.checked) uiState.selectedIds.add(id);
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.className = "task-checkbox";
+    checkbox.addEventListener("change", () => {
+      if (checkbox.checked) uiState.selectedIds.add(id);
       else uiState.selectedIds.delete(id);
       renderBulkBar();
     });
-    checkWrap.appendChild(cb);
+    checkWrap.appendChild(checkbox);
 
-    const titleBtn = makeEl("button", "task-name-btn", name);
+    const titleBtn = makeEl("button", "task-name-btn", "");
     titleBtn.type = "button";
-    titleBtn.setAttribute("aria-label", t("task.openDetails", { name }, "View details for " + name));
     titleBtn.addEventListener("click", () => {
       kakera.bus.emit("detail:open", { id });
     });
 
     const badges = makeEl("div", "task-badges");
-    badges.appendChild(makeEl("span", "badge badge-proto", kakera.formatProtocol(proto) || PROTOCOL_LABELS[proto] || proto));
-    badges.appendChild(makeEl("span", "badge badge-state " + stateBadgeTone(task.state), kakera.formatState(task.state)));
-    badges.appendChild(makeEl("span", "task-id-chip table-mono", t("task.id", { id }, "ID: " + id)));
+    const protoBadge = makeEl("span", "badge badge-proto", "");
+    const stateBadge = makeEl("span", "badge badge-state badge-muted", "");
+    const idChip = makeEl("span", "task-id-chip table-mono", "");
+    const taxonomyBadgesWrap = makeEl("span", "task-taxonomy-badges");
+    badges.append(protoBadge, stateBadge, idChip, taxonomyBadgesWrap);
 
+    head.append(checkWrap, titleBtn, badges);
+    card.appendChild(head);
+
+    // Progress bar
+    const progressWrap = makeEl("div", "task-progress-wrap");
+    const progressTrack = makeEl("div", "progress-track");
+    const progressFill = makeEl("div", "progress-fill");
+    progressTrack.appendChild(progressFill);
+    const progressPctEl = makeEl("span", "task-progress-pct", "0%");
+    progressWrap.append(progressTrack, progressPctEl);
+    card.appendChild(progressWrap);
+
+    // Metrics row
+    const metaRow = makeEl("div", "task-meta-row");
+    const sizeEl = makeEl("span", "task-meta-item", "");
+    const dlEl = makeEl("span", "task-meta-item", "");
+    const ulEl = makeEl("span", "task-meta-item", "");
+    const connEl = makeEl("span", "task-meta-item", "");
+    const etaEl = makeEl("span", "task-meta-item", "");
+
+    const btMetaEl = makeEl("span", "task-meta-bt hidden");
+    const btSeedersEl = makeEl("span", "task-meta-item", "");
+    const btRatioEl = makeEl("span", "task-meta-item hidden", "");
+    btMetaEl.append(btSeedersEl, btRatioEl);
+
+    const verifyingEl = makeEl("span", "task-meta-item task-meta-verifying hidden", "");
+    metaRow.append(sizeEl, dlEl, ulEl, connEl, etaEl, btMetaEl, verifyingEl);
+    card.appendChild(metaRow);
+
+    // Error banner (typed ErrorKind)
+    const errorLineEl = makeEl("div", "task-error-line hidden", "");
+    card.appendChild(errorLineEl);
+
+    // Actions row
+    const actionsRow = makeEl("div", "task-actions-row");
+    card.appendChild(actionsRow);
+
+    return {
+      id,
+      task: null,
+      card,
+      checkbox,
+      titleBtn,
+      protoBadge,
+      stateBadge,
+      idChip,
+      taxonomyBadgesWrap,
+      progressFill,
+      progressPctEl,
+      sizeEl,
+      dlEl,
+      ulEl,
+      connEl,
+      etaEl,
+      btMetaEl,
+      btSeedersEl,
+      btRatioEl,
+      verifyingEl,
+      errorLineEl,
+      actionsRow,
+      state: "",
+      protocol: "",
+      name: "",
+      taxonomyKey: "",
+      errorKey: "",
+      actionsKey: "",
+      locale: "",
+      isLiveRecording: false,
+      initialized: false,
+    };
+  }
+
+  function rebuildCardTaxonomyBadges(handle, task) {
+    const frag = document.createDocumentFragment();
     if (kakera.taxonomy) {
       if (task.category) {
-        badges.appendChild(
-          kakera.taxonomy.createCategoryBadge(task.category, {
-            title: t("taxonomy.clickFilterCategory", { name: task.category }, 'Filter by category "' + task.category + '"'),
+        const cat = task.category;
+        frag.appendChild(
+          kakera.taxonomy.createCategoryBadge(cat, {
+            title: t("taxonomy.clickFilterCategory", { name: cat }, 'Filter by category "' + cat + '"'),
             onClick: () => {
-              uiState.categoryFilter = uiState.categoryFilter === task.category ? CAT_FILTER_ALL : task.category;
+              uiState.categoryFilter = uiState.categoryFilter === cat ? CAT_FILTER_ALL : cat;
               renderTasks();
             },
           })
@@ -732,7 +847,7 @@
       if (Array.isArray(task.tags)) {
         for (let i = 0; i < task.tags.length; i++) {
           const tg = task.tags[i];
-          badges.appendChild(
+          frag.appendChild(
             kakera.taxonomy.createTagChip(tg, {
               title: t("taxonomy.clickFilterTag", { name: tg }, 'Filter by tag "' + tg + '"'),
               onClick: () => {
@@ -746,97 +861,43 @@
         }
       }
     }
+    handle.taxonomyBadgesWrap.replaceChildren(frag);
+  }
 
-    head.append(checkWrap, titleBtn, badges);
-    card.appendChild(head);
-
-    // Progress bar
-    const progressWrap = makeEl("div", "task-progress-wrap");
-    const progressTrack = makeEl("div", "progress-track");
-    const progressFill = makeEl("div", "progress-fill" + (isVerifying ? " progress-fill--verifying" : ""));
-    progressFill.style.width = pct.toFixed(2) + "%";
-    progressTrack.appendChild(progressFill);
-
-    const pctText = isVerifying
-      ? formatBytePct(met.verified_length, prog.total_length, false)
-      : formatBytePct(prog.completed_length, prog.total_length, task.state === "completed");
-    const progressPctEl = makeEl("span", "task-progress-pct", pctText + "%");
-    progressWrap.append(progressTrack, progressPctEl);
-    card.appendChild(progressWrap);
-
-    // Metrics row
-    const metaRow = makeEl("div", "task-meta-row");
-    const sizeText = kakera.formatBytes(prog.completed_length || 0) + " / " + kakera.formatBytes(prog.total_length || 0);
-    const sizeEl = makeEl("span", "task-meta-item", sizeText);
-    const dlEl = makeEl("span", "task-meta-item", t("task.meta.download", { speed: kakera.formatSpeed(met.download_speed || 0) }, "DL " + kakera.formatSpeed(met.download_speed || 0)));
-    const ulEl = makeEl("span", "task-meta-item", t("task.meta.upload", { speed: kakera.formatSpeed(met.upload_speed || 0) }, "UL " + kakera.formatSpeed(met.upload_speed || 0)));
-    const connEl = makeEl("span", "task-meta-item", t("task.meta.connections", { count: Number(met.connections) || 0 }, "Conn " + (Number(met.connections) || 0)));
-    const remBytes = Math.max(0, (Number(prog.total_length) || 0) - (Number(prog.completed_length) || 0));
-    const etaEl = makeEl("span", "task-meta-item", t("task.meta.eta", { eta: kakera.formatETA(remBytes, met.download_speed || 0) }, "ETA " + kakera.formatETA(remBytes, met.download_speed || 0)));
-    metaRow.append(sizeEl, dlEl, ulEl, connEl, etaEl);
-
-    if (proto === "bt") {
-      metaRow.appendChild(makeEl("span", "task-meta-item", t("task.meta.seeders", { count: Number(met.num_seeders) || 0 }, "Seeders " + (Number(met.num_seeders) || 0))));
-      const comp = Number(prog.completed_length) || 0;
-      const upl = Number(prog.uploaded_length) || 0;
-      if (comp > 0) {
-        metaRow.appendChild(makeEl("span", "task-meta-item", t("task.meta.ratio", { ratio: (upl / comp).toFixed(2) }, "Ratio " + (upl / comp).toFixed(2))));
-      }
-    }
-    if (isVerifying) {
-      const vLen = finiteNum(met.verified_length);
-      metaRow.appendChild(
-        makeEl(
-          "span",
-          "task-meta-item task-meta-verifying",
-          t("task.meta.verified", { verified: kakera.formatBytes(vLen), pct: pctText }, "Verified " + kakera.formatBytes(vLen) + " (" + pctText + "%)")
-        )
-      );
-    }
-    card.appendChild(metaRow);
-
-    // Error banner (typed ErrorKind)
-    if (task.state === "error" && (task.error_kind || task.error_message)) {
-      const kindLabel = task.error_kind ? kakera.formatErrorKind(task.error_kind) : "";
-      const errText = kindLabel
-        ? t("task.errorWithKind", { kind: kindLabel, message: task.error_message || kindLabel }, "Error (" + kindLabel + "): " + (task.error_message || kindLabel))
-        : t("task.error", { message: task.error_message || "" }, "Error: " + (task.error_message || ""));
-      card.appendChild(makeEl("div", "task-error-line", errText));
-    }
-
-    // Actions row
-    const actionsRow = makeEl("div", "task-actions-row");
+  function rebuildCardActions(handle, taskState, isLiveRec) {
+    const id = handle.id;
+    const frag = document.createDocumentFragment();
     const addActBtn = (label, cls, fn) => {
       const b = makeEl("button", "btn btn-sm " + cls, label);
       b.type = "button";
       b.addEventListener("click", fn);
-      actionsRow.appendChild(b);
+      frag.appendChild(b);
     };
 
-    if (task.state === "active" || task.state === "resolving" || task.state === "pending") {
-      addActBtn(t("task.action.pause", null, "Pause"), "btn-secondary", () => runTaskAction(task, "pause"));
-      addActBtn(t("task.action.forcePause", null, "Force Pause"), "btn-ghost", () => runTaskAction(task, "forcePause"));
+    if (taskState === "active" || taskState === "resolving" || taskState === "pending") {
+      addActBtn(t("task.action.pause", null, "Pause"), "btn-secondary", () => runTaskAction(handle.task, "pause"));
+      addActBtn(t("task.action.forcePause", null, "Force Pause"), "btn-ghost", () => runTaskAction(handle.task, "forcePause"));
     }
-    if (task.state === "paused") {
-      addActBtn(t("task.action.resume", null, "Resume"), "btn-primary", () => runTaskAction(task, "resume"));
+    if (taskState === "paused") {
+      addActBtn(t("task.action.resume", null, "Resume"), "btn-primary", () => runTaskAction(handle.task, "resume"));
     }
-    if (task.state === "error") {
-      addActBtn(t("task.action.retry", null, "Retry"), "btn-primary", () => runTaskAction(task, "retry"));
+    if (taskState === "error") {
+      addActBtn(t("task.action.retry", null, "Retry"), "btn-primary", () => runTaskAction(handle.task, "retry"));
     }
-    if (isLiveRecordingTask(task)) {
-      addActBtn(t("task.action.finishRecording", null, "Finish Recording"), "btn-secondary", () => runTaskAction(task, "finish"));
+    if (isLiveRec) {
+      addActBtn(t("task.action.finishRecording", null, "Finish Recording"), "btn-secondary", () => runTaskAction(handle.task, "finish"));
     }
-    if (task.state === "completed" || task.state === "paused" || task.state === "error" || task.state === "seeding") {
-      addActBtn(t("task.action.recheck", null, "Recheck"), "btn-ghost", () => runTaskAction(task, "recheck"));
+    if (taskState === "completed" || taskState === "paused" || taskState === "error" || taskState === "seeding") {
+      addActBtn(t("task.action.recheck", null, "Recheck"), "btn-ghost", () => runTaskAction(handle.task, "recheck"));
     }
-    if (STOPPED_STATES.has(task.state)) {
-      addActBtn(t("task.action.clear", null, "Clear"), "btn-danger", () => runTaskAction(task, "clear"));
-    } else if (task.state !== "finalizing") {
-      addActBtn(t("task.action.remove", null, "Remove"), "btn-danger", () => runTaskAction(task, "remove"));
+    if (STOPPED_STATES.has(taskState)) {
+      addActBtn(t("task.action.clear", null, "Clear"), "btn-danger", () => runTaskAction(handle.task, "clear"));
+    } else if (taskState !== "finalizing") {
+      addActBtn(t("task.action.remove", null, "Remove"), "btn-danger", () => runTaskAction(handle.task, "remove"));
     }
 
     // Queue position controls strictly for pending / paused
-    if (WAITING_STATES.has(task.state)) {
+    if (WAITING_STATES.has(taskState)) {
       const qGroup = makeEl("div", "task-queue-controls");
       qGroup.setAttribute("role", "group");
       qGroup.setAttribute("aria-label", t("task.queue.groupLabel", null, "Queue position controls"));
@@ -852,36 +913,172 @@
         qb.type = "button";
         qb.title = mv.title;
         qb.setAttribute("aria-label", mv.title);
-        qb.addEventListener("click", () => moveTaskPosition(task, mv.pos, mv.origin));
+        qb.addEventListener("click", () => moveTaskPosition(handle.task, mv.pos, mv.origin));
         qGroup.appendChild(qb);
       }
-      actionsRow.appendChild(qGroup);
+      frag.appendChild(qGroup);
     }
 
     addActBtn(t("task.action.details", null, "Details"), "btn-secondary", () => {
       kakera.bus.emit("detail:open", { id });
     });
 
-    card.appendChild(actionsRow);
+    handle.actionsRow.replaceChildren(frag);
+  }
 
-    uiState.cardRefsById.set(id, {
-      progressFill,
-      progressPctEl,
-      sizeEl,
-      dlEl,
-      ulEl,
-      connEl,
-      etaEl,
-    });
+  function patchTaskCardHandle(handle, task) {
+    handle.task = task;
+    const id = handle.id;
+    const locale = currentLocale();
+    const localeChanged = !handle.initialized || handle.locale !== locale;
+    const taskState = String(task.state || "unknown");
+    const stateChanged = !handle.initialized || handle.state !== taskState;
+    const name = kakera.deriveTaskName(task);
+    const nameChanged = !handle.initialized || handle.name !== name;
+    const proto = kakera.normalizeProtocol(task.protocol, task);
+    const protoChanged = !handle.initialized || handle.protocol !== proto;
+    const prog = taskProgress(task);
+    const met = taskMetrics(task);
+    const isVerifying = taskState === "verifying";
+    const isLiveRec = isLiveRecordingTask(task);
+    const pct = isVerifying ? getVerifyPct(task) : getProgressPct(task);
+    const pctText = isVerifying
+      ? formatBytePct(met.verified_length, prog.total_length, false)
+      : formatBytePct(prog.completed_length, prog.total_length, taskState === "completed");
 
-    return card;
+    if (stateChanged) {
+      handle.card.className = "task-card task-state-" + taskState;
+    }
+    handle.card.classList.toggle("task-card--inspected", uiState.inspectedTaskId === id);
+
+    const isSelected = uiState.selectedIds.has(id);
+    if (handle.checkbox.checked !== isSelected) {
+      handle.checkbox.checked = isSelected;
+    }
+    if (nameChanged || localeChanged) {
+      handle.checkbox.setAttribute("aria-label", t("task.selectTask", { name }, "Select " + name));
+      handle.titleBtn.textContent = name;
+      handle.titleBtn.setAttribute("aria-label", t("task.openDetails", { name }, "View details for " + name));
+    }
+
+    if (protoChanged || localeChanged) {
+      handle.protoBadge.textContent = kakera.formatProtocol(proto) || PROTOCOL_LABELS[proto] || proto;
+    }
+    if (stateChanged || localeChanged) {
+      handle.stateBadge.className = "badge badge-state " + stateBadgeTone(taskState);
+      handle.stateBadge.textContent = kakera.formatState(taskState);
+    }
+    if (localeChanged) {
+      handle.idChip.textContent = t("task.id", { id }, "ID: " + id);
+    }
+
+    const cat = typeof task.category === "string" ? task.category : "";
+    const tags = Array.isArray(task.tags) ? task.tags : [];
+    const taxonomyKey = kakera.taxonomy ? "1:" + cat + "\u0000" + tags.join("\u0001") : "0";
+    if (!handle.initialized || handle.taxonomyKey !== taxonomyKey || localeChanged) {
+      handle.taxonomyKey = taxonomyKey;
+      rebuildCardTaxonomyBadges(handle, task);
+    }
+
+    handle.progressFill.classList.toggle("progress-fill--verifying", isVerifying);
+    handle.progressFill.style.width = pct.toFixed(2) + "%";
+    handle.progressPctEl.textContent = pctText + "%";
+
+    const completed = finiteNum(prog.completed_length);
+    const total = finiteNum(prog.total_length);
+    handle.sizeEl.textContent = kakera.formatBytes(completed) + " / " + kakera.formatBytes(total);
+    handle.dlEl.textContent = t("task.meta.download", { speed: kakera.formatSpeed(met.download_speed || 0) }, "DL " + kakera.formatSpeed(met.download_speed || 0));
+    handle.ulEl.textContent = t("task.meta.upload", { speed: kakera.formatSpeed(met.upload_speed || 0) }, "UL " + kakera.formatSpeed(met.upload_speed || 0));
+    handle.connEl.textContent = t("task.meta.connections", { count: Number(met.connections) || 0 }, "Conn " + (Number(met.connections) || 0));
+    const remBytes = Math.max(0, total - completed);
+    handle.etaEl.textContent = t("task.meta.eta", { eta: kakera.formatETA(remBytes, met.download_speed || 0) }, "ETA " + kakera.formatETA(remBytes, met.download_speed || 0));
+
+    if (proto === "bt") {
+      handle.btMetaEl.classList.remove("hidden");
+      handle.btSeedersEl.textContent = t("task.meta.seeders", { count: Number(met.num_seeders) || 0 }, "Seeders " + (Number(met.num_seeders) || 0));
+      const upl = finiteNum(prog.uploaded_length);
+      if (completed > 0) {
+        handle.btRatioEl.textContent = t("task.meta.ratio", { ratio: (upl / completed).toFixed(2) }, "Ratio " + (upl / completed).toFixed(2));
+        handle.btRatioEl.classList.remove("hidden");
+      } else {
+        handle.btRatioEl.textContent = "";
+        handle.btRatioEl.classList.add("hidden");
+      }
+    } else {
+      handle.btMetaEl.classList.add("hidden");
+      handle.btSeedersEl.textContent = "";
+      handle.btRatioEl.textContent = "";
+      handle.btRatioEl.classList.add("hidden");
+    }
+
+    if (isVerifying) {
+      const vLen = finiteNum(met.verified_length);
+      handle.verifyingEl.textContent = t(
+        "task.meta.verified",
+        { verified: kakera.formatBytes(vLen), pct: pctText },
+        "Verified " + kakera.formatBytes(vLen) + " (" + pctText + "%)"
+      );
+      handle.verifyingEl.classList.remove("hidden");
+    } else {
+      handle.verifyingEl.textContent = "";
+      handle.verifyingEl.classList.add("hidden");
+    }
+
+    const hasError = taskState === "error" && Boolean(task.error_kind || task.error_message);
+    const errorKey = hasError ? String(task.error_kind || "") + "\u0000" + String(task.error_message || "") : "";
+    if (!handle.initialized || handle.errorKey !== errorKey || localeChanged) {
+      handle.errorKey = errorKey;
+      if (hasError) {
+        const kindLabel = task.error_kind ? kakera.formatErrorKind(task.error_kind) : "";
+        const errText = kindLabel
+          ? t("task.errorWithKind", { kind: kindLabel, message: task.error_message || kindLabel }, "Error (" + kindLabel + "): " + (task.error_message || kindLabel))
+          : t("task.error", { message: task.error_message || "" }, "Error: " + (task.error_message || ""));
+        handle.errorLineEl.textContent = errText;
+        handle.errorLineEl.classList.remove("hidden");
+      } else {
+        handle.errorLineEl.textContent = "";
+        handle.errorLineEl.classList.add("hidden");
+      }
+    }
+
+    const actionsKey = taskState + "|" + (isLiveRec ? "1" : "0") + "|" + locale;
+    if (!handle.initialized || handle.actionsKey !== actionsKey) {
+      handle.actionsKey = actionsKey;
+      rebuildCardActions(handle, taskState, isLiveRec);
+    }
+
+    handle.state = taskState;
+    handle.protocol = proto;
+    handle.name = name;
+    handle.locale = locale;
+    handle.isLiveRecording = isLiveRec;
+    handle.initialized = true;
+  }
+
+  function handleDetailActive(payload) {
+    const nextId = payload && payload.id ? String(payload.id) : "";
+    const prevId = uiState.inspectedTaskId;
+    if (nextId === prevId) return;
+    uiState.inspectedTaskId = nextId;
+    if (prevId) {
+      const prevHandle = uiState.cardHandlesById.get(prevId);
+      if (prevHandle && prevHandle.card && prevHandle.card.classList) {
+        prevHandle.card.classList.remove("task-card--inspected");
+      }
+    }
+    if (nextId) {
+      const nextHandle = uiState.cardHandlesById.get(nextId);
+      if (nextHandle && nextHandle.card && nextHandle.card.classList) {
+        nextHandle.card.classList.add("task-card--inspected");
+      }
+    }
   }
 
   function handleLiveProgress(payload) {
     if (!payload || !payload.task_id) return;
     const id = String(payload.task_id);
-    const refs = uiState.cardRefsById.get(id);
-    if (!refs) return;
+    const handle = uiState.cardHandlesById.get(id);
+    if (!handle) return;
     const prog = payload.progress || {};
     const met = payload.metrics || {};
     const total = finiteNum(prog.total_length);
@@ -889,35 +1086,76 @@
     const pct = computeBytePct(completed, total, false);
     const pctText = formatBytePct(completed, total, false);
 
-    refs.progressFill.style.width = pct.toFixed(2) + "%";
-    refs.progressPctEl.textContent = pctText + "%";
-    refs.sizeEl.textContent = kakera.formatBytes(completed) + " / " + kakera.formatBytes(total);
-    refs.dlEl.textContent = t("task.meta.download", { speed: kakera.formatSpeed(met.download_speed || 0) }, "DL " + kakera.formatSpeed(met.download_speed || 0));
-    refs.ulEl.textContent = t("task.meta.upload", { speed: kakera.formatSpeed(met.upload_speed || 0) }, "UL " + kakera.formatSpeed(met.upload_speed || 0));
-    refs.connEl.textContent = t("task.meta.connections", { count: Number(met.connections) || 0 }, "Conn " + (Number(met.connections) || 0));
+    handle.progressFill.style.width = pct.toFixed(2) + "%";
+    handle.progressPctEl.textContent = pctText + "%";
+    handle.sizeEl.textContent = kakera.formatBytes(completed) + " / " + kakera.formatBytes(total);
+    handle.dlEl.textContent = t("task.meta.download", { speed: kakera.formatSpeed(met.download_speed || 0) }, "DL " + kakera.formatSpeed(met.download_speed || 0));
+    handle.ulEl.textContent = t("task.meta.upload", { speed: kakera.formatSpeed(met.upload_speed || 0) }, "UL " + kakera.formatSpeed(met.upload_speed || 0));
+    handle.connEl.textContent = t("task.meta.connections", { count: Number(met.connections) || 0 }, "Conn " + (Number(met.connections) || 0));
     const rem = Math.max(0, total - completed);
-    refs.etaEl.textContent = t("task.meta.eta", { eta: kakera.formatETA(rem, met.download_speed || 0) }, "ETA " + kakera.formatETA(rem, met.download_speed || 0));
+    handle.etaEl.textContent = t("task.meta.eta", { eta: kakera.formatETA(rem, met.download_speed || 0) }, "ETA " + kakera.formatETA(rem, met.download_speed || 0));
+
+    if (handle.protocol === "bt") {
+      if (met.num_seeders !== undefined) {
+        handle.btSeedersEl.textContent = t(
+          "task.meta.seeders",
+          { count: Number(met.num_seeders) || 0 },
+          "Seeders " + (Number(met.num_seeders) || 0)
+        );
+      }
+      if (prog.uploaded_length !== undefined) {
+        const upl = finiteNum(prog.uploaded_length);
+        if (completed > 0) {
+          handle.btRatioEl.textContent = t(
+            "task.meta.ratio",
+            { ratio: (upl / completed).toFixed(2) },
+            "Ratio " + (upl / completed).toFixed(2)
+          );
+          handle.btRatioEl.classList.remove("hidden");
+        } else {
+          handle.btRatioEl.textContent = "";
+          handle.btRatioEl.classList.add("hidden");
+        }
+      }
+    }
   }
 
   function renderCategorySelect() {
     if (!dom.catSelect) return;
-    const cats = kakera.taxonomy ? kakera.taxonomy.getCategories() : [];
-    const frag = document.createDocumentFragment();
-    const oAll = document.createElement("option");
-    oAll.value = CAT_FILTER_ALL;
-    oAll.textContent = t("taxonomy.allCategories", null, "All Categories");
-    const oUncat = document.createElement("option");
-    oUncat.value = CAT_FILTER_UNCATEGORIZED;
-    oUncat.textContent = t("taxonomy.uncategorized", null, "Uncategorized");
-    frag.append(oAll, oUncat);
-    for (let i = 0; i < cats.length; i++) {
-      const o = document.createElement("option");
-      o.value = cats[i].name;
-      o.textContent = cats[i].name + (typeof cats[i].task_count === "number" ? " (" + cats[i].task_count + ")" : "");
-      frag.appendChild(o);
+    if (typeof document !== "undefined" && document.activeElement === dom.catSelect) {
+      return;
     }
-    dom.catSelect.replaceChildren(frag);
-    dom.catSelect.value = uiState.categoryFilter;
+    const cats = kakera.taxonomy ? kakera.taxonomy.getCategories() : [];
+    const locale = currentLocale();
+    const parts = [locale];
+    for (let i = 0; i < cats.length; i++) {
+      const c = cats[i];
+      parts.push(String(c.name || "") + ":" + (typeof c.task_count === "number" ? String(c.task_count) : ""));
+    }
+    const sig = parts.join("\u0000");
+
+    if (sig !== uiState.lastCatSelectSig) {
+      uiState.lastCatSelectSig = sig;
+      const frag = document.createDocumentFragment();
+      const oAll = document.createElement("option");
+      oAll.value = CAT_FILTER_ALL;
+      oAll.textContent = t("taxonomy.allCategories", null, "All Categories");
+      const oUncat = document.createElement("option");
+      oUncat.value = CAT_FILTER_UNCATEGORIZED;
+      oUncat.textContent = t("taxonomy.uncategorized", null, "Uncategorized");
+      frag.append(oAll, oUncat);
+      for (let i = 0; i < cats.length; i++) {
+        const o = document.createElement("option");
+        o.value = cats[i].name;
+        o.textContent = cats[i].name + (typeof cats[i].task_count === "number" ? " (" + cats[i].task_count + ")" : "");
+        frag.appendChild(o);
+      }
+      dom.catSelect.replaceChildren(frag);
+    }
+
+    if (dom.catSelect.value !== uiState.categoryFilter) {
+      dom.catSelect.value = uiState.categoryFilter;
+    }
     if (dom.catSelect.value !== uiState.categoryFilter) {
       uiState.categoryFilter = CAT_FILTER_ALL;
       dom.catSelect.value = CAT_FILTER_ALL;
@@ -926,12 +1164,36 @@
 
   function renderTagFilterBar() {
     if (!dom.tagFilterBar) return;
-    const tags = kakera.taxonomy ? kakera.taxonomy.getTags() : [];
-    if (!kakera.taxonomy || !kakera.taxonomy.hasTags() || tags.length === 0) {
-      dom.tagFilterBar.replaceChildren();
-      dom.tagFilterBar.classList.add("hidden");
+    const hasTags = Boolean(kakera.taxonomy && kakera.taxonomy.hasTags());
+    const tags = hasTags ? kakera.taxonomy.getTags() : [];
+    const locale = currentLocale();
+
+    if (!hasTags || tags.length === 0) {
+      const emptySig = "empty:" + locale;
+      if (uiState.lastTagBarSig !== emptySig) {
+        uiState.lastTagBarSig = emptySig;
+        dom.tagFilterBar.replaceChildren();
+        dom.tagFilterBar.classList.add("hidden");
+      }
       return;
     }
+
+    const activeTags = Array.from(uiState.selectedTags).sort();
+    const parts = [
+      locale,
+      uiState.tagFilterUntagged ? "1" : "0",
+      activeTags.join("\u0001"),
+    ];
+    for (let i = 0; i < tags.length; i++) {
+      const tg = tags[i];
+      parts.push(String(tg.name || "") + ":" + (typeof tg.task_count === "number" ? String(tg.task_count) : ""));
+    }
+    const sig = parts.join("\u0000");
+    if (sig === uiState.lastTagBarSig) {
+      return;
+    }
+    uiState.lastTagBarSig = sig;
+
     dom.tagFilterBar.classList.remove("hidden");
     const frag = document.createDocumentFragment();
     frag.appendChild(makeEl("span", "field-hint", t("taxonomy.tags", null, "Tags") + ":"));
@@ -1016,11 +1278,11 @@
     const visible = filterAndSortTasks();
     uiState.visibleTasks = visible;
     uiState.taskById = new Map();
-    uiState.cardRefsById = new Map();
     const visibleIds = new Set();
     for (let i = 0; i < visible.length; i++) {
-      uiState.taskById.set(visible[i].id, visible[i]);
-      visibleIds.add(visible[i].id);
+      const id = String(visible[i].id);
+      uiState.taskById.set(id, visible[i]);
+      visibleIds.add(id);
     }
     uiState.selectedIds.forEach((id) => {
       if (!visibleIds.has(id)) uiState.selectedIds.delete(id);
@@ -1045,21 +1307,36 @@
         uiState.categoryFilter !== CAT_FILTER_ALL ||
         uiState.tagFilterUntagged ||
         uiState.selectedTags.size > 0;
-      const emptyEl = makeEl(
-        "div",
-        "empty-state",
-        isFiltered
-          ? t("task.emptyFiltered", null, "No downloads match your filter.")
-          : t("task.empty", null, "No downloads in this view.")
-      );
-      dom.taskList.replaceChildren(emptyEl);
-    } else {
-      const frag = document.createDocumentFragment();
-      for (let i = 0; i < visible.length; i++) {
-        frag.appendChild(createTaskCard(visible[i]));
+      const emptyText = isFiltered
+        ? t("task.emptyFiltered", null, "No downloads match your filter.")
+        : t("task.empty", null, "No downloads in this view.");
+      if (!uiState.emptyEl) {
+        uiState.emptyEl = makeEl("div", "empty-state", emptyText);
+      } else if (uiState.emptyEl.textContent !== emptyText) {
+        uiState.emptyEl.textContent = emptyText;
       }
-      dom.taskList.replaceChildren(frag);
+      reconcileChildren(dom.taskList, [uiState.emptyEl]);
+    } else {
+      const desiredNodes = new Array(visible.length);
+      for (let i = 0; i < visible.length; i++) {
+        const task = visible[i];
+        const id = String(task.id);
+        let handle = uiState.cardHandlesById.get(id);
+        if (!handle) {
+          handle = createTaskCardHandle(id);
+          uiState.cardHandlesById.set(id, handle);
+        }
+        patchTaskCardHandle(handle, task);
+        desiredNodes[i] = handle.card;
+      }
+      reconcileChildren(dom.taskList, desiredNodes);
     }
+
+    uiState.cardHandlesById.forEach((_handle, id) => {
+      if (!visibleIds.has(id)) {
+        uiState.cardHandlesById.delete(id);
+      }
+    });
 
     renderBulkBar();
   }
@@ -1147,6 +1424,10 @@
 
   function buildTasksDOM(mountEl) {
     mountEl.replaceChildren();
+    uiState.cardHandlesById.clear();
+    uiState.emptyEl = null;
+    uiState.lastCatSelectSig = "";
+    uiState.lastTagBarSig = "";
 
     dom.toolbar = document.createElement("search");
     dom.toolbar.className = "toolbar";
@@ -1208,6 +1489,9 @@
     dom.catSelect.addEventListener("change", () => {
       uiState.categoryFilter = dom.catSelect.value;
       renderTasks();
+    });
+    dom.catSelect.addEventListener("blur", () => {
+      renderCategorySelect();
     });
 
     dom.sortSelect = document.createElement("select");
@@ -1332,9 +1616,12 @@
     uiState.tagFilterUntagged = false;
     uiState.selectedTags.clear();
     uiState.selectedIds.clear();
+    uiState.inspectedTaskId = "";
     uiState.visibleTasks = [];
     uiState.taskById.clear();
-    uiState.cardRefsById.clear();
+    uiState.cardHandlesById.clear();
+    uiState.lastCatSelectSig = "";
+    uiState.lastTagBarSig = "";
     renderTasks();
   }
 
@@ -1351,13 +1638,16 @@
       if (uiState.unsubProgress) uiState.unsubProgress();
       if (uiState.unsubSessionReset) uiState.unsubSessionReset();
       if (uiState.unsubTaxonomy) uiState.unsubTaxonomy();
+      if (uiState.unsubDetailActive) uiState.unsubDetailActive();
       uiState.unsubProgress = kakera.bus.on("task:progress", handleLiveProgress);
       uiState.unsubSessionReset = kakera.bus.on("session:reset", handleSessionReset);
       uiState.unsubTaxonomy = kakera.bus.on("taxonomy:changed", () => renderTasks());
+      uiState.unsubDetailActive = kakera.bus.on("detail:active", handleDetailActive);
     }
   }
 
-  function onStateChange() {
+  function onStateChange(_st, meta) {
+    if (meta && meta.kind === "stats") return;
     renderTasks();
   }
 

@@ -359,6 +359,7 @@
     const st = {
       status: PANEL_STATUS.IDLE,
       data: null,
+      refreshing: false,
       error: null,
       reconciling: false,
       reconcilingRuleId: "",
@@ -369,6 +370,8 @@
       tester: makeDefaultTester(),
 
       histStatus: PANEL_STATUS.IDLE,
+      histLoaded: false,
+      histRefreshing: false,
       histError: null,
       histRuleId: "",
       histTaskId: "",
@@ -433,6 +436,7 @@
 
       st.status = PANEL_STATUS.IDLE;
       st.data = null;
+      st.refreshing = false;
       st.error = null;
       st.reconciling = false;
       st.reconcilingRuleId = "";
@@ -443,6 +447,8 @@
       st.tester = makeDefaultTester();
 
       st.histStatus = PANEL_STATUS.IDLE;
+      st.histLoaded = false;
+      st.histRefreshing = false;
       st.histError = null;
       st.histOffset = 0;
       st.histTotal = 0;
@@ -458,12 +464,17 @@
     async function loadStatus(force) {
       if (!getCaps().apiV1) {
         st.status = PANEL_STATUS.DISABLED;
+        st.refreshing = false;
         requestRender();
         return;
       }
-      if (!force && st.status === PANEL_STATUS.LOADING) return;
+      if (!force && (st.status === PANEL_STATUS.LOADING || st.refreshing)) return;
       const seq = ++statusSeq;
-      st.status = PANEL_STATUS.LOADING;
+      const hasData = st.data !== null;
+      st.refreshing = true;
+      if (!hasData) {
+        st.status = PANEL_STATUS.LOADING;
+      }
       st.error = null;
       requestRender();
       try {
@@ -479,6 +490,9 @@
       } catch (err) {
         if (seq !== statusSeq) return;
         st.status = classifyApiError(err);
+        if (st.status === PANEL_STATUS.UNAUTHORIZED || st.status === PANEL_STATUS.NOT_CONFIGURED || st.status === PANEL_STATUS.DISABLED) {
+          st.data = null;
+        }
         if (st.status === PANEL_STATUS.ERROR) {
           st.error = makeErr(
             i18nKey("automation.relocateLoadFailed"),
@@ -488,19 +502,27 @@
           );
         }
       } finally {
-        if (seq === statusSeq) requestRender();
+        if (seq === statusSeq) {
+          st.refreshing = false;
+          requestRender();
+        }
       }
     }
 
     async function loadHistory(force) {
       if (!getCaps().apiV1) {
         st.histStatus = PANEL_STATUS.DISABLED;
+        st.histLoaded = false;
+        st.histRefreshing = false;
         requestRender();
         return;
       }
-      if (!force && st.histStatus === PANEL_STATUS.LOADING) return;
+      if (!force && (st.histStatus === PANEL_STATUS.LOADING || st.histRefreshing)) return;
       const seq = ++histSeq;
-      st.histStatus = PANEL_STATUS.LOADING;
+      st.histRefreshing = true;
+      if (!st.histLoaded) {
+        st.histStatus = PANEL_STATUS.LOADING;
+      }
       st.histError = null;
       requestRender();
 
@@ -516,11 +538,15 @@
         if (seq !== histSeq) return;
         st.histTotal = Number((page && page.total) || 0);
         st.histItems = page && Array.isArray(page.items) ? page.items : [];
+        st.histLoaded = true;
         st.histStatus = PANEL_STATUS.READY;
         st.histError = null;
       } catch (err) {
         if (seq !== histSeq) return;
         st.histStatus = classifyApiError(err);
+        if (st.histStatus === PANEL_STATUS.UNAUTHORIZED || st.histStatus === PANEL_STATUS.NOT_CONFIGURED || st.histStatus === PANEL_STATUS.DISABLED) {
+          st.histLoaded = false;
+        }
         if (st.histStatus === PANEL_STATUS.ERROR) {
           st.histError = makeErr(
             i18nKey("automation.relocateHistLoadFailed"),
@@ -530,7 +556,10 @@
           );
         }
       } finally {
-        if (seq === histSeq) requestRender();
+        if (seq === histSeq) {
+          st.histRefreshing = false;
+          requestRender();
+        }
       }
     }
 
@@ -1463,7 +1492,7 @@
         );
       }
 
-      if (st.histStatus === PANEL_STATUS.LOADING && st.histItems.length === 0) {
+      if (st.histStatus === PANEL_STATUS.LOADING && !st.histLoaded) {
         histPanel.appendChild(
           makeEl("div", "settings-loading", t("automation.relocateHistoryLoading", null, "Loading relocation history..."))
         );
@@ -1676,7 +1705,7 @@
       const btnRefresh = makeEl("button", "btn btn-secondary btn-sm", t("automation.refresh", null, "Refresh"));
       btnRefresh.type = "button";
       btnRefresh.setAttribute("data-auto-relocate-refresh", "true");
-      btnRefresh.disabled = st.reconciling;
+      btnRefresh.disabled = st.reconciling || st.refreshing || st.histRefreshing || st.status === PANEL_STATUS.LOADING;
       btnRefresh.addEventListener("click", () => {
         loadStatus(true);
         loadHistory(true);
@@ -1902,6 +1931,13 @@
       renderTab,
       reset,
       setDisabled,
+      isRefreshing: () =>
+        Boolean(
+          st.refreshing ||
+            st.histRefreshing ||
+            st.status === PANEL_STATUS.LOADING ||
+            st.histStatus === PANEL_STATUS.LOADING
+        ),
       getState: () => st,
     });
   }

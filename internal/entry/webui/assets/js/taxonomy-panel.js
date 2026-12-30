@@ -112,6 +112,8 @@
 
     const state = {
       status: SECTION_STATUS.IDLE,
+      loaded: false,
+      refreshing: false,
       categories: [],
       tags: [],
       error: null,
@@ -228,6 +230,8 @@
     function resetState() {
       loadSeq++;
       state.status = hasCapability() ? SECTION_STATUS.IDLE : SECTION_STATUS.DISABLED;
+      state.loaded = false;
+      state.refreshing = false;
       state.categories = [];
       state.tags = [];
       state.error = null;
@@ -323,17 +327,22 @@
       const caps = getCaps();
       if (!hasCapability() || !kakera || !kakera.taxonomy) {
         state.status = SECTION_STATUS.DISABLED;
+        state.loaded = false;
+        state.refreshing = false;
         state.categories = [];
         state.tags = [];
         state.error = null;
         if (isActive()) requestRender();
         return;
       }
-      if (!force && state.status === SECTION_STATUS.LOADING) return;
+      if (!force && (state.status === SECTION_STATUS.LOADING || state.refreshing)) return;
       if (state.mutating) return;
 
       const seq = ++loadSeq;
-      state.status = SECTION_STATUS.LOADING;
+      state.refreshing = true;
+      if (!state.loaded) {
+        state.status = SECTION_STATUS.LOADING;
+      }
       if (!preserveError) state.error = null;
       if (isActive()) requestRender();
 
@@ -345,17 +354,20 @@
         if (seq !== loadSeq) return;
         state.categories = Array.isArray(cats) ? cats : [];
         state.tags = Array.isArray(tags) ? tags : [];
+        state.loaded = true;
         state.status = SECTION_STATUS.READY;
         if (!preserveError) state.error = null;
       } catch (err) {
         if (seq !== loadSeq) return;
         if (err && err.status === 401) {
           state.status = SECTION_STATUS.AUTH;
+          state.loaded = false;
           state.categories = [];
           state.tags = [];
           state.error = null;
         } else if (err && err.status === 404) {
           state.status = SECTION_STATUS.DISABLED;
+          state.loaded = false;
           state.categories = [];
           state.tags = [];
           state.error = null;
@@ -369,7 +381,10 @@
           );
         }
       } finally {
-        if (seq === loadSeq && isActive()) requestRender();
+        if (seq === loadSeq) {
+          state.refreshing = false;
+          if (isActive()) requestRender();
+        }
       }
     }
 
@@ -1290,7 +1305,7 @@
         const btnRefresh = makeEl("button", "btn btn-secondary btn-sm", t("taxonomySettings.refresh", null, "Refresh"));
         btnRefresh.type = "button";
         btnRefresh.setAttribute("data-tax-refresh", "true");
-        btnRefresh.disabled = state.status === SECTION_STATUS.LOADING || state.mutating;
+        btnRefresh.disabled = state.status === SECTION_STATUS.LOADING || state.refreshing || state.mutating;
         btnRefresh.addEventListener("click", () => loadTaxonomy(true));
         headActions.appendChild(btnRefresh);
       }
@@ -1319,7 +1334,7 @@
         return sec;
       }
 
-      if (state.status === SECTION_STATUS.LOADING && state.categories.length === 0 && state.tags.length === 0) {
+      if (state.status === SECTION_STATUS.LOADING && !state.loaded) {
         sec.appendChild(makeEl("div", "settings-loading", t("taxonomySettings.loading", null, "Loading categories and tags...")));
         return sec;
       }
@@ -1568,6 +1583,8 @@
       if (!ready && state.status !== SECTION_STATUS.DISABLED) {
         loadSeq++;
         state.status = SECTION_STATUS.DISABLED;
+        state.loaded = false;
+        state.refreshing = false;
         state.categories = [];
         state.tags = [];
         state.error = null;

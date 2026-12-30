@@ -542,6 +542,8 @@
       "colFlags": "チョーク状態",
       "colDl": "DL 速度",
       "colUl": "UL 速度",
+      "colDlTitle": "このピアがローカルからダウンロードしている速度",
+      "colUlTitle": "このピアがローカルへアップロードしている速度",
       "roleSeeder": "シーダー",
       "rolePeer": "ピア",
       "amChoking": "自分: チョーク中",

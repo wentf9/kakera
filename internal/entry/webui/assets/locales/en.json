@@ -557,6 +557,8 @@
       "colFlags": "Choke State",
       "colDl": "DL Speed",
       "colUl": "UL Speed",
+      "colDlTitle": "Speed this peer downloads from you",
+      "colUlTitle": "Speed this peer uploads to you",
       "roleSeeder": "Seeder",
       "rolePeer": "Peer",
       "amChoking": "Me: Choking",

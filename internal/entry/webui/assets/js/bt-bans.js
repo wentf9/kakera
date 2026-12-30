@@ -315,6 +315,7 @@
     const state = {
       status: SECTION_STATUS.IDLE,
       data: null,
+      refreshing: false,
       filter: "",
       form: {
         prefix: "",
@@ -422,6 +423,7 @@
       loadSeq++;
       state.status = getCaps().apiV1 ? SECTION_STATUS.IDLE : SECTION_STATUS.DISABLED;
       state.data = null;
+      state.refreshing = false;
       state.error = null;
       state.mutating = false;
       state.mutatingAction = "";
@@ -434,15 +436,20 @@
       if (!kakera || !getCaps().apiV1) {
         state.status = SECTION_STATUS.DISABLED;
         state.data = null;
+        state.refreshing = false;
         state.error = null;
         if (isActive()) requestRender();
         return;
       }
-      if (!force && state.status === SECTION_STATUS.LOADING) return;
+      if (!force && (state.status === SECTION_STATUS.LOADING || state.refreshing)) return;
       if (state.mutating) return;
 
       const seq = ++loadSeq;
-      state.status = SECTION_STATUS.LOADING;
+      const hasData = state.data !== null;
+      state.refreshing = true;
+      if (!hasData) {
+        state.status = SECTION_STATUS.LOADING;
+      }
       if (!preserveError) {
         state.error = null;
       }
@@ -468,8 +475,11 @@
           );
         }
       } finally {
-        if (seq === loadSeq && isActive()) {
-          requestRender();
+        if (seq === loadSeq) {
+          state.refreshing = false;
+          if (isActive()) {
+            requestRender();
+          }
         }
       }
     }
@@ -939,8 +949,8 @@
         ? t("btBans.filteredCount", { shown: filtered.length, total: allBans.length }, "Showing " + filtered.length + " of " + allBans.length)
         : t("btBans.totalCount", { count: allBans.length }, allBans.length + " bans");
 
-      refs.tbody.replaceChildren();
       if (filtered.length === 0) {
+        refs.tbody.replaceChildren();
         refs.tableWrap.classList.add("hidden");
         refs.emptyEl.classList.remove("hidden");
         refs.emptyEl.textContent = queryLower
@@ -952,7 +962,7 @@
       refs.tableWrap.classList.remove("hidden");
       refs.emptyEl.classList.add("hidden");
 
-      const frag = document.createDocumentFragment();
+      const rowNodes = [];
       for (let i = 0; i < filtered.length; i++) {
         const entry = filtered[i];
         const tr = document.createElement("tr");
@@ -1049,9 +1059,9 @@
         tdActions.appendChild(btnUnban);
 
         tr.append(tdPrefix, tdSource, tdReason, tdRule, tdClient, tdHash, tdUploaded, tdBannedAt, tdExpires, tdActions);
-        frag.appendChild(tr);
+        rowNodes.push(tr);
       }
-      refs.tbody.appendChild(frag);
+      refs.tbody.replaceChildren(...rowNodes);
     }
 
     function renderSection() {
@@ -1081,7 +1091,7 @@
         const btnRefresh = makeEl("button", "btn btn-secondary btn-sm", t("btBans.refresh", null, "Refresh"));
         btnRefresh.type = "button";
         btnRefresh.setAttribute("data-bt-ban-refresh", "true");
-        btnRefresh.disabled = state.status === SECTION_STATUS.LOADING || state.mutating;
+        btnRefresh.disabled = state.status === SECTION_STATUS.LOADING || state.refreshing || state.mutating;
         btnRefresh.addEventListener("click", () => loadBTBans(true));
         headActions.appendChild(btnRefresh);
       }
@@ -1399,6 +1409,7 @@
         loadSeq++;
         state.status = SECTION_STATUS.DISABLED;
         state.data = null;
+        state.refreshing = false;
         state.error = null;
         if (isActive()) requestRender();
       } else if (apiReady && state.status === SECTION_STATUS.DISABLED) {

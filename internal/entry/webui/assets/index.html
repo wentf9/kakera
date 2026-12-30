@@ -153,14 +153,16 @@
       </section>
 
       <section id="add-panel" class="panel hidden" data-i18n-aria-label="addPanel.ariaLabel" aria-label="Add new download"></section>
-      <div id="tasks-mount"></div>
+      <div id="tasks-workspace" class="tasks-workspace">
+        <div id="tasks-mount" class="tasks-pane"></div>
+        <div id="detail-drawer-mount" class="detail-pane"></div>
+      </div>
     </section>
 
     <section id="view-settings" class="view-section hidden" data-view-panel="settings"></section>
     <section id="view-status" class="view-section hidden" data-view-panel="status"></section>
   </main>
 
-  <div id="detail-drawer-mount"></div>
   <div id="confirm-dialog-mount"></div>
   <div id="auth-dialog-mount"></div>
   <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="false"></div>

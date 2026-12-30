@@ -87,6 +87,8 @@
       sessionGen: 0,
       loadSeq: 0,
       status: PANEL_STATUS.IDLE,
+      loaded: false,
+      refreshing: false,
       summary: normalizeSummary(null),
       errorDesc: null,
       filterText: "",
@@ -176,6 +178,8 @@
       state.sessionGen++;
       state.loadSeq++;
       state.status = hasApiV1() ? PANEL_STATUS.IDLE : PANEL_STATUS.DISABLED;
+      state.loaded = false;
+      state.refreshing = false;
       state.summary = normalizeSummary(null);
       state.errorDesc = null;
       state.importContent = "";
@@ -188,15 +192,20 @@
       if (!kakera) return;
       if (!hasApiV1()) {
         state.status = PANEL_STATUS.DISABLED;
+        state.loaded = false;
+        state.refreshing = false;
         state.summary = normalizeSummary(null);
         state.errorDesc = null;
         requestRender();
         return;
       }
-      if (!force && state.status === PANEL_STATUS.LOADING) return;
+      if (!force && (state.status === PANEL_STATUS.LOADING || state.refreshing)) return;
       const seq = ++state.loadSeq;
       const gen = state.sessionGen;
-      state.status = PANEL_STATUS.LOADING;
+      state.refreshing = true;
+      if (!state.loaded) {
+        state.status = PANEL_STATUS.LOADING;
+      }
       state.errorDesc = null;
       requestRender();
 
@@ -204,12 +213,16 @@
         const res = await kakera.apiFetch("/kakera/api/v1/http/cookies", { cache: "no-cache" });
         if (seq !== state.loadSeq || gen !== state.sessionGen) return;
         state.summary = normalizeSummary(res);
+        state.loaded = true;
         state.status = PANEL_STATUS.READY;
         state.errorDesc = null;
       } catch (err) {
         if (seq !== state.loadSeq || gen !== state.sessionGen) return;
         const kind = classifyApiError(err);
         state.status = kind;
+        if (kind === PANEL_STATUS.UNAUTHORIZED || kind === PANEL_STATUS.NOT_CONFIGURED || kind === PANEL_STATUS.DISABLED) {
+          state.loaded = false;
+        }
         state.errorDesc = {
           key: i18nKey("cookies.loadError"),
           params: null,
@@ -218,6 +231,7 @@
         };
       } finally {
         if (seq === state.loadSeq && gen === state.sessionGen) {
+          state.refreshing = false;
           requestRender();
         }
       }
@@ -272,6 +286,7 @@
         const imported = Math.max(0, Number(res && res.imported) || 0);
         if (res && res.summary) {
           state.summary = normalizeSummary(res.summary);
+          state.loaded = true;
         }
         // 导入成功后立即清空输入框，防止明文 Cookie 长期停留在页面 DOM/内存中。
         state.importContent = "";
@@ -345,6 +360,7 @@
         const cleared = Math.max(0, Number(res && res.cleared) || 0);
         if (res && res.summary) {
           state.summary = normalizeSummary(res.summary);
+          state.loaded = true;
         }
         state.status = PANEL_STATUS.READY;
         if (isDomain) {
@@ -417,7 +433,7 @@
       if (tableRefs.tableWrap) tableRefs.tableWrap.classList.remove("hidden");
       if (tableRefs.emptyEl) tableRefs.emptyEl.classList.add("hidden");
 
-      const frag = document.createDocumentFragment();
+      const rowNodes = [];
       for (const item of rows) {
         const tr = document.createElement("tr");
         tr.setAttribute("data-cookie-domain-row", item.domain);
@@ -490,9 +506,9 @@
         }
 
         tr.append(tdDomain, tdSources, tdCount, tdFlags, tdNames, tdAction);
-        frag.appendChild(tr);
+        rowNodes.push(tr);
       }
-      tableRefs.tbody.replaceChildren(frag);
+      tableRefs.tbody.replaceChildren(...rowNodes);
     }
 
     function renderSection() {
@@ -530,7 +546,7 @@
       const refreshBtn = makeEl("button", "btn btn-secondary btn-sm", t("cookies.refresh", null, "Refresh"));
       refreshBtn.type = "button";
       refreshBtn.setAttribute("data-cookies-refresh", "true");
-      refreshBtn.disabled = state.status === PANEL_STATUS.LOADING || state.mutating;
+      refreshBtn.disabled = state.status === PANEL_STATUS.LOADING || state.refreshing || state.mutating;
       refreshBtn.addEventListener("click", () => loadSummary(true));
       headActions.appendChild(refreshBtn);
 
@@ -564,19 +580,28 @@
         sec.appendChild(makeEl("div", "settings-empty", t("cookies.notConfigured", null, "HTTP cookie store is not configured on this daemon.")));
         return sec;
       }
-      if (state.status === PANEL_STATUS.LOADING && state.summary.total_count === 0 && state.summary.domains.length === 0) {
+      if (state.status === PANEL_STATUS.LOADING && !state.loaded) {
         sec.appendChild(makeEl("div", "settings-empty", t("cookies.loading", null, "Loading HTTP cookie summary...")));
         return sec;
       }
       if (state.status === PANEL_STATUS.ERROR) {
-        const errWrap = makeEl("div", "settings-empty");
-        errWrap.appendChild(makeEl("p", "", renderErrDesc(state.errorDesc)));
+        if (!state.loaded) {
+          const errWrap = makeEl("div", "settings-empty");
+          errWrap.appendChild(makeEl("p", "", renderErrDesc(state.errorDesc)));
+          const retryBtn = makeEl("button", "btn btn-secondary btn-sm", t("cookies.retry", null, "Retry"));
+          retryBtn.type = "button";
+          retryBtn.addEventListener("click", () => loadSummary(true));
+          errWrap.appendChild(retryBtn);
+          sec.appendChild(errWrap);
+          return sec;
+        }
+        const errNotice = makeEl("div", "settings-notice settings-notice--warn auto-notice-row");
+        errNotice.appendChild(makeEl("span", "", renderErrDesc(state.errorDesc)));
         const retryBtn = makeEl("button", "btn btn-secondary btn-sm", t("cookies.retry", null, "Retry"));
         retryBtn.type = "button";
         retryBtn.addEventListener("click", () => loadSummary(true));
-        errWrap.appendChild(retryBtn);
-        sec.appendChild(errWrap);
-        return sec;
+        errNotice.appendChild(retryBtn);
+        sec.appendChild(errNotice);
       }
 
       // 顶部统计摘要卡片。
@@ -806,6 +831,8 @@
       if (!apiReady && state.status !== PANEL_STATUS.DISABLED) {
         state.loadSeq++;
         state.status = PANEL_STATUS.DISABLED;
+        state.loaded = false;
+        state.refreshing = false;
         state.summary = normalizeSummary(null);
         if (host && typeof host.isActive === "function" && host.isActive()) {
           requestRender();

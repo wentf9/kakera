@@ -542,6 +542,8 @@
       "colFlags": "阻塞状态",
       "colDl": "下载速度",
       "colUl": "上传速度",
+      "colDlTitle": "该节点从本地下载的速度",
+      "colUlTitle": "该节点向本地上传的速度",
       "roleSeeder": "做种者",
       "rolePeer": "节点",
       "amChoking": "本地：阻塞",

@@ -517,6 +517,7 @@ input[type="search"].toolbar-search,
   display: flex;
   flex-direction: column;
   gap: 0.65rem;
+  overflow-anchor: auto;
 }
 
 .task-list .empty-state {
@@ -1105,9 +1106,252 @@ input[type="search"].toolbar-search,
   gap: 0.75rem;
 }
 
+/* ==========================================================================
+   Downloads Master-Detail Split Workspace & Task Card Layout
+   ========================================================================== */
+.tasks-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+.tasks-pane {
+  min-inline-size: 0;
+}
+
+.detail-pane {
+  min-inline-size: 0;
+}
+
+.detail-pane:empty {
+  display: none;
+}
+
+@media (min-width: 1024px) {
+  .tasks-workspace.has-detail {
+    grid-template-columns: minmax(340px, 1fr) minmax(460px, 1.15fr);
+  }
+
+  .tasks-workspace.has-detail > .detail-pane {
+    align-self: stretch;
+  }
+
+  .tasks-workspace.has-detail .toolbar-search {
+    min-inline-size: 145px;
+    flex: 1 1 165px;
+  }
+}
+
+.filter-tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.18rem;
+  padding: 0.2rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-xs);
+}
+
+.filter-tab {
+  cursor: pointer;
+  background: transparent;
+  color: var(--text-muted);
+  border: 1px solid transparent;
+  border-radius: calc(var(--radius-md) - 0.2rem);
+  padding-block: 0.34rem;
+  padding-inline: 0.72rem;
+  min-block-size: 1.96rem;
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.42rem;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.filter-tab:hover {
+  color: var(--text);
+  background: var(--surface-alt);
+}
+
+.filter-tab.active {
+  background: var(--accent-solid);
+  border-color: transparent;
+  color: var(--text-inverse);
+  box-shadow: 0 2px 6px -1px var(--accent-ring);
+}
+
+.filter-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.toolbar-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.42rem;
+  flex: 1 1 auto;
+  justify-content: flex-end;
+  min-inline-size: 0;
+}
+
+.toolbar-controls .select-control {
+  max-inline-size: 100%;
+  background-color: var(--surface);
+  box-shadow: var(--shadow-xs);
+}
+
+.task-tag-filter-bar {
+  padding-block: 0.42rem;
+  padding-inline: 0.75rem;
+  margin-block-end: 0.6rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-xs);
+}
+
+.bulk-left,
+.bulk-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.38rem;
+}
+
+.task-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 0.45rem 0.65rem;
+}
+
+.task-select-wrap {
+  display: inline-flex;
+  align-items: center;
+  padding-block-start: 0.18rem;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.task-card-head .task-name-btn {
+  flex: 1 1 180px;
+  min-inline-size: 0;
+  font-weight: 650;
+  font-size: 0.94rem;
+  letter-spacing: -0.01em;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.task-badges,
+.task-taxonomy-badges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.28rem;
+}
+
+.task-taxonomy-badges:empty {
+  display: none;
+}
+
+.task-progress-wrap {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.task-progress-wrap .progress-track {
+  flex: 1;
+  min-inline-size: 0;
+}
+
+.task-progress-pct {
+  font-size: 0.78rem;
+  font-weight: 650;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.task-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem 0.8rem;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.task-meta-row > .task-meta-item:first-child {
+  color: var(--text-secondary);
+  font-weight: 550;
+}
+
+.task-meta-bt {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem 0.8rem;
+}
+
+.task-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.32rem;
+}
+
+.task-card.task-card--inspected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-ring), var(--shadow-md), var(--highlight-edge);
+}
+
+@supports (background: color-mix(in oklab, white, black)) {
+  .task-card.task-card--inspected {
+    background: color-mix(in oklab, var(--accent-soft) 38%, var(--surface));
+  }
+}
+
+.task-card.task-card--inspected .task-name-btn {
+  color: var(--accent);
+}
+
+@media (max-width: 760px) {
+  .filter-tabs {
+    inline-size: 100%;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .filter-tab {
+    justify-content: center;
+    padding-inline: 0.35rem;
+    font-size: 0.77rem;
+  }
+
+  .toolbar-controls {
+    inline-size: 100%;
+    justify-content: stretch;
+  }
+}
+
 @media (forced-colors: active) {
   .task-card {
     border: 1px solid CanvasText;
+  }
+
+  .task-card.task-card--inspected {
+    border: 2px solid Highlight;
+    box-shadow: none;
   }
 
   .task-card::before {

@@ -47,6 +47,22 @@
   };
 
   const refs = {};
+  const navCache = {
+    sig: "",
+    itemsById: new Map(),
+  };
+
+  function getCurrentLocaleKey() {
+    if (globalThis.kakeraI18n && typeof globalThis.kakeraI18n.getLocale === "function") {
+      const loc = globalThis.kakeraI18n.getLocale();
+      if (typeof loc === "string" && loc) return loc;
+      if (loc && typeof loc.code === "string" && loc.code) return loc.code;
+    }
+    if (kakera && kakera.state && typeof kakera.state.locale === "string" && kakera.state.locale) {
+      return kakera.state.locale;
+    }
+    return "en";
+  }
 
   function t(key, params, fallback) {
     if (kakera && typeof kakera.t === "function") {
@@ -181,7 +197,9 @@
   }
 
   function buildShell() {
-    rootEl.textContent = "";
+    navCache.sig = "";
+    navCache.itemsById.clear();
+
     const shell = makeEl("div", "settings-shell");
 
     const header = makeEl("div", "settings-header");
@@ -216,7 +234,7 @@
     layout.append(nav, content);
     shell.appendChild(layout);
 
-    rootEl.appendChild(shell);
+    rootEl.replaceChildren(shell);
     refs.title = title;
     refs.subtitle = subtitle;
     refs.refreshBtn = btnRefresh;
@@ -228,12 +246,11 @@
 
   function renderRemoteBanner() {
     if (!refs.remoteBanner) return;
-    refs.remoteBanner.textContent = "";
     if (!localState.remoteChanged.active) {
       refs.remoteBanner.classList.add("hidden");
+      refs.remoteBanner.replaceChildren();
       return;
     }
-    refs.remoteBanner.classList.remove("hidden");
 
     const msgWrap = makeEl("div", "settings-remote-banner-msg");
     msgWrap.appendChild(
@@ -268,57 +285,110 @@
       renderRemoteBanner();
     });
     actions.append(btnReload, btnDismiss);
-    refs.remoteBanner.append(msgWrap, actions);
+    refs.remoteBanner.replaceChildren(msgWrap, actions);
+    refs.remoteBanner.classList.remove("hidden");
   }
 
   function renderNav() {
     if (!refs.nav) return;
-    refs.nav.textContent = "";
     ensureActiveSectionValid();
 
-    // Group 1: Configuration (15 schema sections)
-    const cfgGroup = makeEl("div", "settings-nav-group");
-    cfgGroup.appendChild(makeEl("div", "settings-nav-heading", t("settings.groupConfig", null, "Configuration")));
     const cfgSections = configPanel && typeof configPanel.getSections === "function" ? configPanel.getSections() : [];
-    for (const sec of cfgSections) {
-      const btn = makeEl("button", "settings-nav-item" + (localState.activeSection === sec.id ? " is-active" : ""));
-      btn.type = "button";
-      btn.setAttribute("data-settings-section", sec.id);
-      btn.setAttribute("data-settings-nav", sec.id);
-      if (localState.activeSection === sec.id) btn.setAttribute("aria-current", "page");
-      btn.appendChild(makeEl("span", "settings-nav-label", sec.title));
-      const dirty = configPanel && typeof configPanel.getDirtyCount === "function" ? configPanel.getDirtyCount(sec.id) : 0;
-      if (dirty > 0) {
-        btn.appendChild(makeEl("span", "settings-nav-badge", String(dirty)));
-      }
-      btn.addEventListener("click", () => navigateSection(sec.id));
-      cfgGroup.appendChild(btn);
-    }
-    refs.nav.appendChild(cfgGroup);
+    const localeKey = getCurrentLocaleKey();
+    const navSig =
+      localeKey +
+      "|" +
+      cfgSections.map((s) => s.id + ":" + s.title).join(",") +
+      "|" +
+      OP_PANELS.map((p) => p.id + ":" + t(p.labelKey, null, p.label)).join(",");
 
-    // Group 2: Operations (4 operational sub-panels)
-    const opGroup = makeEl("div", "settings-nav-group");
-    opGroup.appendChild(makeEl("div", "settings-nav-heading", t("settings.groupOperations", null, "Operations")));
-    for (const def of OP_PANELS) {
-      const btn = makeEl("button", "settings-nav-item" + (localState.activeSection === def.id ? " is-active" : ""));
-      btn.type = "button";
-      btn.setAttribute("data-settings-section", def.id);
-      btn.setAttribute("data-settings-nav", def.id);
-      if (localState.activeSection === def.id) btn.setAttribute("aria-current", "page");
-      btn.appendChild(makeEl("span", "settings-nav-label", t(def.labelKey, null, def.label)));
-      btn.addEventListener("click", () => navigateSection(def.id));
-      opGroup.appendChild(btn);
+    if (navCache.sig !== navSig) {
+      const prevScrollTop = typeof refs.nav.scrollTop === "number" ? refs.nav.scrollTop : null;
+      refs.nav.setAttribute("aria-label", t("settings.navAria", null, "Settings sections"));
+      navCache.itemsById.clear();
+
+      // Group 1: Configuration (15 schema sections)
+      const cfgGroup = makeEl("div", "settings-nav-group");
+      cfgGroup.appendChild(makeEl("div", "settings-nav-heading", t("settings.groupConfig", null, "Configuration")));
+      for (const sec of cfgSections) {
+        const btn = makeEl("button", "settings-nav-item");
+        btn.type = "button";
+        btn.setAttribute("data-settings-section", sec.id);
+        btn.setAttribute("data-settings-nav", sec.id);
+        btn.appendChild(makeEl("span", "settings-nav-label", sec.title));
+        btn.addEventListener("click", () => navigateSection(sec.id));
+        cfgGroup.appendChild(btn);
+        navCache.itemsById.set(sec.id, { btn, badgeEl: null, isConfig: true });
+      }
+
+      // Group 2: Operations (4 operational sub-panels)
+      const opGroup = makeEl("div", "settings-nav-group");
+      opGroup.appendChild(makeEl("div", "settings-nav-heading", t("settings.groupOperations", null, "Operations")));
+      for (const def of OP_PANELS) {
+        const btn = makeEl("button", "settings-nav-item");
+        btn.type = "button";
+        btn.setAttribute("data-settings-section", def.id);
+        btn.setAttribute("data-settings-nav", def.id);
+        btn.appendChild(makeEl("span", "settings-nav-label", t(def.labelKey, null, def.label)));
+        btn.addEventListener("click", () => navigateSection(def.id));
+        opGroup.appendChild(btn);
+        navCache.itemsById.set(def.id, { btn, badgeEl: null, isConfig: false });
+      }
+
+      refs.nav.replaceChildren(cfgGroup, opGroup);
+      navCache.sig = navSig;
+      if (prevScrollTop !== null) {
+        refs.nav.scrollTop = prevScrollTop;
+      }
     }
-    refs.nav.appendChild(opGroup);
+
+    for (const [secId, item] of navCache.itemsById.entries()) {
+      const active = localState.activeSection === secId;
+      item.btn.classList.toggle("is-active", active);
+      if (active) {
+        item.btn.setAttribute("aria-current", "page");
+      } else {
+        item.btn.removeAttribute("aria-current");
+      }
+      if (item.isConfig) {
+        const dirty =
+          configPanel && typeof configPanel.getDirtyCount === "function" ? configPanel.getDirtyCount(secId) : 0;
+        if (dirty > 0) {
+          if (!item.badgeEl) {
+            item.badgeEl = makeEl("span", "settings-nav-badge", String(dirty));
+            item.btn.appendChild(item.badgeEl);
+          } else if (item.badgeEl.textContent !== String(dirty)) {
+            item.badgeEl.textContent = String(dirty);
+          }
+        } else if (item.badgeEl) {
+          if (typeof item.btn.removeChild === "function") {
+            item.btn.removeChild(item.badgeEl);
+          } else if (typeof item.badgeEl.remove === "function") {
+            item.badgeEl.remove();
+          }
+          item.badgeEl = null;
+        }
+      }
+    }
   }
 
   function renderSaveBar() {
     if (!refs.saveBarHost) return;
     if (isConfigSection(localState.activeSection) && configPanel && typeof configPanel.renderSaveBar === "function") {
-      configPanel.renderSaveBar(refs.saveBarHost);
+      const staging = document.createElement("div");
+      configPanel.renderSaveBar(staging);
+      const isHidden = staging.classList.contains("hidden");
+      const nextChildren = Array.from(staging.children || []);
+      if (isHidden || nextChildren.length === 0) {
+        refs.saveBarHost.classList.add("hidden");
+        refs.saveBarHost.replaceChildren();
+      } else {
+        refs.saveBarHost.replaceChildren(...nextChildren);
+        refs.saveBarHost.classList.remove("hidden");
+      }
     } else {
-      refs.saveBarHost.textContent = "";
       refs.saveBarHost.classList.add("hidden");
+      refs.saveBarHost.replaceChildren();
     }
   }
 
@@ -344,24 +414,25 @@
     if (refs.refreshBtn) refs.refreshBtn.textContent = t("cfg.ui.refresh", null, "Refresh");
 
     renderChrome();
-    refs.sectionHost.textContent = "";
 
     const sec = localState.activeSection;
+    let nextNode = null;
     if (isConfigSection(sec) && configPanel && typeof configPanel.renderSection === "function") {
-      refs.sectionHost.appendChild(configPanel.renderSection(sec));
-      return;
+      nextNode = configPanel.renderSection(sec);
+    } else {
+      const opMod = opModules.get(sec);
+      if (opMod && typeof opMod.renderSection === "function") {
+        nextNode = opMod.renderSection();
+      } else {
+        nextNode = makeEl("div", "settings-empty", t("settings.panelUnavailable", null, "This settings panel is not available."));
+      }
     }
 
-    const opMod = opModules.get(sec);
-    if (opMod && typeof opMod.renderSection === "function") {
-      const node = opMod.renderSection();
-      if (node) refs.sectionHost.appendChild(node);
-      return;
+    if (nextNode) {
+      refs.sectionHost.replaceChildren(nextNode);
+    } else {
+      refs.sectionHost.replaceChildren();
     }
-
-    refs.sectionHost.appendChild(
-      makeEl("div", "settings-empty", t("settings.panelUnavailable", null, "This settings panel is not available."))
-    );
   }
 
   function refreshCurrentSection() {
@@ -451,13 +522,16 @@
     deactivateSection(localState.activeSection);
   }
 
-  function onStateChange() {
+  function onStateChange(_st, meta) {
+    const kind = meta && typeof meta.kind === "string" ? meta.kind : "full";
+    if (kind === "stats") return;
+
     initSubModules();
     if (configPanel && typeof configPanel.onStateChange === "function") {
-      configPanel.onStateChange();
+      configPanel.onStateChange(_st, meta);
     }
     for (const mod of opModules.values()) {
-      if (mod && typeof mod.onStateChange === "function") mod.onStateChange();
+      if (mod && typeof mod.onStateChange === "function") mod.onStateChange(_st, meta);
     }
     if (isMounted && isActive) {
       renderChrome();

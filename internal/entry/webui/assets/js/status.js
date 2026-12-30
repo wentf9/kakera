@@ -751,8 +751,23 @@
     }
   }
 
+  function clearMetricsRefs() {
+    refs.metricsReadyMounted = false;
+    refs.metricsHead = null;
+    refs.metricsTitle = null;
+    refs.metricsUpdatedEl = null;
+    refs.metricsRefreshBtn = null;
+    refs.metricsErrorEl = null;
+    refs.metricsGroups = null;
+    refs.metricsRawDetails = null;
+    refs.metricsRawSummary = null;
+    refs.metricsRawLines = null;
+    refs.metricsRawCopyBtn = null;
+    refs.metricsRawPre = null;
+  }
+
   function buildShell() {
-    rootEl.replaceChildren();
+    clearMetricsRefs();
 
     const shell = makeEl("div", "diag-shell");
 
@@ -791,7 +806,7 @@
       refs.metricsCard
     );
 
-    rootEl.appendChild(shell);
+    rootEl.replaceChildren(shell);
   }
 
   function renderHeader() {
@@ -807,7 +822,6 @@
 
   function renderIdentitySection() {
     if (!refs.identityCard) return;
-    refs.identityCard.replaceChildren();
 
     const st = getAppState();
     const caps = getCapabilities();
@@ -836,7 +850,6 @@
       healthBadge.textContent = t("diag.healthUnknown", null, "/healthz --");
     }
     head.appendChild(healthBadge);
-    refs.identityCard.appendChild(head);
 
     const kv = makeEl("div", "diag-kv-list");
     const ver = st.version || t("common.unknown", null, "unknown");
@@ -853,7 +866,6 @@
         makeKvRow(t("diag.healthCheckedAt", null, "Health Check Time"), formatTimeValue(localState.health.checkedAt))
       );
     }
-    refs.identityCard.appendChild(kv);
 
     const protoBlock = makeEl("div", "diag-subblock");
     protoBlock.appendChild(makeEl("div", "diag-subblock-label", t("diag.protocols", null, "Supported Protocols")));
@@ -864,7 +876,6 @@
         t("diag.noneReported", null, "None reported")
       )
     );
-    refs.identityCard.appendChild(protoBlock);
 
     const featBlock = makeEl("div", "diag-subblock");
     featBlock.appendChild(makeEl("div", "diag-subblock-label", t("diag.features", null, "API v1 Capabilities")));
@@ -875,12 +886,12 @@
         t("diag.noneReported", null, "None reported")
       )
     );
-    refs.identityCard.appendChild(featBlock);
+
+    refs.identityCard.replaceChildren(head, kv, protoBlock, featBlock);
   }
 
   function renderTransportSection() {
     if (!refs.transportCard) return;
-    refs.transportCard.replaceChildren();
 
     const st = getAppState();
     const caps = getCapabilities();
@@ -903,7 +914,6 @@
       connBadge.textContent = t("diag.linkConnecting", null, "Connecting");
     }
     head.appendChild(connBadge);
-    refs.transportCard.appendChild(head);
 
     const kv = makeEl("div", "diag-kv-list");
     kv.appendChild(makeKvRow(t("diag.activeTransport", null, "Active Transport"), formatTransportLabel(st.transportMode)));
@@ -937,27 +947,24 @@
         st.lastUpdated ? formatTimeValue(st.lastUpdated) : "--"
       )
     );
-    refs.transportCard.appendChild(kv);
+
+    refs.transportCard.replaceChildren(head, kv);
   }
 
   function renderPersistenceSection() {
     if (!refs.persistenceCard) return;
-    refs.persistenceCard.replaceChildren();
 
     const head = makeEl("div", "diag-card-head");
     head.appendChild(makeEl("h3", "diag-card-title", t("diag.persistenceTitle", null, "Automatic State Persistence")));
     head.appendChild(makeEl("span", "badge badge-ok", t("diag.persistenceBadge", null, "SQLite WAL Auto-Persist")));
-    refs.persistenceCard.appendChild(head);
 
-    refs.persistenceCard.appendChild(
-      makeEl(
-        "p",
-        "diag-persistence-desc",
-        t(
-          "diag.persistenceDesc",
-          null,
-          "Kakera continuously persists every task transition, progress checkpoint, and global option change to its embedded SQLite WAL database. No manual Save Session action is needed."
-        )
+    const desc = makeEl(
+      "p",
+      "diag-persistence-desc",
+      t(
+        "diag.persistenceDesc",
+        null,
+        "Kakera continuously persists every task transition, progress checkpoint, and global option change to its embedded SQLite WAL database. No manual Save Session action is needed."
       )
     );
 
@@ -966,12 +973,12 @@
     kv.appendChild(
       makeKvRow(t("diag.persistenceManualSave", null, "Manual Session Save"), t("diag.persistenceNotRequired", null, "Not required (automatic)"))
     );
-    refs.persistenceCard.appendChild(kv);
+
+    refs.persistenceCard.replaceChildren(head, desc, kv);
   }
 
   function renderStateBreakdownSection() {
     if (!refs.stateCard) return;
-    refs.stateCard.replaceChildren();
 
     const st = getAppState();
     const gs = st.globalStat || {};
@@ -982,7 +989,6 @@
     const modeBadge = makeEl("span", "badge badge-active");
     modeBadge.textContent = t("diag.stateSourceV1", null, "API v1 /kakera/api/v1/stats");
     head.appendChild(modeBadge);
-    refs.stateCard.appendChild(head);
 
     const summaryGrid = makeEl("div", "state-bar-summary");
     summaryGrid.appendChild(makeMetricCard(t("diag.summaryDlSpeed", null, "Download Speed"), formatSpeed(gs.download_speed)));
@@ -1029,7 +1035,6 @@
     }
 
     summaryGrid.appendChild(makeMetricCard(t("diag.summaryTotalTasks", null, "Total Tasks"), formatInt(totalTasks)));
-    refs.stateCard.appendChild(summaryGrid);
 
     const barWrap = makeEl("div", "state-bar-wrap");
     const bar = makeEl("div", "state-bar");
@@ -1063,71 +1068,12 @@
       legend.appendChild(cell);
     }
     barWrap.appendChild(legend);
-    refs.stateCard.appendChild(barWrap);
+
+    refs.stateCard.replaceChildren(head, summaryGrid, barWrap);
   }
 
-  function renderMetricsSection() {
-    if (!refs.metricsCard) return;
-    refs.metricsCard.replaceChildren();
-
-    const caps = getCapabilities();
-    lastMetricsCapKey = String(Boolean(caps.apiV1)) + ":" + String(Boolean(caps.hasMetrics));
-    const head = makeEl("div", "diag-card-head");
-    head.appendChild(makeEl("h3", "diag-card-title", t("diag.metricsTitle", null, "Prometheus /metrics Diagnostics")));
-
-    const actions = makeEl("div", "diag-card-actions");
-    if (caps.apiV1 && caps.hasMetrics && localState.metrics.updatedAt) {
-      actions.appendChild(
-        makeEl(
-          "span",
-          "diag-kv-label",
-          t("diag.metricsUpdatedAt", { time: formatTimeValue(localState.metrics.updatedAt) }, "Fetched " + formatTimeValue(localState.metrics.updatedAt))
-        )
-      );
-    }
-    if (caps.apiV1 && caps.hasMetrics) {
-      const btnRefresh = makeEl("button", "btn btn-secondary btn-sm", t("diag.metricsRefresh", null, "Refresh Metrics"));
-      btnRefresh.type = "button";
-      btnRefresh.disabled = localState.metrics.loading;
-      btnRefresh.addEventListener("click", () => fetchMetrics(true));
-      actions.appendChild(btnRefresh);
-    }
-    head.appendChild(actions);
-    refs.metricsCard.appendChild(head);
-
-    if (!caps.apiV1 || !caps.hasMetrics) {
-      refs.metricsCard.appendChild(
-        makeEl(
-          "div",
-          "diag-notice",
-          t(
-            "diag.metricsUnavailable",
-            null,
-            "Prometheus /metrics endpoint is unavailable. Enable api.enabled and api.enable_metrics in the daemon configuration to inspect disk pipeline and Go runtime telemetry."
-          )
-        )
-      );
-      return;
-    }
-
-    if (localState.metrics.error) {
-      refs.metricsCard.appendChild(
-        makeEl("div", "diag-notice diag-notice--error", renderDescriptor(localState.metrics.error))
-      );
-    }
-
-    if (localState.metrics.loading && !localState.metrics.loaded) {
-      refs.metricsCard.appendChild(makeEl("div", "settings-loading", t("diag.metricsLoading", null, "Loading /metrics telemetry...")));
-      return;
-    }
-
-    const parsed = localState.metrics.parsed;
-    if (!parsed) {
-      refs.metricsCard.appendChild(makeEl("div", "settings-empty", t("diag.metricsEmpty", null, "No metrics loaded yet.")));
-      return;
-    }
-
-    const groups = makeEl("div", "metric-groups");
+  function buildMetricGroupNodes(parsed) {
+    const groupNodes = [];
 
     const dlSpeed = getMetricScalar(parsed, "kakera_download_speed_bytes_per_second");
     const ulSpeed = getMetricScalar(parsed, "kakera_upload_speed_bytes_per_second");
@@ -1146,7 +1092,7 @@
       makeMetricCard(t("diag.metricActiveConns", null, "Active Connections"), activeConns !== null ? formatInt(activeConns) : "--")
     );
     transferGroup.appendChild(transferCards);
-    groups.appendChild(transferGroup);
+    groupNodes.push(transferGroup);
 
     const inFlight = getMetricScalar(parsed, "kakera_disk_buffer_in_flight_bytes");
     const peakBytes = getMetricScalar(parsed, "kakera_disk_buffer_peak_bytes");
@@ -1159,7 +1105,7 @@
     const latencyCount = getMetricScalar(parsed, "kakera_disk_write_latency_seconds_count");
 
     let bufferPct = 0;
-    let hasLimit = limitBytes !== null && limitBytes > 0;
+    const hasLimit = limitBytes !== null && limitBytes > 0;
     if (hasLimit && inFlight !== null && inFlight >= 0) {
       bufferPct = Math.min(100, (inFlight / limitBytes) * 100);
     }
@@ -1232,7 +1178,7 @@
       )
     );
     diskGroup.appendChild(diskCards);
-    groups.appendChild(diskGroup);
+    groupNodes.push(diskGroup);
 
     const autoMetrics = extractAutomationMetrics(parsed);
     if (autoMetrics) {
@@ -1367,7 +1313,7 @@
       }
 
       autoGroup.appendChild(autoCards);
-      groups.appendChild(autoGroup);
+      groupNodes.push(autoGroup);
     }
 
     const goroutines = getMetricScalar(parsed, "kakera_goroutines");
@@ -1387,56 +1333,234 @@
       makeMetricCard(t("diag.metricMemSys", null, "OS Memory (Sys)"), memSys !== null ? formatBytes(memSys) : "--")
     );
     runtimeGroup.appendChild(runtimeCards);
-    groups.appendChild(runtimeGroup);
+    groupNodes.push(runtimeGroup);
 
-    refs.metricsCard.appendChild(groups);
+    return groupNodes;
+  }
 
-    const rawDetails = makeEl("details", "diag-raw-metrics");
-    rawDetails.open = rawDetailsOpen;
-    rawDetails.addEventListener("toggle", () => {
-      rawDetailsOpen = rawDetails.open;
-    });
-    rawDetails.appendChild(
-      makeEl("summary", "diag-raw-summary", t("diag.rawMetricsSummary", null, "Raw Prometheus Exposition (/metrics)"))
-    );
-
-    const rawBody = makeEl("div", "diag-raw-body");
-    const rawToolbar = makeEl("div", "diag-raw-toolbar");
+  function formatRawLineCountText() {
     const lineCount = localState.metrics.rawText ? localState.metrics.rawText.trim().split(/\r?\n/).length : 0;
-    rawToolbar.appendChild(
-      makeEl(
-        "span",
-        "diag-kv-label",
-        t(
-          "diag.rawMetricsLines",
-          { count: lineCount, countText: formatInt(lineCount) },
-          lineCount === 1 ? formatInt(lineCount) + " line" : formatInt(lineCount) + " lines"
-        )
-      )
+    return t(
+      "diag.rawMetricsLines",
+      { count: lineCount, countText: formatInt(lineCount) },
+      lineCount === 1 ? formatInt(lineCount) + " line" : formatInt(lineCount) + " lines"
+    );
+  }
+
+  function renderMetricsSection() {
+    if (!refs.metricsCard) return;
+
+    const caps = getCapabilities();
+    lastMetricsCapKey = String(Boolean(caps.apiV1)) + ":" + String(Boolean(caps.hasMetrics));
+    const parsed = localState.metrics.parsed;
+    const isReadyView = Boolean(
+      caps.apiV1 && caps.hasMetrics && !(localState.metrics.loading && !localState.metrics.loaded) && parsed
     );
 
-    const btnCopy = makeEl("button", "btn btn-secondary btn-sm", t("diag.copyRawMetrics", null, "Copy Raw Metrics"));
-    btnCopy.type = "button";
-    btnCopy.addEventListener("click", async () => {
-      if (kakera && typeof kakera.copyText === "function") {
-        await kakera.copyText(localState.metrics.rawText);
+    if (!isReadyView) {
+      clearMetricsRefs();
+
+      const head = makeEl("div", "diag-card-head");
+      head.appendChild(makeEl("h3", "diag-card-title", t("diag.metricsTitle", null, "Prometheus /metrics Diagnostics")));
+
+      const actions = makeEl("div", "diag-card-actions");
+      if (caps.apiV1 && caps.hasMetrics && localState.metrics.updatedAt) {
+        actions.appendChild(
+          makeEl(
+            "span",
+            "diag-kv-label",
+            t("diag.metricsUpdatedAt", { time: formatTimeValue(localState.metrics.updatedAt) }, "Fetched " + formatTimeValue(localState.metrics.updatedAt))
+          )
+        );
+      }
+      if (caps.apiV1 && caps.hasMetrics) {
+        const btnRefresh = makeEl("button", "btn btn-secondary btn-sm", t("diag.metricsRefresh", null, "Refresh Metrics"));
+        btnRefresh.type = "button";
+        btnRefresh.disabled = localState.metrics.loading;
+        btnRefresh.addEventListener("click", () => fetchMetrics(true));
+        actions.appendChild(btnRefresh);
+      }
+      head.appendChild(actions);
+
+      const children = [head];
+      if (!caps.apiV1 || !caps.hasMetrics) {
+        children.push(
+          makeEl(
+            "div",
+            "diag-notice",
+            t(
+              "diag.metricsUnavailable",
+              null,
+              "Prometheus /metrics endpoint is unavailable. Enable api.enabled and api.enable_metrics in the daemon configuration to inspect disk pipeline and Go runtime telemetry."
+            )
+          )
+        );
+        refs.metricsCard.replaceChildren(...children);
         return;
       }
-      try {
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          await navigator.clipboard.writeText(localState.metrics.rawText);
-          showToast("diag.copySuccess", null, "ok", "Copied raw /metrics to clipboard.");
-        }
-      } catch (_) {
-        showToast("diag.copyFailed", null, "error", "Failed to copy to clipboard.");
-      }
-    });
-    rawToolbar.appendChild(btnCopy);
 
-    const pre = makeEl("pre", "diag-raw-pre", localState.metrics.rawText);
-    rawBody.append(rawToolbar, pre);
-    rawDetails.appendChild(rawBody);
-    refs.metricsCard.appendChild(rawDetails);
+      if (localState.metrics.error) {
+        children.push(
+          makeEl("div", "diag-notice diag-notice--error", renderDescriptor(localState.metrics.error))
+        );
+      }
+
+      if (localState.metrics.loading && !localState.metrics.loaded) {
+        children.push(makeEl("div", "settings-loading", t("diag.metricsLoading", null, "Loading /metrics telemetry...")));
+        refs.metricsCard.replaceChildren(...children);
+        return;
+      }
+
+      children.push(makeEl("div", "settings-empty", t("diag.metricsEmpty", null, "No metrics loaded yet.")));
+      refs.metricsCard.replaceChildren(...children);
+      return;
+    }
+
+    const groupNodes = buildMetricGroupNodes(parsed);
+
+    if (!refs.metricsReadyMounted) {
+      const head = makeEl("div", "diag-card-head");
+      const titleEl = makeEl("h3", "diag-card-title", t("diag.metricsTitle", null, "Prometheus /metrics Diagnostics"));
+      head.appendChild(titleEl);
+
+      const actions = makeEl("div", "diag-card-actions");
+      const updatedEl = makeEl("span", "diag-kv-label");
+      if (localState.metrics.updatedAt) {
+        updatedEl.textContent = t(
+          "diag.metricsUpdatedAt",
+          { time: formatTimeValue(localState.metrics.updatedAt) },
+          "Fetched " + formatTimeValue(localState.metrics.updatedAt)
+        );
+      } else {
+        updatedEl.classList.add("hidden");
+      }
+      const btnRefresh = makeEl("button", "btn btn-secondary btn-sm", t("diag.metricsRefresh", null, "Refresh Metrics"));
+      btnRefresh.type = "button";
+      btnRefresh.disabled = localState.metrics.loading;
+      btnRefresh.addEventListener("click", () => fetchMetrics(true));
+      actions.append(updatedEl, btnRefresh);
+      head.appendChild(actions);
+
+      const errEl = localState.metrics.error
+        ? makeEl("div", "diag-notice diag-notice--error", renderDescriptor(localState.metrics.error))
+        : null;
+
+      const groups = makeEl("div", "metric-groups");
+      groups.replaceChildren(...groupNodes);
+
+      const rawDetails = makeEl("details", "diag-raw-metrics");
+      rawDetails.open = rawDetailsOpen;
+      rawDetails.addEventListener("toggle", () => {
+        rawDetailsOpen = rawDetails.open;
+      });
+      const rawSummary = makeEl(
+        "summary",
+        "diag-raw-summary",
+        t("diag.rawMetricsSummary", null, "Raw Prometheus Exposition (/metrics)")
+      );
+      rawDetails.appendChild(rawSummary);
+
+      const rawBody = makeEl("div", "diag-raw-body");
+      const rawToolbar = makeEl("div", "diag-raw-toolbar");
+      const rawLines = makeEl("span", "diag-kv-label", formatRawLineCountText());
+      rawToolbar.appendChild(rawLines);
+
+      const btnCopy = makeEl("button", "btn btn-secondary btn-sm", t("diag.copyRawMetrics", null, "Copy Raw Metrics"));
+      btnCopy.type = "button";
+      btnCopy.addEventListener("click", async () => {
+        if (kakera && typeof kakera.copyText === "function") {
+          await kakera.copyText(localState.metrics.rawText);
+          return;
+        }
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(localState.metrics.rawText);
+            showToast("diag.copySuccess", null, "ok", "Copied raw /metrics to clipboard.");
+          }
+        } catch (_) {
+          showToast("diag.copyFailed", null, "error", "Failed to copy to clipboard.");
+        }
+      });
+      rawToolbar.appendChild(btnCopy);
+
+      const pre = makeEl("pre", "diag-raw-pre", localState.metrics.rawText);
+      rawBody.append(rawToolbar, pre);
+      rawDetails.appendChild(rawBody);
+
+      refs.metricsHead = head;
+      refs.metricsTitle = titleEl;
+      refs.metricsUpdatedEl = updatedEl;
+      refs.metricsRefreshBtn = btnRefresh;
+      refs.metricsErrorEl = errEl;
+      refs.metricsGroups = groups;
+      refs.metricsRawDetails = rawDetails;
+      refs.metricsRawSummary = rawSummary;
+      refs.metricsRawLines = rawLines;
+      refs.metricsRawCopyBtn = btnCopy;
+      refs.metricsRawPre = pre;
+      refs.metricsReadyMounted = true;
+
+      if (errEl) {
+        refs.metricsCard.replaceChildren(head, errEl, groups, rawDetails);
+      } else {
+        refs.metricsCard.replaceChildren(head, groups, rawDetails);
+      }
+      return;
+    }
+
+    // Steady-state in-place update: preserve <details class="diag-raw-metrics"> and <pre class="diag-raw-pre">
+    // without detaching them from the DOM, and swap .metric-group children atomically.
+    refs.metricsTitle.textContent = t("diag.metricsTitle", null, "Prometheus /metrics Diagnostics");
+    if (localState.metrics.updatedAt) {
+      refs.metricsUpdatedEl.textContent = t(
+        "diag.metricsUpdatedAt",
+        { time: formatTimeValue(localState.metrics.updatedAt) },
+        "Fetched " + formatTimeValue(localState.metrics.updatedAt)
+      );
+      refs.metricsUpdatedEl.classList.remove("hidden");
+    } else {
+      refs.metricsUpdatedEl.textContent = "";
+      refs.metricsUpdatedEl.classList.add("hidden");
+    }
+    refs.metricsRefreshBtn.textContent = t("diag.metricsRefresh", null, "Refresh Metrics");
+    refs.metricsRefreshBtn.disabled = localState.metrics.loading;
+
+    if (localState.metrics.error) {
+      const errText = renderDescriptor(localState.metrics.error);
+      if (!refs.metricsErrorEl) {
+        const errEl = makeEl("div", "diag-notice diag-notice--error", errText);
+        refs.metricsErrorEl = errEl;
+        if (typeof refs.metricsCard.insertBefore === "function") {
+          refs.metricsCard.insertBefore(errEl, refs.metricsGroups);
+        } else {
+          refs.metricsCard.replaceChildren(refs.metricsHead, errEl, refs.metricsGroups, refs.metricsRawDetails);
+        }
+      } else if (refs.metricsErrorEl.textContent !== errText) {
+        refs.metricsErrorEl.textContent = errText;
+      }
+    } else if (refs.metricsErrorEl) {
+      if (typeof refs.metricsCard.removeChild === "function") {
+        refs.metricsCard.removeChild(refs.metricsErrorEl);
+      } else {
+        refs.metricsCard.replaceChildren(refs.metricsHead, refs.metricsGroups, refs.metricsRawDetails);
+      }
+      refs.metricsErrorEl = null;
+    }
+
+    refs.metricsGroups.replaceChildren(...groupNodes);
+
+    refs.metricsRawSummary.textContent = t("diag.rawMetricsSummary", null, "Raw Prometheus Exposition (/metrics)");
+    refs.metricsRawLines.textContent = formatRawLineCountText();
+    refs.metricsRawCopyBtn.textContent = t("diag.copyRawMetrics", null, "Copy Raw Metrics");
+
+    const pre = refs.metricsRawPre;
+    const prevScrollTop = typeof pre.scrollTop === "number" ? pre.scrollTop : null;
+    const prevScrollLeft = typeof pre.scrollLeft === "number" ? pre.scrollLeft : null;
+    if (pre.textContent !== localState.metrics.rawText) {
+      pre.textContent = localState.metrics.rawText;
+    }
+    if (prevScrollTop !== null) pre.scrollTop = prevScrollTop;
+    if (prevScrollLeft !== null) pre.scrollLeft = prevScrollLeft;
   }
 
   function renderAll() {
@@ -1489,8 +1613,13 @@
     }
   }
 
-  function onStateChange() {
+  function onStateChange(_st, meta) {
     if (!isMounted) return;
+    const kind = meta && typeof meta.kind === "string" ? meta.kind : "full";
+    if (kind === "stats") {
+      renderStateBreakdownSection();
+      return;
+    }
 
     renderIdentitySection();
     renderTransportSection();

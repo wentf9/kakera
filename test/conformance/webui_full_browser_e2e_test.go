@@ -660,6 +660,7 @@ func TestBuiltInWebUI_FullStackBrowserE2E(t *testing.T) {
 	verifyWebUIDownloadsQueueAndBulk(t, browser, env)
 	verifyWebUIHTTPDetailAndHotSwap(t, browser, env)
 	verifyWebUIBTUploadFiltersAndDetail(t, browser, env)
+	verifyWebUISplitPaneAndScrollPreservation(t, browser, env)
 	verifyWebUIDetailDrawerAutoCloseOnNav(t, browser, "detail-http.bin")
 	verifyWebUIGlobalSettingsAndPersistence(t, browser, env)
 	verifyWebUIStatusDiagnostics(t, browser, env)
@@ -885,7 +886,9 @@ func verifyHTTPDetailServersPiecesAndOptions(
 		`Boolean(document.querySelector('.detail-options-footer button[type="submit"]:not([disabled])'))`)
 	_ = browser.evalAny(`document.querySelector('.detail-options-footer button[type="submit"]').click()`)
 	browser.waitFor(browserStepTimeout, "task options saved and Save button disabled again",
-		`Boolean(document.querySelector('.detail-options-footer button[type="submit"][disabled]'))`)
+		`Boolean(document.querySelector('.detail-options-footer button[type="submit"][disabled]')) && `+
+			`!document.getElementById('detail-opt-max_download_limit').disabled && `+
+			`Boolean(document.querySelector('[data-task-opt="max_download_limit"] .badge-active'))`)
 
 	optsResp := env.getTaskOptions(taskID)
 	if lim, ok := optsResp.Overrides.MaxDownloadLimit.Get(); !ok || lim.BytesPerSec() != 2*1024*1024 {
@@ -1145,6 +1148,342 @@ func waitBTSelectedFilesDoneV1(t *testing.T, env *webuiFullEnv, taskID string) {
 		}
 		<-ticker.C
 	}
+}
+
+func verifyWebUISplitPaneViewportFit(t *testing.T, browser *ariaNgBrowserSession, activeTaskID string) {
+	t.Helper()
+
+	geomJSON := browser.evalString(fmt.Sprintf(`JSON.stringify((() => {
+		const ws = document.getElementById('tasks-workspace');
+		const tasksPane = document.querySelector('.tasks-pane');
+		const detailPane = document.querySelector('.detail-pane');
+		const topbar = document.querySelector('.topbar');
+		const drawer = document.querySelector('.detail-drawer');
+		const body = document.querySelector('.detail-body');
+		const card = document.querySelector('.task-card[data-task-id=%q]');
+		const tRect = tasksPane.getBoundingClientRect();
+		const dRect = detailPane.getBoundingClientRect();
+		const tbRect = topbar.getBoundingClientRect();
+		const drRect = drawer.getBoundingClientRect();
+		return {
+			innerWidth: window.innerWidth,
+			innerHeight: window.innerHeight,
+			hasDetail: ws.classList.contains('has-detail'),
+			inspected: Boolean(card && card.classList.contains('task-card--inspected')),
+			tasksRight: tRect.right,
+			detailLeft: dRect.left,
+			tasksWidth: tRect.width,
+			detailWidth: dRect.width,
+			topbarBottom: tbRect.bottom,
+			drawerTop: drRect.top,
+			drawerBottom: drRect.bottom,
+			drawerHeight: drRect.height,
+			bodyScrollHeight: body.scrollHeight,
+			bodyClientHeight: body.clientHeight,
+		};
+	})())`, activeTaskID))
+	type splitPaneGeom struct {
+		InnerWidth       float64 `json:"innerWidth"`
+		InnerHeight      float64 `json:"innerHeight"`
+		HasDetail        bool    `json:"hasDetail"`
+		Inspected        bool    `json:"inspected"`
+		TasksRight       float64 `json:"tasksRight"`
+		DetailLeft       float64 `json:"detailLeft"`
+		TasksWidth       float64 `json:"tasksWidth"`
+		DetailWidth      float64 `json:"detailWidth"`
+		TopbarBottom     float64 `json:"topbarBottom"`
+		DrawerTop        float64 `json:"drawerTop"`
+		DrawerBottom     float64 `json:"drawerBottom"`
+		DrawerHeight     float64 `json:"drawerHeight"`
+		BodyScrollHeight float64 `json:"bodyScrollHeight"`
+		BodyClientHeight float64 `json:"bodyClientHeight"`
+	}
+	geom := mustDecodeJSONInto[splitPaneGeom](t, []byte(geomJSON))
+	if geom.InnerWidth < 1024 || !geom.HasDetail || !geom.Inspected {
+		t.Fatalf("split-pane state invalid: %+v", geom)
+	}
+	if geom.TasksWidth <= 0 || geom.DetailWidth <= 0 || geom.TasksRight > geom.DetailLeft+1 {
+		t.Fatalf("expected .tasks-pane left of .detail-pane without overlap: %+v", geom)
+	}
+	if geom.DrawerTop < geom.TopbarBottom-1 {
+		t.Fatalf("expected .detail-drawer top (%.1f) >= .topbar bottom (%.1f)", geom.DrawerTop, geom.TopbarBottom)
+	}
+	if geom.DrawerBottom > geom.InnerHeight+1 {
+		t.Fatalf("expected .detail-drawer bottom (%.1f) <= viewport height (%.1f) at scrollY=0", geom.DrawerBottom, geom.InnerHeight)
+	}
+	if geom.BodyScrollHeight <= geom.BodyClientHeight+150 {
+		t.Fatalf("expected Overview .detail-body to overflow by >150px, got scrollHeight=%.1f clientHeight=%.1f",
+			geom.BodyScrollHeight, geom.BodyClientHeight)
+	}
+
+	// Verify scrolling .detail-body to its bottom makes the very last Overview card fully visible inside the viewport at scrollY=0.
+	bottomCheckJSON := browser.evalString(`JSON.stringify((() => {
+		const body = document.querySelector('.detail-body');
+		body.scrollTop = body.scrollHeight;
+		const cards = body.querySelectorAll('.detail-card');
+		const lastCard = cards.length > 0 ? cards[cards.length - 1] : null;
+		const bodyRect = body.getBoundingClientRect();
+		const lastRect = lastCard ? lastCard.getBoundingClientRect() : null;
+		return {
+			cardCount: cards.length,
+			innerHeight: window.innerHeight,
+			bodyBottom: bodyRect.bottom,
+			lastBottom: lastRect ? lastRect.bottom : -1,
+			lastTop: lastRect ? lastRect.top : -1,
+		};
+	})())`)
+	type bottomCheck struct {
+		CardCount   int     `json:"cardCount"`
+		InnerHeight float64 `json:"innerHeight"`
+		BodyBottom  float64 `json:"bodyBottom"`
+		LastBottom  float64 `json:"lastBottom"`
+		LastTop     float64 `json:"lastTop"`
+	}
+	bCheck := mustDecodeJSONInto[bottomCheck](t, []byte(bottomCheckJSON))
+	if bCheck.CardCount < 3 || bCheck.LastTop < 0 || bCheck.LastBottom > bCheck.BodyBottom+1 || bCheck.LastBottom > bCheck.InnerHeight+1 {
+		t.Fatalf("expected very bottom Overview card fully visible inside .detail-body and viewport at scrollY=0: %+v", bCheck)
+	}
+	// Verify outer page scroll smoothly expands the sticky detail card while keeping it bounded within [topbar, viewportBottom].
+	_ = browser.evalAny(`window.scrollTo(0, 260)`)
+	browser.waitFor(browserStepTimeout, "sticky detail card expanded after outer window scroll",
+		fmt.Sprintf(`(() => {
+			const tb = document.querySelector('.topbar').getBoundingClientRect();
+			const dr = document.querySelector('.detail-drawer').getBoundingClientRect();
+			return dr.top >= tb.bottom - 1 && dr.bottom <= window.innerHeight + 1 && dr.height > %.1f + 40;
+		})()`, geom.DrawerHeight))
+	_ = browser.evalAny(`window.scrollTo(0, 0)`)
+	browser.waitFor(browserStepTimeout, "detail card refit cleanly at scrollY=0",
+		`document.querySelector('.detail-drawer').getBoundingClientRect().bottom <= window.innerHeight + 1`)
+}
+
+func verifyWebUISplitPaneAndScrollPreservation(t *testing.T, browser *ariaNgBrowserSession, env *webuiFullEnv) {
+	t.Helper()
+
+	// Use a desktop >=1024px width with a compact 640px height so both .detail-body
+	// (Overview + Options) and the main Tasks page reliably overflow vertically.
+	_ = browser.call("Emulation.setDeviceMetricsOverride", map[string]any{
+		"width":             1280,
+		"height":            640,
+		"deviceScaleFactor": 1,
+		"mobile":            false,
+	})
+	defer func() {
+		_ = browser.call("Emulation.clearDeviceMetricsOverride", nil)
+	}()
+
+	const activeName = "split-active.bin"
+	payload := makeDeterministicPayload(0x73, 2<<20)
+	gatedURL, gate := env.fileSrv.addGated("/webui/split-active.bin", payload, 512<<10)
+	defer gate.release()
+
+	var cleanupTaskIDs []string
+	defer func() {
+		gate.release()
+		for _, id := range cleanupTaskIDs {
+			_, _, _ = env.apiRequest(http.MethodDelete, "/kakera/api/v1/tasks/"+id+"?force=true&purge=true&delete_files=true", nil, env.secret)
+		}
+		if len(cleanupTaskIDs) > 0 {
+			browser.waitFor(browserStepTimeout, "temporary split-pane tasks cleaned up",
+				fmt.Sprintf(`!document.querySelector('.task-card[data-task-id=%q]')`, cleanupTaskIDs[0]))
+		}
+	}()
+
+	activeTask := env.addHTTPURL(gatedURL, activeName)
+	activeTaskID := activeTask.ID
+	cleanupTaskIDs = append(cleanupTaskIDs, activeTaskID)
+	// Add an override so Options tab also exposes Reset/Keep toggling.
+	env.patchTaskOptions(activeTaskID, map[string]any{"max_download_limit": "3M"})
+
+	// Add 5 extra paused tasks so the main task list definitely overflows 640px height.
+	for i := 0; i < 5; i++ {
+		fillerName := fmt.Sprintf("scroll-filler-%d.bin", i)
+		fillerURL := env.fileSrv.addStatic("/webui/"+fillerName, makeDeterministicPayload(byte(0x80+i), 16<<10), "")
+		body, err := jsonv2.Marshal(map[string]any{
+			"uris":   []string{fillerURL},
+			"paused": true,
+			"options": map[string]any{
+				"out":                       fillerName,
+				"split":                     1,
+				"max_connection_per_server": 1,
+			},
+		})
+		if err != nil {
+			t.Fatalf("marshal filler task %d: %v", i, err)
+		}
+		code, _, raw := env.apiRequest(http.MethodPost, "/kakera/api/v1/tasks", body, env.secret)
+		if code != http.StatusCreated {
+			t.Fatalf("POST filler task %d = %d: %s", i, code, string(raw))
+		}
+		dto := mustDecodeJSONInto[api.TaskDTO](t, raw)
+		cleanupTaskIDs = append(cleanupTaskIDs, dto.ID)
+	}
+
+	gate.waitPrefix(t, browserStepTimeout)
+	clickTasksFilterTab(browser, "all")
+	browser.waitFor(browserStepTimeout, "active split-active.bin and filler cards visible",
+		fmt.Sprintf(`Boolean(document.querySelector('.task-card[data-task-id=%q]')) && `+
+			`document.querySelector('.task-card[data-task-id=%q] .badge-state').textContent.trim().toLowerCase() === 'active' && `+
+			`document.querySelectorAll('.task-card').length >= 7`, activeTaskID, activeTaskID))
+
+	// 1. Open active task detail and verify Desktop Left-Right Split Pane geometry.
+	clickTaskCardDetailsByName(browser, activeName)
+	browser.waitFor(browserStepTimeout, "split-pane detail drawer open for active task",
+		fmt.Sprintf(`Boolean(document.querySelector('#tasks-workspace.has-detail')) && `+
+			`Boolean(document.querySelector('.detail-drawer')) && `+
+			`document.querySelector('.detail-drawer .detail-title').textContent.trim() === %q && `+
+			`Boolean(document.querySelector('.detail-body .detail-kv-grid'))`, activeName))
+
+	verifyWebUISplitPaneViewportFit(t, browser, activeTaskID)
+
+	// 2. Scroll Overview .detail-body down, survive a real 2s auto-refresh tick + manual Refresh click.
+	_ = browser.evalAny(`(() => {
+		const body = document.querySelector('.detail-body');
+		window.__detailBodyRef = body;
+		body.scrollTop = Math.min(220, body.scrollHeight - body.clientHeight);
+		window.__overviewScrollTop = body.scrollTop;
+	})()`)
+	if !browser.evalBool(`window.__overviewScrollTop >= 150`) {
+		t.Fatalf("failed to scroll Overview .detail-body >= 150px; got %v", browser.evalAny(`window.__overviewScrollTop`))
+	}
+	// Let scrollend settle so passive 2s refresh is not deferred, then wait for a real 2s refresh GET.
+	time.Sleep(350 * time.Millisecond)
+	_ = browser.evalAny(`performance.clearResourceTimings()`)
+	tickStart := time.Now()
+	browser.waitFor(browserStepTimeout, "real 2s detail auto-refresh GET completed",
+		fmt.Sprintf(`performance.getEntriesByType('resource').some(e => e.name.endsWith('/kakera/api/v1/tasks/' + %q))`, activeTaskID))
+	// Ensure we also crossed a full >=2.3s window if an earlier timer tick was mid-flight.
+	if rem := 2300*time.Millisecond - time.Since(tickStart); rem > 0 {
+		time.Sleep(rem)
+	}
+	if !browser.evalBool(`document.querySelector('.detail-body') === window.__detailBodyRef && Math.abs(document.querySelector('.detail-body').scrollTop - window.__overviewScrollTop) <= 2`) {
+		t.Fatalf("Overview scroll/DOM identity lost across 2s auto-refresh: same=%v scrollTop=%v want=%v",
+			browser.evalBool(`document.querySelector('.detail-body') === window.__detailBodyRef`),
+			browser.evalAny(`document.querySelector('.detail-body').scrollTop`),
+			browser.evalAny(`window.__overviewScrollTop`))
+	}
+
+	// Click Detail Refresh button and wait for its GET to settle.
+	_ = browser.evalAny(`(() => {
+		performance.clearResourceTimings();
+		const btn = document.querySelector('.detail-header-actions button.btn-secondary');
+		if (!btn) throw new Error('Detail Refresh button not found');
+		btn.click();
+	})()`)
+	browser.waitFor(browserStepTimeout, "manual Detail Refresh GET completed",
+		fmt.Sprintf(`performance.getEntriesByType('resource').some(e => e.name.endsWith('/kakera/api/v1/tasks/' + %q)) && `+
+			`!document.querySelector('.detail-header-actions button.btn-secondary').disabled`, activeTaskID))
+	if !browser.evalBool(`document.querySelector('.detail-body') === window.__detailBodyRef && Math.abs(document.querySelector('.detail-body').scrollTop - window.__overviewScrollTop) <= 2`) {
+		t.Fatalf("Overview scroll/DOM identity lost across manual Detail Refresh: same=%v scrollTop=%v want=%v",
+			browser.evalBool(`document.querySelector('.detail-body') === window.__detailBodyRef`),
+			browser.evalAny(`document.querySelector('.detail-body').scrollTop`),
+			browser.evalAny(`window.__overviewScrollTop`))
+	}
+
+	// 3. Switch to Options tab (resets scrollTop to 0), scroll to bottom, toggle Reset/Keep + Refresh, assert preserved.
+	clickDetailTab(browser, "options")
+	browser.waitFor(browserStepTimeout, "Options tab rendered inside persistent .detail-body",
+		`document.querySelector('.detail-body') === window.__detailBodyRef && `+
+			`Boolean(document.getElementById('detail-opt-max_download_limit')) && `+
+			`document.querySelector('.detail-body').scrollHeight > document.querySelector('.detail-body').clientHeight + 150`)
+	if !browser.evalBool(`document.querySelector('.detail-body').scrollTop === 0`) {
+		t.Fatalf("switching to Options tab did not reset .detail-body.scrollTop to 0; got %v",
+			browser.evalAny(`document.querySelector('.detail-body').scrollTop`))
+	}
+
+	_ = browser.evalAny(`(() => {
+		const body = document.querySelector('.detail-body');
+		body.scrollTop = body.scrollHeight - body.clientHeight;
+		window.__optionsScrollTop = body.scrollTop;
+	})()`)
+	if !browser.evalBool(`window.__optionsScrollTop >= 150`) {
+		t.Fatalf("failed to scroll Options .detail-body >= 150px; got %v", browser.evalAny(`window.__optionsScrollTop`))
+	}
+	time.Sleep(350 * time.Millisecond)
+
+	// Toggle Reset -> Undo reset on overridden option and click manual Detail Refresh.
+	_ = browser.evalAny(`(() => {
+		const resetBtn = document.querySelector('[data-task-opt-reset="max_download_limit"]');
+		if (!resetBtn) throw new Error('expected Reset button on overridden max_download_limit');
+		const beforeLabel = resetBtn.textContent.trim();
+		resetBtn.click();
+		const afterLabel = resetBtn.textContent.trim();
+		if (!afterLabel || afterLabel === beforeLabel) {
+			throw new Error('expected Reset button label to toggle, stayed: ' + afterLabel);
+		}
+		if (!document.getElementById('detail-opt-max_download_limit').disabled) {
+			throw new Error('expected max_download_limit input to become disabled after Reset');
+		}
+		performance.clearResourceTimings();
+		document.querySelector('.detail-header-actions button.btn-secondary').click();
+	})()`)
+	browser.waitFor(browserStepTimeout, "Options tab manual Detail Refresh completed",
+		fmt.Sprintf(`performance.getEntriesByType('resource').some(e => e.name.endsWith('/kakera/api/v1/tasks/' + %q)) && `+
+			`!document.querySelector('.detail-header-actions button.btn-secondary').disabled`, activeTaskID))
+	if !browser.evalBool(`document.querySelector('.detail-body') === window.__detailBodyRef && Math.abs(document.querySelector('.detail-body').scrollTop - window.__optionsScrollTop) <= 4`) {
+		t.Fatalf("Options scroll/DOM identity lost across Reset toggle + Detail Refresh: same=%v scrollTop=%v want=%v",
+			browser.evalBool(`document.querySelector('.detail-body') === window.__detailBodyRef`),
+			browser.evalAny(`document.querySelector('.detail-body').scrollTop`),
+			browser.evalAny(`window.__optionsScrollTop`))
+	}
+
+	closeDetailDrawer(browser)
+
+	// 4. Main task list: preserve exact .task-card DOM identity and window.scrollY across #btn-refresh and live SSE stat updates.
+	browser.waitFor(browserStepTimeout, "main page vertically scrollable",
+		`document.documentElement.scrollHeight > window.innerHeight + 120`)
+	_ = browser.evalAny(`(() => {
+		window.scrollTo(0, 180);
+		window.__savedWindowScrollY = window.scrollY;
+		window.__taskCardRefs = Array.from(document.querySelectorAll('.task-card'));
+		performance.clearResourceTimings();
+		document.getElementById('btn-refresh').click();
+	})()`)
+	if !browser.evalBool(`window.__savedWindowScrollY >= 100 && window.__taskCardRefs.length >= 7`) {
+		t.Fatalf("unexpected pre-refresh window state: scrollY=%v cards=%v",
+			browser.evalAny(`window.__savedWindowScrollY`), browser.evalAny(`window.__taskCardRefs.length`))
+	}
+	browser.waitFor(browserStepTimeout, "#btn-refresh tasks GET completed",
+		`performance.getEntriesByType('resource').some(e => e.name.includes('/kakera/api/v1/tasks?'))`)
+	if !browser.evalBool(`(() => {
+		const cur = Array.from(document.querySelectorAll('.task-card'));
+		return cur.length === window.__taskCardRefs.length &&
+			cur.every((el, i) => el === window.__taskCardRefs[i]) &&
+			Math.abs(window.scrollY - window.__savedWindowScrollY) <= 2;
+	})()`) {
+		t.Fatalf("main task list lost .task-card identity or window.scrollY on #btn-refresh (scrollY=%v want=%v)",
+			browser.evalAny(`window.scrollY`), browser.evalAny(`window.__savedWindowScrollY`))
+	}
+
+	// Trigger live SSE global_stat_updated via dynamic download limit change & restore.
+	dynCap, err := option.NewByteRate(2 << 20)
+	if err != nil {
+		t.Fatalf("option.NewByteRate: %v", err)
+	}
+	if err := env.eng.RuntimeConfig().SetDynamicDownloadLimit(context.Background(), algebraic.Some(dynCap)); err != nil {
+		t.Fatalf("SetDynamicDownloadLimit(Some): %v", err)
+	}
+	defer func() {
+		_ = env.eng.RuntimeConfig().SetDynamicDownloadLimit(context.Background(), algebraic.None[option.ByteRate]())
+	}()
+	browser.waitFor(browserStepTimeout, "live SSE global_stat_updated reflected in #stat-dl-limit",
+		`document.getElementById('stat-dl-limit').textContent.includes('2.00 MiB/s')`)
+	if !browser.evalBool(`(() => {
+		const cur = Array.from(document.querySelectorAll('.task-card'));
+		return cur.length === window.__taskCardRefs.length &&
+			cur.every((el, i) => el === window.__taskCardRefs[i]) &&
+			Math.abs(window.scrollY - window.__savedWindowScrollY) <= 2;
+	})()`) {
+		t.Fatalf("main task list lost .task-card identity or window.scrollY on live SSE global_stat_updated (scrollY=%v want=%v)",
+			browser.evalAny(`window.scrollY`), browser.evalAny(`window.__savedWindowScrollY`))
+	}
+	if err := env.eng.RuntimeConfig().SetDynamicDownloadLimit(context.Background(), algebraic.None[option.ByteRate]()); err != nil {
+		t.Fatalf("SetDynamicDownloadLimit(None): %v", err)
+	}
+	browser.waitFor(browserStepTimeout, "live SSE global_stat_updated restored Unlimited limit",
+		`document.getElementById('stat-dl-limit').textContent.includes('Unlimited')`)
+
+	_ = browser.evalAny(`window.scrollTo(0, 0)`)
+	assertNoWebUIAlert(t, browser, "split-pane and scroll preservation")
 }
 
 func verifyWebUIDetailDrawerAutoCloseOnNav(t *testing.T, browser *ariaNgBrowserSession, taskName string) {
