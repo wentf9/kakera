@@ -30,7 +30,13 @@ func newEWMAMeter(clk ports.Clock, window time.Duration) *ewmaMeter {
 	if clk == nil || window <= 0 {
 		return &ewmaMeter{}
 	}
-	now := clk.Now()
+	return newEWMAMeterAt(clk.Now(), window)
+}
+
+func newEWMAMeterAt(now time.Time, window time.Duration) *ewmaMeter {
+	if window <= 0 {
+		return &ewmaMeter{}
+	}
 	return &ewmaMeter{
 		window:      window,
 		startedAt:   now,

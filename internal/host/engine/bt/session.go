@@ -163,7 +163,11 @@ func (s *Session) Peers() []ports.PeerInfo {
 	tor := s.tor
 	pt := s.peerTracker
 	s.mu.RUnlock()
-	return collectPeers(tor, pt, s.currentPhase() < phaseFinalizing)
+	var now time.Time
+	if s.engine != nil && s.engine.cfg.Clock != nil {
+		now = s.engine.cfg.Clock.Now()
+	}
+	return collectPeers(tor, pt, now, s.currentPhase() < phaseFinalizing)
 }
 
 func (s *Session) OnFinalized(finalFiles []task.TaskFile) error {
@@ -564,6 +568,7 @@ func (s *Session) refreshSnapshotWithCompletion(emit bool) (task.TaskProgress, t
 	tor := s.tor
 	st := s.storage
 	layout := s.layout
+	pt := s.peerTracker
 	s.mu.RUnlock()
 
 	// Read anacrolix/torrent state outside s.mu and st.mu to prevent ABBA deadlock with Client._mu during tor.Drop().
@@ -579,6 +584,8 @@ func (s *Session) refreshSnapshotWithCompletion(emit bool) (task.TaskProgress, t
 		pieceLen  int64
 		sampleAt  time.Time
 	)
+	phaseBeforeSample := s.currentPhase()
+	downloadActiveBeforeSample := phaseBeforeSample == phaseInitializing || phaseBeforeSample == phaseDownloading
 	if tor != nil && tor.Info() != nil && layout != nil {
 		hasSample = true
 		stats = tor.Stats()
@@ -594,11 +601,12 @@ func (s *Session) refreshSnapshotWithCompletion(emit bool) (task.TaskProgress, t
 			completed = tor.BytesCompleted()
 		}
 		completed = clampInt64(completed, 0, totalLen)
+		if emit && pt != nil {
+			peerDownloading := downloadActiveBeforeSample && !s.allSelectedPiecesCompleteFromMask(complete)
+			pt.sampleTorrentPeers(tor, sampleAt, peerDownloading)
+		}
 	}
 
-	phase := s.currentPhase()
-	downloadActive := phase == phaseInitializing || phase == phaseDownloading
-	uploadActive := phase == phaseInitializing || phase == phaseDownloading || phase == phaseSeeding
 	seedingMissing := st != nil && st.SeedingMissingErr() != nil
 
 	s.mu.Lock()
@@ -607,9 +615,9 @@ func (s *Session) refreshSnapshotWithCompletion(emit bool) (task.TaskProgress, t
 		uploaded := s.baseUploaded + max(stats.BytesWrittenData.Int64(), 0)
 		readBytes := max(stats.BytesReadUsefulData.Int64(), 0)
 
-		if downloadActive && s.allSelectedPiecesCompleteLocked(complete) {
-			downloadActive = false
-		}
+		downloadActive := (curPhase == phaseInitializing || curPhase == phaseDownloading) &&
+			!s.allSelectedPiecesCompleteLocked(complete)
+		uploadActive := curPhase == phaseInitializing || curPhase == phaseDownloading || curPhase == phaseSeeding
 		dlSpeed := s.updateDownloadMeterLocked(downloadActive, sampleAt, readBytes)
 		ulSpeed := s.updateUploadMeterLocked(uploadActive, sampleAt, uploaded)
 

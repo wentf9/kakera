@@ -5,6 +5,7 @@ import (
 	"net"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/anacrolix/torrent"
 	pp "github.com/anacrolix/torrent/peer_protocol"
@@ -12,19 +13,23 @@ import (
 	"github.com/wentf9/kakera/core/ports"
 )
 
-type peerChokeState struct {
-	amChoking   bool
-	peerChoking bool
+type peerState struct {
+	amChoking     bool
+	peerChoking   bool
+	lastReadBytes int64
+	lastSentBytes int64
+	dlEWMA        *ewmaMeter
+	ulEWMA        *ewmaMeter
 }
 
 type peerTracker struct {
 	mu     sync.RWMutex
-	states map[*torrent.PeerConn]peerChokeState
+	states map[*torrent.PeerConn]*peerState
 }
 
 func newPeerTracker() *peerTracker {
 	return &peerTracker{
-		states: make(map[*torrent.PeerConn]peerChokeState),
+		states: make(map[*torrent.PeerConn]*peerState),
 	}
 }
 
@@ -66,7 +71,7 @@ func (pt *peerTracker) onPeerAdded(pc *torrent.PeerConn) {
 		return
 	}
 	pt.mu.Lock()
-	pt.states[pc] = peerChokeState{amChoking: true, peerChoking: true}
+	pt.states[pc] = &peerState{amChoking: true, peerChoking: true}
 	pt.mu.Unlock()
 }
 
@@ -82,7 +87,8 @@ func (pt *peerTracker) onReadMessage(pc *torrent.PeerConn, msg *pp.Message) {
 	pt.mu.Lock()
 	st, ok := pt.states[pc]
 	if !ok {
-		st = peerChokeState{amChoking: true, peerChoking: true}
+		st = &peerState{amChoking: true, peerChoking: true}
+		pt.states[pc] = st
 	}
 	switch msg.Type {
 	case pp.Choke:
@@ -93,7 +99,6 @@ func (pt *peerTracker) onReadMessage(pc *torrent.PeerConn, msg *pp.Message) {
 		// BEP-3: peers only send Request while unchoked (anacrolix/torrent lacks an outgoing WriteMessage hook).
 		st.amChoking = false
 	}
-	pt.states[pc] = st
 	pt.mu.Unlock()
 }
 
@@ -106,24 +111,96 @@ func (pt *peerTracker) onPeerClosed(pc *torrent.PeerConn) {
 	pt.mu.Unlock()
 }
 
-func (pt *peerTracker) chokeState(pc *torrent.PeerConn, st torrent.PeerStats) (amChoking, peerChoking bool) {
-	amChoking = true
-	peerChoking = true
-	if pt != nil && pc != nil {
-		pt.mu.RLock()
-		if recorded, ok := pt.states[pc]; ok {
-			amChoking = recorded.amChoking
-			peerChoking = recorded.peerChoking
+// sampleTorrentPeers updates per-peer EWMA download/upload meters from cumulative ConnStats counters
+// outside Client._mu -> pt.mu lock cycles so Peers() immediately reports real-time rates even on first open.
+func (pt *peerTracker) sampleTorrentPeers(tor *torrent.Torrent, now time.Time, downloading bool) {
+	if pt == nil || tor == nil || now.IsZero() {
+		return
+	}
+	conns := tor.PeerConns()
+	if len(conns) == 0 {
+		return
+	}
+	for _, pc := range conns {
+		if pc == nil {
+			continue
 		}
-		pt.mu.RUnlock()
+		st := pc.Stats()
+		pt.samplePeer(pc, st, now, downloading)
 	}
-	if st.LastWriteUploadRate > 0 || st.BytesWrittenData.Int64() > 0 {
-		amChoking = false
-	}
-	return amChoking, peerChoking
 }
 
-func collectPeers(tor *torrent.Torrent, pt *peerTracker, downloading bool) []ports.PeerInfo {
+func (pt *peerTracker) samplePeer(
+	pc *torrent.PeerConn,
+	st torrent.PeerStats,
+	now time.Time,
+	downloading bool,
+) (amChoking, peerChoking bool, dlSpeed, ulSpeed int64) {
+	amChoking = true
+	peerChoking = true
+	readBytes := max(st.BytesReadUsefulData.Int64(), 0)
+	sentBytes := max(st.BytesWrittenData.Int64(), 0)
+
+	if pt != nil && pc != nil {
+		pt.mu.Lock()
+		// Never re-insert an absent PeerConn here: onPeerClosed may have already removed it
+		// between tor.PeerConns() and acquiring pt.mu.
+		if ps, ok := pt.states[pc]; ok {
+			amChoking = ps.amChoking
+			peerChoking = ps.peerChoking
+			if !now.IsZero() {
+				dlSpeed, ulSpeed = updatePeerRateStateLocked(ps, readBytes, sentBytes, now, downloading)
+			}
+		}
+		pt.mu.Unlock()
+	}
+	if ulSpeed > 0 || sentBytes > 0 {
+		amChoking = false
+	}
+	return amChoking, peerChoking, dlSpeed, ulSpeed
+}
+
+func updatePeerRateStateLocked(
+	ps *peerState,
+	readBytes, sentBytes int64,
+	now time.Time,
+	downloading bool,
+) (dlSpeed, ulSpeed int64) {
+	if !downloading {
+		if readBytes > ps.lastReadBytes {
+			ps.lastReadBytes = readBytes
+		}
+		if ps.dlEWMA != nil {
+			ps.dlEWMA.Reset()
+		}
+		dlSpeed = 0
+	} else {
+		if delta := readBytes - ps.lastReadBytes; delta > 0 {
+			if ps.dlEWMA == nil {
+				ps.dlEWMA = newEWMAMeterAt(now, defaultSpeedWindow)
+			}
+			ps.dlEWMA.AddAt(now, delta)
+			ps.lastReadBytes = readBytes
+		}
+		if ps.dlEWMA != nil {
+			dlSpeed = max(ps.dlEWMA.RateAt(now), 0)
+		}
+	}
+
+	if delta := sentBytes - ps.lastSentBytes; delta > 0 {
+		if ps.ulEWMA == nil {
+			ps.ulEWMA = newEWMAMeterAt(now, defaultSpeedWindow)
+		}
+		ps.ulEWMA.AddAt(now, delta)
+		ps.lastSentBytes = sentBytes
+	}
+	if ps.ulEWMA != nil {
+		ulSpeed = max(ps.ulEWMA.RateAt(now), 0)
+	}
+	return dlSpeed, ulSpeed
+}
+
+func collectPeers(tor *torrent.Torrent, pt *peerTracker, now time.Time, downloading bool) []ports.PeerInfo {
 	if tor == nil {
 		return []ports.PeerInfo{}
 	}
@@ -143,7 +220,7 @@ func collectPeers(tor *torrent.Torrent, pt *peerTracker, downloading bool) []por
 		}
 		st := pc.Stats()
 		ip, port := splitPeerAddr(pc.RemoteAddr)
-		amChoking, peerChoking := pt.chokeState(pc, st)
+		amChoking, peerChoking, dlSpeed, ulSpeed := pt.samplePeer(pc, st, now, downloading)
 		seeder := numPieces > 0 && st.RemotePieceCount >= numPieces
 
 		var bfHex string
@@ -155,10 +232,6 @@ func collectPeers(tor *torrent.Torrent, pt *peerTracker, downloading bool) []por
 			}
 		}
 
-		dlSpeed := max(int64(st.DownloadRate), 0)
-		if !downloading {
-			dlSpeed = 0
-		}
 		out = append(out, ports.PeerInfo{
 			PeerID:        percentEncodePeerID(pc.PeerID),
 			IP:            ip,
@@ -168,7 +241,7 @@ func collectPeers(tor *torrent.Torrent, pt *peerTracker, downloading bool) []por
 			PeerChoking:   peerChoking,
 			Seeder:        seeder,
 			DownloadSpeed: dlSpeed,
-			UploadSpeed:   max(int64(st.LastWriteUploadRate), 0),
+			UploadSpeed:   ulSpeed,
 		})
 	}
 	return out
