@@ -32,6 +32,18 @@ import (
 	"github.com/wentf9/kakera/internal/host/sys"
 )
 
+func waitForRelocateInitialPass(t *testing.T, holder *automationHolder, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if holder.RelocateMetrics().RunsTotal >= 1 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for initial relocate startup pass (metrics=%+v)", holder.RelocateMetrics())
+}
+
 func buildRealHashTestTorrent(name string, payload []byte) []byte {
 	const announce = "http://tracker.local/announce"
 	sum := sha1.Sum(payload)
@@ -354,7 +366,7 @@ func TestAutomationRelocateAdapters_SearchTasksPaginationOver50(t *testing.T) {
 }
 
 func TestAutomationRelocateSQLiteAdapter_RoundTripZeroEnumsAndPrune(t *testing.T) {
-	defer goleak.VerifyNone(t)
+	verifyNoGoroutineLeaks(t)
 	ctx := context.Background()
 
 	var zeroStore sqliteAutomationStore
@@ -381,7 +393,7 @@ func TestAutomationRelocateSQLiteAdapter_RoundTripZeroEnumsAndPrune(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = store.Close() }()
+	t.Cleanup(func() { _ = store.Close() })
 
 	autoStore, err := newSQLiteAutomationStore(store)
 	if err != nil {
@@ -565,7 +577,7 @@ func TestAutomationRelocateHolder_LifecycleHotReloadRollbackMetricsAndEnvSecret(
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprintf(w, `{"code":200,"data":[{"dest":%q}]}`, dstDir)
 	}))
-	defer httpSrv.Close()
+	t.Cleanup(httpSrv.Close)
 
 	cfgPath := filepath.Join(tmp, "kakera.yaml")
 	writeYAMLFile(t, cfgPath, fmt.Sprintf(`
@@ -629,13 +641,15 @@ automation:
 	env := staticEnv{secretEnvName: secretEnvVal}
 	daemon, err := wireDaemon(ctx, flags, env, stderr, stack, func(bool) {})
 	if err != nil {
+		_ = stack.Shutdown(context.Background())
 		t.Fatalf("wireDaemon: %v (stderr=%s)", err, stderr.String())
 	}
-	defer func() {
+	t.Cleanup(func() {
+		_ = stack.Shutdown(context.Background())
 		if daemon.logCloser != nil {
 			_ = daemon.logCloser.Close()
 		}
-	}()
+	})
 
 	if !daemon.automationEnabled || !daemon.relocateEnabled {
 		t.Fatalf("expected relocateEnabled=true at startup, got auto=%v relocate=%v", daemon.automationEnabled, daemon.relocateEnabled)
@@ -644,6 +658,7 @@ automation:
 	if holder == nil || !holder.IsValid() {
 		t.Fatal("expected valid autoHolder")
 	}
+	waitForRelocateInitialPass(t, holder, 5*time.Second)
 
 	// Add a paused BT task pointing to srcDir (file is missing from srcDir and exists with valid SHA-1 in dstDir).
 	btTaskID, err := holder.deps.enqueuer.AddTorrent(ctx, automation.EnqueueTorrentRequest{

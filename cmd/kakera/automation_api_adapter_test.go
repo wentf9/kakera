@@ -172,6 +172,7 @@ automation:
 `, rpcSecret, srcDir, srcDir, dstDir)
 
 	f := startEntryDaemon(t, yamlCfg, nil, true)
+	waitForRelocateInitialPass(t, f.daemon.reloader.autoHolder, 5*time.Second)
 	base := "http://" + f.daemon.addr
 	hdr := authHeaders(rpcSecret)
 

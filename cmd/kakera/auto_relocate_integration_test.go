@@ -20,6 +20,7 @@ import (
 
 	"github.com/wentf9/kakera/internal/entry/api"
 	"github.com/wentf9/kakera/internal/entry/cli"
+	"github.com/wentf9/kakera/internal/host/automation"
 )
 
 func buildAutoRelocateSingleFileTorrent(name string, pieceLen int, content []byte) []byte {
@@ -139,6 +140,62 @@ func runCLIForAutoRelocateTest(t *testing.T, args ...string) (string, string) {
 	return stdout.String(), stderr.String()
 }
 
+func waitForAutoRelocateHistory(
+	t *testing.T,
+	baseURL, secret, ruleID, taskID, action string,
+	timeout time.Duration,
+	pred func(cli.RelocateHistoryPageDTO) bool,
+) cli.RelocateHistoryPageDTO {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	var last cli.RelocateHistoryPageDTO
+	for {
+		histOut, _ := runCLIForAutoRelocateTest(t,
+			"relocate", "history",
+			"--api-url", baseURL, "--token", secret,
+			"--rule", ruleID, "--task", taskID, "--action", action, "--json",
+		)
+		var page cli.RelocateHistoryPageDTO
+		if err := jsonv2.Unmarshal([]byte(histOut), &page); err != nil {
+			t.Fatalf("unmarshal history: %v (out=%s)", err, histOut)
+		}
+		last = page
+		if pred(page) {
+			return page
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("timed out waiting for relocate history row; last=%+v", last)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func waitForAutoRelocateStatus(
+	t *testing.T,
+	baseURL, secret string,
+	timeout time.Duration,
+	pred func(cli.RelocateStatusDTO) bool,
+) cli.RelocateStatusDTO {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	var last cli.RelocateStatusDTO
+	for {
+		stOut, _ := runCLIForAutoRelocateTest(t, "relocate", "status", "--api-url", baseURL, "--token", secret, "--json")
+		var dto cli.RelocateStatusDTO
+		if err := jsonv2.Unmarshal([]byte(stOut), &dto); err != nil {
+			t.Fatalf("unmarshal status: %v (out=%s)", err, stOut)
+		}
+		last = dto
+		if pred(dto) {
+			return dto
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("timed out waiting for relocate status; last=%+v", last)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 func TestAutoRelocate_EventDrivenQuickHashRejectsZeroDecoyAndSymlinks(t *testing.T) {
 	verifyNoGoroutineLeaks(t)
 
@@ -199,6 +256,7 @@ automation:
 `, secret, tempPrefix, scanRoot)
 
 	f := startEntryDaemon(t, yamlCfg, nil, true)
+	waitForRelocateInitialPass(t, f.daemon.reloader.autoHolder, 5*time.Second)
 	baseURL := "http://" + f.daemon.addr
 
 	const fileName = "episode01.mkv"
@@ -222,40 +280,27 @@ automation:
 
 	// Wait for BT seeding health check -> task_errored(not_found) -> event-driven debounced quick_hash relocation.
 	resumed := waitForAutoRelocateTask(t, f.client, baseURL, secret, seeding.ID, 12*time.Second, func(d api.TaskDTO) bool {
-		return d.State == "seeding" && filepath.Clean(d.Dir) == filepath.Clean(realDir)
+		return d.State == "seeding" && automation.SameRelocateLocalDir(d.Dir, realDir)
 	})
 	if resumed.Progress.CompletedLength != int64(len(payload)) {
 		t.Fatalf("resumed completed=%d, want %d", resumed.Progress.CompletedLength, len(payload))
 	}
 
-	// Verify durable relocate_history row via CLI.
-	histOut, _ := runCLIForAutoRelocateTest(t,
-		"relocate", "history",
-		"--api-url", baseURL, "--token", secret,
-		"--rule", "event-quick-hash", "--task", seeding.ID, "--action", "relocated", "--json",
-	)
-	var histPage cli.RelocateHistoryPageDTO
-	if err := jsonv2.Unmarshal([]byte(histOut), &histPage); err != nil {
-		t.Fatalf("unmarshal history: %v (out=%s)", err, histOut)
-	}
-	if histPage.Total != 1 || len(histPage.Items) != 1 {
-		t.Fatalf("expected 1 durable history row, got %+v", histPage)
-	}
+	// Verify durable relocate_history row via CLI (poll because MoveLocation completes before async InsertRelocateHistory commits).
+	histPage := waitForAutoRelocateHistory(t, baseURL, secret, "event-quick-hash", seeding.ID, "relocated", 5*time.Second,
+		func(p cli.RelocateHistoryPageDTO) bool {
+			return p.Total == 1 && len(p.Items) == 1
+		})
 	row := histPage.Items[0]
 	if row.RuleID != "event-quick-hash" || row.TaskID != seeding.ID || row.Action != "relocated" ||
-		row.VerifyMode != "quick_hash" || row.LocatorKind != "local_scan" || filepath.Clean(row.ToDir) != filepath.Clean(realDir) {
+		row.VerifyMode != "quick_hash" || row.LocatorKind != "local_scan" || !automation.SameRelocateLocalDir(row.ToDir, realDir) {
 		t.Fatalf("unexpected history row: %+v", row)
 	}
 
-	// Verify status counters via CLI.
-	stOut, _ := runCLIForAutoRelocateTest(t, "relocate", "status", "--api-url", baseURL, "--token", secret, "--json")
-	var stDTO cli.RelocateStatusDTO
-	if err := jsonv2.Unmarshal([]byte(stOut), &stDTO); err != nil {
-		t.Fatalf("unmarshal status: %v", err)
-	}
-	if !stDTO.Enabled || !stDTO.RelocateEnabled || !stDTO.Running || stDTO.RulesActive != 1 || stDTO.RelocatedTotal < 1 {
-		t.Fatalf("unexpected relocate status: %+v", stDTO)
-	}
+	// Verify status counters via CLI (poll because commitRuleDeltas runs right after InsertRelocateHistory).
+	_ = waitForAutoRelocateStatus(t, baseURL, secret, 5*time.Second, func(stDTO cli.RelocateStatusDTO) bool {
+		return stDTO.Enabled && stDTO.RelocateEnabled && stDTO.Running && stDTO.RulesActive == 1 && stDTO.RelocatedTotal >= 1
+	})
 }
 
 type autoRelocateMultiFixture struct {
@@ -435,6 +480,7 @@ automation:
 `, secret, mf.tempHTTP, extSrv.URL+"/done", extSecretEnv, mf.scanRoot, mf.scanRoot, mf.tempNDJSON, ndjsonPath, mf.scanRoot, mf.tempHint, unusedStatic, mf.scanRoot)
 
 	mf.daemon = startEntryDaemon(t, yamlCfg, staticEnv{extSecretEnv: extAuthHeader}, true)
+	waitForRelocateInitialPass(t, mf.daemon.daemon.reloader.autoHolder, 5*time.Second)
 	mf.baseURL = "http://" + mf.daemon.daemon.addr
 	return mf
 }
@@ -511,10 +557,10 @@ func verifyAutoRelocateHTTPPassScopedAndFallback(t *testing.T, mf *autoRelocateM
 		}
 	}
 	waitForAutoRelocateTask(t, mf.daemon.client, mf.baseURL, mf.secret, tk1.ID, 10*time.Second, func(d api.TaskDTO) bool {
-		return d.State == "seeding" && filepath.Clean(d.Dir) == filepath.Clean(mf.httpDest1)
+		return d.State == "seeding" && automation.SameRelocateLocalDir(d.Dir, mf.httpDest1)
 	})
 	waitForAutoRelocateTask(t, mf.daemon.client, mf.baseURL, mf.secret, tk2.ID, 10*time.Second, func(d api.TaskDTO) bool {
-		return d.State == "seeding" && filepath.Clean(d.Dir) == filepath.Clean(mf.httpDest2)
+		return d.State == "seeding" && automation.SameRelocateLocalDir(d.Dir, mf.httpDest2)
 	})
 
 	// Upstream HTTP 500 -> fallback to local_scan.
@@ -526,11 +572,11 @@ func verifyAutoRelocateHTTPPassScopedAndFallback(t *testing.T, mf *autoRelocateM
 	mf.failUpstream.Store(true)
 	fbOut, _ := runCLIForAutoRelocateTest(t, "relocate", "run", "--api-url", mf.baseURL, "--token", mf.secret, "--rule", "http-with-fallback", "--task", tk3.ID, "--json")
 	fbRes := mustUnmarshalCLI[cli.RelocateReconcileResultDTO](t, fbOut)
-	if fbRes.Relocated != 1 || len(fbRes.Items) != 1 || fbRes.Items[0].LocatorKind != "local_scan" || filepath.Clean(fbRes.Items[0].ToDir) != filepath.Clean(mf.fallbackDest) {
+	if fbRes.Relocated != 1 || len(fbRes.Items) != 1 || fbRes.Items[0].LocatorKind != "local_scan" || !automation.SameRelocateLocalDir(fbRes.Items[0].ToDir, mf.fallbackDest) {
 		t.Fatalf("unexpected fallback result: %+v", fbRes)
 	}
 	waitForAutoRelocateTask(t, mf.daemon.client, mf.baseURL, mf.secret, tk3.ID, 10*time.Second, func(d api.TaskDTO) bool {
-		return d.State == "seeding" && filepath.Clean(d.Dir) == filepath.Clean(mf.fallbackDest)
+		return d.State == "seeding" && automation.SameRelocateLocalDir(d.Dir, mf.fallbackDest)
 	})
 }
 
@@ -543,11 +589,11 @@ func verifyAutoRelocateNDJSON(t *testing.T, mf *autoRelocateMultiFixture) {
 	}
 	ndOut, _ := runCLIForAutoRelocateTest(t, "relocate", "run", "--api-url", mf.baseURL, "--token", mf.secret, "--rule", "ndjson-manifest", "--json")
 	ndRes := mustUnmarshalCLI[cli.RelocateReconcileResultDTO](t, ndOut)
-	if ndRes.Relocated != 1 || len(ndRes.Items) != 1 || ndRes.Items[0].LocatorKind != "file_json" || filepath.Clean(ndRes.Items[0].ToDir) != filepath.Clean(mf.ndjsonDest) {
+	if ndRes.Relocated != 1 || len(ndRes.Items) != 1 || ndRes.Items[0].LocatorKind != "file_json" || !automation.SameRelocateLocalDir(ndRes.Items[0].ToDir, mf.ndjsonDest) {
 		t.Fatalf("unexpected ndjson result: %+v", ndRes)
 	}
 	waitForAutoRelocateTask(t, mf.daemon.client, mf.baseURL, mf.secret, tk4.ID, 10*time.Second, func(d api.TaskDTO) bool {
-		return d.State == "seeding" && filepath.Clean(d.Dir) == filepath.Clean(mf.ndjsonDest)
+		return d.State == "seeding" && automation.SameRelocateLocalDir(d.Dir, mf.ndjsonDest)
 	})
 }
 
@@ -592,7 +638,7 @@ func verifyAutoRelocateDraftTestHintsHistoryAndManual(t *testing.T, mf *autoRelo
 	)
 	testRes := mustUnmarshalCLI[cli.RelocateTestResultDTO](t, testOut)
 	if testRes.RuleID != "draft-offline" || len(testRes.Tasks) != 1 ||
-		testRes.Tasks[0].Decision != "would_relocate" || filepath.Clean(testRes.Tasks[0].SelectedDir) != filepath.Clean(mf.hintDest) {
+		testRes.Tasks[0].Decision != "would_relocate" || !automation.SameRelocateLocalDir(testRes.Tasks[0].SelectedDir, mf.hintDest) {
 		t.Fatalf("unexpected draft test result: %+v", testRes)
 	}
 	if !slices.ContainsFunc(testRes.PreflightWarnings, func(w cli.RelocateTestPreflightWarningDTO) bool {
@@ -641,11 +687,11 @@ func verifyAutoRelocateDraftTestHintsHistoryAndManual(t *testing.T, mf *autoRelo
 		"--rule", "hint-only", "--task", tk5.ID, "--hint", mf.hintDest, "--json",
 	)
 	hintRes := mustUnmarshalCLI[cli.RelocateReconcileResultDTO](t, hintOut)
-	if hintRes.Relocated != 1 || len(hintRes.Items) != 1 || hintRes.Items[0].LocatorKind != "hints" || filepath.Clean(hintRes.Items[0].ToDir) != filepath.Clean(mf.hintDest) {
+	if hintRes.Relocated != 1 || len(hintRes.Items) != 1 || hintRes.Items[0].LocatorKind != "hints" || !automation.SameRelocateLocalDir(hintRes.Items[0].ToDir, mf.hintDest) {
 		t.Fatalf("unexpected hint run result: %+v", hintRes)
 	}
 	waitForAutoRelocateTask(t, mf.daemon.client, mf.baseURL, mf.secret, tk5.ID, 10*time.Second, func(d api.TaskDTO) bool {
-		return d.State == "seeding" && filepath.Clean(d.Dir) == filepath.Clean(mf.hintDest)
+		return d.State == "seeding" && automation.SameRelocateLocalDir(d.Dir, mf.hintDest)
 	})
 
 	histOut, _ := runCLIForAutoRelocateTest(t, "relocate", "history", "--api-url", mf.baseURL, "--token", mf.secret, "--action", "relocated", "--limit", "20", "--json")
@@ -660,11 +706,11 @@ func verifyAutoRelocateDraftTestHintsHistoryAndManual(t *testing.T, mf *autoRelo
 		"--dir", mf.manualDest, "--move-files", "--json", tk5.ID,
 	)
 	movedTask := mustUnmarshalCLI[cli.TaskDTO](t, manualOut)
-	if movedTask.ID != tk5.ID || filepath.Clean(movedTask.Dir) != filepath.Clean(mf.manualDest) {
+	if movedTask.ID != tk5.ID || !automation.SameRelocateLocalDir(movedTask.Dir, mf.manualDest) {
 		t.Fatalf("unexpected manual relocate output: %+v", movedTask)
 	}
 	waitForAutoRelocateTask(t, mf.daemon.client, mf.baseURL, mf.secret, tk5.ID, 10*time.Second, func(d api.TaskDTO) bool {
-		return d.State == "seeding" && filepath.Clean(d.Dir) == filepath.Clean(mf.manualDest)
+		return d.State == "seeding" && automation.SameRelocateLocalDir(d.Dir, mf.manualDest)
 	})
 	if _, err := os.Stat(filepath.Join(mf.manualDest, "hinted.mkv")); err != nil {
 		t.Fatalf("expected moved file in %s: %v", mf.manualDest, err)
