@@ -1137,10 +1137,15 @@ func waitBTSelectedFilesDoneV1(t *testing.T, env *webuiFullEnv, taskID string) {
 
 	for {
 		dto := env.getTask(taskID)
-		if dto.State == "seeding" || dto.State == "completed" {
-			return
+		if dto.State == "error" {
+			t.Fatalf("BT task %s entered error state while waiting for selected files completion: %+v", taskID, dto)
 		}
-		if len(dto.Files) == 3 && dto.Files[0].CompletedLength == dto.Files[0].Length && dto.Files[2].CompletedLength == dto.Files[2].Length {
+		// Wait for finalizing -> seeding/completed so Finalizer has committed and
+		// renamed selected .part files to their final paths before disk reads.
+		if (dto.State == "seeding" || dto.State == "completed") &&
+			len(dto.Files) == 3 &&
+			dto.Files[0].CompletedLength == dto.Files[0].Length &&
+			dto.Files[2].CompletedLength == dto.Files[2].Length {
 			return
 		}
 		if time.Now().After(deadline) {

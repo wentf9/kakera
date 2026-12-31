@@ -358,7 +358,7 @@ func (s rtConfigSnapshot) schemaMetadataCounts() (readOnly, startupOnly, privile
 }
 
 func (s rtConfigSnapshot) privilegedFields() []string {
-	out := make([]string, 0, 26)
+	out := make([]string, 0, 27)
 	for _, f := range s.Schema.Fields {
 		if f.Privileged {
 			out = append(out, f.Key)
@@ -549,12 +549,12 @@ func assertRTDaemonInitialSnapshot(t *testing.T, daemon *rtDaemon, opts rtDaemon
 		}
 	}
 	roCount, startupCount, privCount, tier1Count := snap.schemaMetadataCounts()
-	if snap.Schema.Version != 1 || len(snap.Schema.Sections) != 15 || len(snap.Schema.Fields) != 155 || len(snap.Sources) != 155 {
-		t.Fatalf("schema/sources counts: ver=%d sections=%d fields=%d sources=%d, want 1/15/155/155",
+	if snap.Schema.Version != 1 || len(snap.Schema.Sections) != 15 || len(snap.Schema.Fields) != 163 || len(snap.Sources) != 163 {
+		t.Fatalf("schema/sources counts: ver=%d sections=%d fields=%d sources=%d, want 1/15/163/163",
 			snap.Schema.Version, len(snap.Schema.Sections), len(snap.Schema.Fields), len(snap.Sources))
 	}
-	if roCount != 4 || startupCount != 1 || privCount != 26 || tier1Count != 28 {
-		t.Fatalf("schema metadata counts: read_only=%d startup_only=%d privileged=%d tier1=%d, want 4/1/26/28",
+	if roCount != 4 || startupCount != 1 || privCount != 27 || tier1Count != 28 {
+		t.Fatalf("schema metadata counts: read_only=%d startup_only=%d privileged=%d tier1=%d, want 4/1/27/28",
 			roCount, startupCount, privCount, tier1Count)
 	}
 }
@@ -806,7 +806,7 @@ func verifyRTAll15SectionsAndReadOnlyFields(t *testing.T, browser *ariaNgBrowser
 		"cfg-streaming", "cfg-schedule", "cfg-automation", "cfg-hooks", "cfg-extproto",
 		"cfg-compat", "cfg-server", "cfg-api", "cfg-webui", "cfg-log",
 	}
-	seenKeys := make(map[string]struct{}, 155)
+	seenKeys := make(map[string]struct{}, 163)
 	for _, sec := range sections {
 		rtOpenSection(browser, sec)
 		rawKeys := browser.evalString(
@@ -822,8 +822,8 @@ func verifyRTAll15SectionsAndReadOnlyFields(t *testing.T, browser *ariaNgBrowser
 			seenKeys[k] = struct{}{}
 		}
 	}
-	if len(seenKeys) != 155 {
-		t.Fatalf("total distinct cfg-* fields rendered = %d, want 155", len(seenKeys))
+	if len(seenKeys) != 163 {
+		t.Fatalf("total distinct cfg-* fields rendered = %d, want 163", len(seenKeys))
 	}
 
 	// Verify the 4 read-only storage.* fields render inline inside cfg-storage with disabled inputs and live values.
@@ -848,7 +848,7 @@ func verifyRTAll15SectionsAndReadOnlyFields(t *testing.T, browser *ariaNgBrowser
 		}
 	}
 
-	// Global search across all 155 schema fields.
+	// Global search across all 163 schema fields.
 	rtSetInputValue(browser, `[data-cfg-search]`, "storage.db_name")
 	browser.waitFor(browserStepTimeout, "global search filtered to storage.db_name",
 		`document.querySelectorAll('[data-cfg-key]').length === 1 && Boolean(document.querySelector('[data-cfg-key="storage.db_name"]'))`)
@@ -1189,7 +1189,14 @@ func assertAllPrivilegedFieldsLocked(t *testing.T, browser *ariaNgBrowserSession
 			locked := browser.evalBool(fmt.Sprintf(`(() => {
 				const card = document.querySelector('[data-cfg-key=%q]');
 				if (!card || !card.querySelector('.rt-lock-hint')) return false;
-				const ctrls = card.querySelectorAll('input, select, textarea, [data-cfg-secret-replace], [data-cfg-secret-clear], [data-cfg-watch-dir-add]');
+				const sel = [
+					'input', 'select', 'textarea',
+					'[data-cfg-secret-replace]', '[data-cfg-secret-clear]',
+					'[data-cfg-watch-dir-add]',
+					'[data-cfg-relocate-rule-add]', '[data-cfg-relocate-preset]',
+					'[data-cfg-relocate-mode]', '[data-cfg-relocate-import-toggle]',
+				].join(', ');
+				const ctrls = card.querySelectorAll(sel);
 				return ctrls.length > 0 && Array.from(ctrls).every(c => c.disabled);
 			})()`, k))
 			if !locked {
