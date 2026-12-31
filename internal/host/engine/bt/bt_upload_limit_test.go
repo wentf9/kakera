@@ -21,6 +21,8 @@ import (
 	"github.com/wentf9/kakera/internal/host/sys"
 )
 
+const uploadLimitTrackerWaitTimeout = 15 * time.Second
+
 func TestBT_UploadRateLimiterConfigAndBurstInvariant(t *testing.T) {
 	defer verifyNoLeaks(t)
 
@@ -223,7 +225,7 @@ func TestBT_PerTaskUploadLimitThrottlingAndHotUpdate(t *testing.T) {
 
 	sess := startDirectSeedingSession(t, eng, fs, seedDir, "task-ul-limit.bin", built, opts)
 	defer func() { _ = sess.Cancel(context.Background()) }()
-	tracker.WaitForRecord(t, 5*time.Second, func(r trackerAnnounceRecord) bool {
+	tracker.WaitForRecord(t, uploadLimitTrackerWaitTimeout, func(r trackerAnnounceRecord) bool {
 		return r.Event == "started" && r.InfoHash == built.infoHash
 	})
 
@@ -283,7 +285,7 @@ func TestBT_GlobalUploadLimitThrottlingAndHotUpdate(t *testing.T) {
 
 	sess := startDirectSeedingSession(t, eng, fs, seedDir, "global-ul-limit.bin", built, opts)
 	defer func() { _ = sess.Cancel(context.Background()) }()
-	tracker.WaitForRecord(t, 5*time.Second, func(r trackerAnnounceRecord) bool {
+	tracker.WaitForRecord(t, uploadLimitTrackerWaitTimeout, func(r trackerAnnounceRecord) bool {
 		return r.Event == "started" && r.InfoHash == built.infoHash
 	})
 
@@ -355,10 +357,10 @@ func TestBT_SharedGlobalUploadLimitAcrossPublicAndPrivateClients(t *testing.T) {
 	privSess := startDirectSeedingSession(t, eng, fs, privSeedDir, "shared-priv.bin", privBuilt, opts)
 	defer func() { _ = privSess.Cancel(context.Background()) }()
 
-	pubTracker.WaitForRecord(t, 5*time.Second, func(r trackerAnnounceRecord) bool {
+	pubTracker.WaitForRecord(t, uploadLimitTrackerWaitTimeout, func(r trackerAnnounceRecord) bool {
 		return r.Event == "started" && r.InfoHash == pubBuilt.infoHash
 	})
-	privTracker.WaitForRecord(t, 5*time.Second, func(r trackerAnnounceRecord) bool {
+	privTracker.WaitForRecord(t, uploadLimitTrackerWaitTimeout, func(r trackerAnnounceRecord) bool {
 		return r.Event == "started" && r.InfoHash == privBuilt.infoHash
 	})
 

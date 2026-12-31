@@ -155,15 +155,138 @@ func normalizeJSONValue(v any, downloadDir, fileSrvURL string, gidMap map[string
 		if repl, ok := gidMap[x]; ok {
 			return repl
 		}
-		s := strings.ReplaceAll(x, fileSrvURL, "<FILE_SERVER_URL>")
-		if strings.HasPrefix(s, downloadDir) {
-			suffix := strings.TrimPrefix(s, downloadDir)
-			suffix = strings.ReplaceAll(suffix, `\`, "/")
-			return "<DOWNLOAD_DIR>" + suffix
+		s := x
+		if fileSrvURL != "" {
+			s = strings.ReplaceAll(s, fileSrvURL, "<FILE_SERVER_URL>")
 		}
-		return s
+		return normalizeDownloadDirPath(s, downloadDir)
 	default:
 		return v
+	}
+}
+
+func normalizeDownloadDirPath(s, downloadDir string) string {
+	if downloadDir == "" {
+		return s
+	}
+	slashDir := strings.ReplaceAll(downloadDir, `\`, "/")
+	trimmedSlashDir := strings.TrimRight(slashDir, "/")
+	slashS := strings.ReplaceAll(s, `\`, "/")
+
+	if s == downloadDir || slashS == slashDir || (trimmedSlashDir != "" && slashS == trimmedSlashDir) {
+		return "<DOWNLOAD_DIR>"
+	}
+	if trimmedSlashDir != "" && strings.HasPrefix(slashS, trimmedSlashDir+"/") {
+		return "<DOWNLOAD_DIR>" + strings.TrimPrefix(slashS, trimmedSlashDir)
+	}
+	if slashDir == "/" && strings.HasPrefix(slashS, "/") {
+		return "<DOWNLOAD_DIR>" + slashS
+	}
+	return s
+}
+
+func TestNormalizeJSONValue_WindowsDownloadDirPaths(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name        string
+		downloadDir string
+		fileSrvURL  string
+		gidMap      map[string]string
+		in          any
+		want        any
+	}{
+		{
+			name:        "windows_dir_and_forward_slash_file_path",
+			downloadDir: `C:\Users\RUNNER~1\AppData\Local\Temp\TestGolden\001\downloads`,
+			fileSrvURL:  "http://127.0.0.1:45678",
+			gidMap:      map[string]string{"0123456789abcdef": "<GID_1>"},
+			in: map[string]any{
+				"gid": "0123456789abcdef",
+				"dir": `C:\Users\RUNNER~1\AppData\Local\Temp\TestGolden\001\downloads`,
+				"files": []any{
+					map[string]any{
+						"path": "C:/Users/RUNNER~1/AppData/Local/Temp/TestGolden/001/downloads/golden-3m.bin",
+						"uri":  "http://127.0.0.1:45678/golden/golden-3m.bin",
+					},
+					map[string]any{
+						"path": `C:\Users\RUNNER~1\AppData\Local\Temp\TestGolden\001\downloads\sub\nested.bin`,
+					},
+				},
+				"other": "C:/Users/RUNNER~1/AppData/Local/Temp/TestGolden/001/downloads-other/file.bin",
+			},
+			want: map[string]any{
+				"gid": "<GID_1>",
+				"dir": "<DOWNLOAD_DIR>",
+				"files": []any{
+					map[string]any{
+						"path": "<DOWNLOAD_DIR>/golden-3m.bin",
+						"uri":  "<FILE_SERVER_URL>/golden/golden-3m.bin",
+					},
+					map[string]any{
+						"path": "<DOWNLOAD_DIR>/sub/nested.bin",
+					},
+				},
+				"other": "C:/Users/RUNNER~1/AppData/Local/Temp/TestGolden/001/downloads-other/file.bin",
+			},
+		},
+		{
+			name:        "windows_trailing_backslash",
+			downloadDir: `C:\tmp\downloads\`,
+			in: map[string]any{
+				"dir":       `C:\tmp\downloads\`,
+				"slashPath": "C:/tmp/downloads/golden-3m.bin",
+				"bsPath":    `C:\tmp\downloads\golden-3m.bin`,
+			},
+			want: map[string]any{
+				"dir":       "<DOWNLOAD_DIR>",
+				"slashPath": "<DOWNLOAD_DIR>/golden-3m.bin",
+				"bsPath":    "<DOWNLOAD_DIR>/golden-3m.bin",
+			},
+		},
+		{
+			name:        "windows_drive_root",
+			downloadDir: `C:\`,
+			in: map[string]any{
+				"dir":  `C:\`,
+				"path": "C:/golden-3m.bin",
+			},
+			want: map[string]any{
+				"dir":  "<DOWNLOAD_DIR>",
+				"path": "<DOWNLOAD_DIR>/golden-3m.bin",
+			},
+		},
+		{
+			name:        "posix_paths_and_sibling_prefix",
+			downloadDir: "/tmp/test/downloads",
+			in: map[string]any{
+				"dir":     "/tmp/test/downloads",
+				"path":    "/tmp/test/downloads/golden-3m.bin",
+				"sibling": "/tmp/test/downloads-extra/golden-3m.bin",
+			},
+			want: map[string]any{
+				"dir":     "<DOWNLOAD_DIR>",
+				"path":    "<DOWNLOAD_DIR>/golden-3m.bin",
+				"sibling": "/tmp/test/downloads-extra/golden-3m.bin",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := normalizeJSONValue(tc.in, tc.downloadDir, tc.fileSrvURL, tc.gidMap)
+			gotJSON, err := jsonv2.Marshal(got, jsonv2.Deterministic(true))
+			if err != nil {
+				t.Fatalf("marshal got: %v", err)
+			}
+			wantJSON, err := jsonv2.Marshal(tc.want, jsonv2.Deterministic(true))
+			if err != nil {
+				t.Fatalf("marshal want: %v", err)
+			}
+			if !bytes.Equal(gotJSON, wantJSON) {
+				t.Fatalf("normalizeJSONValue mismatch:\n--- got ---\n%s\n--- want ---\n%s", string(gotJSON), string(wantJSON))
+			}
+		})
 	}
 }
 

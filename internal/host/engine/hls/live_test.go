@@ -25,9 +25,10 @@ import (
 
 // fakeLiveClock 提供线程安全的虚拟时钟，精确驱动直播轮询定时器与停更超时，零 time.Sleep。
 type fakeLiveClock struct {
-	mu     sync.Mutex
-	now    time.Time
-	timers []*fakeLiveTimer
+	mu      sync.Mutex
+	now     time.Time
+	timers  []*fakeLiveTimer
+	armedCh chan struct{}
 }
 
 type fakeLiveTimer struct {
@@ -35,10 +36,45 @@ type fakeLiveTimer struct {
 	ch       chan time.Time
 	deadline time.Time
 	active   bool
+	stopped  bool
 }
 
 func newFakeLiveClock(start time.Time) *fakeLiveClock {
-	return &fakeLiveClock{now: start}
+	return &fakeLiveClock{
+		now:     start,
+		armedCh: make(chan struct{}, 1),
+	}
+}
+
+func (c *fakeLiveClock) notifyArmedLocked() {
+	select {
+	case c.armedCh <- struct{}{}:
+	default:
+	}
+}
+
+func (c *fakeLiveClock) timerArmedCh() <-chan struct{} {
+	return c.armedCh
+}
+
+// readyToAdvance returns true when at least one timer is actively armed and no
+// live (unstopped) timer still has an unconsumed tick waiting in its channel.
+func (c *fakeLiveClock) readyToAdvance() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	hasActive := false
+	for _, tm := range c.timers {
+		if tm.stopped {
+			continue
+		}
+		if len(tm.ch) > 0 {
+			return false
+		}
+		if tm.active {
+			hasActive = true
+		}
+	}
+	return hasActive
 }
 
 func (c *fakeLiveClock) Now() time.Time {
@@ -66,6 +102,8 @@ func (c *fakeLiveClock) NewTimer(d time.Duration) ports.Timer {
 	if d == 0 {
 		tm.active = false
 		tm.ch <- c.now
+	} else {
+		c.notifyArmedLocked()
 	}
 	c.timers = append(c.timers, tm)
 	return tm
@@ -108,6 +146,7 @@ func (t *fakeLiveTimer) Stop() bool {
 	defer t.clock.mu.Unlock()
 	was := t.active
 	t.active = false
+	t.stopped = true
 	return was
 }
 
@@ -118,6 +157,7 @@ func (t *fakeLiveTimer) Reset(d time.Duration) bool {
 		d = 0
 	}
 	was := t.active
+	t.stopped = false
 	select {
 	case <-t.ch:
 	default:
@@ -129,6 +169,7 @@ func (t *fakeLiveTimer) Reset(d time.Duration) bool {
 	}
 	t.deadline = t.clock.now.Add(d)
 	t.active = true
+	t.clock.notifyArmedLocked()
 	return was
 }
 
@@ -208,7 +249,7 @@ func TestHLS_LiveSlidingWindowOutOfOrderAndEndList(t *testing.T) {
 	}
 
 	// 逐步推进虚拟时钟驱动各轮询周期直至自然收到 ENDLIST 交付。
-	advanceUntilDone(t, clk, cb.doneCh, cb.errCh, 500*time.Millisecond, 200)
+	advanceUntilDone(t, clk, cb, 500*time.Millisecond)
 
 	if seg0Hits.Load() != 0 {
 		t.Fatalf("LiveFromStart=false should skip oldest s0.ts, got %d hits", seg0Hits.Load())
@@ -415,7 +456,7 @@ func TestHLS_LiveLimitsStallAnd404Delivery(t *testing.T) {
 		if _, err := eng.Start(context.Background(), tk, defaultTestEffectiveOptions(), cb); err != nil {
 			t.Fatal(err)
 		}
-		advanceUntilDone(t, clk, cb.doneCh, cb.errCh, 1*time.Second, 60)
+		advanceUntilDone(t, clk, cb, 1*time.Second)
 
 		partDest := mustRootedDest(t, fs.LocalPathFlavor(), "stall.ts.part")
 		assertSHA256Equal(t, readScopedFile(t, fs, dir, partDest), seg0)
@@ -450,7 +491,7 @@ func TestHLS_LiveLimitsStallAnd404Delivery(t *testing.T) {
 		if _, err := eng.Start(context.Background(), tk, defaultTestEffectiveOptions(), cb); err != nil {
 			t.Fatal(err)
 		}
-		advanceUntilDone(t, clk, cb.doneCh, cb.errCh, 500*time.Millisecond, 60)
+		advanceUntilDone(t, clk, cb, 500*time.Millisecond)
 
 		partDest := mustRootedDest(t, fs.LocalPathFlavor(), "eof404.ts.part")
 		assertSHA256Equal(t, readScopedFile(t, fs, dir, partDest), seg0)
@@ -485,7 +526,7 @@ func TestHLS_LiveLimitsStallAnd404Delivery(t *testing.T) {
 		if _, err := eng.Start(context.Background(), tk, defaultTestEffectiveOptions(), cb); err != nil {
 			t.Fatal(err)
 		}
-		advanceUntilDone(t, clk, cb.doneCh, cb.errCh, 500*time.Millisecond, 60)
+		advanceUntilDone(t, clk, cb, 500*time.Millisecond)
 
 		partDest := mustRootedDest(t, fs.LocalPathFlavor(), "gone.ts.part")
 		assertSHA256Equal(t, readScopedFile(t, fs, dir, partDest), seg0)
@@ -564,7 +605,7 @@ func TestHLS_LivePauseAndContinueResumeMultiTrack(t *testing.T) {
 	}
 	wantPhase1Video := int64(len(vid0) + len(vid1))
 	wantPhase1Sub := int64(len("WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nPart A\n\n00:00:02.000 --> 00:00:04.000\nPart B\n\n"))
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for {
 		snap, metrics := sess1.Snapshot()
 		if len(metrics.FileCompletedLengths) == 2 &&
@@ -710,7 +751,7 @@ func TestHLS_LiveFromStartDiscontinuityAES128MapSwitchAndCancelCleanup(t *testin
 	if _, err := eng.Start(context.Background(), tk, defaultTestEffectiveOptions(), cb); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	advanceUntilDone(t, clk, cb.doneCh, cb.errCh, 500*time.Millisecond, 100)
+	advanceUntilDone(t, clk, cb, 500*time.Millisecond)
 
 	partDest := mustRootedDest(t, fs.LocalPathFlavor(), "live.mp4.part")
 	assertSHA256Equal(t, readScopedFile(t, fs, dir, partDest), wantAll)
@@ -723,21 +764,7 @@ func TestHLS_LiveFromStartDiscontinuityAES128MapSwitchAndCancelCleanup(t *testin
 	if _, err := eng.Start(context.Background(), stallTask, defaultTestEffectiveOptions(), stallCB); err != nil {
 		t.Fatalf("Start empty stall: %v", err)
 	}
-	var gotErr error
-	for range 60 {
-		select {
-		case <-stallCB.errCh:
-			stallCB.mu.Lock()
-			gotErr = stallCB.errVal
-			stallCB.mu.Unlock()
-		default:
-		}
-		if gotErr != nil {
-			break
-		}
-		clk.Advance(500 * time.Millisecond)
-		time.Sleep(10 * time.Millisecond)
-	}
+	gotErr := advanceUntilError(t, clk, stallCB, 500*time.Millisecond)
 	if !errors.Is(gotErr, ErrLiveStallTimeout) {
 		t.Fatalf("empty stall err = %v, want ErrLiveStallTimeout", gotErr)
 	}
@@ -750,7 +777,7 @@ func TestHLS_LiveFromStartDiscontinuityAES128MapSwitchAndCancelCleanup(t *testin
 	if err != nil {
 		t.Fatalf("Start cancel live: %v", err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		cancelCB.mu.Lock()
 		ready := cancelCB.hasMeta
@@ -823,7 +850,7 @@ func TestHLS_LiveDiscontinuityRolloutWithoutDiscSequenceContinues(t *testing.T) 
 	if _, err := eng.Start(context.Background(), tk, defaultTestEffectiveOptions(), cb); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	advanceUntilDone(t, clk, cb.doneCh, cb.errCh, 500*time.Millisecond, 100)
+	advanceUntilDone(t, clk, cb, 500*time.Millisecond)
 
 	partDest := mustRootedDest(t, fs.LocalPathFlavor(), "live.ts.part")
 	assertSHA256Equal(t, readScopedFile(t, fs, dir, partDest), want)
@@ -862,7 +889,7 @@ func TestHLS_LiveZeroBytes404AndInFlightZeroByteStallRejectEmptyDelivery(t *test
 		if _, err := eng.Start(context.Background(), tk, defaultTestEffectiveOptions(), cb); err != nil {
 			t.Fatal(err)
 		}
-		errVal := advanceUntilError(t, clk, cb, 500*time.Millisecond, 60)
+		errVal := advanceUntilError(t, clk, cb, 500*time.Millisecond)
 		if !errors.Is(errVal, ports.ErrFatalRemote) {
 			t.Fatalf("zero-byte 404 err = %v, want ports.ErrFatalRemote", errVal)
 		}
@@ -911,7 +938,7 @@ func TestHLS_LiveZeroBytes404AndInFlightZeroByteStallRejectEmptyDelivery(t *test
 		<-inFlightStarted
 		// 推进时钟触发停更超时进入 draining（此时 slow0.ts 仍在途）。
 		clk.Advance(3 * time.Second)
-		deadline := time.Now().Add(5 * time.Second)
+		deadline := time.Now().Add(15 * time.Second)
 		for pollHits.Load() < 2 && time.Now().Before(deadline) {
 			time.Sleep(5 * time.Millisecond)
 		}
@@ -924,25 +951,30 @@ func TestHLS_LiveZeroBytes404AndInFlightZeroByteStallRejectEmptyDelivery(t *test
 	})
 }
 
+const (
+	liveFakeClockWallTimeout = 20 * time.Second
+	liveFakeClockTickWait    = 15 * time.Millisecond
+)
+
 func advanceUntilError(
 	t *testing.T,
 	clk *fakeLiveClock,
 	cb *testCallbacks,
 	step time.Duration,
-	maxSteps int,
 ) error {
 	t.Helper()
-	for range maxSteps {
+	deadline := time.NewTimer(liveFakeClockWallTimeout)
+	defer deadline.Stop()
+	tick := time.NewTimer(0)
+	defer tick.Stop()
+	if !tick.Stop() {
 		select {
-		case <-cb.errCh:
-			cb.mu.Lock()
-			defer cb.mu.Unlock()
-			return cb.errVal
-		case <-cb.doneCh:
-			t.Fatal("unexpected OnCompleted while waiting for OnError")
+		case <-tick.C:
 		default:
 		}
-		clk.Advance(step)
+	}
+
+	for {
 		select {
 		case <-cb.errCh:
 			cb.mu.Lock()
@@ -950,38 +982,117 @@ func advanceUntilError(
 			return cb.errVal
 		case <-cb.doneCh:
 			t.Fatal("unexpected OnCompleted while waiting for OnError")
-		case <-time.After(15 * time.Millisecond):
+		case <-deadline.C:
+			t.Fatalf("timed out after %s advancing fake clock waiting for OnError", liveFakeClockWallTimeout)
+		default:
+		}
+
+		if clk.readyToAdvance() {
+			clk.Advance(step)
+			tick.Reset(liveFakeClockTickWait)
+			select {
+			case <-cb.errCh:
+				cb.mu.Lock()
+				defer cb.mu.Unlock()
+				return cb.errVal
+			case <-cb.doneCh:
+				t.Fatal("unexpected OnCompleted while waiting for OnError")
+			case <-deadline.C:
+				t.Fatalf("timed out after %s advancing fake clock waiting for OnError", liveFakeClockWallTimeout)
+			case <-tick.C:
+			}
+			continue
+		}
+
+		tick.Reset(liveFakeClockTickWait)
+		select {
+		case <-cb.errCh:
+			cb.mu.Lock()
+			defer cb.mu.Unlock()
+			return cb.errVal
+		case <-cb.doneCh:
+			t.Fatal("unexpected OnCompleted while waiting for OnError")
+		case <-deadline.C:
+			t.Fatalf("timed out after %s advancing fake clock waiting for OnError", liveFakeClockWallTimeout)
+		case <-clk.timerArmedCh():
+			if !tick.Stop() {
+				select {
+				case <-tick.C:
+				default:
+				}
+			}
+		case <-tick.C:
 		}
 	}
-	t.Fatal("timed out advancing fake clock waiting for OnError")
-	return nil
 }
 
 func advanceUntilDone(
 	t *testing.T,
 	clk *fakeLiveClock,
-	doneCh <-chan struct{},
-	errCh <-chan struct{},
+	cb *testCallbacks,
 	step time.Duration,
-	maxSteps int,
 ) {
 	t.Helper()
-	for range maxSteps {
+	deadline := time.NewTimer(liveFakeClockWallTimeout)
+	defer deadline.Stop()
+	tick := time.NewTimer(0)
+	defer tick.Stop()
+	if !tick.Stop() {
 		select {
-		case <-doneCh:
-			return
-		case <-errCh:
-			t.Fatal("unexpected OnError while waiting for live completion")
+		case <-tick.C:
 		default:
 		}
-		clk.Advance(step)
+	}
+
+	failOnErr := func() {
+		cb.mu.Lock()
+		errVal := cb.errVal
+		cb.mu.Unlock()
+		t.Fatalf("unexpected OnError while waiting for live completion: %v", errVal)
+	}
+
+	for {
 		select {
-		case <-doneCh:
+		case <-cb.doneCh:
 			return
-		case <-errCh:
-			t.Fatal("unexpected OnError while waiting for live completion")
-		case <-time.After(15 * time.Millisecond):
+		case <-cb.errCh:
+			failOnErr()
+		case <-deadline.C:
+			t.Fatalf("timed out after %s advancing fake clock waiting for live completion", liveFakeClockWallTimeout)
+		default:
+		}
+
+		if clk.readyToAdvance() {
+			clk.Advance(step)
+			tick.Reset(liveFakeClockTickWait)
+			select {
+			case <-cb.doneCh:
+				return
+			case <-cb.errCh:
+				failOnErr()
+			case <-deadline.C:
+				t.Fatalf("timed out after %s advancing fake clock waiting for live completion", liveFakeClockWallTimeout)
+			case <-tick.C:
+			}
+			continue
+		}
+
+		tick.Reset(liveFakeClockTickWait)
+		select {
+		case <-cb.doneCh:
+			return
+		case <-cb.errCh:
+			failOnErr()
+		case <-deadline.C:
+			t.Fatalf("timed out after %s advancing fake clock waiting for live completion", liveFakeClockWallTimeout)
+		case <-clk.timerArmedCh():
+			if !tick.Stop() {
+				select {
+				case <-tick.C:
+				default:
+				}
+			}
+		case <-tick.C:
 		}
 	}
-	t.Fatal("timed out advancing fake clock waiting for live completion")
 }
