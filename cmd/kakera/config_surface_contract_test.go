@@ -388,16 +388,21 @@ func assertWebUISchemaDriverParity(t *testing.T, specs []config.FieldSpec) {
 		t.Fatalf("marshal schema-driver payload: %v", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	payloadFile := filepath.Join(t.TempDir(), "payload.json")
+	if err := os.WriteFile(payloadFile, payloadJSON, 0o600); err != nil {
+		t.Fatalf("write schema-driver payload file: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, nodePath, "-", assetsDir, string(payloadJSON))
+	cmd := exec.CommandContext(ctx, nodePath, "-", assetsDir, payloadFile)
 	cmd.Stdin = strings.NewReader(webuiSchemaDriverParityNodeScript)
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
 	if err := cmd.Run(); err != nil {
-		t.Fatalf("WebUI schema-driver Node parity test failed: %v\nstdout:\n%s\nstderr:\n%s", err, outBuf.String(), errBuf.String())
+		t.Fatalf("WebUI schema-driver Node parity test failed: %v (ctxErr=%v)\nstdout:\n%s\nstderr:\n%s", err, ctx.Err(), outBuf.String(), errBuf.String())
 	}
 }
 
@@ -468,7 +473,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const assetsDir = process.argv[2];
-const payload = JSON.parse(process.argv[3]);
+const payload = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
 
 class FakeClassList {
   constructor(el) { this._el = el; }

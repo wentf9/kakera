@@ -111,8 +111,8 @@ schedule:
       end: "24:00"
       limit: "2M"
 hooks:
-  on_download_complete: "%s"
-  on_bt_download_complete: "%s"
+  on_download_complete: %q
+  on_bt_download_complete: %q
   webhooks:
     - url: "https://hooks.example.com/kakera?env=prod"
       secret: "plain-webhook-sec"
@@ -133,10 +133,10 @@ extproto:
     secret_access_key: "plain-s3-secret"
     use_path_style: true
   sftp:
-    known_hosts_file: "%s"
+    known_hosts_file: %q
     username: "ops"
     password: "plain-sftp-password"
-    private_key_file: "%s"
+    private_key_file: %q
     passphrase: "plain-sftp-passphrase"
 compat:
   aria2:

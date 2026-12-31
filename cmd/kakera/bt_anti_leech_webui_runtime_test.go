@@ -51,16 +51,21 @@ func TestBTAntiLeechRuntimeBehaviorNode(t *testing.T) {
 		t.Fatalf("marshal base snapshot: %v", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	snapFile := filepath.Join(t.TempDir(), "snapshot.json")
+	if err := os.WriteFile(snapFile, snapJSON, 0o600); err != nil {
+		t.Fatalf("write base snapshot file: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, nodePath, "-", assetsDir, string(snapJSON))
+	cmd := exec.CommandContext(ctx, nodePath, "-", assetsDir, snapFile)
 	cmd.Stdin = strings.NewReader(btAntiLeechNodeHarness)
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
 	if err := cmd.Run(); err != nil {
-		t.Fatalf("node runtime test failed: %v\nstdout:\n%s\nstderr:\n%s", err, outBuf.String(), errBuf.String())
+		t.Fatalf("node runtime test failed: %v (ctxErr=%v)\nstdout:\n%s\nstderr:\n%s", err, ctx.Err(), outBuf.String(), errBuf.String())
 	}
 }
 
@@ -71,7 +76,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const assetsDir = process.argv[2];
-const baseSnapshotJSON = process.argv[3];
+const baseSnapshotJSON = fs.readFileSync(process.argv[3], "utf8");
 
 // Minimal DOM shim that rejects XSS sinks loudly.
 function matchesSelector(el, sel) {

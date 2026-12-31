@@ -76,6 +76,20 @@ func mustHTTPStatus(t *testing.T, f *entryDaemonFixture, method, url string, hdr
 	return body
 }
 
+func waitForWatchStartupScan(t *testing.T, f *entryDaemonFixture, base string, hdr map[string]string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		status := mustUnmarshalJSON[api.WatchStatusDTO](t, mustHTTPStatus(t, f, http.MethodGet, base+"/kakera/api/v1/watch/status", hdr, "", http.StatusOK))
+		if status.LastScanAt != "" && status.ScansTotal >= 1 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	status := mustUnmarshalJSON[api.WatchStatusDTO](t, mustHTTPStatus(t, f, http.MethodGet, base+"/kakera/api/v1/watch/status", hdr, "", http.StatusOK))
+	t.Fatalf("timed out waiting for initial watch startup scan: %+v", status)
+}
+
 func TestAutomationAdapters_FailClosedAndErrorMapping(t *testing.T) {
 	defer goleak.VerifyNone(t)
 	assertZeroAutomationAdaptersFailClosed(t)
@@ -522,6 +536,7 @@ automation:
 	}
 	base := "http://" + f.daemon.addr
 	hdr := authHeaders(rpcSecret)
+	waitForWatchStartupScan(t, f, base, hdr)
 
 	urlsPath := filepath.Join(watchAutoDir, "anime", "ep01.urls")
 	if err := os.WriteFile(urlsPath, []byte("https://dl.example.com/anime-ep01.mkv\n"), 0o600); err != nil {
@@ -779,6 +794,7 @@ automation:
 	f := startEntryDaemon(t, yamlCfg, nil, true)
 	base := "http://" + f.daemon.addr
 	hdr := authHeaders(rpcSecret)
+	waitForWatchStartupScan(t, f, base, hdr)
 
 	// Accumulate 1 watch enqueue and 1 RSS poll before hot-reload.
 	if err := os.WriteFile(filepath.Join(w1Dir, "a.urls"), []byte("https://dl.example.com/a.bin\n"), 0o600); err != nil {
@@ -1011,6 +1027,7 @@ automation:
 	f := startEntryDaemon(t, yamlCfg, nil, true)
 	base := "http://" + f.daemon.addr
 	hdr := authHeaders("rb-sec")
+	waitForWatchStartupScan(t, f, base, hdr)
 
 	if err := os.WriteFile(filepath.Join(w1Dir, "rb.urls"), []byte("https://dl.example.com/rb.bin\n"), 0o600); err != nil {
 		t.Fatal(err)

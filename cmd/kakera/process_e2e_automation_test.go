@@ -595,6 +595,11 @@ func TestProcessE2E_Automation_RSSLifecycleDryRunCookieMetricsAndRestart(t *test
 	ruleID := createRSSRuleAndVerifyDryRunE2E(t, client, base1, serverSecret, binPath, cliEnv1, feedID, rssState, secretPasskey, secretRSSKey, secretCookie)
 	verifyRSSPhase2RefreshAndTasks(t, client, base1, serverSecret, feedID, animeSaveDir, s01e05InfoHash, s01e07InfoHash, rssState, secretPasskey, secretRSSKey, secretCookie)
 
+	pollUntilE2E(t, 10*time.Second, "initial watch startup scan to complete", func() (bool, error) {
+		stBody := mustV1Status(t, client, http.MethodGet, base1+"/kakera/api/v1/watch/status", serverSecret, "", http.StatusOK)
+		st := mustUnmarshalJSON[api.WatchStatusDTO](t, stBody)
+		return st.LastScanAt != "" && st.ScansTotal >= 1, nil
+	})
 	writeFileAtomicE2E(t, filepath.Join(watchDir, "metrics-probe.magnet"),
 		[]byte("magnet:?xt=urn:btih:4444444444444444444444444444444444444444&dn=MetricsProbe\n"))
 	scanBody := mustV1Status(t, client, http.MethodPost, base1+"/kakera/api/v1/watch/scan", serverSecret, `{"watch_id":"w-metrics"}`, http.StatusOK)
@@ -972,10 +977,12 @@ automation:
 		},
 	})
 
-	after := mustUnmarshalJSON[api.WatchStatusDTO](t, mustV1Status(t, client, http.MethodGet, base+"/kakera/api/v1/watch/status", serverSecret, "", http.StatusOK))
-	if after.ActiveDirs != 1 || len(after.Dirs) != 1 || after.Dirs[0].ID != "w-hot" {
-		t.Fatalf("watch status after hot-reload = %+v, want active w-hot", after)
-	}
+	pollUntilE2E(t, 10*time.Second, "hot-reloaded watch startup scan to complete", func() (bool, error) {
+		stBody := mustV1Status(t, client, http.MethodGet, base+"/kakera/api/v1/watch/status", serverSecret, "", http.StatusOK)
+		after := mustUnmarshalJSON[api.WatchStatusDTO](t, stBody)
+		return after.ActiveDirs == 1 && len(after.Dirs) == 1 && after.Dirs[0].ID == "w-hot" &&
+			after.LastScanAt != "" && after.ScansTotal >= 1 && after.Dirs[0].LastScanAt != "", nil
+	})
 
 	magnetPath := filepath.Join(hotWatchDir, "hot-ep.magnet")
 	writeFileAtomicE2E(t, magnetPath, []byte(fmt.Sprintf("magnet:?xt=urn:btih:%s&dn=HotReloadMagnet\n", hotMagnetIH)))
