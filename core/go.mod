@@ -1,6 +1,6 @@
 module github.com/wentf9/kakera/core
 
-go 1.27.0
+go 1.27.5
 
 require (
 	go.uber.org/goleak v1.3.0

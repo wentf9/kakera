@@ -1,6 +1,6 @@
 module github.com/wentf9/kakera/tools/kakeravet
 
-go 1.27.0
+go 1.27.5
 
 require golang.org/x/tools v0.54.0
 
